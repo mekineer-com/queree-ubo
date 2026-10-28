@@ -1,0 +1,209 @@
+/*******************************************************************************
+
+    Quer.ee Google results integration
+    Copyright (C) 2026-present Marcos
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+*/
+
+/* globals browser */
+
+((async ( ) => {
+    if ( typeof vAPI !== 'object' ) { return; }
+
+    let processed = new WeakSet();
+    let enabled = false;
+    let generation = 0;
+    let running = false;
+    let rescan = false;
+    let excludedVisible = false;
+    let observer;
+    let panel;
+    let status;
+    let style;
+    let toggle;
+    const excluded = new Set();
+    const unresolved = new Set();
+
+    function resultContainer(anchor) {
+        return anchor.closest('.MjjYud, [data-snhf]') || anchor.parentElement;
+    }
+
+    function ensurePanel() {
+        if ( panel !== undefined ) { return; }
+        panel = document.createElement('aside');
+        panel.id = 'queree-results-control';
+        panel.innerHTML = '<strong>Quer.ee</strong> <span></span> <button type="button">Show excluded</button>';
+        status = panel.querySelector('span');
+        toggle = panel.querySelector('button');
+        toggle.addEventListener('click', ( ) => {
+            excludedVisible = !excludedVisible;
+            for ( const node of excluded ) {
+                node.hidden = !excludedVisible;
+            }
+            toggle.textContent = excludedVisible ? 'Hide excluded' : 'Show excluded';
+        });
+        style = document.createElement('style');
+        style.textContent = `
+            #queree-results-control {
+                background: #f4f0e5; border: 1px solid #8e7e54; color: #282417;
+                font: 13px/1.4 sans-serif; margin: 8px 0; padding: 7px 10px;
+                position: sticky; top: 0; z-index: 2147483647;
+            }
+            #queree-results-control strong { margin-right: 8px; }
+            #queree-results-control button { margin-left: 8px; }
+            .queree-unresolved { color: #8a4b00; font: 12px/1.3 sans-serif; }
+        `;
+        document.documentElement.append(style);
+        (document.querySelector('#search') || document.body).prepend(panel);
+    }
+
+    function collect() {
+        const out = [];
+        for ( const heading of document.querySelectorAll('a[href] > h3') ) {
+            const anchor = heading.parentElement;
+            if ( processed.has(anchor) ) { continue; }
+            let url;
+            try {
+                url = new URL(anchor.href);
+            } catch {
+                processed.add(anchor);
+                continue;
+            }
+            if ( /^https?:$/.test(url.protocol) === false ) { continue; }
+            if ( /(^|\.)google\./.test(url.hostname) ) { continue; }
+            processed.add(anchor);
+            out.push({
+                id: `${Date.now()}-${out.length}`,
+                url: url.href,
+                anchor,
+                heading,
+            });
+        }
+        return out;
+    }
+
+    function apply(item, decision) {
+        const container = resultContainer(item.anchor);
+        if ( decision.verdict === 'exclude' ) {
+            excluded.add(container);
+            container.hidden = !excludedVisible;
+            return;
+        }
+        if ( decision.verdict !== 'unresolved' ) { return; }
+        unresolved.add(container);
+        const label = document.createElement('div');
+        label.className = 'queree-unresolved';
+        const reason = decision.reasons?.[0];
+        label.dataset.reason = reason?.kind || 'unresolved';
+        label.title = reason?.detail || '';
+        label.textContent = 'Quer.ee could not inspect this result';
+        item.heading.after(label);
+    }
+
+    async function scan() {
+        if ( enabled === false ) { return; }
+        if ( running ) {
+            rescan = true;
+            return;
+        }
+        const items = collect();
+        if ( items.length === 0 ) { return; }
+        running = true;
+        const scanGeneration = generation;
+        ensurePanel();
+        status.textContent = `Inspecting ${items.length} results...`;
+        const decisions = await vAPI.messaging.send('queree', {
+            what: 'inspectResults',
+            items: items.map(({ id, url }) => ({ id, url })),
+        });
+        if ( enabled === false || generation !== scanGeneration ) {
+            running = false;
+            return;
+        }
+        if ( Array.isArray(decisions) ) {
+            const byId = new Map(decisions.map(decision => [ decision.id, decision ]));
+            for ( const item of items ) {
+                const decision = byId.get(item.id);
+                if ( decision !== undefined ) { apply(item, decision); }
+            }
+        }
+        status.textContent = `${excluded.size} excluded, ${unresolved.size} unresolved`;
+        running = false;
+        if ( rescan ) {
+            rescan = false;
+            scan();
+        }
+    }
+
+    function stop() {
+        if ( enabled === false ) { return; }
+        enabled = false;
+        generation += 1;
+        observer?.disconnect();
+        observer = undefined;
+        for ( const node of excluded ) { node.hidden = false; }
+        for ( const node of document.querySelectorAll('.queree-unresolved') ) {
+            node.remove();
+        }
+        excluded.clear();
+        unresolved.clear();
+        panel?.remove();
+        style?.remove();
+        panel = status = style = toggle = undefined;
+        processed = new WeakSet();
+        running = false;
+        rescan = false;
+        excludedVisible = false;
+    }
+
+    function start() {
+        if ( enabled ) { return; }
+        enabled = true;
+        generation += 1;
+        observer = new MutationObserver(( ) => scan());
+        observer.observe(document.documentElement, {
+            childList: true,
+            subtree: true,
+        });
+        scan();
+    }
+
+    browser.runtime.onMessage.addListener(message => {
+        if ( message?.what !== 'quereeSettingsChanged' ) { return; }
+        if ( message.enabled ) {
+            start();
+        } else {
+            stop();
+        }
+    });
+
+    browser.storage.onChanged.addListener((changes, area) => {
+        if ( area !== 'local' || changes.quereeEnabled === undefined ) { return; }
+        if ( changes.quereeEnabled.newValue !== false ) {
+            start();
+        } else {
+            stop();
+        }
+    });
+
+    setInterval(async ( ) => {
+        const latest = await vAPI.messaging.send('queree', {
+            what: 'getSettings',
+        });
+        if ( latest?.enabled === true ) {
+            start();
+        } else {
+            stop();
+        }
+    }, 1000);
+
+    const currentSettings = await vAPI.messaging.send('queree', {
+        what: 'getSettings',
+    });
+    if ( currentSettings?.enabled === true ) { start(); }
+})());

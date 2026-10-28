@@ -1,0 +1,635 @@
+/*******************************************************************************
+
+    Quer.ee inspection controller
+    Copyright (C) 2026-present Marcos
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+*/
+
+/* globals browser */
+
+import { approvedPlatformFromHostname } from './platforms.js';
+import { inspectionWindowName } from './constants.js';
+import { onBroadcast } from '../broadcast.js';
+import publicSuffixList from '../../lib/publicsuffixlist/publicsuffixlist.js';
+import µb from '../background.js';
+
+const requiredLists = [ 'easylist', 'ublock-filters', 'adguard-generic' ];
+const profileId = 'queree-ads';
+const settleDelay = 3000;
+const inspectionTimeout = 20000;
+const challengeTitle = /(?:just a moment|attention required|verify you are human|prove your humanity)/i;
+const challengeURL = /(?:\/cdn-cgi\/challenge-platform\/|[?&](?:captcha|challenge)=)/i;
+
+const inspectionTabs = new Map();
+const pendingJobs = [];
+const sourceJobs = new Map();
+const sourceStates = new Map();
+
+let activeJobs = 0;
+let dispatchPaused = false;
+let engineReady;
+let policyGeneration = 0;
+let profile;
+let profileFailure = '';
+
+function now() {
+    return new Date().toISOString();
+}
+
+function settings() {
+    return {
+        enabled: µb.userSettings.quereeEnabled === true,
+        includeApprovedPlatforms:
+            µb.userSettings.quereeIncludeApprovedPlatforms === true,
+        simultaneousInspections: Math.max(
+            1,
+            Math.floor(Number(µb.userSettings.quereeSimultaneousInspections) || 1)
+        ),
+    };
+}
+
+function policyFrame() {
+    return document.querySelector('#quereePolicyEngine')?.contentWindow;
+}
+
+async function waitForPolicyEngine() {
+    let state = 'frame missing';
+    for ( let i = 0; i < 200; i++ ) {
+        const frame = policyFrame();
+        let bootstrap;
+        if ( frame !== undefined ) {
+            bootstrap = frame.document.documentElement.dataset.quereeBootstrap;
+            state = `${frame.location.href} (${frame.document.readyState}; ${bootstrap || 'not started'})`;
+        }
+        if ( bootstrap?.startsWith('error: ') ) {
+            throw new Error(bootstrap.slice(7));
+        }
+        if ( bootstrap === 'ready' ) { return frame; }
+        await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    throw new Error(`Quer.ee policy frame did not load: ${state}`);
+}
+
+async function loadPolicyFrame(frame, details) {
+    const root = frame.document.documentElement;
+    root.dataset.quereeLoadState = '';
+    frame.postMessage({ what: 'load', ...details }, location.origin);
+    for ( let i = 0; i < 1200; i++ ) {
+        const state = root.dataset.quereeLoadState;
+        if ( state === 'ready' || state === 'error' ) {
+            const result = JSON.parse(root.dataset.quereeLoadResult || '{}');
+            if ( result.error ) { throw new Error(result.error); }
+            return result;
+        }
+        await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    throw new Error('Quer.ee policy profile did not finish loading');
+}
+
+function policyCommand(command) {
+    const frame = policyFrame();
+    const root = frame.document.documentElement;
+    root.dataset.quereeCommand = JSON.stringify(command);
+    root.dataset.quereeResponse = '';
+    const event = frame.document.createEvent('Event');
+    event.initEvent('quereePolicyCommand', false, false);
+    root.dispatchEvent(event);
+    const response = JSON.parse(root.dataset.quereeResponse || '{}');
+    if ( response.error ) { throw new Error(response.error); }
+    return response;
+}
+
+async function sha256(parts) {
+    const bytes = new TextEncoder().encode(parts.join('\n'));
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(digest), byte =>
+        byte.toString(16).padStart(2, '0')
+    ).join('');
+}
+
+async function loadEngine() {
+    if ( engineReady !== undefined ) { return engineReady; }
+    const generation = policyGeneration;
+    const promise = (async ( ) => {
+        profileFailure = '';
+        if ( µb.readyToFilter !== true ) {
+            await new Promise(resolve => {
+                const timer = setInterval(( ) => {
+                    if ( µb.readyToFilter !== true ) { return; }
+                    clearInterval(timer);
+                    resolve();
+                }, 25);
+            });
+        }
+        const frame = await waitForPolicyEngine();
+        const lists = await Promise.all(requiredLists.map(key =>
+            µb.getCompiledFilterList(key)
+        ));
+        if ( lists.some(details =>
+            typeof details.content !== 'string' ||
+            details.content.includes('NETWORK_FILTERS:GOOD') === false
+        ) ) {
+            throw new Error('Quer.ee filter profile is incomplete');
+        }
+        const version = await sha256(lists.map(details => details.content));
+        if ( generation !== policyGeneration ) {
+            throw new Error('Quer.ee filter profile changed while loading');
+        }
+        const loaded = await loadPolicyFrame(frame, {
+            compiledLists: lists.map(details => details.content),
+            pslSelfie: publicSuffixList.toSelfie(),
+        });
+        if ( generation !== policyGeneration ) {
+            throw new Error('Quer.ee filter profile changed while loading');
+        }
+        profile = { id: profileId, version, filterCount: loaded.filterCount };
+        return frame;
+    })();
+    const handled = promise.catch(reason => {
+        profileFailure = reason instanceof Error ? reason.message : String(reason);
+        if ( engineReady === handled ) { engineReady = undefined; }
+        throw reason;
+    });
+    engineReady = handled;
+    return engineReady;
+}
+
+function record(job, verdict, reasons = [], extra = {}) {
+    return {
+        schema: 1,
+        id: job.id,
+        url: job.url,
+        verdict,
+        reasons,
+        profile: profile && { id: profile.id, version: profile.version },
+        platform_override: extra.platformOverride === true,
+        observed_at: now(),
+    };
+}
+
+function detachFromSource(job) {
+    const jobs = sourceJobs.get(job.sourceTabId);
+    if ( jobs === undefined ) { return; }
+    jobs.delete(job);
+    if ( jobs.size === 0 ) {
+        sourceJobs.delete(job.sourceTabId);
+    }
+}
+
+function releaseSlot(job, pending = Promise.resolve()) {
+    if ( job.started === false || job.slotReleased ) { return; }
+    job.slotReleased = true;
+    Promise.resolve(pending).catch(( ) => { }).finally(( ) => {
+        activeJobs -= 1;
+        if ( dispatchPaused === false ) { dispatch(); }
+    });
+}
+
+function finish(job, result) {
+    if ( job.finished ) { return; }
+    job.finished = true;
+    clearTimeout(job.timeout);
+    clearTimeout(job.settleTimer);
+    detachFromSource(job);
+    let removal;
+    if ( job.tabId !== undefined ) {
+        inspectionTabs.delete(job.tabId);
+        removal = browser.tabs.remove(job.tabId);
+    }
+    if ( job.started && job.creating !== true ) {
+        releaseSlot(job, removal);
+    }
+    job.resolve(result);
+    if ( job.started === false && dispatchPaused === false ) { dispatch(); }
+}
+
+async function completed(job, navigationId, expectedURL) {
+    if ( job.finished ) { return; }
+    let tab;
+    try {
+        tab = await browser.tabs.get(job.tabId);
+    } catch {
+        return;
+    }
+    if (
+        job.navigationId !== navigationId ||
+        tab.status !== 'complete' ||
+        tab.url !== expectedURL
+    ) {
+        return;
+    }
+    const url = tab.url || job.url;
+    if ( challengeTitle.test(tab.title || '') || challengeURL.test(url) ) {
+        finish(job, record(job, 'unresolved', [ { kind: 'challenge_page' } ]));
+        return;
+    }
+    if ( Number(job.statusCode) >= 400 ) {
+        finish(job, record(job, 'unresolved', [ {
+            kind: 'http_error',
+            detail: String(job.statusCode),
+        } ]));
+        return;
+    }
+    const platform = platformDecision(
+        url,
+        job.includeApprovedPlatforms
+    );
+    if ( platform !== undefined ) {
+        finish(job, record(
+            job,
+            platform.verdict,
+            platform.reasons,
+            platform.extra
+        ));
+        return;
+    }
+    finish(job, record(job, 'candidate'));
+}
+
+async function start(job) {
+    job.started = true;
+    job.creating = true;
+    activeJobs += 1;
+    try {
+        const tab = await browser.tabs.create({ active: false, url: 'about:blank' });
+        job.creating = false;
+        if ( job.finished ) {
+            releaseSlot(job, browser.tabs.remove(tab.id));
+            return;
+        }
+        await browser.tabs.executeScript(tab.id, {
+            code: `window.name = ${JSON.stringify(inspectionWindowName)};`,
+            matchAboutBlank: true,
+            runAt: 'document_start',
+        });
+        if ( job.finished ) {
+            releaseSlot(job, browser.tabs.remove(tab.id));
+            return;
+        }
+        job.tabId = tab.id;
+        inspectionTabs.set(tab.id, job);
+        job.timeout = setTimeout(( ) => {
+            finish(job, record(job, 'unresolved', [ { kind: 'inspection_timeout' } ]));
+        }, inspectionTimeout);
+        await browser.tabs.update(tab.id, { url: job.url });
+    } catch (reason) {
+        job.creating = false;
+        if ( job.finished ) {
+            releaseSlot(job);
+            return;
+        }
+        finish(job, record(job, 'unresolved', [ {
+            kind: 'navigation_failed',
+            detail: reason instanceof Error ? reason.message : String(reason),
+        } ]));
+    }
+}
+
+function dispatch() {
+    const limit = settings().simultaneousInspections;
+    while ( activeJobs < limit && pendingJobs.length !== 0 ) {
+        const job = pendingJobs.shift();
+        if ( job.finished ) { continue; }
+        start(job);
+    }
+}
+
+function enqueue(sourceTabId, item) {
+    return new Promise(resolve => {
+        const job = {
+            id: item.id,
+            url: item.url,
+            sourceTabId,
+            resolve,
+            started: false,
+            finished: false,
+            includeApprovedPlatforms:
+                settings().includeApprovedPlatforms,
+            navigationId: 0,
+        };
+        let jobs = sourceJobs.get(sourceTabId);
+        if ( jobs === undefined ) {
+            jobs = new Set();
+            sourceJobs.set(sourceTabId, jobs);
+        }
+        jobs.add(job);
+        pendingJobs.push(job);
+        dispatch();
+    });
+}
+
+function platformDecision(rawURL, includeApprovedPlatforms) {
+    let url;
+    try {
+        url = new URL(rawURL);
+    } catch {
+        return;
+    }
+    const platform = approvedPlatformFromHostname(url.hostname);
+    if ( platform === undefined ) { return; }
+    if ( includeApprovedPlatforms ) {
+        return {
+            verdict: 'unresolved',
+            reasons: [ { kind: 'poster_policy_not_implemented', platform } ],
+            extra: { platformOverride: true },
+        };
+    }
+    return {
+        verdict: 'exclude',
+        reasons: [ { kind: 'platform', platform } ],
+    };
+}
+
+function platformRecord(item, includeApprovedPlatforms) {
+    const decision = platformDecision(item.url, includeApprovedPlatforms);
+    if ( decision === undefined ) { return; }
+    return record(
+        item,
+        decision.verdict,
+        decision.reasons,
+        decision.extra
+    );
+}
+
+export async function inspectResults(sourceTabId, items) {
+    const currentSettings = settings();
+    if ( currentSettings.enabled === false ) { return []; }
+    let source = sourceStates.get(sourceTabId);
+    if ( source === undefined ) {
+        source = { generation: 0, calls: 0 };
+        sourceStates.set(sourceTabId, source);
+    }
+    const sourceGeneration = source.generation;
+    const expectedPolicyGeneration = policyGeneration;
+    source.calls += 1;
+    try {
+        await loadEngine();
+    } catch {
+        source.calls -= 1;
+        if ( source.calls === 0 ) { sourceStates.delete(sourceTabId); }
+        return items.map(item => record(item, 'unresolved', [
+            { kind: 'profile_unavailable', detail: profileFailure },
+        ]));
+    }
+    if (
+        settings().enabled === false ||
+        source.generation !== sourceGeneration ||
+        policyGeneration !== expectedPolicyGeneration
+    ) {
+        source.calls -= 1;
+        if ( source.calls === 0 ) { sourceStates.delete(sourceTabId); }
+        const kind = settings().enabled === false
+            ? 'filtering_disabled'
+            : 'source_changed';
+        return items.map(item => record(item, 'unresolved', [ { kind } ]));
+    }
+    const seen = new Map();
+    const results = await Promise.all(items.map(item => {
+        const platform = platformRecord(
+            item,
+            currentSettings.includeApprovedPlatforms
+        );
+        if ( platform !== undefined ) { return platform; }
+        let pending = seen.get(item.url);
+        if ( pending === undefined ) {
+            pending = enqueue(sourceTabId, item);
+            seen.set(item.url, pending);
+        }
+        return pending.then(result => ({ ...result, id: item.id }));
+    }));
+    source.calls -= 1;
+    if ( source.calls === 0 && sourceJobs.has(sourceTabId) === false ) {
+        sourceStates.delete(sourceTabId);
+    }
+    return results;
+}
+
+export function isInspectionTab(tabId) {
+    return inspectionTabs.has(tabId);
+}
+
+function contextDetails(fctxt) {
+    return {
+        ipaddress: fctxt.getIPAddress(),
+        method: fctxt.getMethodName(),
+        originURL: fctxt.getDocOrigin() || fctxt.getTabOrigin() || fctxt.url,
+        tabOriginURL: fctxt.getTabOrigin() || fctxt.getDocOrigin() || fctxt.url,
+        url: fctxt.url,
+        type: fctxt.type,
+    };
+}
+
+export function filterInspectionRequest(fctxt) {
+    const job = inspectionTabs.get(fctxt.tabId);
+    if ( job === undefined ) { return; }
+    if ( fctxt.isRootDocument() ) {
+        job.navigationId += 1;
+        job.statusCode = undefined;
+        clearTimeout(job.settleTimer);
+    }
+    if ( fctxt.isRootDocument() && fctxt.url !== job.url ) {
+        const platform = platformDecision(
+            fctxt.url,
+            job.includeApprovedPlatforms
+        );
+        if ( platform !== undefined ) {
+            finish(job, record(
+                job,
+                platform.verdict,
+                platform.reasons,
+                platform.extra
+            ));
+            return { cancel: true };
+        }
+    }
+    let match;
+    try {
+        match = policyCommand({
+            what: 'matchRequest',
+            details: contextDetails(fctxt),
+        });
+    } catch (reason) {
+        finish(job, record(job, 'unresolved', [ {
+            kind: 'policy_engine_error',
+            detail: reason instanceof Error ? reason.message : String(reason),
+        } ]));
+        return { cancel: true };
+    }
+    if ( match?.result === 1 ) {
+        finish(job, record(job, 'exclude', [ {
+            kind: 'advertising',
+            list: profileId,
+            rule: match.raw,
+        } ]));
+        return { cancel: true };
+    }
+    return { cancel: false };
+}
+
+export function filterInspectionHeaders(
+    fctxt,
+    responseHeaders,
+    requestHeaders,
+    statusCode
+) {
+    const job = inspectionTabs.get(fctxt.tabId);
+    if ( job === undefined ) { return; }
+    if ( fctxt.isRootDocument() ) { job.statusCode = statusCode; }
+    let match;
+    try {
+        match = policyCommand({
+            what: 'matchHeaders',
+            details: contextDetails(fctxt),
+            responseHeaders,
+            requestHeaders,
+        });
+    } catch (reason) {
+        finish(job, record(job, 'unresolved', [ {
+            kind: 'policy_engine_error',
+            detail: reason instanceof Error ? reason.message : String(reason),
+        } ]));
+        return { cancel: true };
+    }
+    if ( match?.result === 1 ) {
+        finish(job, record(job, 'exclude', [ {
+            kind: 'advertising',
+            list: profileId,
+            rule: match.raw,
+        } ]));
+        return { cancel: true };
+    }
+    return {};
+}
+
+function cancelJobs(jobs, kind, detail = '') {
+    dispatchPaused = true;
+    for ( const job of Array.from(jobs) ) {
+        finish(job, record(job, 'unresolved', [ { kind, detail } ]));
+    }
+    dispatchPaused = false;
+    dispatch();
+}
+
+function cancelSource(tabId, kind = 'source_closed') {
+    const source = sourceStates.get(tabId);
+    if ( source !== undefined ) { source.generation += 1; }
+    const jobs = sourceJobs.get(tabId);
+    if ( jobs === undefined ) { return; }
+    cancelJobs(jobs, kind);
+}
+
+function resetProfile(kind, detail = '') {
+    policyGeneration += 1;
+    const jobs = new Set();
+    for ( const source of sourceJobs.values() ) {
+        for ( const job of source ) { jobs.add(job); }
+    }
+    cancelJobs(jobs, kind, detail);
+    policyFrame()?.postMessage({ what: 'reset' }, location.origin);
+    engineReady = undefined;
+    profile = undefined;
+    profileFailure = '';
+}
+
+function disable() {
+    resetProfile('filtering_disabled');
+}
+
+async function notifyEnabledChanged(enabled) {
+    const tabs = await browser.tabs.query({});
+    for ( const tab of tabs ) {
+        browser.tabs.sendMessage(tab.id, {
+            what: 'quereeSettingsChanged',
+            enabled,
+        }).catch(( ) => { });
+    }
+}
+
+async function refreshProfile(message) {
+    if ( engineReady === undefined ) { return; }
+    try {
+        await engineReady;
+        const lists = await Promise.all(requiredLists.map(key =>
+            µb.getCompiledFilterList(key)
+        ));
+        const version = await sha256(lists.map(details => details.content));
+        if ( profile?.version === version ) { return; }
+    } catch {
+    }
+    resetProfile(
+        'profile_updated',
+        JSON.stringify(message.listKeys || [])
+    );
+}
+
+browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    if ( changeInfo.url && sourceStates.has(tabId) ) {
+        cancelSource(tabId, 'source_navigated');
+    }
+    const job = inspectionTabs.get(tabId);
+    if ( job === undefined ) { return; }
+    if ( changeInfo.status === 'loading' ) {
+        clearTimeout(job.settleTimer);
+        return;
+    }
+    if ( changeInfo.status !== 'complete' ) { return; }
+    clearTimeout(job.settleTimer);
+    const navigationId = job.navigationId;
+    const expectedURL = tab.url;
+    job.settleTimer = setTimeout(
+        ( ) => completed(job, navigationId, expectedURL),
+        settleDelay
+    );
+});
+
+browser.tabs.onRemoved.addListener(tabId => {
+    const job = inspectionTabs.get(tabId);
+    if ( job !== undefined ) {
+        finish(job, record(job, 'unresolved', [ { kind: 'inspection_closed' } ]));
+    }
+    cancelSource(tabId);
+});
+
+browser.webNavigation.onErrorOccurred.addListener(details => {
+    if ( details.frameId !== 0 ) { return; }
+    const job = inspectionTabs.get(details.tabId);
+    if ( job === undefined ) { return; }
+    if (
+        details.url === 'about:blank' ||
+        details.error === 'Error code 2152398850' // NS_BINDING_ABORTED
+    ) {
+        return;
+    }
+    finish(job, record(job, 'unresolved', [ {
+        kind: 'navigation_failed',
+        detail: details.error || '',
+    } ]));
+});
+
+browser.storage.onChanged.addListener((changes, area) => {
+    if ( area !== 'local' ) { return; }
+    if ( changes.quereeEnabled !== undefined ) {
+        const enabled = changes.quereeEnabled.newValue !== false;
+        if ( enabled === false ) { disable(); }
+        notifyEnabledChanged(enabled);
+    }
+    if ( changes.quereeSimultaneousInspections !== undefined ) {
+        dispatch();
+    }
+});
+
+browser.runtime.onMessage.addListener((message, sender) => {
+    if ( message?.what !== 'quereeIsInspectionTab' ) { return; }
+    return Promise.resolve(isInspectionTab(sender.tab?.id));
+});
+
+onBroadcast(message => {
+    if ( message.what === 'staticFilteringDataChanged' ) {
+        refreshProfile(message);
+    }
+});

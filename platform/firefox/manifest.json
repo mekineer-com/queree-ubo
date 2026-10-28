@@ -93,6 +93,17 @@
       ],
       "run_at": "document_idle",
       "all_frames": false
+    },
+    {
+      "matches": [
+        "https://www.google.com/search*",
+        "https://www.google.com.pe/search*"
+      ],
+      "js": [
+        "/js/queree/search-results.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
     }
   ],
   "default_locale": "en",

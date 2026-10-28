@@ -30,6 +30,11 @@ import {
 } from './uri-utils.js';
 
 import {
+    inspectResults,
+    isInspectionTab,
+} from './queree/controller.js';
+
+import {
     permanentFirewall,
     permanentSwitches,
     permanentURLFiltering,
@@ -653,6 +658,7 @@ const retrieveContentScriptParameters = async function(sender, request) {
     if ( µb.readyToFilter !== true ) { return; }
     const { tabId, frameId } = sender;
     if ( tabId === undefined || frameId === undefined ) { return; }
+    if ( isInspectionTab(tabId) ) { return {}; }
 
     const pageStore = µb.pageStoreFromTabId(tabId);
     if ( pageStore === null || pageStore.getNetFilteringSwitch() === false ) {
@@ -2153,6 +2159,30 @@ vAPI.messaging.listen({
 });
 
 // <<<<< end of local scope
+}
+
+/******************************************************************************/
+/******************************************************************************/
+
+// Channel: queree
+
+{
+const onMessage = function(request, sender, callback) {
+    switch ( request.what ) {
+    case 'getSettings':
+        callback({ enabled: µb.userSettings.quereeEnabled === true });
+        return;
+    case 'inspectResults':
+        return inspectResults(sender.tabId, request.items).then(callback);
+    default:
+        return vAPI.messaging.UNHANDLED;
+    }
+};
+
+vAPI.messaging.listen({
+    name: 'queree',
+    listener: onMessage,
+});
 }
 
 

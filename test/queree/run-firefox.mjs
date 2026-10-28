@@ -1,0 +1,455 @@
+import { execFileSync, spawn } from 'node:child_process';
+import {
+    mkdtemp,
+    readFile,
+    rm,
+    writeFile,
+} from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+
+const root = resolve(import.meta.dirname, '../..');
+const sourceXPI = resolve(root, 'dist/build/uBlock0.firefox.xpi');
+const geckodriver = process.env.GECKODRIVER || 'geckodriver';
+const work = await mkdtemp(resolve(tmpdir(), 'queree-firefox-test-'));
+const extension = resolve(work, 'extension');
+const testXPI = resolve(work, 'queree-test.xpi');
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+let slowActive = 0;
+let maxSlowActive = 0;
+const scriptletStates = [];
+
+function page(body, title = 'Fixture') {
+    return `<!doctype html><meta charset="utf-8"><title>${title}</title>${body}`;
+}
+
+const server = createServer((request, response) => {
+    response.setHeader('content-type', 'text/html; charset=utf-8');
+    if ( request.url?.startsWith('/search-concurrency') ) {
+        const origin = `http://localhost:${server.address().port}`;
+        response.end(page(`
+            <main id="search">
+                <div class="MjjYud"><a href="${origin}/slow-a"><h3>Slow A</h3></a></div>
+                <div class="MjjYud"><a href="${origin}/slow-b"><h3>Slow B</h3></a></div>
+            </main>
+        `, 'Concurrency fixture'));
+        return;
+    }
+    if ( request.url?.startsWith('/search-platform') ) {
+        response.end(page(`
+            <main id="search">
+                <div class="MjjYud" id="platform-result"><a href="https://www.reddit.com/r/test/comments/fixture"><h3>Platform post</h3></a></div>
+            </main>
+        `, 'Platform fixture'));
+        return;
+    }
+    if ( request.url?.startsWith('/search-errors') ) {
+        const origin = `http://localhost:${server.address().port}`;
+        response.end(page(`
+            <main id="search">
+                <div class="MjjYud" id="missing-result"><a href="${origin}/missing"><h3>Missing page</h3></a></div>
+                <div class="MjjYud" id="redirect-platform-result"><a href="${origin}/to-platform"><h3>Redirected platform</h3></a></div>
+            </main>
+        `, 'Error fixture'));
+        return;
+    }
+    if ( request.url?.startsWith('/search-navigation') ) {
+        const origin = `http://localhost:${server.address().port}`;
+        response.end(page(`
+            <main id="search">
+                <div class="MjjYud" id="navigation-result"><a href="${origin}/late-navigation"><h3>Late navigation</h3></a></div>
+            </main>
+        `, 'Navigation fixture'));
+        return;
+    }
+    if ( request.url?.startsWith('/search') ) {
+        const origin = `http://localhost:${server.address().port}`;
+        response.end(page(`
+            <main id="search">
+                <div class="MjjYud" id="ad-result"><a href="${origin}/ad"><h3>Ad page</h3></a></div>
+                <div class="MjjYud" id="clean-result"><a href="${origin}/clean"><h3>Clean page</h3></a></div>
+                <div class="MjjYud" id="challenge-result"><a href="${origin}/challenge"><h3>Challenge page</h3></a></div>
+                <div class="MjjYud" id="method-result"><a href="${origin}/method"><h3>HEAD ad request</h3></a></div>
+            </main>
+        `, 'Search fixture'));
+        return;
+    }
+    if ( request.url === '/ad' || request.url?.startsWith('/ad?') ) {
+        response.end(page(`<script>
+            window.quereePersonalScriptlet = 0;
+        </script><iframe src="/ad-frame"></iframe>`));
+        return;
+    }
+    if ( request.url === '/ad-frame' ) {
+        response.end(page(`<script>
+            window.quereePersonalScriptlet = 0;
+            setTimeout(async () => {
+                await fetch('/state-probe?frame=1&value=' +
+                    window.quereePersonalScriptlet + '&windowName=' +
+                    encodeURIComponent(window.name));
+                fetch('https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?' +
+                    Date.now());
+            }, 100);
+        </script>`));
+        return;
+    }
+    if ( request.url === '/method' ) {
+        response.end(page('<script>fetch("https://abcdefgh.xyz/", { method: "HEAD" })</script>'));
+        return;
+    }
+    if ( request.url === '/challenge' ) {
+        response.end(page('<p>Checking your browser</p>', 'Just a moment...'));
+        return;
+    }
+    if ( request.url?.startsWith('/state-probe') ) {
+        const url = new URL(request.url, 'http://localhost');
+        scriptletStates.push({
+            frame: url.searchParams.get('frame'),
+            value: url.searchParams.get('value'),
+            windowName: url.searchParams.get('windowName'),
+        });
+        response.setHeader('content-type', 'text/plain');
+        response.end('recorded');
+        return;
+    }
+    if ( request.url === '/missing' ) {
+        response.statusCode = 404;
+        response.end(page('<p>Missing</p>', 'Not found'));
+        return;
+    }
+    if ( request.url === '/to-platform' ) {
+        response.statusCode = 302;
+        response.setHeader('location', 'https://www.reddit.com/r/test/comments/redirected');
+        response.end();
+        return;
+    }
+    if ( request.url === '/late-navigation' ) {
+        response.end(page('<script>setTimeout(() => location.href = "/clean?late=1", 1000)</script>'));
+        return;
+    }
+    if ( request.url?.startsWith('/slow-') ) {
+        slowActive += 1;
+        maxSlowActive = Math.max(maxSlowActive, slowActive);
+        setTimeout(( ) => {
+            slowActive -= 1;
+            response.end(page('<p>Slow personal page.</p>'));
+        }, 1000);
+        return;
+    }
+    response.end(page('<p>Personal page with no advertising requests.</p>', 'Clean page'));
+});
+
+async function webdriverRequest(endpoint, path, body) {
+    const response = await fetch(endpoint + path, {
+        method: body === undefined ? 'GET' : 'POST',
+        headers: body === undefined ? {} : { 'content-type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const result = await response.json();
+    if ( response.ok === false || result.value?.error ) {
+        throw new Error(`${path}: ${JSON.stringify(result.value ?? result)}`);
+    }
+    return result.value;
+}
+
+async function extensionUUID(profile) {
+    for ( let attempt = 0; attempt < 100; attempt++ ) {
+        const prefs = await readFile(resolve(profile, 'prefs.js'), 'utf8').catch(() => '');
+        const line = prefs.match(/user_pref\("extensions\.webextensions\.uuids",\s*"(.+)"\);/);
+        if ( line ) {
+            const mapping = JSON.parse(JSON.parse(`"${line[1]}"`));
+            if ( mapping['uBlock0@raymondhill.net'] ) {
+                return mapping['uBlock0@raymondhill.net'];
+            }
+        }
+        await sleep(100);
+    }
+    throw new Error('Extension UUID unavailable');
+}
+
+async function navigate(endpoint, session, url) {
+    await webdriverRequest(endpoint, `/session/${session}/url`, { url });
+}
+
+async function execute(endpoint, session, script) {
+    return webdriverRequest(endpoint, `/session/${session}/execute/sync`, {
+        script,
+        args: [],
+    });
+}
+
+async function configure(endpoint, session, extensionURL, changes) {
+    await navigate(endpoint, session, `${extensionURL}/settings.html`);
+    await sleep(500);
+    const result = await webdriverRequest(
+        endpoint,
+        `/session/${session}/execute/async`,
+        {
+            script: `
+                const done = arguments[arguments.length - 1];
+                (async () => {
+                    const changes = ${JSON.stringify(changes)};
+                    if ( changes.whitelist ) {
+                        await vAPI.messaging.send('default', {
+                            what: 'setWhitelist', whitelist: changes.whitelist,
+                        });
+                    }
+                    if ( changes.userFilters ) {
+                        await vAPI.messaging.send('dashboard', {
+                            what: 'writeUserFilters', content: changes.userFilters,
+                            enabled: true, trusted: false,
+                        });
+                        await vAPI.messaging.send('dashboard', {
+                            what: 'reloadAllFilters',
+                        });
+                    }
+                    for ( const [ name, value ] of Object.entries(changes.settings || {}) ) {
+                        await vAPI.messaging.send('dashboard', {
+                            what: 'userSettings', name, value,
+                        });
+                    }
+                    done({ ok: true });
+                })().catch(reason => done({ error: reason.message }));
+            `,
+            args: [],
+        }
+    );
+    if ( result?.error ) { throw new Error(result.error); }
+}
+
+async function configureAside(endpoint, session, extensionURL, changes) {
+    const current = await webdriverRequest(endpoint, `/session/${session}/window`);
+    const created = await webdriverRequest(endpoint, `/session/${session}/window/new`, {
+        type: 'tab',
+    });
+    await webdriverRequest(endpoint, `/session/${session}/window`, {
+        handle: created.handle,
+    });
+    await configure(endpoint, session, extensionURL, changes);
+    await fetch(`${endpoint}/session/${session}/window`, { method: 'DELETE' });
+    await webdriverRequest(endpoint, `/session/${session}/window`, { handle: current });
+}
+
+async function waitForResults(endpoint, session) {
+    let result;
+    for ( let attempt = 0; attempt < 180; attempt++ ) {
+        result = await execute(endpoint, session, `
+            const panel = document.querySelector('#queree-results-control');
+            return {
+                status: panel?.querySelector('span')?.textContent || '',
+                adHidden: document.querySelector('#ad-result')?.hidden,
+                cleanHidden: document.querySelector('#clean-result')?.hidden,
+                challengeHidden: document.querySelector('#challenge-result')?.hidden,
+                methodHidden: document.querySelector('#method-result')?.hidden,
+                missingHidden: document.querySelector('#missing-result')?.hidden,
+                redirectPlatformHidden: document.querySelector('#redirect-platform-result')?.hidden,
+                navigationHidden: document.querySelector('#navigation-result')?.hidden,
+                platformHidden: document.querySelector('#platform-result')?.hidden,
+                unresolved: document.querySelectorAll('.queree-unresolved').length,
+                reasons: Array.from(document.querySelectorAll('.queree-unresolved'), node => ({
+                    reason: node.dataset.reason,
+                    detail: node.title,
+                })),
+            };
+        `);
+        if ( result.status.includes('Inspecting') === false && result.status !== '' ) {
+            return result;
+        }
+        await sleep(500);
+    }
+    throw new Error(`Results did not finish: ${JSON.stringify(result)}`);
+}
+
+await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+});
+
+let driver;
+let session;
+try {
+    execFileSync('unzip', [ '-q', sourceXPI, '-d', extension ]);
+    const manifestPath = resolve(extension, 'manifest.json');
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+    manifest.content_scripts.at(-1).matches.push('http://127.0.0.1/*');
+    manifest.content_scripts.at(-1).matches.push('http://localhost/*');
+    await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+    execFileSync('zip', [ '-qr', testXPI, '.' ], { cwd: extension });
+
+    const port = 4461;
+    const endpoint = `http://127.0.0.1:${port}`;
+    driver = spawn(geckodriver, [ '--port', String(port) ], { stdio: 'ignore' });
+    for ( let attempt = 0; attempt < 100; attempt++ ) {
+        try {
+            await webdriverRequest(endpoint, '/status');
+            break;
+        } catch {
+            await sleep(100);
+        }
+    }
+
+    const created = await webdriverRequest(endpoint, '/session', {
+        capabilities: { alwaysMatch: {
+            browserName: 'firefox',
+            pageLoadStrategy: 'eager',
+            'moz:firefoxOptions': {
+                args: [ '-headless' ],
+                prefs: {
+                    'browser.shell.checkDefaultBrowser': false,
+                    'browser.startup.page': 0,
+                    'datareporting.healthreport.uploadEnabled': false,
+                },
+            },
+        } },
+    });
+    session = created.sessionId;
+    await webdriverRequest(endpoint, `/session/${session}/timeouts`, {
+        pageLoad: 30000,
+        script: 120000,
+    });
+    await webdriverRequest(endpoint, `/session/${session}/moz/addon/install`, {
+        path: testXPI,
+        temporary: true,
+    });
+    const uuid = await extensionUUID(created.capabilities['moz:profile']);
+    const extensionURL = `moz-extension://${uuid}`;
+    await configure(endpoint, session, extensionURL, {
+        userFilters: 'localhost##+js(set-constant, quereePersonalScriptlet, 1)\n',
+        settings: { autoUpdate: false },
+    });
+    await sleep(1000);
+
+    const origin = `http://localhost:${server.address().port}`;
+    scriptletStates.length = 0;
+    await navigate(endpoint, session, `${origin}/search`);
+    const result = await waitForResults(endpoint, session);
+
+    const expected = {
+        adHidden: true,
+        cleanHidden: false,
+        challengeHidden: false,
+        methodHidden: true,
+        unresolved: 1,
+    };
+    const failures = Object.entries(expected).filter(
+        ([ key, value ]) => result[key] !== value
+    );
+    if ( failures.length !== 0 ) {
+        throw new Error(`Unexpected result: ${JSON.stringify(result)}`);
+    }
+    if (
+        scriptletStates.some(state =>
+            state.frame === '1' &&
+            state.value === '0' &&
+            state.windowName === ''
+        ) === false
+    ) {
+        throw new Error(`Inspection marker/scriptlet isolation failed: ${JSON.stringify(scriptletStates)}`);
+    }
+
+    await configure(endpoint, session, extensionURL, {
+        whitelist: 'localhost',
+    });
+    await navigate(endpoint, session, `${origin}/search?trusted=1`);
+    let trusted = await waitForResults(endpoint, session);
+    if ( trusted.reasons.some(reason => reason.reason === 'profile_updated') ) {
+        await sleep(500);
+        await navigate(endpoint, session, `${origin}/search?trusted=2`);
+        trusted = await waitForResults(endpoint, session);
+    }
+    if ( trusted.adHidden !== true || trusted.methodHidden !== true ) {
+        throw new Error(`Trusted-site isolation failed: ${JSON.stringify(trusted)}`);
+    }
+
+    await configure(endpoint, session, extensionURL, {
+        settings: { quereeSimultaneousInspections: 2 },
+    });
+    maxSlowActive = 0;
+    await navigate(endpoint, session, `${origin}/search-concurrency`);
+    const concurrency = await waitForResults(endpoint, session);
+    if ( maxSlowActive !== 2 ) {
+        throw new Error(`Expected two simultaneous inspections, saw ${maxSlowActive}`);
+    }
+
+    await navigate(endpoint, session, `${origin}/search-errors`);
+    const errors = await waitForResults(endpoint, session);
+    const errorReasons = new Set(errors.reasons.map(reason => reason.reason));
+    if (
+        errors.missingHidden !== false ||
+        errors.redirectPlatformHidden !== true ||
+        errorReasons.has('http_error') === false
+    ) {
+        throw new Error(`Error/redirect policy failed: ${JSON.stringify(errors)}`);
+    }
+
+    await navigate(endpoint, session, `${origin}/search-navigation`);
+    const navigation = await waitForResults(endpoint, session);
+    if ( navigation.navigationHidden !== false || navigation.unresolved !== 0 ) {
+        throw new Error(`Navigation settling failed: ${JSON.stringify(navigation)}`);
+    }
+
+    await navigate(endpoint, session, `${origin}/search-platform`);
+    const platformOff = await waitForResults(endpoint, session);
+    if ( platformOff.platformHidden !== true ) {
+        throw new Error(`Platform was not excluded: ${JSON.stringify(platformOff)}`);
+    }
+
+    await configure(endpoint, session, extensionURL, {
+        settings: { quereeIncludeApprovedPlatforms: true },
+    });
+    await navigate(endpoint, session, `${origin}/search-platform?included=1`);
+    const platformOn = await waitForResults(endpoint, session);
+    if (
+        platformOn.platformHidden !== false ||
+        platformOn.reasons[0]?.reason !== 'poster_policy_not_implemented'
+    ) {
+        throw new Error(`Platform override was unsafe: ${JSON.stringify(platformOn)}`);
+    }
+
+    await navigate(endpoint, session, `${origin}/search?before-disable=1`);
+    const beforeDisable = await waitForResults(endpoint, session);
+    if ( beforeDisable.adHidden !== true ) {
+        throw new Error('Disable fixture did not begin with a hidden result');
+    }
+    await configureAside(endpoint, session, extensionURL, {
+        settings: { quereeEnabled: false },
+    });
+    await sleep(1500);
+    const disabledPanel = await execute(
+        endpoint,
+        session,
+        `return document.querySelector('#queree-results-control') !== null;`
+    );
+    if ( disabledPanel ) { throw new Error('Quer.ee ran while disabled'); }
+    const restoredResult = await execute(
+        endpoint,
+        session,
+        `return document.querySelector('#ad-result')?.hidden;`
+    );
+    if ( restoredResult === true ) {
+        throw new Error('Disabling Quer.ee left a result hidden');
+    }
+
+    console.log(JSON.stringify({
+        passed: true,
+        scriptletIsolation: result,
+        trustedIsolation: trusted,
+        concurrency: { maxActive: maxSlowActive, result: concurrency },
+        errors,
+        navigation,
+        platformOff,
+        platformOn,
+        disabled: true,
+    }, null, 2));
+} finally {
+    if ( session !== undefined ) {
+        await fetch(`http://127.0.0.1:4461/session/${session}`, {
+            method: 'DELETE',
+        }).catch(( ) => { });
+    }
+    driver?.kill('SIGTERM');
+    server.close();
+    await rm(work, { recursive: true, force: true });
+}

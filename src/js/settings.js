@@ -246,6 +246,9 @@ function onValueChanged(ev) {
     case 'largeMediaSize':
         value = Math.min(Math.max(Math.floor(parseInt(value, 10) || 0), 0), 1000000);
         break;
+    case 'quereeSimultaneousInspections':
+        value = Math.max(Math.floor(parseInt(value, 10) || 1), 1);
+        break;
     default:
         break;
     }

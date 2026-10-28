@@ -34,6 +34,7 @@ import {
 import { PageStore } from './pagestore.js';
 import contextMenu from './contextmenu.js';
 import { i18n$ } from './i18n.js';
+import { isInspectionTab } from './queree/controller.js';
 import logger from './logger.js';
 import scriptletFilteringEngine from './scriptlet-filtering.js';
 import staticNetFilteringEngine from './static-net-filtering.js';
@@ -925,6 +926,7 @@ vAPI.Tabs = class extends vAPI.Tabs {
         const pageStore = µb.pageStoreFromTabId(tabId);
         if ( pageStore === null ) { return; }
         pageStore.setFrameURL(details);
+        if ( isInspectionTab(tabId) ) { return; }
         if ( pageStore.getNetFilteringSwitch() ) {
             details.ancestors = pageStore.getFrameAncestorDetails(frameId);
             scriptletFilteringEngine.injectNow(details);

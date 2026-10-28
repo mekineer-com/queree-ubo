@@ -29,6 +29,7 @@ import {
 import { MRUCache } from './mrucache.js';
 import { ScriptletFilteringEngine } from './scriptlet-filtering-core.js';
 
+import { inspectionWindowName } from './queree/constants.js';
 import logger from './logger.js';
 import { onBroadcast } from './broadcast.js';
 import { redirectEngine as reng } from './redirect-engine.js';
@@ -357,10 +358,31 @@ export class ScriptletFilteringEngineEx extends ScriptletFilteringEngine {
         }
         const code = contentScript.join('\n\n');
 
-        const isAlreadyInjected = contentScriptRegisterer.register(hostname, code);
+        const guardedCode = `
+            (() => {
+                const run = () => {
+                    ${code}
+                };
+                if ( self === self.top ) {
+                    if ( self.name !== ${JSON.stringify(inspectionWindowName)} ) {
+                        run();
+                    }
+                    return;
+                }
+                browser.runtime.sendMessage({
+                    what: 'quereeIsInspectionTab'
+                }).then(skip => {
+                    if ( skip !== true ) { run(); }
+                }, run);
+            })();
+        `;
+        const isAlreadyInjected = contentScriptRegisterer.register(
+            hostname,
+            guardedCode
+        );
         if ( isAlreadyInjected !== true ) {
             vAPI.tabs.executeScript(details.tabId, {
-                code,
+                code: guardedCode,
                 frameId: details.frameId,
                 matchAboutBlank: true,
                 runAt: 'document_start',

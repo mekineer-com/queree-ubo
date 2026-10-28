@@ -24,6 +24,11 @@
 import * as fc from  './filtering-context.js';
 import * as sfp from './static-filtering-parser.js';
 import {
+    filterInspectionHeaders,
+    filterInspectionRequest,
+    isInspectionTab,
+} from './queree/controller.js';
+import {
     sessionFirewall,
     sessionSwitches,
     sessionURLFiltering,
@@ -54,6 +59,9 @@ const patchLocalRedirectURL = url => url.charCodeAt(0) === 0x2F /* '/' */
 
 function onBeforeRequest(details) {
     const fctxt = µb.filteringContext.fromWebrequestDetails(details);
+
+    const quereeResult = filterInspectionRequest(fctxt);
+    if ( quereeResult !== undefined ) { return quereeResult; }
 
     // Special handling for root document.
     // https://github.com/chrisaljoudi/uBlock/issues/1001
@@ -482,6 +490,13 @@ function onBeforeBehindTheSceneRequest(fctxt) {
 function onHeadersReceived(details) {
 
     const fctxt = µb.filteringContext.fromWebrequestDetails(details);
+    const quereeResult = filterInspectionHeaders(
+        fctxt,
+        details.responseHeaders || [],
+        requestHeadersManager.lookup(details),
+        details.statusCode
+    );
+    if ( quereeResult !== undefined ) { return quereeResult; }
     const isRootDoc = fctxt.itype === fctxt.MAIN_FRAME;
 
     let pageStore = µb.pageStoreFromTabId(fctxt.tabId);
@@ -1279,6 +1294,7 @@ const strictBlockBypasser = {
 
 function onResponseStarted(details) {
     if ( details.tabId === -1 ) { return; }
+    if ( isInspectionTab(details.tabId) ) { return; }
     const pageStore = µb.pageStoreFromTabId(details.tabId);
     if ( pageStore === null ) { return; }
     if ( pageStore.getNetFilteringSwitch() === false ) { return; }
