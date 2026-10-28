@@ -21,9 +21,10 @@ import µb from '../background.js';
 const requiredLists = [ 'easylist', 'ublock-filters', 'adguard-generic' ];
 const profileId = 'queree-ads';
 const settleDelay = 3000;
-const inspectionTimeout = 20000;
+const observationPeriod = 20000;
+const inspectionTimeout = 60000;
 const challengeTitle = /(?:just a moment|attention required|verify you are human|prove your humanity)/i;
-const challengeURL = /(?:\/cdn-cgi\/challenge-platform\/|[?&](?:captcha|challenge)=)/i;
+const challengeURL = /[?&](?:captcha|challenge)=/i;
 
 const inspectionTabs = new Map();
 const pendingJobs = [];
@@ -208,7 +209,14 @@ function finish(job, result) {
     if ( job.started === false && dispatchPaused === false ) { dispatch(); }
 }
 
-async function completed(job, navigationId, expectedURL) {
+function scheduleCompletion(job, delay = settleDelay) {
+    clearTimeout(job.settleTimer);
+    if ( job.finished || job.loaded !== true || job.requests.size !== 0 ) { return; }
+    const navigationId = job.navigationId;
+    job.settleTimer = setTimeout(( ) => completed(job, navigationId), delay);
+}
+
+async function completed(job, navigationId) {
     if ( job.finished ) { return; }
     let tab;
     try {
@@ -218,12 +226,13 @@ async function completed(job, navigationId, expectedURL) {
     }
     if (
         job.navigationId !== navigationId ||
+        job.committedNavigationId !== navigationId ||
         tab.status !== 'complete' ||
-        tab.url !== expectedURL
+        tab.url.split('#', 1)[0] !== job.destinationURL ||
+        job.statusCode === undefined
     ) {
         return;
     }
-    if ( job.challengePending ) { return; }
     const url = tab.url || job.url;
     if ( challengeTitle.test(tab.title || '') || challengeURL.test(url) ) {
         finish(job, record(job, 'unresolved', [ { kind: 'challenge_page' } ]));
@@ -247,6 +256,38 @@ async function completed(job, navigationId, expectedURL) {
             platform.reasons,
             platform.extra
         ));
+        return;
+    }
+    let state;
+    try {
+        [ state ] = await browser.tabs.executeScript(job.tabId, {
+            file: '/js/queree/readiness.js',
+            runAt: 'document_start',
+        });
+    } catch {
+        finish(job, record(job, 'unresolved', [ { kind: 'readiness_unavailable' } ]));
+        return;
+    }
+    if (
+        job.finished || job.navigationId !== navigationId ||
+        job.loaded !== true
+    ) { return; }
+    if ( state?.content !== true || state.busy ) {
+        job.contentReadyAt = undefined;
+    }
+    const networkQuietFor = Date.now() - job.lastNetworkActivity;
+    if (
+        state?.url !== url || state.complete !== true || state.content !== true ||
+        state.busy || state.quietFor < settleDelay ||
+        job.requests.size !== 0 || networkQuietFor < settleDelay
+    ) {
+        scheduleCompletion(job);
+        return;
+    }
+    job.contentReadyAt ??= Date.now();
+    const remaining = observationPeriod - (Date.now() - job.contentReadyAt);
+    if ( remaining > 0 ) {
+        scheduleCompletion(job, remaining);
         return;
     }
     finish(job, record(job, 'candidate'));
@@ -275,8 +316,7 @@ async function start(job) {
         job.tabId = tab.id;
         inspectionTabs.set(tab.id, job);
         job.timeout = setTimeout(( ) => {
-            const kind = job.challengePending ? 'challenge_page' : 'inspection_timeout';
-            finish(job, record(job, 'unresolved', [ { kind } ]));
+            finish(job, record(job, 'unresolved', [ { kind: 'incomplete_load' } ]));
         }, inspectionTimeout);
         await browser.tabs.update(tab.id, { url: job.url });
     } catch (reason) {
@@ -310,6 +350,8 @@ function enqueue(sourceTabId, item) {
             resolve,
             started: false,
             finished: false,
+            requests: new Set(),
+            lastNetworkActivity: Date.now(),
             includeApprovedPlatforms:
                 settings().includeApprovedPlatforms,
             navigationId: 0,
@@ -434,16 +476,23 @@ function contextDetails(fctxt) {
     };
 }
 
-export function filterInspectionRequest(fctxt) {
+export function filterInspectionRequest(fctxt, requestId) {
     const job = inspectionTabs.get(fctxt.tabId);
     if ( job === undefined ) { return; }
     if ( fctxt.isRootDocument() ) {
-        job.destinationURL = fctxt.url;
-        job.challengePending = false;
+        job.destinationURL = fctxt.url.split('#', 1)[0];
+        job.loaded = false;
+        job.contentReadyAt = undefined;
+        job.committedNavigationId = undefined;
+        job.requests.clear();
         job.navigationId += 1;
         job.statusCode = undefined;
         clearTimeout(job.settleTimer);
     }
+    // A persistent socket is not an unfinished document request.
+    if ( fctxt.type !== 'websocket' ) { job.requests.add(requestId); }
+    job.lastNetworkActivity = Date.now();
+    clearTimeout(job.settleTimer);
     if ( fctxt.isRootDocument() && fctxt.url !== job.url ) {
         const platform = platformDecision(
             fctxt.url,
@@ -491,13 +540,7 @@ export function filterInspectionHeaders(
 ) {
     const job = inspectionTabs.get(fctxt.tabId);
     if ( job === undefined ) { return; }
-    if ( fctxt.isRootDocument() ) {
-        job.statusCode = statusCode;
-        job.challengePending = responseHeaders.some(header =>
-            header.name.toLowerCase() === 'x-amzn-waf-action' &&
-            /^(challenge|captcha)$/i.test(header.value || '')
-        );
-    }
+    if ( fctxt.isRootDocument() ) { job.statusCode = statusCode; }
     let match;
     try {
         match = policyCommand({
@@ -522,6 +565,26 @@ export function filterInspectionHeaders(
         return { cancel: true };
     }
     return {};
+}
+
+export function inspectionRequestFinished(details) {
+    const job = inspectionTabs.get(details.tabId);
+    if ( job === undefined || job.requests.delete(details.requestId) === false ) { return; }
+    job.lastNetworkActivity = Date.now();
+    if (
+        (details.error || details.statusCode >= 400) &&
+        [ 'main_frame', 'script', 'stylesheet', 'xmlhttprequest', 'sub_frame' ].includes(details.type)
+    ) {
+        const kind = details.type === 'main_frame'
+            ? details.error ? 'navigation_failed' : 'http_error'
+            : 'resource_load_failed';
+        finish(job, record(job, 'unresolved', [ {
+            kind,
+            detail: details.error || String(details.statusCode),
+        } ]));
+        return;
+    }
+    scheduleCompletion(job);
 }
 
 function cancelJobs(jobs, kind, detail = '') {
@@ -585,7 +648,7 @@ async function refreshProfile(message) {
     );
 }
 
-browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
     const source = sourceStates.get(tabId);
     if (
         changeInfo.url && source !== undefined &&
@@ -596,21 +659,36 @@ browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     const job = inspectionTabs.get(tabId);
     if ( job === undefined ) { return; }
     if ( changeInfo.status === 'loading' ) {
+        job.loaded = false;
         clearTimeout(job.settleTimer);
         return;
     }
     if ( changeInfo.status !== 'complete' ) { return; }
-    clearTimeout(job.settleTimer);
-    const navigationId = job.navigationId;
-    const expectedURL = tab.url;
-    job.settleTimer = setTimeout(
-        ( ) => completed(job, navigationId, expectedURL),
-        settleDelay
-    );
+    job.loaded = true;
+    scheduleCompletion(job);
 });
 
 browser.webNavigation.onCommitted.addListener(details => {
-    if ( details.frameId === 0 ) { cancelSource(details.tabId, 'source_navigated'); }
+    if ( details.frameId !== 0 ) { return; }
+    cancelSource(details.tabId, 'source_navigated');
+    const job = inspectionTabs.get(details.tabId);
+    if ( job === undefined ) { return; }
+    // History restoration can commit a new document without a network request.
+    if ( job.committedNavigationId !== undefined ) {
+        job.statusCode = undefined;
+        job.requests.clear();
+    }
+    job.navigationId += 1;
+    job.committedNavigationId = undefined;
+    job.contentReadyAt = undefined;
+    job.lastNetworkActivity = Date.now();
+    clearTimeout(job.settleTimer);
+    if ( details.url.split('#', 1)[0] !== job.destinationURL ) { return; }
+    job.committedNavigationId = job.navigationId;
+    browser.tabs.executeScript(details.tabId, {
+        file: '/js/queree/readiness.js',
+        runAt: 'document_start',
+    }).catch(( ) => { });
 });
 
 browser.tabs.onRemoved.addListener(tabId => {

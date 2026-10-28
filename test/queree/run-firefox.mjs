@@ -5,6 +5,7 @@ import {
     rm,
     writeFile,
 } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -20,7 +21,28 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 let slowActive = 0;
 let maxSlowActive = 0;
 let delayedChallengeVisits = 0;
+const readinessExpected = {
+    // These never contain clean content: catch the ads or leave them unresolved.
+    'blank-200': [ 'exclude', 'unresolved' ],
+    'blank-202': [ 'exclude', 'unresolved' ],
+    blank: 'unresolved',
+    hidden: 'unresolved',
+    revealed: 'candidate',
+    changing: 'exclude',
+    timer: 'exclude',
+    fetching: 'exclude',
+    polling: 'unresolved',
+    minimal: 'candidate',
+    image: 'candidate',
+    'empty-svg': 'unresolved',
+    'empty-video': 'unresolved',
+    'empty-canvas': 'unresolved',
+    'broken-style': 'unresolved',
+    'broken-navigation': 'unresolved',
+    socket: 'candidate',
+};
 const scriptletStates = [];
+const upgradedSockets = new Set();
 
 function page(body, title = 'Fixture') {
     return `<!doctype html><meta charset="utf-8"><title>${title}</title>${body}`;
@@ -28,6 +50,86 @@ function page(body, title = 'Fixture') {
 
 const server = createServer((request, response) => {
     response.setHeader('content-type', 'text/html; charset=utf-8');
+    if ( request.url === '/search-readiness' ) {
+        const origin = `http://localhost:${server.address().port}`;
+        response.end(page(`<main id="search">${Object.keys(readinessExpected)
+            .map(name => `<div class="MjjYud" id="ready-${name}"><a href="${origin}/readiness/${name}"><h3>${name}</h3></a></div>`)
+            .join('')}</main>`));
+        return;
+    }
+    if ( request.url?.startsWith('/readiness/') ) {
+        const kind = request.url.slice('/readiness/'.length);
+        const ad = 'fetch("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js")';
+        switch ( kind ) {
+        case 'blank-200':
+        case 'blank-202':
+            response.statusCode = kind === 'blank-202' ? 202 : 200;
+            response.end(page('<script>setTimeout(() => location.href="/ad",5000)</script>'));
+            break;
+        case 'blank':
+            response.end(page('<script>const hiddenScriptText="Not page content"</script>', 'A title alone is not content'));
+            break;
+        case 'hidden':
+            response.end(page('<div style="opacity:0"><p>Hidden text does not count.</p></div>'));
+            break;
+        case 'revealed':
+            response.end(page('<p id="text" hidden>Personal page.</p><script>setTimeout(()=>document.getElementById("text").hidden=false,5000)</script>'));
+            break;
+        case 'changing':
+            response.end(page(`<p id="text">Starting</p><script>
+                const text=document.getElementById('text').firstChild;
+                setInterval(()=>text.data=String(Date.now()),400);
+                setTimeout(()=>${ad},6000);
+            </script>`));
+            break;
+        case 'fetching':
+            response.end(page(`<p>Loading content</p><script>fetch('/readiness/slow').then(()=>${ad})</script>`));
+            break;
+        case 'timer':
+            response.end(page(`<p>Article already visible.</p><script>setTimeout(()=>${ad},6000)</script>`));
+            break;
+        case 'polling':
+            response.end(page('<p>Busy page</p><script>setInterval(()=>fetch("/readiness/ping"),400)</script>'));
+            break;
+        case 'slow':
+            setTimeout(( ) => response.end('content'), 6000);
+            break;
+        case 'ping':
+            response.end('ping');
+            break;
+        case 'image':
+            response.end(page('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100" fill="green"/></svg>'));
+            break;
+        case 'empty-svg':
+            response.end(page('<svg width="100" height="100"></svg>'));
+            break;
+        case 'empty-video':
+            response.end(page('<video width="100" height="100"></video>'));
+            break;
+        case 'empty-canvas':
+            response.end(page('<canvas width="100" height="100"></canvas>'));
+            break;
+        case 'broken-style':
+            response.end(page('<link rel="stylesheet" href="/readiness/missing.css"><p>Unstyled page.</p>'));
+            break;
+        case 'missing.css':
+            response.statusCode = 404;
+            response.end('missing');
+            break;
+        case 'broken-navigation':
+            response.end(page('<p>Old page.</p><script>setTimeout(()=>location.href="/readiness/aborted",1000)</script>'));
+            break;
+        case 'aborted':
+            response.destroy();
+            break;
+        case 'socket':
+            response.end(page('<p>Page with a persistent socket.</p><script>window.socket=new WebSocket("ws://"+location.host+"/readiness/socket")</script>'));
+            break;
+        default:
+            response.end(page('<p>Hi.</p>'));
+        }
+        return;
+    }
     if ( request.url === '/search-waf' ) {
         const origin = `http://localhost:${server.address().port}`;
         response.end(page(`<main id="search">
@@ -170,6 +272,17 @@ const server = createServer((request, response) => {
     response.end(page('<p>Personal page with no advertising requests.</p>', 'Clean page'));
 });
 
+server.on('upgrade', (request, socket) => {
+    upgradedSockets.add(socket);
+    socket.on('close', ( ) => upgradedSockets.delete(socket));
+    const accept = createHash('sha1')
+        .update(request.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11')
+        .digest('base64');
+    socket.on('error', ( ) => { });
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n' +
+        `Connection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+});
+
 async function webdriverRequest(endpoint, path, body) {
     const response = await fetch(endpoint + path, {
         method: body === undefined ? 'GET' : 'POST',
@@ -263,7 +376,7 @@ async function configureAside(endpoint, session, extensionURL, changes) {
 
 async function waitForResults(endpoint, session) {
     let result;
-    for ( let attempt = 0; attempt < 180; attempt++ ) {
+    for ( let attempt = 0; attempt < 360; attempt++ ) {
         result = await execute(endpoint, session, `
             const panel = document.querySelector('#queree-results-control');
             return {
@@ -308,6 +421,9 @@ try {
     manifest.content_scripts.at(-1).matches.push('http://127.0.0.1/*');
     manifest.content_scripts.at(-1).matches.push('http://localhost/*');
     await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+    const backgroundPath = resolve(extension, 'js/background.js');
+    const background = await readFile(backgroundPath, 'utf8');
+    await writeFile(backgroundPath, background.replace('autoUpdate: true', 'autoUpdate: false'));
     execFileSync('zip', [ '-qr', testXPI, '.' ], { cwd: extension });
 
     const port = 4461;
@@ -427,9 +543,32 @@ try {
     if (
         waf.wafDelayedHidden !== true || waf.wafStuckHidden !== false ||
         waf.acceptedHidden !== false || waf.unresolved !== 1 ||
-        waf.reasons[0]?.reason !== 'challenge_page'
+        waf.reasons[0]?.reason !== 'incomplete_load'
     ) {
         throw new Error(`AWS challenge handling failed: ${JSON.stringify(waf)}`);
+    }
+
+    await configure(endpoint, session, extensionURL, {
+        settings: { quereeSimultaneousInspections: 4 },
+    });
+    await navigate(endpoint, session, `${origin}/search-readiness`);
+    await waitForResults(endpoint, session);
+    const readiness = await execute(endpoint, session, `
+        return Object.fromEntries(Array.from(document.querySelectorAll('[id^="ready-"]'), node => [
+            node.id.slice(6), node.hidden ? 'exclude' :
+                node.querySelector('.queree-unresolved') ? 'unresolved' : 'candidate'
+        ]));
+    `);
+    if ( Object.entries(readinessExpected).some(([ key, value ]) =>
+        Array.isArray(value) ? value.includes(readiness[key]) === false : readiness[key] !== value
+    ) ) {
+        const reasons = await execute(endpoint, session, `
+            return Array.from(document.querySelectorAll('[id^="ready-"]'), node => ({
+                id: node.id,
+                reason: node.querySelector('.queree-unresolved')?.dataset.reason,
+            }));
+        `);
+        throw new Error(`Readiness checks failed: ${JSON.stringify({ readiness, reasons })}`);
     }
 
     await navigate(endpoint, session, `${origin}/search-platform`);
@@ -482,6 +621,7 @@ try {
         errors,
         navigation,
         waf,
+        readiness,
         platformOff,
         platformOn,
         disabled: true,
@@ -493,6 +633,7 @@ try {
         }).catch(( ) => { });
     }
     driver?.kill('SIGTERM');
+    for ( const socket of upgradedSockets ) { socket.destroy(); }
     server.close();
     await rm(work, { recursive: true, force: true });
 }

@@ -26,3 +26,78 @@ assert.equal(normalize(a),normalize(a+'&sei=late-navigation-token'));
 assert.notEqual(normalize(a),normalize(a+'&start=10'));
 assert.notEqual(normalize(a),normalize('https://www.google.com/search?q=pond'));
 console.log('Passed: opaque Google links, plain redirects, non-result links, sei updates, new search and pagination');
+
+const url = 'https://example.net/article';
+let tabURL = url;
+let verdict;
+let blockProbe = false;
+let resolveProbe;
+const browser = { tabs: {
+    get: async () => ({ url: tabURL, status: 'complete' }),
+    executeScript: async () => {
+        if ( blockProbe ) {
+            blockProbe = false;
+            return new Promise(resolve => { resolveProbe = resolve; });
+        }
+        return [{ url: tabURL, complete: true, content: true, quietFor: 100000 }];
+    },
+} };
+const checkCompletion = vm.runInNewContext('(' + controller.slice(
+    controller.indexOf('async function completed('),
+    controller.indexOf('async function start(')
+) + ')', {
+    browser,
+    Date,
+    settleDelay: 3000,
+    observationPeriod: 20000,
+    challengeTitle: /never-matches/,
+    challengeURL: /never-matches/,
+    platformDecision: () => undefined,
+    scheduleCompletion: () => {},
+    record: (_job, outcome) => outcome,
+    finish: (_job, outcome) => { verdict = outcome; },
+});
+const job = {
+    finished: false, loaded: true, tabId: 1, navigationId: 2,
+    committedNavigationId: 1, destinationURL: url, statusCode: 200,
+    lastNetworkActivity: 0, requests: new Set(),
+};
+await checkCompletion(job, 2, true);
+assert.equal(verdict, undefined, 'An aborted same-URL reload must not borrow the old document');
+job.committedNavigationId = 2;
+job.statusCode = undefined;
+await checkCompletion(job, 2, true);
+assert.equal(verdict, undefined, 'A failed request without a response must not pass');
+job.statusCode = 200;
+await checkCompletion(job, 2, false);
+assert.equal(verdict, undefined, 'A quiet page must remain observed until the deadline');
+assert.ok(job.contentReadyAt > 0, 'Observation begins only after usable content appears');
+job.contentReadyAt -= 20000;
+await checkCompletion(job, 2, true);
+assert.equal(verdict, 'candidate');
+verdict = undefined;
+tabURL = url + '#section';
+await checkCompletion(job, 2, true);
+assert.equal(verdict, 'candidate', 'A fragment does not change the committed document');
+verdict = undefined;
+let committed;
+browser.webNavigation = { onCommitted: { addListener: callback => { committed = callback; } } };
+vm.runInNewContext(controller.slice(
+    controller.indexOf('browser.webNavigation.onCommitted.addListener('),
+    controller.indexOf('browser.tabs.onRemoved.addListener(')
+), {
+    browser,
+    inspectionTabs: new Map([[1, job]]),
+    cancelSource: () => {},
+    Date,
+    clearTimeout,
+});
+blockProbe = true;
+const pending = checkCompletion(job, 2, true);
+while ( resolveProbe === undefined ) { await Promise.resolve(); }
+committed({ tabId: 1, frameId: 0, url: tabURL });
+resolveProbe([{ url: tabURL, complete: true, content: true, quietFor: 100000 }]);
+await pending;
+assert.equal(job.navigationId, 3, 'Every committed document must advance the generation');
+assert.equal(verdict, undefined, 'A probe from before a cached restoration must not pass');
+console.log('Passed: current-document identity, successful response, and full observation window');

@@ -26,6 +26,7 @@ import * as sfp from './static-filtering-parser.js';
 import {
     filterInspectionHeaders,
     filterInspectionRequest,
+    inspectionRequestFinished,
     isInspectionTab,
 } from './queree/controller.js';
 import {
@@ -60,7 +61,7 @@ const patchLocalRedirectURL = url => url.charCodeAt(0) === 0x2F /* '/' */
 function onBeforeRequest(details) {
     const fctxt = µb.filteringContext.fromWebrequestDetails(details);
 
-    const quereeResult = filterInspectionRequest(fctxt);
+    const quereeResult = filterInspectionRequest(fctxt, details.requestId);
     if ( quereeResult !== undefined ) { return quereeResult; }
 
     // Special handling for root document.
@@ -1331,16 +1332,19 @@ const requestHeadersManager = {
         }, extraInfoSpec);
         browser.webRequest.onBeforeRedirect.addListener(details => {
             this.requests.delete(details.requestId);
+            inspectionRequestFinished(details);
         }, {
             urls: [ 'http://*/*', 'https://*/*' ]
         });
         browser.webRequest.onCompleted.addListener(details => {
             this.requests.delete(details.requestId);
+            inspectionRequestFinished(details);
         }, {
             urls: [ 'http://*/*', 'https://*/*' ]
         });
         browser.webRequest.onErrorOccurred.addListener(details => {
             this.requests.delete(details.requestId);
+            inspectionRequestFinished(details);
         }, {
             urls: [ 'http://*/*', 'https://*/*' ]
         });
