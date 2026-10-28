@@ -223,6 +223,7 @@ async function completed(job, navigationId, expectedURL) {
     ) {
         return;
     }
+    if ( job.challengePending ) { return; }
     const url = tab.url || job.url;
     if ( challengeTitle.test(tab.title || '') || challengeURL.test(url) ) {
         finish(job, record(job, 'unresolved', [ { kind: 'challenge_page' } ]));
@@ -274,7 +275,8 @@ async function start(job) {
         job.tabId = tab.id;
         inspectionTabs.set(tab.id, job);
         job.timeout = setTimeout(( ) => {
-            finish(job, record(job, 'unresolved', [ { kind: 'inspection_timeout' } ]));
+            const kind = job.challengePending ? 'challenge_page' : 'inspection_timeout';
+            finish(job, record(job, 'unresolved', [ { kind } ]));
         }, inspectionTimeout);
         await browser.tabs.update(tab.id, { url: job.url });
     } catch (reason) {
@@ -437,6 +439,7 @@ export function filterInspectionRequest(fctxt) {
     if ( job === undefined ) { return; }
     if ( fctxt.isRootDocument() ) {
         job.destinationURL = fctxt.url;
+        job.challengePending = false;
         job.navigationId += 1;
         job.statusCode = undefined;
         clearTimeout(job.settleTimer);
@@ -488,7 +491,13 @@ export function filterInspectionHeaders(
 ) {
     const job = inspectionTabs.get(fctxt.tabId);
     if ( job === undefined ) { return; }
-    if ( fctxt.isRootDocument() ) { job.statusCode = statusCode; }
+    if ( fctxt.isRootDocument() ) {
+        job.statusCode = statusCode;
+        job.challengePending = responseHeaders.some(header =>
+            header.name.toLowerCase() === 'x-amzn-waf-action' &&
+            /^(challenge|captcha)$/i.test(header.value || '')
+        );
+    }
     let match;
     try {
         match = policyCommand({

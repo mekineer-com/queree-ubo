@@ -19,6 +19,7 @@ const testXPI = resolve(work, 'queree-test.xpi');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 let slowActive = 0;
 let maxSlowActive = 0;
+let delayedChallengeVisits = 0;
 const scriptletStates = [];
 
 function page(body, title = 'Fixture') {
@@ -27,6 +28,34 @@ function page(body, title = 'Fixture') {
 
 const server = createServer((request, response) => {
     response.setHeader('content-type', 'text/html; charset=utf-8');
+    if ( request.url === '/search-waf' ) {
+        const origin = `http://localhost:${server.address().port}`;
+        response.end(page(`<main id="search">
+            <div class="MjjYud" id="waf-delayed-result"><a href="${origin}/waf-delayed"><h3>Delayed challenge</h3></a></div>
+            <div class="MjjYud" id="waf-stuck-result"><a href="${origin}/waf-stuck"><h3>Unfinished challenge</h3></a></div>
+            <div class="MjjYud" id="accepted-result"><a href="${origin}/accepted"><h3>Ordinary accepted page</h3></a></div>
+        </main>`));
+        return;
+    }
+    if ( request.url === '/waf-stuck' ||
+        request.url === '/waf-delayed' && delayedChallengeVisits++ === 0
+    ) {
+        response.statusCode = 202;
+        response.setHeader('X-Amzn-Waf-Action', 'challenge');
+        response.end(page(request.url === '/waf-delayed'
+            ? '<script>setTimeout(() => location.reload(), 5000)</script>'
+            : '', ''));
+        return;
+    }
+    if ( request.url === '/waf-delayed' ) {
+        response.end(page('<script>fetch("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js")</script>'));
+        return;
+    }
+    if ( request.url === '/accepted' ) {
+        response.statusCode = 202;
+        response.end(page('<p>Ordinary page without a browser challenge.</p>'));
+        return;
+    }
     if ( request.url?.startsWith('/search-concurrency') ) {
         const origin = `http://localhost:${server.address().port}`;
         response.end(page(`
@@ -160,8 +189,8 @@ async function extensionUUID(profile) {
         const line = prefs.match(/user_pref\("extensions\.webextensions\.uuids",\s*"(.+)"\);/);
         if ( line ) {
             const mapping = JSON.parse(JSON.parse(`"${line[1]}"`));
-            if ( mapping['uBlock0@raymondhill.net'] ) {
-                return mapping['uBlock0@raymondhill.net'];
+            if ( mapping['queree@mekineer.com'] ) {
+                return mapping['queree@mekineer.com'];
             }
         }
         await sleep(100);
@@ -247,6 +276,9 @@ async function waitForResults(endpoint, session) {
                 redirectPlatformHidden: document.querySelector('#redirect-platform-result')?.hidden,
                 navigationHidden: document.querySelector('#navigation-result')?.hidden,
                 platformHidden: document.querySelector('#platform-result')?.hidden,
+                wafDelayedHidden: document.querySelector('#waf-delayed-result')?.hidden,
+                wafStuckHidden: document.querySelector('#waf-stuck-result')?.hidden,
+                acceptedHidden: document.querySelector('#accepted-result')?.hidden,
                 unresolved: document.querySelectorAll('.queree-unresolved').length,
                 reasons: Array.from(document.querySelectorAll('.queree-unresolved'), node => ({
                     reason: node.dataset.reason,
@@ -390,6 +422,16 @@ try {
         throw new Error(`Navigation settling failed: ${JSON.stringify(navigation)}`);
     }
 
+    await navigate(endpoint, session, `${origin}/search-waf`);
+    const waf = await waitForResults(endpoint, session);
+    if (
+        waf.wafDelayedHidden !== true || waf.wafStuckHidden !== false ||
+        waf.acceptedHidden !== false || waf.unresolved !== 1 ||
+        waf.reasons[0]?.reason !== 'challenge_page'
+    ) {
+        throw new Error(`AWS challenge handling failed: ${JSON.stringify(waf)}`);
+    }
+
     await navigate(endpoint, session, `${origin}/search-platform`);
     const platformOff = await waitForResults(endpoint, session);
     if ( platformOff.platformHidden !== true ) {
@@ -439,6 +481,7 @@ try {
         concurrency: { maxActive: maxSlowActive, result: concurrency },
         errors,
         navigation,
+        waf,
         platformOff,
         platformOn,
         disabled: true,
