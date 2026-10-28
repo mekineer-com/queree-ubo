@@ -119,12 +119,9 @@
     }
 
     async function storeResults() {
-        const pageURL = new URL(location.href);
         await browser.storage.local.set({
             quereeLastResults: JSON.stringify({
                 schema: 1,
-                page_url: pageURL.href,
-                query: pageURL.searchParams.get('q') || '',
                 captured_at: Date.now(),
                 results: Array.from(recorded.values()),
             }),
