@@ -231,6 +231,7 @@ for ( const url of [
     'https://www.cam.ac.uk/example',
     'https://www.example.edu/example',
     'https://www.example.mil/example',
+    'https://register.charities.govt.nz/example',
 ] ) {
     assert.deepEqual(
         Array.from(decideSource(url, defaultSources).categories),
@@ -243,6 +244,10 @@ assert.equal(
 );
 assert.equal(
     decideSource('https://example.ac.uk.evil.test/example', defaultSources),
+    undefined
+);
+assert.equal(
+    decideSource('https://example.school.nz/example', defaultSources),
     undefined
 );
 const publicationDefault = decideSource(

@@ -13,6 +13,7 @@
 const sources = {
     educause: 'https://net.educause.edu/faq/eligibility',
     ianaMil: 'https://www.iana.org/domains/root/db/mil',
+    nz: 'https://dnc.org.nz/about/compliance-and-enforcement/moderated-second-levels/',
     uk: 'https://www.gov.uk/guidance/check-if-your-organisation-can-get-a-govuk-domain-name',
     usGov: 'https://get.gov/domains/eligibility/',
 };
@@ -21,6 +22,9 @@ export const restrictedSourceNamespaces = [
     { namespace: 'gov', source: sources.usGov },
     { namespace: 'edu', source: sources.educause },
     { namespace: 'mil', source: sources.ianaMil },
+    ...[ 'govt.nz', 'cri.nz', 'mil.nz', 'parliament.nz' ].map(
+        namespace => ({ namespace, source: sources.nz })
+    ),
     ...[
         'gov.uk', 'gov.scot', 'gov.wales', 'llyw.cymru',
         'mod.uk', 'mil.uk',
