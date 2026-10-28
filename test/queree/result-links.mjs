@@ -210,6 +210,12 @@ const mention = detect(
     50
 );
 assert.equal(mention.some(item => item.name === 'WooCommerce'), false);
+const broadDom = detect(
+    commerceFingerprints,
+    { ...evidenceBundle('<link rel="stylesheet">'), domSelectors: new Set([ 'link' ]) },
+    50
+);
+assert.equal(broadDom.some(item => item.name === 'SummerCart'), false);
 console.log('Passed: upstream commerce fingerprints require concrete artifacts');
 
 const commercialCode = controller.slice(

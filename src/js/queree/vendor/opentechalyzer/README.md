@@ -10,6 +10,12 @@ WebAppAnalyzer importer. It contains only Ecommerce-category fingerprints and
 their required technology dependencies, with OpenTechalyzer built-ins taking
 precedence as upstream specifies.
 
+Imported WebAppAnalyzer DOM-object rules are omitted. OpenTechalyzer's importer
+keeps only their selector keys and drops nested attribute/property/text conditions;
+that can broaden a specific rule such as `link[href*=...]` into `link`. Native
+OpenTechalyzer DOM rules remain eligible because they are already complete
+selectors. Other imported signal types are preserved unchanged.
+
 Fingerprint sources:
 
 - OpenTechalyzer commit `a3d30e479c91c06732ef88867d69b7feef8f3f35` (MIT)
