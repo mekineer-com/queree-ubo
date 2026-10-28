@@ -68,7 +68,7 @@ const server = createServer((request, response) => {
         const origin = `http://localhost:${server.address().port}`;
         response.end(page(`
             <main id="search">
-                <div class="MjjYud" id="ad-result"><a href="${origin}/ad"><h3>Ad page</h3></a></div>
+                <div class="MjjYud" id="ad-result"><a href="${origin}/ad"><div><h3>Ad page</h3></div></a></div>
                 <div class="MjjYud" id="clean-result"><a href="${origin}/clean"><h3>Clean page</h3></a></div>
                 <div class="MjjYud" id="challenge-result"><a href="${origin}/challenge"><h3>Challenge page</h3></a></div>
                 <div class="MjjYud" id="method-result"><a href="${origin}/method"><h3>HEAD ad request</h3></a></div>

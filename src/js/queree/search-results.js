@@ -65,8 +65,9 @@
 
     function collect() {
         const out = [];
-        for ( const heading of document.querySelectorAll('a[href] > h3') ) {
-            const anchor = heading.parentElement;
+        for ( const heading of document.querySelectorAll('h3') ) {
+            const anchor = heading.closest('a[href]');
+            if ( anchor === null ) { continue; }
             if ( processed.has(anchor) ) { continue; }
             let url;
             try {
@@ -76,7 +77,18 @@
                 continue;
             }
             if ( /^https?:$/.test(url.protocol) === false ) { continue; }
-            if ( /(^|\.)google\./.test(url.hostname) ) { continue; }
+            if ( /(^|\.)google\./.test(url.hostname) ) {
+                const target = url.searchParams.get('q') ||
+                    url.searchParams.get('url');
+                if ( target === null ) { continue; }
+                try {
+                    url = new URL(target);
+                } catch {
+                    processed.add(anchor);
+                    continue;
+                }
+            }
+            if ( /^https?:$/.test(url.protocol) === false ) { continue; }
             processed.add(anchor);
             out.push({
                 id: `${Date.now()}-${out.length}`,
