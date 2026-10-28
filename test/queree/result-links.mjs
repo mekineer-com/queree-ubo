@@ -166,4 +166,4 @@ assert.equal(platformDefault.reasons[0].kind, 'poster_policy_not_implemented');
 const platformExcluded = decidePlatform('https://www.reddit.com/r/example', true);
 assert.equal(platformExcluded.verdict, 'exclude');
 assert.equal(platformExcluded.reasons[0].kind, 'platform');
-console.log('Passed: approved platforms remain visible by default');
+console.log('Passed: unavailable poster policy falls back to visible unresolved');
