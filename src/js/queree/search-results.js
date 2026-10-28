@@ -28,6 +28,7 @@
     let toggle;
     const excluded = new Set();
     const unresolved = new Set();
+    const recorded = new Map();
 
     function resultContainer(anchor) {
         return anchor.closest('.MjjYud, [data-snhf]') || anchor.parentElement;
@@ -105,6 +106,19 @@
         item.heading.after(label);
     }
 
+    async function storeResults() {
+        const pageURL = new URL(location.href);
+        await browser.storage.local.set({
+            quereeLastResults: JSON.stringify({
+                schema: 1,
+                page_url: pageURL.href,
+                query: pageURL.searchParams.get('q') || '',
+                captured_at: Date.now(),
+                results: Array.from(recorded.values()),
+            }),
+        });
+    }
+
     async function scan() {
         if ( enabled === false ) { return; }
         if ( running ) {
@@ -129,8 +143,14 @@
             const byId = new Map(decisions.map(decision => [ decision.id, decision ]));
             for ( const item of items ) {
                 const decision = byId.get(item.id);
-                if ( decision !== undefined ) { apply(item, decision); }
+                if ( decision === undefined ) { continue; }
+                recorded.set(item.url, {
+                    ...decision,
+                    title: item.heading.textContent.trim(),
+                });
+                apply(item, decision);
             }
+            await storeResults();
         }
         status.textContent = `${excluded.size} excluded, ${unresolved.size} unresolved`;
         running = false;
@@ -152,6 +172,7 @@
         }
         excluded.clear();
         unresolved.clear();
+        recorded.clear();
         panel?.remove();
         style?.remove();
         panel = status = style = toggle = undefined;
