@@ -340,9 +340,7 @@ async function commerceDecision(job, navigationId, url) {
             detail: reason instanceof Error ? reason.message : String(reason),
         };
     }
-    const detection = detections.find(item =>
-        item.categories.includes('ecommerce')
-    );
+    const detection = selectCommerceDetection(detections, state.activeCommerce);
     if ( detection === undefined || state.activeCommerce.length === 0 ) { return; }
     return {
         kind: 'commercial_store',
@@ -354,6 +352,15 @@ async function commerceDecision(job, navigationId, url) {
             subject: item.subject,
         })),
     };
+}
+
+function selectCommerceDetection(detections, activeCommerce) {
+    const ecommerce = detections.filter(item =>
+        item.categories.includes('ecommerce')
+    );
+    const specific = ecommerce.find(item => item.name !== 'Cart Functionality');
+    if ( specific !== undefined ) { return specific; }
+    if ( activeCommerce.includes('merchant-offer') ) { return ecommerce[0]; }
 }
 
 async function completed(job, navigationId) {

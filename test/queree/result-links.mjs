@@ -234,3 +234,23 @@ assert.equal(amazon.some(item => item.list === 'ut1_shopping'), true);
 assert.equal(commercialDomains('https://amazon.com.evil.test/').length, 0);
 assert.equal(commercialDomains('https://personal.example/').length, 0);
 console.log('Passed: attributed commercial domains respect hostname boundaries');
+
+const selectionCode = controller.slice(
+    controller.indexOf('function selectCommerceDetection('),
+    controller.indexOf('async function completed(')
+);
+const selectCommerce = vm.runInNewContext(
+    selectionCode + ';selectCommerceDetection'
+);
+const cartDetection = { name: 'Cart Functionality', categories: [ 'ecommerce' ] };
+const wooDetection = { name: 'WooCommerce', categories: [ 'ecommerce' ] };
+assert.equal(selectCommerce([ cartDetection ], [ 'cart' ]), undefined);
+assert.equal(
+    selectCommerce([ cartDetection ], [ 'merchant-offer' ]).name,
+    'Cart Functionality'
+);
+assert.equal(
+    selectCommerce([ cartDetection, wooDetection ], [ 'cart' ]).name,
+    'WooCommerce'
+);
+console.log('Passed: generic cart evidence needs independent corroboration');
