@@ -3,6 +3,7 @@ import commerceFingerprints from '../../src/js/queree/vendor/commerce-fingerprin
 import commercialDomainData from '../../src/js/queree/vendor/commercial-domains.js';
 import { detect } from '../../src/js/queree/vendor/opentechalyzer/detect/engine.js';
 import {fileURLToPath} from 'node:url';
+import institutionalDomainData from '../../src/js/queree/vendor/institutional-domains.js';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 const root = fileURLToPath(new URL('../..', import.meta.url));
@@ -219,13 +220,17 @@ assert.equal(broadDom.some(item => item.name === 'SummerCart'), false);
 console.log('Passed: upstream commerce fingerprints require concrete artifacts');
 
 const commercialCode = controller.slice(
-    controller.indexOf('function commercialDomainReasons('),
+    controller.indexOf('function listedDomainReasons('),
     controller.indexOf('function searchPageURL(')
 );
 const commercialDomains = vm.runInNewContext(
-    commercialCode + ';commercialDomainReasons',
+    commercialCode + ';deterministicDomainReasons',
     {
         commercialDomainLists: commercialDomainData.map(item => ({
+            name: item.name,
+            domains: new Set(item.domains),
+        })),
+        institutionalDomainLists: institutionalDomainData.map(item => ({
             name: item.name,
             domains: new Set(item.domains),
         })),
@@ -239,7 +244,12 @@ const amazon = commercialDomains('https://www.amazon.com/example');
 assert.equal(amazon.some(item => item.list === 'ut1_shopping'), true);
 assert.equal(commercialDomains('https://amazon.com.evil.test/').length, 0);
 assert.equal(commercialDomains('https://personal.example/').length, 0);
-console.log('Passed: attributed commercial domains respect hostname boundaries');
+const guardian = commercialDomains('https://www.theguardian.com/example');
+assert.equal(guardian.some(item => item.list === 'ut1_press'), true);
+const government = commercialDomains('https://www.nps.gov/example');
+assert.equal(government.some(item => item.list === 'restricted_us_government'), true);
+assert.equal(commercialDomains('https://nps.gov.evil.test/').length, 0);
+console.log('Passed: attributed domain categories respect hostname boundaries');
 
 const selectionCode = controller.slice(
     controller.indexOf('function selectCommerceDetection('),

@@ -17,6 +17,7 @@ import commerceFingerprints from './vendor/commerce-fingerprints.js';
 import commercialDomainData from './vendor/commercial-domains.js';
 import { detect } from './vendor/opentechalyzer/detect/engine.js';
 import { inspectionWindowName } from './constants.js';
+import institutionalDomainData from './vendor/institutional-domains.js';
 import { onBroadcast } from '../broadcast.js';
 import publicSuffixList from '../../lib/publicsuffixlist/publicsuffixlist.js';
 import µb from '../background.js';
@@ -42,6 +43,10 @@ const commercialDomainLists = commercialDomainData.map(item => ({
     name: item.name,
     domains: new Set(item.domains),
 }));
+const institutionalDomainLists = institutionalDomainData.map(item => ({
+    name: item.name,
+    domains: new Set(item.domains),
+}));
 const deterministicProfile = {
     engine: 'opentechalyzer:a3d30e479c91c06732ef88867d69b7feef8f3f35',
     fingerprints: 'webappanalyzer:d91f7e510e93457041bea874e8a9ffb011e3e4fe',
@@ -49,6 +54,11 @@ const deterministicProfile = {
         name: item.name,
         sha256: item.sha256,
     })),
+    institutional_lists: institutionalDomainData.map(item => ({
+        name: item.name,
+        sha256: item.sha256,
+    })),
+    institutional_rules: [ '*.gov' ],
 };
 
 const inspectionTabs = new Map();
@@ -547,7 +557,7 @@ function platformDecision(rawURL, includeApprovedPlatforms) {
 }
 
 // Hunk-port of single_domain_search/research/website_categories.mjs.
-function commercialDomainReasons(rawURL) {
+function listedDomainReasons(rawURL, lists, kind) {
     let url;
     try {
         url = new URL(rawURL);
@@ -558,12 +568,12 @@ function commercialDomainReasons(rawURL) {
     const target = url.hostname.toLowerCase().replace(/\.$/, '');
     const boundary = publicSuffixList.getDomain(target) || target;
     const reasons = [];
-    for ( const list of commercialDomainLists ) {
+    for ( const list of lists ) {
         let hostname = target;
         while ( hostname ) {
             if ( list.domains.has(hostname) ) {
                 reasons.push({
-                    kind: 'commercial_domain',
+                    kind,
                     list: list.name,
                     matched_hostname: hostname,
                 });
@@ -573,6 +583,33 @@ function commercialDomainReasons(rawURL) {
             if ( dot === -1 ) { break; }
             hostname = hostname.slice(dot + 1);
         }
+    }
+    return reasons;
+}
+
+function deterministicDomainReasons(rawURL) {
+    const reasons = [
+        ...listedDomainReasons(
+            rawURL,
+            commercialDomainLists,
+            'commercial_domain'
+        ),
+        ...listedDomainReasons(
+            rawURL,
+            institutionalDomainLists,
+            'institutional_domain'
+        ),
+    ];
+    try {
+        const hostname = new URL(rawURL).hostname.toLowerCase().replace(/\.$/, '');
+        if ( hostname.endsWith('.gov') ) {
+            reasons.push({
+                kind: 'institutional_domain',
+                list: 'restricted_us_government',
+                matched_hostname: hostname,
+            });
+        }
+    } catch {
     }
     return reasons;
 }
@@ -627,7 +664,7 @@ export async function inspectResults(sourceTabId, items, sourceURL) {
             return record(item, platform.verdict, platform.reasons);
         }
         if ( platform === undefined ) {
-            const reasons = commercialDomainReasons(item.url);
+            const reasons = deterministicDomainReasons(item.url);
             if ( reasons.length !== 0 ) { return record(item, 'exclude', reasons); }
         }
         let pending = seen.get(item.url);
@@ -702,7 +739,7 @@ export function filterInspectionRequest(fctxt, requestId) {
         }
         job.platform = platform?.platform;
         if ( job.platform === undefined ) {
-            const reasons = commercialDomainReasons(fctxt.url);
+            const reasons = deterministicDomainReasons(fctxt.url);
             if ( reasons.length !== 0 ) {
                 finish(job, record(job, 'exclude', reasons));
                 return { cancel: true };
