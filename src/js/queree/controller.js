@@ -21,8 +21,10 @@ import µb from '../background.js';
 const requiredLists = [ 'easylist', 'ublock-filters', 'adguard-generic' ];
 const profileId = 'queree-ads';
 const settleDelay = 3000;
+const scrollInterval = 750;
+const scrollLimit = 20;
 const observationPeriod = 20000;
-const inspectionTimeout = 60000;
+const inspectionTimeout = 90000;
 const challengeTitle = /(?:just a moment|attention required|verify you are human|prove your humanity)/i;
 const challengeURL = /[?&](?:captcha|challenge)=/i;
 
@@ -216,6 +218,55 @@ function scheduleCompletion(job, delay = settleDelay) {
     job.settleTimer = setTimeout(( ) => completed(job, navigationId), delay);
 }
 
+function resetScroll(job) {
+    job.scrollSteps = 0;
+    job.scrollEndAt = undefined;
+    job.scrollDone = false;
+}
+
+async function advanceScroll(job, navigationId) {
+    let state;
+    try {
+        [ state ] = await browser.tabs.executeScript(job.tabId, {
+            file: '/js/queree/scroll.js',
+            runAt: 'document_idle',
+        });
+    } catch {
+        if ( job.finished ) { return; }
+        finish(job, record(job, 'unresolved', [ { kind: 'scroll_unavailable' } ]));
+        return;
+    }
+    if (
+        job.finished || job.navigationId !== navigationId ||
+        job.loaded !== true
+    ) { return; }
+    if ( state?.moved === true ) {
+        job.scrollSteps += 1;
+        job.scrollEndAt = undefined;
+        job.contentReadyAt = undefined;
+        if ( job.scrollSteps >= scrollLimit ) { job.scrollDone = true; }
+        scheduleCompletion(job, scrollInterval);
+        return;
+    }
+    if ( state?.atEnd !== true ) {
+        finish(job, record(job, 'unresolved', [ { kind: 'scroll_unavailable' } ]));
+        return;
+    }
+    if ( job.scrollEndAt === undefined ) {
+        job.scrollEndAt = Date.now();
+        scheduleCompletion(job);
+        return;
+    }
+    const remaining = settleDelay - (Date.now() - job.scrollEndAt);
+    if ( remaining > 0 ) {
+        scheduleCompletion(job, remaining);
+        return;
+    }
+    job.scrollDone = true;
+    job.contentReadyAt = undefined;
+    scheduleCompletion(job);
+}
+
 async function completed(job, navigationId) {
     if ( job.finished ) { return; }
     let tab;
@@ -282,6 +333,10 @@ async function completed(job, navigationId) {
         job.requests.size !== 0 || networkQuietFor < settleDelay
     ) {
         scheduleCompletion(job);
+        return;
+    }
+    if ( job.scrollDone !== true ) {
+        await advanceScroll(job, navigationId);
         return;
     }
     job.contentReadyAt ??= Date.now();
@@ -355,6 +410,8 @@ function enqueue(sourceTabId, item) {
             includeApprovedPlatforms:
                 settings().includeApprovedPlatforms,
             navigationId: 0,
+            scrollSteps: 0,
+            scrollDone: false,
         };
         let jobs = sourceJobs.get(sourceTabId);
         if ( jobs === undefined ) {
@@ -487,6 +544,7 @@ export function filterInspectionRequest(fctxt, requestId) {
         job.requests.clear();
         job.navigationId += 1;
         job.statusCode = undefined;
+        resetScroll(job);
         clearTimeout(job.settleTimer);
     }
     // A persistent socket is not an unfinished document request.
@@ -681,6 +739,7 @@ browser.webNavigation.onCommitted.addListener(details => {
     job.navigationId += 1;
     job.committedNavigationId = undefined;
     job.contentReadyAt = undefined;
+    resetScroll(job);
     job.lastNetworkActivity = Date.now();
     clearTimeout(job.settleTimer);
     if ( details.url.split('#', 1)[0] !== job.destinationURL ) { return; }

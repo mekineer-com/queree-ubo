@@ -60,7 +60,7 @@ const checkCompletion = vm.runInNewContext('(' + controller.slice(
 const job = {
     finished: false, loaded: true, tabId: 1, navigationId: 2,
     committedNavigationId: 1, destinationURL: url, statusCode: 200,
-    lastNetworkActivity: 0, requests: new Set(),
+    lastNetworkActivity: 0, requests: new Set(), scrollDone: true,
 };
 await checkCompletion(job, 2, true);
 assert.equal(verdict, undefined, 'An aborted same-URL reload must not borrow the old document');
@@ -89,6 +89,7 @@ vm.runInNewContext(controller.slice(
     browser,
     inspectionTabs: new Map([[1, job]]),
     cancelSource: () => {},
+    resetScroll: target => { target.scrollDone = false; },
     Date,
     clearTimeout,
 });
