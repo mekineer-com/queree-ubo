@@ -15,6 +15,7 @@
 import { approvedPlatformFromHostname } from './platforms.js';
 import commerceFingerprints from './vendor/commerce-fingerprints.js';
 import commercialDomainData from './vendor/commercial-domains.js';
+import corporateDomainData from './vendor/corporate-domains.js';
 import { detect } from './vendor/opentechalyzer/detect/engine.js';
 import { inspectionWindowName } from './constants.js';
 import institutionalDomainData from './vendor/institutional-domains.js';
@@ -44,6 +45,11 @@ const commercialDomainLists = commercialDomainData.map(item => ({
     name: item.name,
     domains: new Set(item.domains),
 }));
+const corporateDomainLists = corporateDomainData.map(item => ({
+    name: item.name,
+    domains: new Set(item.domains),
+    itemsByDomain: item.items_by_domain,
+}));
 const institutionalDomainLists = institutionalDomainData.map(item => ({
     name: item.name,
     domains: new Set(item.domains),
@@ -58,6 +64,11 @@ const deterministicProfile = {
     domain_lists: commercialDomainData.map(item => ({
         name: item.name,
         sha256: item.sha256,
+    })),
+    corporate_lists: corporateDomainData.map(item => ({
+        name: item.name,
+        sha256: item.sha256,
+        retrieved_at: item.retrieved_at,
     })),
     institutional_lists: institutionalDomainData.map(item => ({
         name: item.name,
@@ -605,6 +616,19 @@ function sourceDecision(rawURL, controls) {
             verdict: controls[category] ? undefined : 'exclude',
         };
     }
+    const corporateMatches = listedDomainReasons(
+        rawURL,
+        corporateDomainLists,
+        'source_category'
+    );
+    if ( corporateMatches.length !== 0 ) {
+        const category = 'commercial_corporate';
+        return {
+            categories: [ category ],
+            reasons: corporateMatches.map(reason => ({ ...reason, category })),
+            verdict: controls[category] ? undefined : 'exclude',
+        };
+    }
     const publicInterestMatches = listedDomainReasons(
         rawURL,
         publicInterestDomainLists,
@@ -635,11 +659,16 @@ function listedDomainReasons(rawURL, lists, kind) {
         let hostname = target;
         while ( hostname ) {
             if ( list.domains.has(hostname) ) {
-                reasons.push({
+                const reason = {
                     kind,
                     list: list.name,
                     matched_hostname: hostname,
-                });
+                };
+                const sourceItems = list.itemsByDomain?.[hostname];
+                if ( sourceItems !== undefined ) {
+                    reason.source_items = sourceItems;
+                }
+                reasons.push(reason);
             }
             if ( hostname === boundary ) { break; }
             const dot = hostname.indexOf('.');

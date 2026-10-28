@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import commerceFingerprints from '../../src/js/queree/vendor/commerce-fingerprints.js';
 import commercialDomainData from '../../src/js/queree/vendor/commercial-domains.js';
+import corporateDomainData from '../../src/js/queree/vendor/corporate-domains.js';
 import { detect } from '../../src/js/queree/vendor/opentechalyzer/detect/engine.js';
 import {fileURLToPath} from 'node:url';
 import institutionalDomainData from '../../src/js/queree/vendor/institutional-domains.js';
@@ -183,6 +184,11 @@ const decideSource = vm.runInNewContext(
             hostname === 'www.reddit.com' || hostname === 'www.facebook.com'
                 ? hostname.slice(4)
                 : undefined,
+        corporateDomainLists: corporateDomainData.map(item => ({
+            name: item.name,
+            domains: new Set(item.domains),
+            itemsByDomain: item.items_by_domain,
+        })),
         institutionalDomainLists: institutionalDomainData.map(item => ({
             name: item.name,
             domains: new Set(item.domains),
@@ -197,6 +203,7 @@ const decideSource = vm.runInNewContext(
     }
 );
 const defaultSources = {
+    commercial_corporate: false,
     community_contribution: true,
     government_education: true,
     professional_publication: false,
@@ -232,6 +239,23 @@ const publicationEnabled = decideSource(
     { ...defaultSources, professional_publication: true }
 );
 assert.equal(publicationEnabled.verdict, undefined);
+const corporateDefault = decideSource('https://www.apple.com/example', defaultSources);
+assert.equal(corporateDefault.verdict, 'exclude');
+assert.deepEqual(Array.from(corporateDefault.categories), [ 'commercial_corporate' ]);
+assert.equal(corporateDefault.reasons[0].source_items.includes('Q312'), true);
+const corporateEnabled = decideSource(
+    'https://www.apple.com/example',
+    { ...defaultSources, commercial_corporate: true }
+);
+assert.equal(corporateEnabled.verdict, undefined);
+const corporateCharityOverlap = decideSource(
+    'https://www.morganstanley.com/example',
+    defaultSources
+);
+assert.deepEqual(
+    Array.from(corporateCharityOverlap.categories),
+    [ 'commercial_corporate' ]
+);
 const charityDefault = decideSource('https://www.rspb.org.uk/birds/', defaultSources);
 assert.equal(charityDefault.verdict, undefined);
 assert.deepEqual(
