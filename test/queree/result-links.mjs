@@ -80,6 +80,12 @@ tabURL = url + '#section';
 await checkCompletion(job, 2, true);
 assert.equal(verdict, 'candidate', 'A fragment does not change the committed document');
 verdict = undefined;
+tabURL = url;
+job.platform = 'reddit.com';
+await checkCompletion(job, 2, true);
+assert.equal(verdict, 'unresolved', 'A platform post is not accepted before poster checks');
+verdict = undefined;
+job.platform = undefined;
 let committed;
 browser.webNavigation = { onCommitted: { addListener: callback => { committed = callback; } } };
 vm.runInNewContext(controller.slice(
@@ -150,7 +156,7 @@ console.log('Passed: browser anti-tracking cancellations are not page failures')
 
 const platformCode = controller.slice(
     controller.indexOf('function platformDecision('),
-    controller.indexOf('function platformRecord(')
+    controller.indexOf('function searchPageURL(')
 );
 const decidePlatform = vm.runInNewContext(
     platformCode + ';platformDecision',
@@ -161,9 +167,9 @@ const decidePlatform = vm.runInNewContext(
     }
 );
 const platformDefault = decidePlatform('https://www.reddit.com/r/example', false);
-assert.equal(platformDefault.verdict, 'unresolved');
-assert.equal(platformDefault.reasons[0].kind, 'poster_policy_not_implemented');
-const platformExcluded = decidePlatform('https://www.reddit.com/r/example', true);
-assert.equal(platformExcluded.verdict, 'exclude');
-assert.equal(platformExcluded.reasons[0].kind, 'platform');
-console.log('Passed: unavailable poster policy falls back to visible unresolved');
+assert.equal(platformDefault.verdict, 'exclude');
+assert.equal(platformDefault.reasons[0].kind, 'platform');
+const platformIncluded = decidePlatform('https://www.reddit.com/r/example', true);
+assert.equal(platformIncluded.verdict, undefined);
+assert.equal(platformIncluded.platform, 'reddit.com');
+console.log('Passed: platform checkbox opts posts into page-level inspection');

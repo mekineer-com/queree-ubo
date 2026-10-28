@@ -54,8 +54,8 @@ function now() {
 function settings() {
     return {
         enabled: µb.userSettings.quereeEnabled === true,
-        excludeApprovedPlatforms:
-            µb.userSettings.quereeExcludeApprovedPlatforms === true,
+        includeApprovedPlatforms:
+            µb.userSettings.quereeIncludeApprovedPlatforms === true,
         simultaneousInspections: Math.max(
             1,
             Math.floor(Number(µb.userSettings.quereeSimultaneousInspections) || 1)
@@ -303,19 +303,6 @@ async function completed(job, navigationId) {
         } ]));
         return;
     }
-    const platform = platformDecision(
-        url,
-        job.excludeApprovedPlatforms
-    );
-    if ( platform !== undefined ) {
-        finish(job, record(
-            job,
-            platform.verdict,
-            platform.reasons,
-            platform.extra
-        ));
-        return;
-    }
     let state;
     try {
         [ state ] = await browser.tabs.executeScript(job.tabId, {
@@ -350,6 +337,13 @@ async function completed(job, navigationId) {
     const remaining = observationPeriod - (Date.now() - job.contentReadyAt);
     if ( remaining > 0 ) {
         scheduleCompletion(job, remaining);
+        return;
+    }
+    if ( job.platform !== undefined ) {
+        finish(job, record(job, 'unresolved', [ {
+            kind: 'poster_policy_not_implemented',
+            platform: job.platform,
+        } ], { platformOverride: true }));
         return;
     }
     finish(job, record(job, 'candidate'));
@@ -414,8 +408,9 @@ function enqueue(sourceTabId, item) {
             finished: false,
             requests: new Set(),
             lastNetworkActivity: Date.now(),
-            excludeApprovedPlatforms:
-                settings().excludeApprovedPlatforms,
+            includeApprovedPlatforms:
+                settings().includeApprovedPlatforms,
+            platform: item.platform,
             navigationId: 0,
             scrollSteps: 0,
             scrollDone: false,
@@ -431,7 +426,7 @@ function enqueue(sourceTabId, item) {
     });
 }
 
-function platformDecision(rawURL, excludeApprovedPlatforms) {
+function platformDecision(rawURL, includeApprovedPlatforms) {
     let url;
     try {
         url = new URL(rawURL);
@@ -440,28 +435,11 @@ function platformDecision(rawURL, excludeApprovedPlatforms) {
     }
     const platform = approvedPlatformFromHostname(url.hostname);
     if ( platform === undefined ) { return; }
-    if ( excludeApprovedPlatforms ) {
-        return {
-            verdict: 'exclude',
-            reasons: [ { kind: 'platform', platform } ],
-        };
-    }
+    if ( includeApprovedPlatforms ) { return { platform }; }
     return {
-        verdict: 'unresolved',
-        reasons: [ { kind: 'poster_policy_not_implemented', platform } ],
-        extra: { platformOverride: true },
+        verdict: 'exclude',
+        reasons: [ { kind: 'platform', platform } ],
     };
-}
-
-function platformRecord(item, excludeApprovedPlatforms) {
-    const decision = platformDecision(item.url, excludeApprovedPlatforms);
-    if ( decision === undefined ) { return; }
-    return record(
-        item,
-        decision.verdict,
-        decision.reasons,
-        decision.extra
-    );
 }
 
 function searchPageURL(rawURL) {
@@ -506,14 +484,19 @@ export async function inspectResults(sourceTabId, items, sourceURL) {
     }
     const seen = new Map();
     const results = await Promise.all(items.map(item => {
-        const platform = platformRecord(
-            item,
-            currentSettings.excludeApprovedPlatforms
+        const platform = platformDecision(
+            item.url,
+            currentSettings.includeApprovedPlatforms
         );
-        if ( platform !== undefined ) { return platform; }
+        if ( platform?.verdict !== undefined ) {
+            return record(item, platform.verdict, platform.reasons);
+        }
         let pending = seen.get(item.url);
         if ( pending === undefined ) {
-            pending = enqueue(sourceTabId, item);
+            pending = enqueue(sourceTabId, {
+                ...item,
+                platform: platform?.platform,
+            });
             seen.set(item.url, pending);
         }
         return pending.then(result => ({ ...result, id: item.id }));
@@ -558,20 +541,20 @@ export function filterInspectionRequest(fctxt, requestId) {
     if ( fctxt.type !== 'websocket' ) { job.requests.add(requestId); }
     job.lastNetworkActivity = Date.now();
     clearTimeout(job.settleTimer);
-    if ( fctxt.isRootDocument() && fctxt.url !== job.url ) {
+    if ( fctxt.isRootDocument() ) {
         const platform = platformDecision(
             fctxt.url,
-            job.excludeApprovedPlatforms
+            job.includeApprovedPlatforms
         );
-        if ( platform !== undefined ) {
+        if ( platform?.verdict !== undefined ) {
             finish(job, record(
                 job,
                 platform.verdict,
-                platform.reasons,
-                platform.extra
+                platform.reasons
             ));
             return { cancel: true };
         }
+        job.platform = platform?.platform;
     }
     let match;
     try {
@@ -586,7 +569,7 @@ export function filterInspectionRequest(fctxt, requestId) {
         } ]));
         return { cancel: true };
     }
-    if ( match?.result === 1 ) {
+    if ( match?.result === 1 && job.platform === undefined ) {
         finish(job, record(job, 'exclude', [ {
             kind: 'advertising',
             list: profileId,
@@ -621,7 +604,7 @@ export function filterInspectionHeaders(
         } ]));
         return { cancel: true };
     }
-    if ( match?.result === 1 ) {
+    if ( match?.result === 1 && job.platform === undefined ) {
         finish(job, record(job, 'exclude', [ {
             kind: 'advertising',
             list: profileId,

@@ -573,20 +573,8 @@ try {
 
     await navigate(endpoint, session, `${origin}/search-platform`);
     const platformDefault = await waitForResults(endpoint, session);
-    if (
-        platformDefault.platformHidden !== false ||
-        platformDefault.reasons[0]?.reason !== 'poster_policy_not_implemented'
-    ) {
-        throw new Error(`Platform default was unsafe: ${JSON.stringify(platformDefault)}`);
-    }
-
-    await configure(endpoint, session, extensionURL, {
-        settings: { quereeExcludeApprovedPlatforms: true },
-    });
-    await navigate(endpoint, session, `${origin}/search-platform?excluded=1`);
-    const platformExcluded = await waitForResults(endpoint, session);
-    if ( platformExcluded.platformHidden !== true ) {
-        throw new Error(`Platform was not excluded: ${JSON.stringify(platformExcluded)}`);
+    if ( platformDefault.platformHidden !== true ) {
+        throw new Error(`Platform was not excluded: ${JSON.stringify(platformDefault)}`);
     }
 
     await navigate(endpoint, session, `${origin}/search?before-disable=1`);
@@ -622,8 +610,7 @@ try {
         navigation,
         waf,
         readiness,
-        platformOff,
-        platformOn,
+        platformDefault,
         disabled: true,
     }, null, 2));
 } finally {
