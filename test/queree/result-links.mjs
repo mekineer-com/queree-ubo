@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url';
 import institutionalDomainData from '../../src/js/queree/vendor/institutional-domains.js';
 import publicInterestDomainData from '../../src/js/queree/vendor/public-interest-domains.js';
 import {readFileSync} from 'node:fs';
+import { restrictedSourceNamespaceFromHostname } from '../../src/js/queree/restricted-namespaces.js';
 import vm from 'node:vm';
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const source=readFileSync(root + '/src/js/queree/search-results.js','utf8');
@@ -200,6 +201,7 @@ const decideSource = vm.runInNewContext(
         publicSuffixList: {
             getDomain: hostname => hostname.split('.').slice(-2).join('.'),
         },
+        restrictedSourceNamespaceFromHostname,
     }
 );
 const defaultSources = {
@@ -224,8 +226,23 @@ assert.equal(platformDisabled.reasons[0].kind, 'source_category');
 const governmentDefault = decideSource('https://www.nps.gov/example', defaultSources);
 assert.equal(governmentDefault.verdict, undefined);
 assert.deepEqual(Array.from(governmentDefault.categories), [ 'government_education' ]);
+for ( const url of [
+    'https://register-of-charities.charitycommission.gov.uk/example',
+    'https://www.cam.ac.uk/example',
+    'https://www.example.edu/example',
+    'https://www.example.mil/example',
+] ) {
+    assert.deepEqual(
+        Array.from(decideSource(url, defaultSources).categories),
+        [ 'government_education' ]
+    );
+}
 assert.equal(
     decideSource('https://nps.gov.evil.test/example', defaultSources),
+    undefined
+);
+assert.equal(
+    decideSource('https://example.ac.uk.evil.test/example', defaultSources),
     undefined
 );
 const publicationDefault = decideSource(

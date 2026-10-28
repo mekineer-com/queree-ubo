@@ -12,6 +12,10 @@
 
 /* globals browser */
 
+import {
+    restrictedSourceNamespaceFromHostname,
+    restrictedSourceNamespaces,
+} from './restricted-namespaces.js';
 import { approvedPlatformFromHostname } from './platforms.js';
 import commerceFingerprints from './vendor/commerce-fingerprints.js';
 import commercialDomainData from './vendor/commercial-domains.js';
@@ -74,7 +78,7 @@ const deterministicProfile = {
         name: item.name,
         sha256: item.sha256,
     })),
-    institutional_rules: [ '*.gov' ],
+    restricted_source_namespaces: restrictedSourceNamespaces,
     public_interest_lists: publicInterestDomainData.map(item => ({
         name: item.name,
         sha256: item.sha256,
@@ -590,15 +594,17 @@ function sourceDecision(rawURL, controls) {
         };
     }
     const hostname = url.hostname.toLowerCase().replace(/\.$/, '');
-    if ( hostname.endsWith('.gov') ) {
+    const restrictedNamespace = restrictedSourceNamespaceFromHostname(hostname);
+    if ( restrictedNamespace !== undefined ) {
         const category = 'government_education';
         return {
             categories: [ category ],
             reasons: [ {
                 kind: 'source_category',
                 category,
-                list: 'restricted_us_government',
+                list: 'restricted_namespace',
                 matched_hostname: hostname,
+                namespace: restrictedNamespace.namespace,
             } ],
             verdict: controls[category] ? undefined : 'exclude',
         };
