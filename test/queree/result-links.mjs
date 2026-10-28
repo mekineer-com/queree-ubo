@@ -4,6 +4,7 @@ import commercialDomainData from '../../src/js/queree/vendor/commercial-domains.
 import { detect } from '../../src/js/queree/vendor/opentechalyzer/detect/engine.js';
 import {fileURLToPath} from 'node:url';
 import institutionalDomainData from '../../src/js/queree/vendor/institutional-domains.js';
+import publicInterestDomainData from '../../src/js/queree/vendor/public-interest-domains.js';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 const root = fileURLToPath(new URL('../..', import.meta.url));
@@ -179,8 +180,14 @@ const decideSource = vm.runInNewContext(
     {
         URL,
         approvedPlatformFromHostname: hostname =>
-            hostname === 'www.reddit.com' ? 'reddit.com' : undefined,
+            hostname === 'www.reddit.com' || hostname === 'www.facebook.com'
+                ? hostname.slice(4)
+                : undefined,
         institutionalDomainLists: institutionalDomainData.map(item => ({
+            name: item.name,
+            domains: new Set(item.domains),
+        })),
+        publicInterestDomainLists: publicInterestDomainData.map(item => ({
             name: item.name,
             domains: new Set(item.domains),
         })),
@@ -193,6 +200,7 @@ const defaultSources = {
     community_contribution: true,
     government_education: true,
     professional_publication: false,
+    public_interest_organization: true,
 };
 const platformDefault = decideSource(
     'https://www.reddit.com/r/example',
@@ -224,6 +232,21 @@ const publicationEnabled = decideSource(
     { ...defaultSources, professional_publication: true }
 );
 assert.equal(publicationEnabled.verdict, undefined);
+const charityDefault = decideSource('https://www.rspb.org.uk/birds/', defaultSources);
+assert.equal(charityDefault.verdict, undefined);
+assert.deepEqual(
+    Array.from(charityDefault.categories),
+    [ 'public_interest_organization' ]
+);
+const charityDisabled = decideSource(
+    'https://www.rspb.org.uk/birds/',
+    { ...defaultSources, public_interest_organization: false }
+);
+assert.equal(charityDisabled.verdict, 'exclude');
+assert.equal(
+    decideSource('https://www.facebook.com/example', defaultSources).categories[0],
+    'community_contribution'
+);
 console.log('Passed: source categories use independent visibility controls');
 
 const evidenceBundle = html => ({

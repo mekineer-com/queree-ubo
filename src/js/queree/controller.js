@@ -19,6 +19,7 @@ import { detect } from './vendor/opentechalyzer/detect/engine.js';
 import { inspectionWindowName } from './constants.js';
 import institutionalDomainData from './vendor/institutional-domains.js';
 import { onBroadcast } from '../broadcast.js';
+import publicInterestDomainData from './vendor/public-interest-domains.js';
 import publicSuffixList from '../../lib/publicsuffixlist/publicsuffixlist.js';
 import µb from '../background.js';
 
@@ -47,6 +48,10 @@ const institutionalDomainLists = institutionalDomainData.map(item => ({
     name: item.name,
     domains: new Set(item.domains),
 }));
+const publicInterestDomainLists = publicInterestDomainData.map(item => ({
+    name: item.name,
+    domains: new Set(item.domains),
+}));
 const deterministicProfile = {
     engine: 'opentechalyzer:a3d30e479c91c06732ef88867d69b7feef8f3f35',
     fingerprints: 'webappanalyzer:d91f7e510e93457041bea874e8a9ffb011e3e4fe',
@@ -59,6 +64,12 @@ const deterministicProfile = {
         sha256: item.sha256,
     })),
     institutional_rules: [ '*.gov' ],
+    public_interest_lists: publicInterestDomainData.map(item => ({
+        name: item.name,
+        sha256: item.sha256,
+        extract_date: item.extract_date,
+        rule: item.rule,
+    })),
 };
 
 const inspectionTabs = new Map();
@@ -586,11 +597,24 @@ function sourceDecision(rawURL, controls) {
         institutionalDomainLists,
         'source_category'
     );
-    if ( matches.length === 0 ) { return; }
-    const category = 'professional_publication';
+    if ( matches.length !== 0 ) {
+        const category = 'professional_publication';
+        return {
+            categories: [ category ],
+            reasons: matches.map(reason => ({ ...reason, category })),
+            verdict: controls[category] ? undefined : 'exclude',
+        };
+    }
+    const publicInterestMatches = listedDomainReasons(
+        rawURL,
+        publicInterestDomainLists,
+        'source_category'
+    );
+    if ( publicInterestMatches.length === 0 ) { return; }
+    const category = 'public_interest_organization';
     return {
         categories: [ category ],
-        reasons: matches.map(reason => ({ ...reason, category })),
+        reasons: publicInterestMatches.map(reason => ({ ...reason, category })),
         verdict: controls[category] ? undefined : 'exclude',
     };
 }
