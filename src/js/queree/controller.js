@@ -163,7 +163,7 @@ function record(job, verdict, reasons = [], extra = {}) {
     return {
         schema: 1,
         id: job.id,
-        url: job.url,
+        url: job.destinationURL || job.url,
         verdict,
         reasons,
         profile: profile && { id: profile.id, version: profile.version },
@@ -356,12 +356,20 @@ function platformRecord(item, includeApprovedPlatforms) {
     );
 }
 
-export async function inspectResults(sourceTabId, items) {
+function searchPageURL(rawURL) {
+    const url = new URL(rawURL);
+    // Google adds this navigation token after the result page starts running.
+    url.searchParams.delete('sei');
+    url.hash = '';
+    return url.href;
+}
+
+export async function inspectResults(sourceTabId, items, sourceURL) {
     const currentSettings = settings();
     if ( currentSettings.enabled === false ) { return []; }
     let source = sourceStates.get(sourceTabId);
     if ( source === undefined ) {
-        source = { generation: 0, calls: 0 };
+        source = { generation: 0, calls: 0, pageURL: searchPageURL(sourceURL) };
         sourceStates.set(sourceTabId, source);
     }
     const sourceGeneration = source.generation;
@@ -428,6 +436,7 @@ export function filterInspectionRequest(fctxt) {
     const job = inspectionTabs.get(fctxt.tabId);
     if ( job === undefined ) { return; }
     if ( fctxt.isRootDocument() ) {
+        job.destinationURL = fctxt.url;
         job.navigationId += 1;
         job.statusCode = undefined;
         clearTimeout(job.settleTimer);
@@ -568,7 +577,11 @@ async function refreshProfile(message) {
 }
 
 browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-    if ( changeInfo.url && sourceStates.has(tabId) ) {
+    const source = sourceStates.get(tabId);
+    if (
+        changeInfo.url && source !== undefined &&
+        searchPageURL(changeInfo.url) !== source.pageURL
+    ) {
         cancelSource(tabId, 'source_navigated');
     }
     const job = inspectionTabs.get(tabId);
@@ -585,6 +598,10 @@ browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
         ( ) => completed(job, navigationId, expectedURL),
         settleDelay
     );
+});
+
+browser.webNavigation.onCommitted.addListener(details => {
+    if ( details.frameId === 0 ) { cancelSource(details.tabId, 'source_navigated'); }
 });
 
 browser.tabs.onRemoved.addListener(tabId => {

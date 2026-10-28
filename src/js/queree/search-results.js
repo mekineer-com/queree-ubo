@@ -84,8 +84,8 @@
                 try {
                     url = new URL(target);
                 } catch {
-                    processed.add(anchor);
-                    continue;
+                    // Google's opaque /goto links must resolve in the inspection tab.
+                    if ( url.pathname !== '/goto' ) { continue; }
                 }
             }
             if ( /^https?:$/.test(url.protocol) === false ) { continue; }
@@ -153,10 +153,7 @@
             for ( const item of items ) {
                 const decision = byId.get(item.id);
                 if ( decision === undefined ) { continue; }
-                recorded.set(item.url, {
-                    ...decision,
-                    title: item.heading.textContent.trim(),
-                });
+                recorded.set(item.url, decision);
                 apply(item, decision);
             }
             await storeResults();

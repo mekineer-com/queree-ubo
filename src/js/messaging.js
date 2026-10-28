@@ -2173,7 +2173,7 @@ const onMessage = function(request, sender, callback) {
         callback({ enabled: µb.userSettings.quereeEnabled === true });
         return;
     case 'inspectResults':
-        return inspectResults(sender.tabId, request.items).then(callback);
+        return inspectResults(sender.tabId, request.items, sender.tabURL).then(callback);
     default:
         return vAPI.messaging.UNHANDLED;
     }
