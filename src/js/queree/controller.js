@@ -13,6 +13,9 @@
 /* globals browser */
 
 import { approvedPlatformFromHostname } from './platforms.js';
+import commerceFingerprints from './vendor/commerce-fingerprints.js';
+import commercialDomainData from './vendor/commercial-domains.js';
+import { detect } from './vendor/opentechalyzer/detect/engine.js';
 import { inspectionWindowName } from './constants.js';
 import { onBroadcast } from '../broadcast.js';
 import publicSuffixList from '../../lib/publicsuffixlist/publicsuffixlist.js';
@@ -25,6 +28,7 @@ const scrollInterval = 750;
 const scrollLimit = 20;
 const observationPeriod = 20000;
 const inspectionTimeout = 90000;
+const commerceConfidence = 50;
 const challengeTitle = /(?:just a moment|attention required|verify you are human|prove your humanity)/i;
 const challengeURL = /[?&](?:captcha|challenge)=/i;
 const browserPolicyErrors = new Set([
@@ -34,6 +38,18 @@ const browserPolicyErrors = new Set([
     'NS_ERROR_SOCIALTRACKING_URI',
     'NS_ERROR_EMAILTRACKING_URI',
 ]);
+const commercialDomainLists = commercialDomainData.map(item => ({
+    name: item.name,
+    domains: new Set(item.domains),
+}));
+const deterministicProfile = {
+    engine: 'opentechalyzer:a3d30e479c91c06732ef88867d69b7feef8f3f35',
+    fingerprints: 'webappanalyzer:d91f7e510e93457041bea874e8a9ffb011e3e4fe',
+    domain_lists: commercialDomainData.map(item => ({
+        name: item.name,
+        sha256: item.sha256,
+    })),
+};
 
 const inspectionTabs = new Map();
 const pendingJobs = [];
@@ -177,6 +193,7 @@ function record(job, verdict, reasons = [], extra = {}) {
         verdict,
         reasons,
         profile: profile && { id: profile.id, version: profile.version },
+        deterministic_profile: deterministicProfile,
         platform_override: extra.platformOverride === true,
         observed_at: now(),
     };
@@ -274,6 +291,71 @@ async function advanceScroll(job, navigationId) {
     scheduleCompletion(job);
 }
 
+async function commerceDecision(job, navigationId, url) {
+    let state;
+    try {
+        await browser.tabs.executeScript(job.tabId, {
+            file: '/js/queree/vendor/commerce-signals.js',
+            runAt: 'document_idle',
+        });
+        [ state ] = await browser.tabs.executeScript(job.tabId, {
+            file: '/js/queree/commerce-probe.js',
+            runAt: 'document_idle',
+        });
+    } catch {
+        return { kind: 'commerce_probe_unavailable' };
+    }
+    if (
+        job.finished || job.navigationId !== navigationId ||
+        job.loaded !== true || state?.url !== url
+    ) { return; }
+    let detections;
+    try {
+        detections = detect(commerceFingerprints, {
+            url: job.url,
+            finalUrl: url,
+            status: Number(job.statusCode),
+            headers: job.rootHeaders,
+            setCookies: job.setCookies,
+            html: state.html,
+            renderedHtml: state.html,
+            scriptSrcs: state.scriptSrcs,
+            scriptContents: state.scriptContents,
+            stylesheetSrcs: state.stylesheetSrcs,
+            cssContents: [],
+            metas: state.metas,
+            requestHosts: [ ...job.requestHosts ],
+            jsGlobals: state.jsGlobals,
+            domSelectors: new Set(state.domSelectors),
+            dns: { txt: [], mx: [], cname: [], ns: [], a: [] },
+            certSubdomains: [],
+            npmDeps: [],
+            probes: {},
+            warnings: [],
+            timings: {},
+        }, commerceConfidence);
+    } catch (reason) {
+        return {
+            kind: 'commerce_engine_error',
+            detail: reason instanceof Error ? reason.message : String(reason),
+        };
+    }
+    const detection = detections.find(item =>
+        item.categories.includes('ecommerce')
+    );
+    if ( detection === undefined || state.activeCommerce.length === 0 ) { return; }
+    return {
+        kind: 'commercial_store',
+        technology: detection.name,
+        confidence: detection.confidence,
+        signals: state.activeCommerce,
+        evidence: detection.evidence.slice(0, 3).map(item => ({
+            source: item.source,
+            subject: item.subject,
+        })),
+    };
+}
+
 async function completed(job, navigationId) {
     if ( job.finished ) { return; }
     let tab;
@@ -338,6 +420,18 @@ async function completed(job, navigationId) {
     if ( remaining > 0 ) {
         scheduleCompletion(job, remaining);
         return;
+    }
+    if ( job.platform === undefined ) {
+        const commerce = await commerceDecision(job, navigationId, url);
+        if ( job.finished || job.navigationId !== navigationId ) { return; }
+        if ( commerce?.kind === 'commercial_store' ) {
+            finish(job, record(job, 'exclude', [ commerce ]));
+            return;
+        }
+        if ( commerce !== undefined ) {
+            finish(job, record(job, 'unresolved', [ commerce ]));
+            return;
+        }
     }
     if ( job.platform !== undefined ) {
         finish(job, record(job, 'unresolved', [ {
@@ -407,6 +501,9 @@ function enqueue(sourceTabId, item) {
             started: false,
             finished: false,
             requests: new Set(),
+            requestHosts: new Set(),
+            rootHeaders: {},
+            setCookies: [],
             lastNetworkActivity: Date.now(),
             includeApprovedPlatforms:
                 settings().includeApprovedPlatforms,
@@ -440,6 +537,37 @@ function platformDecision(rawURL, includeApprovedPlatforms) {
         verdict: 'exclude',
         reasons: [ { kind: 'platform', platform } ],
     };
+}
+
+// Hunk-port of single_domain_search/research/website_categories.mjs.
+function commercialDomainReasons(rawURL) {
+    let url;
+    try {
+        url = new URL(rawURL);
+    } catch {
+        return [];
+    }
+    if ( url.protocol !== 'http:' && url.protocol !== 'https:' ) { return []; }
+    const target = url.hostname.toLowerCase().replace(/\.$/, '');
+    const boundary = publicSuffixList.getDomain(target) || target;
+    const reasons = [];
+    for ( const list of commercialDomainLists ) {
+        let hostname = target;
+        while ( hostname ) {
+            if ( list.domains.has(hostname) ) {
+                reasons.push({
+                    kind: 'commercial_domain',
+                    list: list.name,
+                    matched_hostname: hostname,
+                });
+            }
+            if ( hostname === boundary ) { break; }
+            const dot = hostname.indexOf('.');
+            if ( dot === -1 ) { break; }
+            hostname = hostname.slice(dot + 1);
+        }
+    }
+    return reasons;
 }
 
 function searchPageURL(rawURL) {
@@ -491,6 +619,10 @@ export async function inspectResults(sourceTabId, items, sourceURL) {
         if ( platform?.verdict !== undefined ) {
             return record(item, platform.verdict, platform.reasons);
         }
+        if ( platform === undefined ) {
+            const reasons = commercialDomainReasons(item.url);
+            if ( reasons.length !== 0 ) { return record(item, 'exclude', reasons); }
+        }
         let pending = seen.get(item.url);
         if ( pending === undefined ) {
             pending = enqueue(sourceTabId, {
@@ -532,6 +664,9 @@ export function filterInspectionRequest(fctxt, requestId) {
         job.contentReadyAt = undefined;
         job.committedNavigationId = undefined;
         job.requests.clear();
+        job.requestHosts.clear();
+        job.rootHeaders = {};
+        job.setCookies = [];
         job.navigationId += 1;
         job.statusCode = undefined;
         resetScroll(job);
@@ -539,6 +674,10 @@ export function filterInspectionRequest(fctxt, requestId) {
     }
     // A persistent socket is not an unfinished document request.
     if ( fctxt.type !== 'websocket' ) { job.requests.add(requestId); }
+    try {
+        job.requestHosts.add(new URL(fctxt.url).hostname);
+    } catch {
+    }
     job.lastNetworkActivity = Date.now();
     clearTimeout(job.settleTimer);
     if ( fctxt.isRootDocument() ) {
@@ -555,6 +694,13 @@ export function filterInspectionRequest(fctxt, requestId) {
             return { cancel: true };
         }
         job.platform = platform?.platform;
+        if ( job.platform === undefined ) {
+            const reasons = commercialDomainReasons(fctxt.url);
+            if ( reasons.length !== 0 ) {
+                finish(job, record(job, 'exclude', reasons));
+                return { cancel: true };
+            }
+        }
     }
     let match;
     try {
@@ -588,7 +734,22 @@ export function filterInspectionHeaders(
 ) {
     const job = inspectionTabs.get(fctxt.tabId);
     if ( job === undefined ) { return; }
-    if ( fctxt.isRootDocument() ) { job.statusCode = statusCode; }
+    if ( fctxt.isRootDocument() ) {
+        job.statusCode = statusCode;
+        job.rootHeaders = {};
+        job.setCookies = [];
+        for ( const header of responseHeaders ) {
+            const name = header.name.toLowerCase();
+            if ( name === 'set-cookie' ) {
+                job.setCookies.push(header.value || '');
+                continue;
+            }
+            const value = header.value || '';
+            job.rootHeaders[name] = job.rootHeaders[name]
+                ? `${job.rootHeaders[name]}, ${value}`
+                : value;
+        }
+    }
     let match;
     try {
         match = policyCommand({

@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import commerceFingerprints from '../../src/js/queree/vendor/commerce-fingerprints.js';
+import commercialDomainData from '../../src/js/queree/vendor/commercial-domains.js';
+import { detect } from '../../src/js/queree/vendor/opentechalyzer/detect/engine.js';
 import {fileURLToPath} from 'node:url';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
@@ -47,6 +50,7 @@ const checkCompletion = vm.runInNewContext('(' + controller.slice(
     controller.indexOf('async function start(')
 ) + ')', {
     browser,
+    commerceDecision: async () => undefined,
     Date,
     settleDelay: 3000,
     observationPeriod: 20000,
@@ -118,7 +122,7 @@ const requestFinishedCode = controller.slice(
 ).replace('export function', 'function');
 const browserPolicyCode = controller.slice(
     controller.indexOf('const browserPolicyErrors'),
-    controller.indexOf('const inspectionTabs')
+    controller.indexOf('const commercialDomainLists')
 );
 const requestFinished = vm.runInNewContext(
     browserPolicyCode + requestFinishedCode + ';inspectionRequestFinished',
@@ -173,3 +177,60 @@ const platformIncluded = decidePlatform('https://www.reddit.com/r/example', true
 assert.equal(platformIncluded.verdict, undefined);
 assert.equal(platformIncluded.platform, 'reddit.com');
 console.log('Passed: platform checkbox opts posts into page-level inspection');
+
+const evidenceBundle = html => ({
+    url: 'https://example.test/article',
+    finalUrl: 'https://example.test/article',
+    status: 200,
+    headers: {},
+    setCookies: [],
+    html,
+    renderedHtml: html,
+    scriptSrcs: [],
+    scriptContents: [],
+    stylesheetSrcs: [],
+    cssContents: [],
+    metas: {},
+    requestHosts: [],
+    jsGlobals: {},
+    domSelectors: new Set(),
+    dns: { txt: [], mx: [], cname: [], ns: [], a: [] },
+    certSubdomains: [],
+    npmDeps: [],
+    probes: {},
+    warnings: [],
+    timings: {},
+});
+const wooHTML = '<link href="/wp-content/plugins/woocommerce/assets/store.css">';
+const commerce = detect(commerceFingerprints, evidenceBundle(wooHTML), 50);
+assert.equal(commerce.some(item => item.name === 'WooCommerce'), true);
+const mention = detect(
+    commerceFingerprints,
+    evidenceBundle('<p>I considered WooCommerce but do not run a store.</p>'),
+    50
+);
+assert.equal(mention.some(item => item.name === 'WooCommerce'), false);
+console.log('Passed: upstream commerce fingerprints require concrete artifacts');
+
+const commercialCode = controller.slice(
+    controller.indexOf('function commercialDomainReasons('),
+    controller.indexOf('function searchPageURL(')
+);
+const commercialDomains = vm.runInNewContext(
+    commercialCode + ';commercialDomainReasons',
+    {
+        commercialDomainLists: commercialDomainData.map(item => ({
+            name: item.name,
+            domains: new Set(item.domains),
+        })),
+        publicSuffixList: {
+            getDomain: hostname => hostname.split('.').slice(-2).join('.'),
+        },
+        URL,
+    }
+);
+const amazon = commercialDomains('https://www.amazon.com/example');
+assert.equal(amazon.some(item => item.list === 'ut1_shopping'), true);
+assert.equal(commercialDomains('https://amazon.com.evil.test/').length, 0);
+assert.equal(commercialDomains('https://personal.example/').length, 0);
+console.log('Passed: attributed commercial domains respect hostname boundaries');
