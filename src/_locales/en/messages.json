@@ -1,6 +1,6 @@
 {
   "extName": {
-    "message": "uBlock Origin",
+    "message": "Quer.ee",
     "description": "extension name."
   },
   "extShortDesc": {
@@ -8,8 +8,8 @@
     "description": "this will be in the Chrome web store: must be 132 characters or less"
   },
   "dashboardName": {
-    "message": "uBlock₀ — Dashboard",
-    "description": "English: uBlock₀ — Dashboard"
+    "message": "Quer.ee — Dashboard",
+    "description": "English: Quer.ee — Dashboard"
   },
   "dashboardUnsavedWarning": {
     "message": "Warning: you have unsaved changes!",
