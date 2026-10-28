@@ -80,8 +80,18 @@ function now() {
 function settings() {
     return {
         enabled: µb.userSettings.quereeEnabled === true,
-        includeApprovedPlatforms:
-            µb.userSettings.quereeIncludeApprovedPlatforms === true,
+        sourceControls: {
+            commercial_corporate:
+                µb.userSettings.quereeIncludeCommercialCorporate === true,
+            community_contribution:
+                µb.userSettings.quereeIncludeCommunityContributions === true,
+            government_education:
+                µb.userSettings.quereeIncludeGovernmentEducation === true,
+            professional_publication:
+                µb.userSettings.quereeIncludeProfessionalPublications === true,
+            public_interest_organization:
+                µb.userSettings.quereeIncludePublicInterestOrganizations === true,
+        },
         simultaneousInspections: Math.max(
             1,
             Math.floor(Number(µb.userSettings.quereeSimultaneousInspections) || 1)
@@ -195,7 +205,7 @@ async function loadEngine() {
     return engineReady;
 }
 
-function record(job, verdict, reasons = [], extra = {}) {
+function record(job, verdict, reasons = []) {
     return {
         schema: 1,
         id: job.id,
@@ -204,7 +214,7 @@ function record(job, verdict, reasons = [], extra = {}) {
         reasons,
         profile: profile && { id: profile.id, version: profile.version },
         deterministic_profile: deterministicProfile,
-        platform_override: extra.platformOverride === true,
+        source_categories: job.sourceCategories || [],
         observed_at: now(),
     };
 }
@@ -454,7 +464,7 @@ async function completed(job, navigationId) {
         finish(job, record(job, 'unresolved', [ {
             kind: 'poster_policy_not_implemented',
             platform: job.platform,
-        } ], { platformOverride: true }));
+        } ]));
         return;
     }
     finish(job, record(job, 'candidate'));
@@ -522,8 +532,8 @@ function enqueue(sourceTabId, item) {
             rootHeaders: {},
             setCookies: [],
             lastNetworkActivity: Date.now(),
-            includeApprovedPlatforms:
-                settings().includeApprovedPlatforms,
+            sourceControls: settings().sourceControls,
+            sourceCategories: item.sourceCategories || [],
             platform: item.platform,
             navigationId: 0,
             scrollSteps: 0,
@@ -540,7 +550,7 @@ function enqueue(sourceTabId, item) {
     });
 }
 
-function platformDecision(rawURL, includeApprovedPlatforms) {
+function sourceDecision(rawURL, controls) {
     let url;
     try {
         url = new URL(rawURL);
@@ -548,11 +558,40 @@ function platformDecision(rawURL, includeApprovedPlatforms) {
         return;
     }
     const platform = approvedPlatformFromHostname(url.hostname);
-    if ( platform === undefined ) { return; }
-    if ( includeApprovedPlatforms ) { return { platform }; }
+    if ( platform !== undefined ) {
+        const category = 'community_contribution';
+        return {
+            categories: [ category ],
+            platform,
+            reasons: [ { kind: 'source_category', category, platform } ],
+            verdict: controls[category] ? undefined : 'exclude',
+        };
+    }
+    const hostname = url.hostname.toLowerCase().replace(/\.$/, '');
+    if ( hostname.endsWith('.gov') ) {
+        const category = 'government_education';
+        return {
+            categories: [ category ],
+            reasons: [ {
+                kind: 'source_category',
+                category,
+                list: 'restricted_us_government',
+                matched_hostname: hostname,
+            } ],
+            verdict: controls[category] ? undefined : 'exclude',
+        };
+    }
+    const matches = listedDomainReasons(
+        rawURL,
+        institutionalDomainLists,
+        'source_category'
+    );
+    if ( matches.length === 0 ) { return; }
+    const category = 'professional_publication';
     return {
-        verdict: 'exclude',
-        reasons: [ { kind: 'platform', platform } ],
+        categories: [ category ],
+        reasons: matches.map(reason => ({ ...reason, category })),
+        verdict: controls[category] ? undefined : 'exclude',
     };
 }
 
@@ -588,30 +627,11 @@ function listedDomainReasons(rawURL, lists, kind) {
 }
 
 function deterministicDomainReasons(rawURL) {
-    const reasons = [
-        ...listedDomainReasons(
-            rawURL,
-            commercialDomainLists,
-            'commercial_domain'
-        ),
-        ...listedDomainReasons(
-            rawURL,
-            institutionalDomainLists,
-            'institutional_domain'
-        ),
-    ];
-    try {
-        const hostname = new URL(rawURL).hostname.toLowerCase().replace(/\.$/, '');
-        if ( hostname.endsWith('.gov') ) {
-            reasons.push({
-                kind: 'institutional_domain',
-                list: 'restricted_us_government',
-                matched_hostname: hostname,
-            });
-        }
-    } catch {
-    }
-    return reasons;
+    return listedDomainReasons(
+        rawURL,
+        commercialDomainLists,
+        'commercial_domain'
+    );
 }
 
 function searchPageURL(rawURL) {
@@ -656,22 +676,25 @@ export async function inspectResults(sourceTabId, items, sourceURL) {
     }
     const seen = new Map();
     const results = await Promise.all(items.map(item => {
-        const platform = platformDecision(
-            item.url,
-            currentSettings.includeApprovedPlatforms
-        );
-        if ( platform?.verdict !== undefined ) {
-            return record(item, platform.verdict, platform.reasons);
+        const source = sourceDecision(item.url, currentSettings.sourceControls);
+        const categorizedItem = {
+            ...item,
+            sourceCategories: source?.categories || [],
+        };
+        if ( source?.verdict !== undefined ) {
+            return record(categorizedItem, source.verdict, source.reasons);
         }
-        if ( platform === undefined ) {
+        if ( source?.platform === undefined ) {
             const reasons = deterministicDomainReasons(item.url);
-            if ( reasons.length !== 0 ) { return record(item, 'exclude', reasons); }
+            if ( reasons.length !== 0 ) {
+                return record(categorizedItem, 'exclude', reasons);
+            }
         }
         let pending = seen.get(item.url);
         if ( pending === undefined ) {
             pending = enqueue(sourceTabId, {
-                ...item,
-                platform: platform?.platform,
+                ...categorizedItem,
+                platform: source?.platform,
             });
             seen.set(item.url, pending);
         }
@@ -725,19 +748,17 @@ export function filterInspectionRequest(fctxt, requestId) {
     job.lastNetworkActivity = Date.now();
     clearTimeout(job.settleTimer);
     if ( fctxt.isRootDocument() ) {
-        const platform = platformDecision(
-            fctxt.url,
-            job.includeApprovedPlatforms
-        );
-        if ( platform?.verdict !== undefined ) {
+        const source = sourceDecision(fctxt.url, job.sourceControls);
+        job.sourceCategories = source?.categories || [];
+        if ( source?.verdict !== undefined ) {
             finish(job, record(
                 job,
-                platform.verdict,
-                platform.reasons
+                source.verdict,
+                source.reasons
             ));
             return { cancel: true };
         }
-        job.platform = platform?.platform;
+        job.platform = source?.platform;
         if ( job.platform === undefined ) {
             const reasons = deterministicDomainReasons(fctxt.url);
             if ( reasons.length !== 0 ) {

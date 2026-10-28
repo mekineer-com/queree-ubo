@@ -526,7 +526,7 @@ try {
     const errorReasons = new Set(errors.reasons.map(reason => reason.reason));
     if (
         errors.missingHidden !== false ||
-        errors.redirectPlatformHidden !== true ||
+        errors.redirectPlatformHidden !== false ||
         errorReasons.has('http_error') === false
     ) {
         throw new Error(`Error/redirect policy failed: ${JSON.stringify(errors)}`);
@@ -573,9 +573,24 @@ try {
 
     await navigate(endpoint, session, `${origin}/search-platform`);
     const platformDefault = await waitForResults(endpoint, session);
-    if ( platformDefault.platformHidden !== true ) {
-        throw new Error(`Platform was not excluded: ${JSON.stringify(platformDefault)}`);
+    if (
+        platformDefault.platformHidden !== false ||
+        platformDefault.unresolved !== 1 ||
+        platformDefault.reasons[0]?.reason !== 'poster_policy_not_implemented'
+    ) {
+        throw new Error(`Platform source control failed: ${JSON.stringify(platformDefault)}`);
     }
+    await configureAside(endpoint, session, extensionURL, {
+        settings: { quereeIncludeCommunityContributions: false },
+    });
+    await navigate(endpoint, session, `${origin}/search-platform?community=off`);
+    const platformDisabled = await waitForResults(endpoint, session);
+    if ( platformDisabled.platformHidden !== true ) {
+        throw new Error(`Community control did not hide result: ${JSON.stringify(platformDisabled)}`);
+    }
+    await configureAside(endpoint, session, extensionURL, {
+        settings: { quereeIncludeCommunityContributions: true },
+    });
 
     await navigate(endpoint, session, `${origin}/search?before-disable=1`);
     const beforeDisable = await waitForResults(endpoint, session);
@@ -611,6 +626,7 @@ try {
         waf,
         readiness,
         platformDefault,
+        platformDisabled,
         disabled: true,
     }, null, 2));
 } finally {

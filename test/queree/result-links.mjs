@@ -8,6 +8,18 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const source=readFileSync(root + '/src/js/queree/search-results.js','utf8');
+const background=readFileSync(root + '/src/js/background.js','utf8');
+const settingsPage=readFileSync(root + '/src/settings.html','utf8');
+for ( const [ name, value ] of Object.entries({
+    quereeIncludeCommercialCorporate: false,
+    quereeIncludeCommunityContributions: true,
+    quereeIncludeGovernmentEducation: true,
+    quereeIncludeProfessionalPublications: false,
+    quereeIncludePublicInterestOrganizations: true,
+}) ) {
+    assert.match(background, new RegExp(`${name}: ${value}`));
+    assert.match(settingsPage, new RegExp(`data-setting-name="${name}"`));
+}
 const collectCode=source.slice(source.indexOf('    function collect()'),source.indexOf('    function apply('));
 const rawURLs=[
  'https://www.google.com/goto?url=CAESopaque',
@@ -57,7 +69,6 @@ const checkCompletion = vm.runInNewContext('(' + controller.slice(
     observationPeriod: 20000,
     challengeTitle: /never-matches/,
     challengeURL: /never-matches/,
-    platformDecision: () => undefined,
     scheduleCompletion: () => {},
     record: (_job, outcome) => outcome,
     finish: (_job, outcome) => { verdict = outcome; },
@@ -159,25 +170,61 @@ assert.equal(requestOutcome.outcome, 'unresolved');
 assert.equal(requestOutcome.reasons[0].kind, 'resource_load_failed');
 console.log('Passed: browser anti-tracking cancellations are not page failures');
 
-const platformCode = controller.slice(
-    controller.indexOf('function platformDecision('),
+const sourceCode = controller.slice(
+    controller.indexOf('function sourceDecision('),
     controller.indexOf('function searchPageURL(')
 );
-const decidePlatform = vm.runInNewContext(
-    platformCode + ';platformDecision',
+const decideSource = vm.runInNewContext(
+    sourceCode + ';sourceDecision',
     {
         URL,
         approvedPlatformFromHostname: hostname =>
             hostname === 'www.reddit.com' ? 'reddit.com' : undefined,
+        institutionalDomainLists: institutionalDomainData.map(item => ({
+            name: item.name,
+            domains: new Set(item.domains),
+        })),
+        publicSuffixList: {
+            getDomain: hostname => hostname.split('.').slice(-2).join('.'),
+        },
     }
 );
-const platformDefault = decidePlatform('https://www.reddit.com/r/example', false);
-assert.equal(platformDefault.verdict, 'exclude');
-assert.equal(platformDefault.reasons[0].kind, 'platform');
-const platformIncluded = decidePlatform('https://www.reddit.com/r/example', true);
-assert.equal(platformIncluded.verdict, undefined);
-assert.equal(platformIncluded.platform, 'reddit.com');
-console.log('Passed: platform checkbox opts posts into page-level inspection');
+const defaultSources = {
+    community_contribution: true,
+    government_education: true,
+    professional_publication: false,
+};
+const platformDefault = decideSource(
+    'https://www.reddit.com/r/example',
+    defaultSources
+);
+assert.equal(platformDefault.verdict, undefined);
+assert.deepEqual(Array.from(platformDefault.categories), [ 'community_contribution' ]);
+const platformDisabled = decideSource(
+    'https://www.reddit.com/r/example',
+    { ...defaultSources, community_contribution: false }
+);
+assert.equal(platformDisabled.verdict, 'exclude');
+assert.equal(platformDisabled.reasons[0].kind, 'source_category');
+const governmentDefault = decideSource('https://www.nps.gov/example', defaultSources);
+assert.equal(governmentDefault.verdict, undefined);
+assert.deepEqual(Array.from(governmentDefault.categories), [ 'government_education' ]);
+assert.equal(
+    decideSource('https://nps.gov.evil.test/example', defaultSources),
+    undefined
+);
+const publicationDefault = decideSource(
+    'https://www.theguardian.com/example',
+    defaultSources
+);
+assert.equal(publicationDefault.verdict, 'exclude');
+assert.deepEqual(Array.from(publicationDefault.categories), [ 'professional_publication' ]);
+const publicationEnabled = decideSource(
+    'https://www.theguardian.com/example',
+    { ...defaultSources, professional_publication: true }
+);
+assert.equal(publicationEnabled.verdict, undefined);
+console.log('Passed: source categories use independent visibility controls');
 
 const evidenceBundle = html => ({
     url: 'https://example.test/article',
@@ -244,10 +291,8 @@ const amazon = commercialDomains('https://www.amazon.com/example');
 assert.equal(amazon.some(item => item.list === 'ut1_shopping'), true);
 assert.equal(commercialDomains('https://amazon.com.evil.test/').length, 0);
 assert.equal(commercialDomains('https://personal.example/').length, 0);
-const guardian = commercialDomains('https://www.theguardian.com/example');
-assert.equal(guardian.some(item => item.list === 'ut1_press'), true);
-const government = commercialDomains('https://www.nps.gov/example');
-assert.equal(government.some(item => item.list === 'restricted_us_government'), true);
+assert.equal(commercialDomains('https://www.theguardian.com/example').length, 0);
+assert.equal(commercialDomains('https://www.nps.gov/example').length, 0);
 assert.equal(commercialDomains('https://nps.gov.evil.test/').length, 0);
 console.log('Passed: attributed domain categories respect hostname boundaries');
 
