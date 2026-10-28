@@ -102,3 +102,48 @@ await pending;
 assert.equal(job.navigationId, 3, 'Every committed document must advance the generation');
 assert.equal(verdict, undefined, 'A probe from before a cached restoration must not pass');
 console.log('Passed: current-document identity, successful response, and full observation window');
+
+let requestOutcome;
+let completionScheduled = false;
+const requestJob = { requests: new Set() };
+const requestFinishedCode = controller.slice(
+    controller.indexOf('export function inspectionRequestFinished('),
+    controller.indexOf('function cancelJobs(')
+).replace('export function', 'function');
+const browserPolicyCode = controller.slice(
+    controller.indexOf('const browserPolicyErrors'),
+    controller.indexOf('const inspectionTabs')
+);
+const requestFinished = vm.runInNewContext(
+    browserPolicyCode + requestFinishedCode + ';inspectionRequestFinished',
+    {
+        inspectionTabs: new Map([[1, requestJob]]),
+        Date,
+        scheduleCompletion: () => { completionScheduled = true; },
+        record: (_job, outcome, reasons) => ({ outcome, reasons }),
+        finish: (_job, outcome) => { requestOutcome = outcome; },
+    }
+);
+for ( const error of [
+    'NS_ERROR_TRACKING_URI',
+    'NS_ERROR_FINGERPRINTING_URI',
+    'NS_ERROR_CRYPTOMINING_URI',
+    'NS_ERROR_SOCIALTRACKING_URI',
+    'NS_ERROR_EMAILTRACKING_URI',
+] ) {
+    requestJob.requests.add(error);
+    completionScheduled = false;
+    requestFinished({ tabId: 1, requestId: error, type: 'script', error });
+    assert.equal(requestOutcome, undefined);
+    assert.equal(completionScheduled, true, `${error} should continue inspection`);
+}
+requestJob.requests.add('ordinary-failure');
+requestFinished({
+    tabId: 1,
+    requestId: 'ordinary-failure',
+    type: 'stylesheet',
+    error: 'NS_ERROR_FAILURE',
+});
+assert.equal(requestOutcome.outcome, 'unresolved');
+assert.equal(requestOutcome.reasons[0].kind, 'resource_load_failed');
+console.log('Passed: browser anti-tracking cancellations are not page failures');

@@ -27,6 +27,13 @@ const observationPeriod = 20000;
 const inspectionTimeout = 90000;
 const challengeTitle = /(?:just a moment|attention required|verify you are human|prove your humanity)/i;
 const challengeURL = /[?&](?:captcha|challenge)=/i;
+const browserPolicyErrors = new Set([
+    'NS_ERROR_TRACKING_URI',
+    'NS_ERROR_FINGERPRINTING_URI',
+    'NS_ERROR_CRYPTOMINING_URI',
+    'NS_ERROR_SOCIALTRACKING_URI',
+    'NS_ERROR_EMAILTRACKING_URI',
+]);
 
 const inspectionTabs = new Map();
 const pendingJobs = [];
@@ -629,6 +636,14 @@ export function inspectionRequestFinished(details) {
     const job = inspectionTabs.get(details.tabId);
     if ( job === undefined || job.requests.delete(details.requestId) === false ) { return; }
     job.lastNetworkActivity = Date.now();
+    // Firefox intentionally cancelled this after Quer.ee evaluated the request.
+    if (
+        details.type !== 'main_frame' &&
+        browserPolicyErrors.has(details.error)
+    ) {
+        scheduleCompletion(job);
+        return;
+    }
     if (
         (details.error || details.statusCode >= 400) &&
         [ 'main_frame', 'script', 'stylesheet', 'xmlhttprequest', 'sub_frame' ].includes(details.type)
