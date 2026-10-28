@@ -54,8 +54,8 @@ function now() {
 function settings() {
     return {
         enabled: µb.userSettings.quereeEnabled === true,
-        includeApprovedPlatforms:
-            µb.userSettings.quereeIncludeApprovedPlatforms === true,
+        excludeApprovedPlatforms:
+            µb.userSettings.quereeExcludeApprovedPlatforms === true,
         simultaneousInspections: Math.max(
             1,
             Math.floor(Number(µb.userSettings.quereeSimultaneousInspections) || 1)
@@ -305,7 +305,7 @@ async function completed(job, navigationId) {
     }
     const platform = platformDecision(
         url,
-        job.includeApprovedPlatforms
+        job.excludeApprovedPlatforms
     );
     if ( platform !== undefined ) {
         finish(job, record(
@@ -414,8 +414,8 @@ function enqueue(sourceTabId, item) {
             finished: false,
             requests: new Set(),
             lastNetworkActivity: Date.now(),
-            includeApprovedPlatforms:
-                settings().includeApprovedPlatforms,
+            excludeApprovedPlatforms:
+                settings().excludeApprovedPlatforms,
             navigationId: 0,
             scrollSteps: 0,
             scrollDone: false,
@@ -431,7 +431,7 @@ function enqueue(sourceTabId, item) {
     });
 }
 
-function platformDecision(rawURL, includeApprovedPlatforms) {
+function platformDecision(rawURL, excludeApprovedPlatforms) {
     let url;
     try {
         url = new URL(rawURL);
@@ -440,21 +440,21 @@ function platformDecision(rawURL, includeApprovedPlatforms) {
     }
     const platform = approvedPlatformFromHostname(url.hostname);
     if ( platform === undefined ) { return; }
-    if ( includeApprovedPlatforms ) {
+    if ( excludeApprovedPlatforms ) {
         return {
-            verdict: 'unresolved',
-            reasons: [ { kind: 'poster_policy_not_implemented', platform } ],
-            extra: { platformOverride: true },
+            verdict: 'exclude',
+            reasons: [ { kind: 'platform', platform } ],
         };
     }
     return {
-        verdict: 'exclude',
-        reasons: [ { kind: 'platform', platform } ],
+        verdict: 'unresolved',
+        reasons: [ { kind: 'poster_policy_not_implemented', platform } ],
+        extra: { platformOverride: true },
     };
 }
 
-function platformRecord(item, includeApprovedPlatforms) {
-    const decision = platformDecision(item.url, includeApprovedPlatforms);
+function platformRecord(item, excludeApprovedPlatforms) {
+    const decision = platformDecision(item.url, excludeApprovedPlatforms);
     if ( decision === undefined ) { return; }
     return record(
         item,
@@ -508,7 +508,7 @@ export async function inspectResults(sourceTabId, items, sourceURL) {
     const results = await Promise.all(items.map(item => {
         const platform = platformRecord(
             item,
-            currentSettings.includeApprovedPlatforms
+            currentSettings.excludeApprovedPlatforms
         );
         if ( platform !== undefined ) { return platform; }
         let pending = seen.get(item.url);
@@ -561,7 +561,7 @@ export function filterInspectionRequest(fctxt, requestId) {
     if ( fctxt.isRootDocument() && fctxt.url !== job.url ) {
         const platform = platformDecision(
             fctxt.url,
-            job.includeApprovedPlatforms
+            job.excludeApprovedPlatforms
         );
         if ( platform !== undefined ) {
             finish(job, record(

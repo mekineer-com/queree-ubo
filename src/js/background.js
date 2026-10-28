@@ -120,7 +120,7 @@ const userSettingsDefault = {
     prefetchingDisabled: true,
     quereeContribute: false,
     quereeEnabled: true,
-    quereeIncludeApprovedPlatforms: false,
+    quereeExcludeApprovedPlatforms: false,
     quereeSimultaneousInspections: 1,
     requestLogMaxEntries: 1000,
     showIconBadge: true,

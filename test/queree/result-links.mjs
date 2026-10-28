@@ -147,3 +147,23 @@ requestFinished({
 assert.equal(requestOutcome.outcome, 'unresolved');
 assert.equal(requestOutcome.reasons[0].kind, 'resource_load_failed');
 console.log('Passed: browser anti-tracking cancellations are not page failures');
+
+const platformCode = controller.slice(
+    controller.indexOf('function platformDecision('),
+    controller.indexOf('function platformRecord(')
+);
+const decidePlatform = vm.runInNewContext(
+    platformCode + ';platformDecision',
+    {
+        URL,
+        approvedPlatformFromHostname: hostname =>
+            hostname === 'www.reddit.com' ? 'reddit.com' : undefined,
+    }
+);
+const platformDefault = decidePlatform('https://www.reddit.com/r/example', false);
+assert.equal(platformDefault.verdict, 'unresolved');
+assert.equal(platformDefault.reasons[0].kind, 'poster_policy_not_implemented');
+const platformExcluded = decidePlatform('https://www.reddit.com/r/example', true);
+assert.equal(platformExcluded.verdict, 'exclude');
+assert.equal(platformExcluded.reasons[0].kind, 'platform');
+console.log('Passed: approved platforms remain visible by default');
