@@ -513,6 +513,24 @@ async function completed(job, navigationId) {
         job.finished || job.navigationId !== navigationId ||
         job.loaded !== true
     ) { return; }
+    if ( job.platform !== undefined ) {
+        if (
+            state?.url !== url || state.complete !== true ||
+            state.content !== true
+        ) {
+            scheduleCompletion(job);
+            return;
+        }
+        const platform = await platformDecision(job, navigationId, url);
+        if ( job.finished || job.navigationId !== navigationId ) { return; }
+        if ( platform === undefined ) { return; }
+        finish(job, record(
+            job,
+            platform.verdict,
+            platform.reason ? [ platform.reason ] : []
+        ));
+        return;
+    }
     if ( state?.content !== true || state.busy ) {
         job.contentReadyAt = undefined;
     }
@@ -535,32 +553,20 @@ async function completed(job, navigationId) {
         scheduleCompletion(job, remaining);
         return;
     }
-    if ( job.platform !== undefined ) {
-        const platform = await platformDecision(job, navigationId, url);
-        if ( job.finished || job.navigationId !== navigationId ) { return; }
-        if ( platform === undefined ) { return; }
-        finish(job, record(
-            job,
-            platform.verdict,
-            platform.reason ? [ platform.reason ] : []
-        ));
+    const commerce = await commerceDecision(job, navigationId, url);
+    if ( job.finished || job.navigationId !== navigationId ) { return; }
+    if ( commerce?.kind === 'affiliate_link' ) {
+        finish(job, record(job, 'exclude', [ commerce ]));
         return;
-    } else {
-        const commerce = await commerceDecision(job, navigationId, url);
-        if ( job.finished || job.navigationId !== navigationId ) { return; }
-        if ( commerce?.kind === 'affiliate_link' ) {
+    }
+    if ( commerce?.kind === 'commercial_store' ) {
+        if ( commerceExcludesPage(job, commerce) ) {
             finish(job, record(job, 'exclude', [ commerce ]));
             return;
         }
-        if ( commerce?.kind === 'commercial_store' ) {
-            if ( commerceExcludesPage(job, commerce) ) {
-                finish(job, record(job, 'exclude', [ commerce ]));
-                return;
-            }
-        } else if ( commerce !== undefined ) {
-            finish(job, record(job, 'unresolved', [ commerce ]));
-            return;
-        }
+    } else if ( commerce !== undefined ) {
+        finish(job, record(job, 'unresolved', [ commerce ]));
+        return;
     }
     finish(job, record(job, 'candidate'));
 }

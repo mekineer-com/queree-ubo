@@ -279,8 +279,14 @@ assert.equal(verdict, 'candidate', 'A fragment does not change the committed doc
 verdict = undefined;
 tabURL = url;
 job.platform = 'reddit.com';
+job.requests.add('platform-background-request');
+job.scrollDone = false;
 await checkCompletion(job, 2, true);
-assert.equal(verdict, 'candidate', 'A recognized clean contribution may pass');
+assert.equal(
+    verdict,
+    'candidate',
+    'A recognized contribution does not wait for platform chrome to settle'
+);
 verdict = undefined;
 platformResult = {
     verdict: 'exclude',
@@ -298,6 +304,8 @@ assert.equal(verdict, 'unresolved', 'Unknown platform layouts remain unresolved'
 verdict = undefined;
 platformResult = { verdict: 'candidate' };
 job.platform = undefined;
+job.requests.clear();
+job.scrollDone = true;
 let committed;
 browser.webNavigation = { onCommitted: { addListener: callback => { committed = callback; } } };
 vm.runInNewContext(controller.slice(
