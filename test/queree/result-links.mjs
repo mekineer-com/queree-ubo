@@ -70,7 +70,7 @@ assert.equal(sourceStatus('Google','Our systems detected unusual traffic'),'chal
 assert.equal(sourceStatus('Google','Unexpected page'),'unrecognized_markup');
 console.log('Passed: empty Google pages persist a specific terminal state');
 assert.match(firefoxManifest, /https:\/\/www\.google\.com\/sorry\/\*/);
-assert.match(source, /const unknownSourceDeadline = 30000;/);
+assert.match(source, /const unknownSourceDeadline = 120000;/);
 console.log('Passed: delayed Google challenges replace provisional unknown markup');
 const controller=readFileSync(root + '/src/js/queree/controller.js','utf8');
 const startCode=controller.slice(

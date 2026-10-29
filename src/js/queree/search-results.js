@@ -31,7 +31,7 @@
     let emptyStored = false;
     let activeBatchId;
     const sourceSettleDelay = 5000;
-    const unknownSourceDeadline = 30000;
+    const unknownSourceDeadline = 120000;
     const excluded = new Set();
     const unresolved = new Set();
     const recorded = new Map();
@@ -191,9 +191,11 @@
             }
             emptyStored = true;
             ensurePanel();
-            status.textContent = sourceStatus === 'no_results'
-                ? 'No Google results'
-                : 'Google results could not be read';
+            status.textContent = sourceStatus === 'challenge'
+                ? 'Google blocked this automated search'
+                : sourceStatus === 'no_results'
+                    ? 'No Google results'
+                    : 'Google results could not be read';
             await storeResults(sourceStatus);
         }, Math.min(delay, Math.max(0, remaining)));
     }
