@@ -495,6 +495,7 @@ const selectCommerce = vm.runInNewContext(
 const cartDetection = { name: 'Cart Functionality', categories: [ 'ecommerce' ] };
 const wooDetection = { name: 'WooCommerce', categories: [ 'ecommerce' ] };
 assert.equal(selectCommerce([ cartDetection ], [ 'cart' ]), undefined);
+assert.equal(selectCommerce([ wooDetection ], []).name, 'WooCommerce');
 assert.equal(
     selectCommerce([ cartDetection ], [ 'merchant-offer' ]).name,
     'Cart Functionality'
