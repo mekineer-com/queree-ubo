@@ -38,6 +38,11 @@ assert.deepEqual(Array.from(results,x=>x.url),[
  rawURLs[0], 'https://example.net/page',rawURLs[3],
 ]);
 const controller=readFileSync(root + '/src/js/queree/controller.js','utf8');
+assert.match(
+    controller,
+    /const requiredLists = \[ 'adguard-generic' \];/,
+    'Quer.ee eligibility must not classify ordinary EasyList tracking blocks as advertising'
+);
 const advertisingReasonCode=controller.slice(
     controller.indexOf('function advertisingReason('),
     controller.indexOf('export function filterInspectionRequest(')

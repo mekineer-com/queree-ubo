@@ -28,7 +28,7 @@ import publicInterestDomainData from './vendor/public-interest-domains.js';
 import publicSuffixList from '../../lib/publicsuffixlist/publicsuffixlist.js';
 import µb from '../background.js';
 
-const requiredLists = [ 'easylist', 'ublock-filters', 'adguard-generic' ];
+const requiredLists = [ 'adguard-generic' ];
 const profileId = 'queree-ads';
 const settleDelay = 3000;
 const scrollInterval = 750;
