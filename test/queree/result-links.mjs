@@ -38,6 +38,28 @@ assert.deepEqual(Array.from(results,x=>x.url),[
  rawURLs[0], 'https://example.net/page',rawURLs[3],
 ]);
 const controller=readFileSync(root + '/src/js/queree/controller.js','utf8');
+const advertisingReasonCode=controller.slice(
+    controller.indexOf('function advertisingReason('),
+    controller.indexOf('export function filterInspectionRequest(')
+);
+const advertisingReason=vm.runInNewContext(
+    advertisingReasonCode+';advertisingReason',
+    { profileId: 'queree-ads' }
+);
+assert.deepEqual(
+    JSON.parse(JSON.stringify(advertisingReason(
+        { url: 'https://stats.g.doubleclick.net/g/collect', type: 'xmlhttprequest' },
+        { raw: '||g.doubleclick.net^' }
+    ))),
+    {
+        kind: 'advertising',
+        list: 'queree-ads',
+        rule: '||g.doubleclick.net^',
+        request_url: 'https://stats.g.doubleclick.net/g/collect',
+        request_type: 'xmlhttprequest',
+    }
+);
+console.log('Passed: advertising evidence retains the matched request URL and type');
 const keyCode=controller.slice(controller.indexOf('function searchPageURL('),controller.indexOf('export async function inspectResults('));
 const normalize=vm.runInNewContext(keyCode+';searchPageURL',{URL});
 const a='https://www.google.com/search?q=faucet';

@@ -781,6 +781,16 @@ function contextDetails(fctxt) {
     };
 }
 
+function advertisingReason(fctxt, match) {
+    return {
+        kind: 'advertising',
+        list: profileId,
+        rule: match.raw,
+        request_url: fctxt.url,
+        request_type: fctxt.type,
+    };
+}
+
 export function filterInspectionRequest(fctxt, requestId) {
     const job = inspectionTabs.get(fctxt.tabId);
     if ( job === undefined ) { return; }
@@ -840,11 +850,7 @@ export function filterInspectionRequest(fctxt, requestId) {
         return { cancel: true };
     }
     if ( match?.result === 1 && job.platform === undefined ) {
-        finish(job, record(job, 'exclude', [ {
-            kind: 'advertising',
-            list: profileId,
-            rule: match.raw,
-        } ]));
+        finish(job, record(job, 'exclude', [ advertisingReason(fctxt, match) ]));
         return { cancel: true };
     }
     return { cancel: false };
@@ -890,11 +896,7 @@ export function filterInspectionHeaders(
         return { cancel: true };
     }
     if ( match?.result === 1 && job.platform === undefined ) {
-        finish(job, record(job, 'exclude', [ {
-            kind: 'advertising',
-            list: profileId,
-            rule: match.raw,
-        } ]));
+        finish(job, record(job, 'exclude', [ advertisingReason(fctxt, match) ]));
         return { cancel: true };
     }
     return {};
