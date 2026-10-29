@@ -362,6 +362,13 @@ async function commerceDecision(job, navigationId, url) {
         job.finished || job.navigationId !== navigationId ||
         job.loaded !== true || state?.url !== url
     ) { return; }
+    if ( state.sponsoredLinks.length !== 0 ) {
+        return {
+            kind: 'affiliate_link',
+            relation: 'sponsored',
+            links: state.sponsoredLinks,
+        };
+    }
     let detections;
     try {
         detections = detect(commerceFingerprints, {
@@ -484,7 +491,10 @@ async function completed(job, navigationId) {
     if ( job.platform === undefined ) {
         const commerce = await commerceDecision(job, navigationId, url);
         if ( job.finished || job.navigationId !== navigationId ) { return; }
-        if ( commerce?.kind === 'commercial_store' ) {
+        if (
+            commerce?.kind === 'commercial_store' ||
+            commerce?.kind === 'affiliate_link'
+        ) {
             finish(job, record(job, 'exclude', [ commerce ]));
             return;
         }

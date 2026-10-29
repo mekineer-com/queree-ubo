@@ -18,6 +18,7 @@ loadDomainIndexFromBuffer(domainIndex.buffer.slice(
     domainIndex.byteOffset + domainIndex.byteLength
 ));
 const source=readFileSync(root + '/src/js/queree/search-results.js','utf8');
+const commerceProbe=readFileSync(root + '/src/js/queree/commerce-probe.js','utf8');
 const background=readFileSync(root + '/src/js/background.js','utf8');
 const firefoxManifest=readFileSync(root + '/platform/firefox/manifest.json','utf8');
 const settingsPage=readFileSync(root + '/src/settings.html','utf8');
@@ -466,6 +467,9 @@ const broadDom = detect(
 );
 assert.equal(broadDom.some(item => item.name === 'SummerCart'), false);
 console.log('Passed: upstream commerce fingerprints require concrete artifacts');
+assert.match(commerceProbe, /a\[href\]\[rel~="sponsored"\]/);
+assert.match(controller, /commerce\?\.kind === 'affiliate_link'/);
+console.log('Passed: declared sponsored links are page-level affiliate evidence');
 
 const commercialDomains = url => listedDomainReasons(
     url,

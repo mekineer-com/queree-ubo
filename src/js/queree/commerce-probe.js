@@ -95,6 +95,11 @@
         }
     }
 
+    const sponsoredLinks = Array.from(
+        document.querySelectorAll('a[href][rel~="sponsored"],area[href][rel~="sponsored"]'),
+        link => link.href
+    ).slice(0, 3);
+
     return {
         url: location.href,
         html: document.documentElement.outerHTML,
@@ -114,5 +119,6 @@
         jsGlobals,
         domSelectors,
         activeCommerce: [ ...new Set(activeCommerce) ],
+        sponsoredLinks,
     };
 })()
