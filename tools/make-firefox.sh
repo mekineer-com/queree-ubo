@@ -13,6 +13,9 @@ rm -rf $DES/*
 
 echo "*** uBlock0.firefox: Copying common files"
 bash ./tools/copy-common-files.sh $DES
+rm "$DES"/js/queree/vendor/{commercial,corporate,institutional,public-interest}-domains.js
+mkdir -p "$DES"/assets/queree
+cp src/assets/queree/domain-index.bin "$DES"/assets/queree/
 
 # Firefox-specific
 echo "*** uBlock0.firefox: Copying firefox-specific files"
@@ -30,6 +33,7 @@ python3 tools/make-firefox-meta.py $DES/
 
 if [ "$1" = all ]; then
     echo "*** uBlock0.firefox: Creating package..."
+    [ ! -e "$BLDIR/uBlock0.firefox.xpi" ] || rm "$BLDIR/uBlock0.firefox.xpi"
     pushd $DES > /dev/null
     zip ../$(basename $DES).xpi -qr *
     popd > /dev/null

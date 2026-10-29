@@ -1,0 +1,51 @@
+import HNTrieContainer from '../hntrie.js';
+import domainIndexData from './vendor/domain-index-data.js';
+
+const container = new HNTrieContainer();
+let loaded = false;
+
+export function loadDomainIndexFromBuffer(buffer) {
+    if ( buffer.byteLength !== domainIndexData.byte_length || buffer.byteLength % 4 !== 0 ) {
+        throw new Error('Quer.ee domain index has the wrong size');
+    }
+    const buf32 = new Uint32Array(buffer);
+    if ( container.fromSelfie({ buf32, checksum: domainIndexData.checksum }) === false ) {
+        throw new Error('Quer.ee domain index failed validation');
+    }
+    loaded = true;
+}
+
+export async function loadDomainIndex() {
+    if ( loaded ) { return; }
+    const response = await fetch(domainIndexData.asset);
+    if ( response.ok === false ) {
+        throw new Error(`Quer.ee domain index failed to load: ${response.status}`);
+    }
+    loadDomainIndexFromBuffer(await response.arrayBuffer());
+}
+
+export function listedDomainReasons(rawURL, lists, kind) {
+    if ( loaded === false ) { throw new Error('Quer.ee domain index is not loaded'); }
+    let url;
+    try {
+        url = new URL(rawURL);
+    } catch {
+        return [];
+    }
+    if ( url.protocol !== 'http:' && url.protocol !== 'https:' ) { return []; }
+    const target = url.hostname.toLowerCase().replace(/\.$/, '');
+    container.setNeedle(target);
+    const reasons = [];
+    for ( const list of lists ) {
+        const index = container.matches(list.root);
+        if ( index === -1 ) { continue; }
+        reasons.push({
+            kind,
+            list: list.name,
+            matched_hostname: target.slice(index),
+        });
+    }
+    return reasons;
+}
+
+export { domainIndexData };

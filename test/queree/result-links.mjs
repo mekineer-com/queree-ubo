@@ -1,15 +1,21 @@
+import {
+    domainIndexData,
+    listedDomainReasons,
+    loadDomainIndexFromBuffer,
+} from '../../src/js/queree/domain-index.js';
 import assert from 'node:assert/strict';
 import commerceFingerprints from '../../src/js/queree/vendor/commerce-fingerprints.js';
-import commercialDomainData from '../../src/js/queree/vendor/commercial-domains.js';
-import corporateDomainData from '../../src/js/queree/vendor/corporate-domains.js';
 import { detect } from '../../src/js/queree/vendor/opentechalyzer/detect/engine.js';
 import {fileURLToPath} from 'node:url';
-import institutionalDomainData from '../../src/js/queree/vendor/institutional-domains.js';
-import publicInterestDomainData from '../../src/js/queree/vendor/public-interest-domains.js';
 import {readFileSync} from 'node:fs';
 import { restrictedSourceNamespaceFromHostname } from '../../src/js/queree/restricted-namespaces.js';
 import vm from 'node:vm';
 const root = fileURLToPath(new URL('../..', import.meta.url));
+const domainIndex = readFileSync(root + '/src/assets/queree/domain-index.bin');
+loadDomainIndexFromBuffer(domainIndex.buffer.slice(
+    domainIndex.byteOffset,
+    domainIndex.byteOffset + domainIndex.byteLength
+));
 const source=readFileSync(root + '/src/js/queree/search-results.js','utf8');
 const background=readFileSync(root + '/src/js/background.js','utf8');
 const settingsPage=readFileSync(root + '/src/settings.html','utf8');
@@ -212,20 +218,10 @@ const decideSource = vm.runInNewContext(
             hostname === 'www.reddit.com' || hostname === 'www.facebook.com'
                 ? hostname.slice(4)
                 : undefined,
-        corporateDomainLists: corporateDomainData.map(item => ({
-            name: item.name,
-            domains: new Set(item.domains),
-            itemsByDomain: item.items_by_domain,
-        })),
-        institutionalDomainLists: institutionalDomainData.map(item => ({
-            name: item.name,
-            domains: new Set(item.domains),
-        })),
-        publicInterestDomainLists: publicInterestDomainData.map(item => ({
-            name: item.name,
-            domains: new Set(item.domains),
-            itemsByDomain: item.items_by_domain,
-        })),
+        corporateDomainLists: domainIndexData.categories.commercial_corporate,
+        institutionalDomainLists: domainIndexData.categories.professional_publication,
+        listedDomainReasons,
+        publicInterestDomainLists: domainIndexData.categories.public_interest_organization,
         publicSuffixList: {
             getDomain: hostname => hostname.split('.').slice(-2).join('.'),
         },
@@ -292,7 +288,7 @@ assert.equal(publicationEnabled.verdict, undefined);
 const corporateDefault = decideSource('https://www.apple.com/example', defaultSources);
 assert.equal(corporateDefault.verdict, 'exclude');
 assert.deepEqual(Array.from(corporateDefault.categories), [ 'commercial_corporate' ]);
-assert.equal(corporateDefault.reasons[0].source_items.includes('Q312'), true);
+assert.equal(corporateDefault.reasons[0].list, 'wikidata_public_companies');
 const corporateEnabled = decideSource(
     'https://www.apple.com/example',
     { ...defaultSources, commercial_corporate: true }
@@ -326,10 +322,7 @@ assert.deepEqual(
     Array.from(australianCharity.categories),
     [ 'public_interest_organization' ]
 );
-assert.equal(
-    australianCharity.reasons[0].source_items.includes('97092607997'),
-    true
-);
+assert.equal(australianCharity.reasons[0].list, 'acnc_australia');
 const museum = decideSource(
     'https://www.desertmuseum.org/about/',
     defaultSources
@@ -339,7 +332,7 @@ assert.deepEqual(
     Array.from(museum.categories),
     [ 'public_interest_organization' ]
 );
-assert.equal(museum.reasons[0].source_items.includes('Q478839'), true);
+assert.equal(museum.reasons[0].list, 'wikidata_museums_botanical_gardens');
 assert.equal(
     decideSource('https://www.facebook.com/example', defaultSources).categories[0],
     'community_contribution'
@@ -386,26 +379,10 @@ const broadDom = detect(
 assert.equal(broadDom.some(item => item.name === 'SummerCart'), false);
 console.log('Passed: upstream commerce fingerprints require concrete artifacts');
 
-const commercialCode = controller.slice(
-    controller.indexOf('function listedDomainReasons('),
-    controller.indexOf('function searchPageURL(')
-);
-const commercialDomains = vm.runInNewContext(
-    commercialCode + ';deterministicDomainReasons',
-    {
-        commercialDomainLists: commercialDomainData.map(item => ({
-            name: item.name,
-            domains: new Set(item.domains),
-        })),
-        institutionalDomainLists: institutionalDomainData.map(item => ({
-            name: item.name,
-            domains: new Set(item.domains),
-        })),
-        publicSuffixList: {
-            getDomain: hostname => hostname.split('.').slice(-2).join('.'),
-        },
-        URL,
-    }
+const commercialDomains = url => listedDomainReasons(
+    url,
+    domainIndexData.categories.commercial_domain,
+    'commercial_domain'
 );
 const amazon = commercialDomains('https://www.amazon.com/example');
 assert.equal(amazon.some(item => item.list === 'ut1_shopping'), true);

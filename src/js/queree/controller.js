@@ -13,18 +13,19 @@
 /* globals browser */
 
 import {
+    domainIndexData,
+    listedDomainReasons,
+    loadDomainIndex,
+} from './domain-index.js';
+import {
     restrictedSourceNamespaceFromHostname,
     restrictedSourceNamespaces,
 } from './restricted-namespaces.js';
 import { approvedPlatformFromHostname } from './platforms.js';
 import commerceFingerprints from './vendor/commerce-fingerprints.js';
-import commercialDomainData from './vendor/commercial-domains.js';
-import corporateDomainData from './vendor/corporate-domains.js';
 import { detect } from './vendor/opentechalyzer/detect/engine.js';
 import { inspectionWindowName } from './constants.js';
-import institutionalDomainData from './vendor/institutional-domains.js';
 import { onBroadcast } from '../broadcast.js';
-import publicInterestDomainData from './vendor/public-interest-domains.js';
 import publicSuffixList from '../../lib/publicsuffixlist/publicsuffixlist.js';
 import µb from '../background.js';
 
@@ -45,42 +46,28 @@ const browserPolicyErrors = new Set([
     'NS_ERROR_SOCIALTRACKING_URI',
     'NS_ERROR_EMAILTRACKING_URI',
 ]);
-const commercialDomainLists = commercialDomainData.map(item => ({
-    name: item.name,
-    domains: new Set(item.domains),
-}));
-const corporateDomainLists = corporateDomainData.map(item => ({
-    name: item.name,
-    domains: new Set(item.domains),
-    itemsByDomain: item.items_by_domain,
-}));
-const institutionalDomainLists = institutionalDomainData.map(item => ({
-    name: item.name,
-    domains: new Set(item.domains),
-}));
-const publicInterestDomainLists = publicInterestDomainData.map(item => ({
-    name: item.name,
-    domains: new Set(item.domains),
-    itemsByDomain: item.items_by_domain,
-}));
+const commercialDomainLists = domainIndexData.categories.commercial_domain;
+const corporateDomainLists = domainIndexData.categories.commercial_corporate;
+const institutionalDomainLists = domainIndexData.categories.professional_publication;
+const publicInterestDomainLists = domainIndexData.categories.public_interest_organization;
 const deterministicProfile = {
     engine: 'opentechalyzer:a3d30e479c91c06732ef88867d69b7feef8f3f35',
     fingerprints: 'webappanalyzer:d91f7e510e93457041bea874e8a9ffb011e3e4fe',
-    domain_lists: commercialDomainData.map(item => ({
+    domain_lists: commercialDomainLists.map(item => ({
         name: item.name,
         sha256: item.sha256,
     })),
-    corporate_lists: corporateDomainData.map(item => ({
+    corporate_lists: corporateDomainLists.map(item => ({
         name: item.name,
         sha256: item.sha256,
         retrieved_at: item.retrieved_at,
     })),
-    institutional_lists: institutionalDomainData.map(item => ({
+    institutional_lists: institutionalDomainLists.map(item => ({
         name: item.name,
         sha256: item.sha256,
     })),
     restricted_source_namespaces: restrictedSourceNamespaces,
-    public_interest_lists: publicInterestDomainData.map(item => ({
+    public_interest_lists: publicInterestDomainLists.map(item => ({
         name: item.name,
         sha256: item.sha256,
         extract_date: item.extract_date,
@@ -191,6 +178,7 @@ async function loadEngine() {
     const generation = policyGeneration;
     const promise = (async ( ) => {
         profileFailure = '';
+        await loadDomainIndex();
         if ( µb.readyToFilter !== true ) {
             await new Promise(resolve => {
                 const timer = setInterval(( ) => {
@@ -652,41 +640,6 @@ function sourceDecision(rawURL, controls) {
 }
 
 // Hunk-port of single_domain_search/research/website_categories.mjs.
-function listedDomainReasons(rawURL, lists, kind) {
-    let url;
-    try {
-        url = new URL(rawURL);
-    } catch {
-        return [];
-    }
-    if ( url.protocol !== 'http:' && url.protocol !== 'https:' ) { return []; }
-    const target = url.hostname.toLowerCase().replace(/\.$/, '');
-    const boundary = publicSuffixList.getDomain(target) || target;
-    const reasons = [];
-    for ( const list of lists ) {
-        let hostname = target;
-        while ( hostname ) {
-            if ( list.domains.has(hostname) ) {
-                const reason = {
-                    kind,
-                    list: list.name,
-                    matched_hostname: hostname,
-                };
-                const sourceItems = list.itemsByDomain?.[hostname];
-                if ( sourceItems !== undefined ) {
-                    reason.source_items = sourceItems;
-                }
-                reasons.push(reason);
-            }
-            if ( hostname === boundary ) { break; }
-            const dot = hostname.indexOf('.');
-            if ( dot === -1 ) { break; }
-            hostname = hostname.slice(dot + 1);
-        }
-    }
-    return reasons;
-}
-
 function deterministicDomainReasons(rawURL) {
     return listedDomainReasons(
         rawURL,
