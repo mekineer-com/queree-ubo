@@ -224,6 +224,7 @@ const decideSource = vm.runInNewContext(
         publicInterestDomainLists: publicInterestDomainData.map(item => ({
             name: item.name,
             domains: new Set(item.domains),
+            itemsByDomain: item.items_by_domain,
         })),
         publicSuffixList: {
             getDomain: hostname => hostname.split('.').slice(-2).join('.'),
@@ -316,6 +317,19 @@ const charityDisabled = decideSource(
     { ...defaultSources, public_interest_organization: false }
 );
 assert.equal(charityDisabled.verdict, 'exclude');
+const australianCharity = decideSource(
+    'https://www.planthealthaustralia.com.au/about-us/',
+    defaultSources
+);
+assert.equal(australianCharity.verdict, undefined);
+assert.deepEqual(
+    Array.from(australianCharity.categories),
+    [ 'public_interest_organization' ]
+);
+assert.equal(
+    australianCharity.reasons[0].source_items.includes('97092607997'),
+    true
+);
 assert.equal(
     decideSource('https://www.facebook.com/example', defaultSources).categories[0],
     'community_contribution'

@@ -61,6 +61,7 @@ const institutionalDomainLists = institutionalDomainData.map(item => ({
 const publicInterestDomainLists = publicInterestDomainData.map(item => ({
     name: item.name,
     domains: new Set(item.domains),
+    itemsByDomain: item.items_by_domain,
 }));
 const deterministicProfile = {
     engine: 'opentechalyzer:a3d30e479c91c06732ef88867d69b7feef8f3f35',
@@ -83,6 +84,7 @@ const deterministicProfile = {
         name: item.name,
         sha256: item.sha256,
         extract_date: item.extract_date,
+        retrieved_at: item.retrieved_at,
         rule: item.rule,
     })),
 };
