@@ -36,6 +36,7 @@ const scrollInterval = 750;
 const scrollLimit = 20;
 const observationPeriod = 20000;
 const inspectionTimeout = 90000;
+const batchTimeoutSlack = 10000;
 const commerceConfidence = 50;
 const challengeTitle = /(?:just a moment|attention required|verify you are human|prove your humanity)/i;
 const challengeURL = /[?&](?:captcha|challenge)=/i;
@@ -245,7 +246,11 @@ function detachFromSource(job) {
 }
 
 function releaseSlot(job, pending = Promise.resolve()) {
-    if ( job.started === false || job.slotReleased ) { return; }
+    if ( job.started === false ) { return; }
+    if ( job.slotReleased ) {
+        Promise.resolve(pending).catch(( ) => { });
+        return;
+    }
     job.slotReleased = true;
     Promise.resolve(pending).catch(( ) => { }).finally(( ) => {
         activeJobs -= 1;
@@ -264,9 +269,7 @@ function finish(job, result) {
         inspectionTabs.delete(job.tabId);
         removal = browser.tabs.remove(job.tabId);
     }
-    if ( job.started && job.creating !== true ) {
-        releaseSlot(job, removal);
-    }
+    if ( job.started ) { releaseSlot(job, removal); }
     job.resolve(result);
     if ( job.started === false && dispatchPaused === false ) { dispatch(); }
 }
@@ -490,6 +493,9 @@ async function start(job) {
     job.started = true;
     job.creating = true;
     activeJobs += 1;
+    job.timeout = setTimeout(( ) => {
+        finish(job, record(job, 'unresolved', [ { kind: 'incomplete_load' } ]));
+    }, inspectionTimeout);
     try {
         const tab = await browser.tabs.create({ active: false, url: 'about:blank' });
         job.creating = false;
@@ -508,9 +514,6 @@ async function start(job) {
         }
         job.tabId = tab.id;
         inspectionTabs.set(tab.id, job);
-        job.timeout = setTimeout(( ) => {
-            finish(job, record(job, 'unresolved', [ { kind: 'incomplete_load' } ]));
-        }, inspectionTimeout);
         await browser.tabs.update(tab.id, { url: job.url });
     } catch (reason) {
         job.creating = false;
@@ -534,7 +537,7 @@ function dispatch() {
     }
 }
 
-function enqueue(sourceTabId, item) {
+function enqueue(sourceTabId, item, batchJobs) {
     return new Promise(resolve => {
         const job = {
             id: item.id,
@@ -555,6 +558,7 @@ function enqueue(sourceTabId, item) {
             scrollSteps: 0,
             scrollDone: false,
         };
+        batchJobs.add(job);
         let jobs = sourceJobs.get(sourceTabId);
         if ( jobs === undefined ) {
             jobs = new Set();
@@ -689,31 +693,41 @@ export async function inspectResults(sourceTabId, items, sourceURL) {
         return items.map(item => record(item, 'unresolved', [ { kind } ]));
     }
     const seen = new Map();
-    const results = await Promise.all(items.map(item => {
-        const source = sourceDecision(item.url, currentSettings.sourceControls);
-        const categorizedItem = {
-            ...item,
-            sourceCategories: source?.categories || [],
-        };
-        if ( source?.verdict !== undefined ) {
-            return record(categorizedItem, source.verdict, source.reasons);
-        }
-        if ( source?.platform === undefined ) {
-            const reasons = deterministicDomainReasons(item.url);
-            if ( reasons.length !== 0 ) {
-                return record(categorizedItem, 'exclude', reasons);
+    const batchJobs = new Set();
+    const waves = Math.ceil(items.length / currentSettings.simultaneousInspections);
+    const batchTimer = setTimeout(( ) => {
+        cancelJobs(batchJobs, 'batch_timeout');
+    }, waves * inspectionTimeout + batchTimeoutSlack);
+    let results;
+    try {
+        results = await Promise.all(items.map(item => {
+            const source = sourceDecision(item.url, currentSettings.sourceControls);
+            const categorizedItem = {
+                ...item,
+                sourceCategories: source?.categories || [],
+            };
+            if ( source?.verdict !== undefined ) {
+                return record(categorizedItem, source.verdict, source.reasons);
             }
-        }
-        let pending = seen.get(item.url);
-        if ( pending === undefined ) {
-            pending = enqueue(sourceTabId, {
-                ...categorizedItem,
-                platform: source?.platform,
-            });
-            seen.set(item.url, pending);
-        }
-        return pending.then(result => ({ ...result, id: item.id }));
-    }));
+            if ( source?.platform === undefined ) {
+                const reasons = deterministicDomainReasons(item.url);
+                if ( reasons.length !== 0 ) {
+                    return record(categorizedItem, 'exclude', reasons);
+                }
+            }
+            let pending = seen.get(item.url);
+            if ( pending === undefined ) {
+                pending = enqueue(sourceTabId, {
+                    ...categorizedItem,
+                    platform: source?.platform,
+                }, batchJobs);
+                seen.set(item.url, pending);
+            }
+            return pending.then(result => ({ ...result, id: item.id }));
+        }));
+    } finally {
+        clearTimeout(batchTimer);
+    }
     source.calls -= 1;
     if ( source.calls === 0 && sourceJobs.has(sourceTabId) === false ) {
         sourceStates.delete(sourceTabId);

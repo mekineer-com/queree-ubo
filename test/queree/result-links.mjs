@@ -29,21 +29,57 @@ for ( const [ name, value ] of Object.entries({
     assert.match(background, new RegExp(`${name}: ${value}`));
     assert.match(settingsPage, new RegExp(`data-setting-name="${name}"`));
 }
-const collectCode=source.slice(source.indexOf('    function collect()'),source.indexOf('    function apply('));
+const collectCode=source.slice(source.indexOf('    function resultAnchor('),source.indexOf('    function apply('));
 const rawURLs=[
  'https://www.google.com/goto?url=CAESopaque',
  'https://www.google.com/url?url=https%3A%2F%2Fexample.net%2Fpage',
  'https://www.google.com/search?q=other',
  'https://example.org/direct',
 ];
-const headings=rawURLs.map(href=>({closest:()=>({href})}));
+const headings=rawURLs.map(href=>{
+    const anchor={href,closest:()=>({})};
+    return {closest:()=>anchor};
+});
+headings.push({closest:()=>({href:'https://not-a-result.example/',closest:()=>null})});
 const context={document:{querySelectorAll:()=>headings},processed:new WeakSet(),URL,Date};
 vm.createContext(context);
 const results=vm.runInContext(collectCode+';collect()',context);
 assert.deepEqual(Array.from(results,x=>x.url),[
  rawURLs[0], 'https://example.net/page',rawURLs[3],
 ]);
+console.log('Passed: only links inside Google result containers are collected');
+const emptyStatusCode=source.slice(
+    source.indexOf('    function emptySourceStatus('),
+    source.indexOf('    function scheduleEmptyResult(')
+);
+const sourceStatus=(title,text,pathname='/search')=>vm.runInNewContext(
+    emptyStatusCode+';emptySourceStatus()',
+    {
+        document:{
+            title,
+            body:{textContent:text},
+            querySelector:()=>null,
+            querySelectorAll:()=>[],
+        },
+        location:{pathname},
+    }
+);
+assert.equal(sourceStatus('Google','No results found for this query'),'no_results');
+assert.equal(sourceStatus('Google','Our systems detected unusual traffic'),'challenge');
+assert.equal(sourceStatus('Google','Unexpected page'),'unrecognized_markup');
+console.log('Passed: empty Google pages persist a specific terminal state');
 const controller=readFileSync(root + '/src/js/queree/controller.js','utf8');
+const startCode=controller.slice(
+    controller.indexOf('async function start('),
+    controller.indexOf('function dispatch(')
+);
+assert.ok(
+    startCode.indexOf('job.timeout = setTimeout') <
+        startCode.indexOf('await browser.tabs.create'),
+    'Inspection timeout must cover tab creation'
+);
+assert.match(controller, /cancelJobs\(batchJobs, 'batch_timeout'\)/);
+console.log('Passed: tab setup and the whole batch have completion deadlines');
 assert.match(
     controller,
     /const requiredLists = \[ 'adguard-generic' \];/,

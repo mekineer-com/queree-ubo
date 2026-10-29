@@ -26,12 +26,22 @@
     let status;
     let style;
     let toggle;
+    let emptyTimer;
+    let emptyStored = false;
+    const sourceSettleDelay = 5000;
     const excluded = new Set();
     const unresolved = new Set();
     const recorded = new Map();
 
     function resultContainer(anchor) {
         return anchor.closest('.MjjYud, [data-snhf]') || anchor.parentElement;
+    }
+
+    function resultAnchor(heading) {
+        const anchor = heading.closest('a[href]');
+        if ( anchor === null ) { return; }
+        if ( anchor.closest('.MjjYud, [data-snhf]') === null ) { return; }
+        return anchor;
     }
 
     function ensurePanel() {
@@ -66,8 +76,8 @@
     function collect() {
         const out = [];
         for ( const heading of document.querySelectorAll('h3') ) {
-            const anchor = heading.closest('a[href]');
-            if ( anchor === null ) { continue; }
+            const anchor = resultAnchor(heading);
+            if ( anchor === undefined ) { continue; }
             if ( processed.has(anchor) ) { continue; }
             let url;
             try {
@@ -118,14 +128,62 @@
         item.heading.after(label);
     }
 
-    async function storeResults() {
+    async function storeResults(sourceStatus = 'complete') {
         await browser.storage.local.set({
             quereeLastResults: JSON.stringify({
                 schema: 1,
                 captured_at: Date.now(),
+                source_status: sourceStatus,
                 results: Array.from(recorded.values()),
             }),
         });
+    }
+
+    function emptySourceStatus() {
+        const text = `${document.title}\n${document.body?.textContent || ''}`;
+        if (
+            /\/sorry(?:\/|$)/.test(location.pathname) ||
+            /(?:unusual traffic|verify you are human|not a robot|captcha)/i.test(text) ||
+            document.querySelector(
+                'form[action*="/sorry/"], iframe[src*="recaptcha"], #captcha-form'
+            ) !== null
+        ) {
+            return 'challenge';
+        }
+        if (
+            /(?:did not match any documents|no results found for)/i.test(text) ||
+            document.querySelector('#topstuff [role="heading"]') !== null
+        ) {
+            return 'no_results';
+        }
+        return 'unrecognized_markup';
+    }
+
+    function hasResultAnchor() {
+        return Array.from(document.querySelectorAll('h3')).some(heading =>
+            resultAnchor(heading) !== undefined
+        );
+    }
+
+    function scheduleEmptyResult() {
+        if ( emptyStored || emptyTimer !== undefined ) { return; }
+        emptyTimer = setTimeout(async ( ) => {
+            emptyTimer = undefined;
+            if (
+                enabled === false || running || document.readyState !== 'complete' ||
+                hasResultAnchor()
+            ) {
+                scan();
+                return;
+            }
+            emptyStored = true;
+            ensurePanel();
+            const sourceStatus = emptySourceStatus();
+            status.textContent = sourceStatus === 'no_results'
+                ? 'No Google results'
+                : 'Google results could not be read';
+            await storeResults(sourceStatus);
+        }, sourceSettleDelay);
     }
 
     async function scan() {
@@ -135,7 +193,15 @@
             return;
         }
         const items = collect();
-        if ( items.length === 0 ) { return; }
+        if ( items.length === 0 ) {
+            if ( recorded.size === 0 && hasResultAnchor() === false ) {
+                scheduleEmptyResult();
+            }
+            return;
+        }
+        clearTimeout(emptyTimer);
+        emptyTimer = undefined;
+        emptyStored = false;
         running = true;
         const scanGeneration = generation;
         ensurePanel();
@@ -170,6 +236,9 @@
         if ( enabled === false ) { return; }
         enabled = false;
         generation += 1;
+        clearTimeout(emptyTimer);
+        emptyTimer = undefined;
+        emptyStored = false;
         observer?.disconnect();
         observer = undefined;
         for ( const node of excluded ) { node.hidden = false; }
