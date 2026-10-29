@@ -489,9 +489,10 @@ const selectionCode = controller.slice(
     controller.indexOf('function selectCommerceDetection('),
     controller.indexOf('async function completed(')
 );
-const selectCommerce = vm.runInNewContext(
-    selectionCode + ';selectCommerceDetection'
+const commercePolicy = vm.runInNewContext(
+    selectionCode + ';({selectCommerceDetection,commerceExcludesPage})'
 );
+const selectCommerce = commercePolicy.selectCommerceDetection;
 const cartDetection = { name: 'Cart Functionality', categories: [ 'ecommerce' ] };
 const wooDetection = { name: 'WooCommerce', categories: [ 'ecommerce' ] };
 assert.equal(selectCommerce([ cartDetection ], [ 'cart' ]), undefined);
@@ -503,4 +504,16 @@ assert.equal(
     selectCommerce([ cartDetection, wooDetection ], [ 'cart' ]).name,
     'WooCommerce'
 );
+const storeDecision = { signals: [ 'cart' ] };
+assert.equal(
+    commercePolicy.commerceExcludesPage({ sourceCategories: [] }, storeDecision),
+    true
+);
+for ( const category of [ 'government_education', 'public_interest_organization' ] ) {
+    const job = { sourceCategories: [ category ] };
+    assert.equal(commercePolicy.commerceExcludesPage(job, storeDecision), false);
+    assert.equal(commercePolicy.commerceExcludesPage(job, {
+        signals: [ 'merchant-offer', 'add-to-cart' ],
+    }), true);
+}
 console.log('Passed: generic cart evidence needs independent corroboration');

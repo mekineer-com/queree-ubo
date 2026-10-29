@@ -423,6 +423,17 @@ function selectCommerceDetection(detections, activeCommerce) {
     if ( activeCommerce.includes('merchant-offer') ) { return ecommerce[0]; }
 }
 
+function commerceExcludesPage(job, commerce) {
+    const protectedSource = job.sourceCategories.some(category =>
+        category === 'government_education' ||
+        category === 'public_interest_organization'
+    );
+    if ( protectedSource === false ) { return true; }
+    const signals = new Set(commerce.signals);
+    return signals.has('merchant-offer') &&
+        (signals.has('add-to-cart') || signals.has('add-to-cart-api'));
+}
+
 async function completed(job, navigationId) {
     if ( job.finished ) { return; }
     let tab;
@@ -491,14 +502,16 @@ async function completed(job, navigationId) {
     if ( job.platform === undefined ) {
         const commerce = await commerceDecision(job, navigationId, url);
         if ( job.finished || job.navigationId !== navigationId ) { return; }
-        if (
-            commerce?.kind === 'commercial_store' ||
-            commerce?.kind === 'affiliate_link'
-        ) {
+        if ( commerce?.kind === 'affiliate_link' ) {
             finish(job, record(job, 'exclude', [ commerce ]));
             return;
         }
-        if ( commerce !== undefined ) {
+        if ( commerce?.kind === 'commercial_store' ) {
+            if ( commerceExcludesPage(job, commerce) ) {
+                finish(job, record(job, 'exclude', [ commerce ]));
+                return;
+            }
+        } else if ( commerce !== undefined ) {
             finish(job, record(job, 'unresolved', [ commerce ]));
             return;
         }
