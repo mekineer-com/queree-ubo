@@ -942,7 +942,8 @@ function changedSearchPageParts(before, after) {
     const oldURL = new URL(before);
     const newURL = new URL(after);
     if ( oldURL.origin !== newURL.origin || oldURL.pathname !== newURL.pathname ) {
-        return 'location';
+        return `${oldURL.hostname}${oldURL.pathname}->` +
+            `${newURL.hostname}${newURL.pathname}`;
     }
     const keys = new Set([ ...oldURL.searchParams.keys(), ...newURL.searchParams.keys() ]);
     return Array.from(keys).filter(key =>
