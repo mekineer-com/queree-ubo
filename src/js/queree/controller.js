@@ -401,7 +401,7 @@ async function commerceDecision(job, navigationId, url) {
         };
     }
     const detection = selectCommerceDetection(detections, state.activeCommerce);
-    if ( detection === undefined ) { return; }
+    if ( detection === undefined || state.activeCommerce.length === 0 ) { return; }
     return {
         kind: 'commercial_store',
         technology: detection.name,
