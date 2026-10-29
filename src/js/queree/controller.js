@@ -932,7 +932,10 @@ function cancelJobs(jobs, kind, detail = '') {
 
 function cancelSource(tabId, kind = 'source_closed', detail = '') {
     const source = sourceStates.get(tabId);
-    if ( source !== undefined ) { source.generation += 1; }
+    if ( source !== undefined ) {
+        clearTimeout(source.navigationTimer);
+        source.generation += 1;
+    }
     const jobs = sourceJobs.get(tabId);
     if ( jobs === undefined ) { return; }
     cancelJobs(jobs, kind, detail);
@@ -998,15 +1001,28 @@ async function refreshProfile(message) {
 
 browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
     const source = sourceStates.get(tabId);
-    const nextPageURL = changeInfo.url && searchPageURL(changeInfo.url);
-    if (
-        nextPageURL && source !== undefined && nextPageURL !== source.pageURL
-    ) {
-        cancelSource(
-            tabId,
-            'source_navigated',
-            `changed:${changedSearchPageParts(source.pageURL, nextPageURL)}`
-        );
+    if ( changeInfo.url && source !== undefined ) {
+        clearTimeout(source.navigationTimer);
+        const sourceGeneration = source.generation;
+        source.navigationTimer = setTimeout(async ( ) => {
+            if (
+                sourceStates.get(tabId) !== source ||
+                source.generation !== sourceGeneration
+            ) { return; }
+            let tab;
+            try {
+                tab = await browser.tabs.get(tabId);
+            } catch {
+                return;
+            }
+            const nextPageURL = searchPageURL(tab.url);
+            if ( nextPageURL === source.pageURL ) { return; }
+            cancelSource(
+                tabId,
+                'source_navigated',
+                `changed:${changedSearchPageParts(source.pageURL, nextPageURL)}`
+            );
+        }, 1000);
     }
     const job = inspectionTabs.get(tabId);
     if ( job === undefined ) { return; }
