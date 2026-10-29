@@ -21,6 +21,7 @@ import {
     restrictedSourceNamespaceFromHostname,
     restrictedSourceNamespaces,
 } from './restricted-namespaces.js';
+import { ContributionOutbox } from './contribution.js';
 import { approvedPlatformFromHostname } from './platforms.js';
 import commerceFingerprints from './vendor/commerce-fingerprints.js';
 import { detect } from './vendor/opentechalyzer/detect/engine.js';
@@ -41,6 +42,8 @@ const observationPeriod = 20000;
 const inspectionTimeout = 90000;
 const batchTimeoutSlack = 10000;
 const commerceConfidence = 50;
+const contributionAvailable = false;
+const contributionPolicyRevision = '2026-10-29.1';
 const challengeTitle = /(?:just a moment|attention required|verify you are human|prove your humanity)/i;
 const challengeURL = /[?&](?:captcha|challenge)=/i;
 const browserPolicyErrors = new Set([
@@ -91,6 +94,12 @@ let engineReady;
 let policyGeneration = 0;
 let profile;
 let profileFailure = '';
+let deterministicManifestDigest;
+
+const contributionOutbox = new ContributionOutbox({
+    storage: browser.storage.local,
+    alarms: browser.alarms,
+});
 
 function now() {
     return new Date().toISOString();
@@ -115,6 +124,8 @@ function settings() {
             1,
             Math.floor(Number(µb.userSettings.quereeSimultaneousInspections) || 1)
         ),
+        contribute: contributionAvailable &&
+            µb.userSettings.quereeContribute === true,
     };
 }
 
@@ -250,6 +261,26 @@ function record(job, verdict, reasons = []) {
     };
 }
 
+async function contributionProducer() {
+    deterministicManifestDigest ??= await sha256([
+        JSON.stringify(deterministicProfile),
+    ]);
+    if ( profile?.version === undefined ) { return; }
+    return {
+        extension_release: `${browser.runtime.getManifest().version}+queree.1`,
+        policy_revision: contributionPolicyRevision,
+        ad_profile_digest: `sha256:${profile.version}`,
+        deterministic_manifest_digest: `sha256:${deterministicManifestDigest}`,
+    };
+}
+
+async function contributeCandidate(result) {
+    if ( settings().contribute === false ) { return; }
+    const producer = await contributionProducer();
+    if ( producer === undefined || settings().contribute === false ) { return; }
+    await contributionOutbox.enqueue(result.url, producer);
+}
+
 function detachFromSource(job) {
     const jobs = sourceJobs.get(job.sourceTabId);
     if ( jobs === undefined ) { return; }
@@ -285,6 +316,9 @@ function finish(job, result) {
     }
     if ( job.started ) { releaseSlot(job, removal); }
     job.resolve(result);
+    if ( result.verdict === 'candidate' ) {
+        contributeCandidate(result).catch(( ) => { });
+    }
     if ( job.started === false && dispatchPaused === false ) { dispatch(); }
 }
 
@@ -779,6 +813,9 @@ function searchPageURL(rawURL) {
 
 export async function inspectResults(sourceTabId, items, sourceURL, batchId) {
     const currentSettings = settings();
+    if ( contributionAvailable ) {
+        contributionOutbox.setEnabled(currentSettings.contribute).catch(( ) => { });
+    }
     if ( currentSettings.enabled === false ) { return []; }
     let source = sourceStates.get(sourceTabId);
     if ( source === undefined ) {
@@ -1209,7 +1246,14 @@ browser.storage.onChanged.addListener((changes, area) => {
     if ( changes.quereeSimultaneousInspections !== undefined ) {
         dispatch();
     }
+    if ( changes.quereeContribute !== undefined ) {
+        if ( contributionAvailable ) {
+            contributionOutbox.setEnabled(settings().contribute).catch(( ) => { });
+        }
+    }
 });
+
+browser.alarms.onAlarm.addListener(alarm => contributionOutbox.onAlarm(alarm));
 
 browser.runtime.onMessage.addListener((message, sender) => {
     if ( message?.what !== 'quereeIsInspectionTab' ) { return; }

@@ -112,6 +112,9 @@ assert.match(firefoxManifest, /https:\/\/www\.bing\.com\/search\*/);
 assert.match(source, /const unknownSourceDeadline = 120000;/);
 console.log('Passed: delayed Google challenges replace provisional unknown markup');
 const controller=readFileSync(root + '/src/js/queree/controller.js','utf8');
+assert.match(controller, /const contributionAvailable = false;/);
+assert.match(settingsPage, /quereeContribute[^>]*disabled/);
+console.log('Passed: server contribution remains unavailable and off by default');
 const startCode=controller.slice(
     controller.indexOf('async function start('),
     controller.indexOf('function dispatch(')
