@@ -930,12 +930,25 @@ function cancelJobs(jobs, kind, detail = '') {
     dispatch();
 }
 
-function cancelSource(tabId, kind = 'source_closed') {
+function cancelSource(tabId, kind = 'source_closed', detail = '') {
     const source = sourceStates.get(tabId);
     if ( source !== undefined ) { source.generation += 1; }
     const jobs = sourceJobs.get(tabId);
     if ( jobs === undefined ) { return; }
-    cancelJobs(jobs, kind);
+    cancelJobs(jobs, kind, detail);
+}
+
+function changedSearchPageParts(before, after) {
+    const oldURL = new URL(before);
+    const newURL = new URL(after);
+    if ( oldURL.origin !== newURL.origin || oldURL.pathname !== newURL.pathname ) {
+        return 'location';
+    }
+    const keys = new Set([ ...oldURL.searchParams.keys(), ...newURL.searchParams.keys() ]);
+    return Array.from(keys).filter(key =>
+        oldURL.searchParams.getAll(key).join('\n') !==
+            newURL.searchParams.getAll(key).join('\n')
+    ).sort().join(',');
 }
 
 function resetProfile(kind, detail = '') {
@@ -984,11 +997,15 @@ async function refreshProfile(message) {
 
 browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
     const source = sourceStates.get(tabId);
+    const nextPageURL = changeInfo.url && searchPageURL(changeInfo.url);
     if (
-        changeInfo.url && source !== undefined &&
-        searchPageURL(changeInfo.url) !== source.pageURL
+        nextPageURL && source !== undefined && nextPageURL !== source.pageURL
     ) {
-        cancelSource(tabId, 'source_navigated');
+        cancelSource(
+            tabId,
+            'source_navigated',
+            `changed:${changedSearchPageParts(source.pageURL, nextPageURL)}`
+        );
     }
     const job = inspectionTabs.get(tabId);
     if ( job === undefined ) { return; }
@@ -1004,7 +1021,7 @@ browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
 
 browser.webNavigation.onCommitted.addListener(details => {
     if ( details.frameId !== 0 ) { return; }
-    cancelSource(details.tabId, 'source_navigated');
+    cancelSource(details.tabId, 'source_navigated', 'document_committed');
     const job = inspectionTabs.get(details.tabId);
     if ( job === undefined ) { return; }
     // History restoration can commit a new document without a network request.
