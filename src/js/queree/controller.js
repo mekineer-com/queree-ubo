@@ -1003,6 +1003,13 @@ export function inspectionRequestFinished(details) {
         return;
     }
     if (
+        job.platform !== undefined &&
+        details.type !== 'main_frame'
+    ) {
+        scheduleCompletion(job);
+        return;
+    }
+    if (
         (details.error || details.statusCode >= 400) &&
         [ 'main_frame', 'script', 'stylesheet', 'xmlhttprequest', 'sub_frame' ].includes(details.type)
     ) {

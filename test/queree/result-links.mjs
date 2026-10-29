@@ -364,7 +364,19 @@ requestFinished({
 });
 assert.equal(requestOutcome.outcome, 'unresolved');
 assert.equal(requestOutcome.reasons[0].kind, 'resource_load_failed');
-console.log('Passed: browser anti-tracking cancellations are not page failures');
+requestOutcome = undefined;
+requestJob.platform = 'youtube.com';
+requestJob.requests.add('platform-subresource');
+completionScheduled = false;
+requestFinished({
+    tabId: 1,
+    requestId: 'platform-subresource',
+    type: 'xmlhttprequest',
+    statusCode: 429,
+});
+assert.equal(requestOutcome, undefined);
+assert.equal(completionScheduled, true);
+console.log('Passed: platform and browser-policy subresource failures may settle');
 
 const sourceCode = controller.slice(
     controller.indexOf('function sourceDecision('),
