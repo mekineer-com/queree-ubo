@@ -27,8 +27,10 @@
     let style;
     let toggle;
     let emptyTimer;
+    let emptyStartedAt;
     let emptyStored = false;
     const sourceSettleDelay = 5000;
+    const unknownSourceDeadline = 30000;
     const excluded = new Set();
     const unresolved = new Set();
     const recorded = new Map();
@@ -165,8 +167,10 @@
         );
     }
 
-    function scheduleEmptyResult() {
+    function scheduleEmptyResult(delay = sourceSettleDelay) {
         if ( emptyStored || emptyTimer !== undefined ) { return; }
+        emptyStartedAt ??= Date.now();
+        const remaining = unknownSourceDeadline - (Date.now() - emptyStartedAt);
         emptyTimer = setTimeout(async ( ) => {
             emptyTimer = undefined;
             if (
@@ -176,14 +180,21 @@
                 scan();
                 return;
             }
+            const sourceStatus = emptySourceStatus();
+            if (
+                sourceStatus === 'unrecognized_markup' &&
+                Date.now() - emptyStartedAt < unknownSourceDeadline
+            ) {
+                scheduleEmptyResult(unknownSourceDeadline - (Date.now() - emptyStartedAt));
+                return;
+            }
             emptyStored = true;
             ensurePanel();
-            const sourceStatus = emptySourceStatus();
             status.textContent = sourceStatus === 'no_results'
                 ? 'No Google results'
                 : 'Google results could not be read';
             await storeResults(sourceStatus);
-        }, sourceSettleDelay);
+        }, Math.min(delay, Math.max(0, remaining)));
     }
 
     async function scan() {
@@ -201,6 +212,7 @@
         }
         clearTimeout(emptyTimer);
         emptyTimer = undefined;
+        emptyStartedAt = undefined;
         emptyStored = false;
         running = true;
         const scanGeneration = generation;
@@ -238,6 +250,7 @@
         generation += 1;
         clearTimeout(emptyTimer);
         emptyTimer = undefined;
+        emptyStartedAt = undefined;
         emptyStored = false;
         observer?.disconnect();
         observer = undefined;
@@ -261,7 +274,13 @@
         if ( enabled ) { return; }
         enabled = true;
         generation += 1;
-        observer = new MutationObserver(( ) => scan());
+        observer = new MutationObserver(( ) => {
+            if ( emptyStored === false && recorded.size === 0 ) {
+                clearTimeout(emptyTimer);
+                emptyTimer = undefined;
+            }
+            scan();
+        });
         observer.observe(document.documentElement, {
             childList: true,
             subtree: true,

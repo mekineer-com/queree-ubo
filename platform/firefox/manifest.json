@@ -97,7 +97,9 @@
     {
       "matches": [
         "https://www.google.com/search*",
-        "https://www.google.com.pe/search*"
+        "https://www.google.com.pe/search*",
+        "https://www.google.com/sorry/*",
+        "https://www.google.com.pe/sorry/*"
       ],
       "js": [
         "/js/queree/search-results.js"

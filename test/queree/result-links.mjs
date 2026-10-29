@@ -18,6 +18,7 @@ loadDomainIndexFromBuffer(domainIndex.buffer.slice(
 ));
 const source=readFileSync(root + '/src/js/queree/search-results.js','utf8');
 const background=readFileSync(root + '/src/js/background.js','utf8');
+const firefoxManifest=readFileSync(root + '/platform/firefox/manifest.json','utf8');
 const settingsPage=readFileSync(root + '/src/settings.html','utf8');
 for ( const [ name, value ] of Object.entries({
     quereeIncludeCommercialCorporate: false,
@@ -68,6 +69,9 @@ assert.equal(sourceStatus('Google','No results found for this query'),'no_result
 assert.equal(sourceStatus('Google','Our systems detected unusual traffic'),'challenge');
 assert.equal(sourceStatus('Google','Unexpected page'),'unrecognized_markup');
 console.log('Passed: empty Google pages persist a specific terminal state');
+assert.match(firefoxManifest, /https:\/\/www\.google\.com\/sorry\/\*/);
+assert.match(source, /const unknownSourceDeadline = 30000;/);
+console.log('Passed: delayed Google challenges replace provisional unknown markup');
 const controller=readFileSync(root + '/src/js/queree/controller.js','utf8');
 const startCode=controller.slice(
     controller.indexOf('async function start('),
