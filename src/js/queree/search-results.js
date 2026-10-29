@@ -61,6 +61,21 @@
                     }
                     return url;
                 },
+                sourceReasons(url) {
+                    const source = url.searchParams.get('utm_source')?.toLowerCase();
+                    const medium = url.searchParams.get('utm_medium')?.toLowerCase();
+                    if (
+                        source === 'bing' &&
+                        /^(?:cpc|paidsearch|paid_search|ppc)$/.test(medium || '')
+                    ) {
+                        return [ {
+                            kind: 'search_advertising',
+                            engine: 'bing',
+                            medium,
+                        } ];
+                    }
+                    return [];
+                },
                 noResults: text => /there are no results for/i.test(text),
             };
         }
@@ -87,6 +102,7 @@
                         if ( url.pathname === '/goto' ) { return url; }
                     }
                 },
+                sourceReasons: ( ) => [],
                 noResults: text =>
                     /(?:did not match any documents|no results found for)/i.test(text) ||
                     document.querySelector('#topstuff [role="heading"]') !== null,
@@ -157,6 +173,7 @@
                 url: url.href,
                 anchor,
                 heading,
+                sourceReasons: adapter.sourceReasons(url),
             });
         }
         return out;
@@ -272,7 +289,11 @@
         const decisions = await vAPI.messaging.send('queree', {
             what: 'inspectResults',
             batchId,
-            items: items.map(({ id, url }) => ({ id, url })),
+            items: items.map(({ id, url, sourceReasons }) => ({
+                id,
+                url,
+                sourceReasons,
+            })),
         });
         if ( enabled === false || generation !== scanGeneration ) {
             running = false;

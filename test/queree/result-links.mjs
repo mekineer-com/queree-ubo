@@ -59,9 +59,10 @@ console.log('Passed: only links inside Google result containers are collected');
 const bingURLs=[
     'https://example.org/birding',
     'https://www.nps.gov/articles/birding-for-beginners.htm',
+    'https://store.example/birds?utm_source=bing&utm_medium=cpc',
 ];
 const bingRedirect='https://www.bing.com/ck/a?u=a1'+Buffer.from(bingURLs[0]).toString('base64url');
-const bingHeadings=[bingRedirect,bingURLs[1]].map(href=>{
+const bingHeadings=[bingRedirect,bingURLs[1],bingURLs[2]].map(href=>{
     const container={};
     const anchor={href,closest:()=>container};
     return {querySelector:()=>anchor};
@@ -73,6 +74,10 @@ const bingResults=vm.runInNewContext('(function(){'+collectCode+';return collect
     atob,TextDecoder,Uint8Array,
 });
 assert.deepEqual(Array.from(bingResults,x=>x.url),bingURLs);
+assert.deepEqual(
+    JSON.parse(JSON.stringify(bingResults[2].sourceReasons)),
+    [ { kind:'search_advertising',engine:'bing',medium:'cpc' } ]
+);
 console.log('Passed: Bing adapter collects only direct organic result links');
 const emptyStatusCode=source.slice(
     source.indexOf('    function emptySourceStatus('),
@@ -124,6 +129,8 @@ assert.match(
     /const requiredLists = \[ 'adguard-generic' \];/,
     'Quer.ee eligibility must not classify ordinary EasyList tracking blocks as advertising'
 );
+assert.match(controller, /@@\|\|static\.ads-twitter\.com\/uwt\.js\$script/);
+console.log('Passed: conversion-only X tag is a native uBO eligibility exception');
 const advertisingReasonCode=controller.slice(
     controller.indexOf('function advertisingReason('),
     controller.indexOf('export function filterInspectionRequest(')

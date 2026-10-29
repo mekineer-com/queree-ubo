@@ -30,6 +30,9 @@ import publicSuffixList from '../../lib/publicsuffixlist/publicsuffixlist.js';
 import µb from '../background.js';
 
 const requiredLists = [ 'adguard-generic' ];
+const eligibilityExceptions = [
+    '@@||static.ads-twitter.com/uwt.js$script',
+];
 const profileId = 'queree-ads';
 const settleDelay = 3000;
 const scrollInterval = 750;
@@ -174,6 +177,16 @@ async function sha256(parts) {
     ).join('');
 }
 
+function profileCompiledLists(lists) {
+    return [
+        ...lists.map(details => details.content),
+        µb.compileFilters(
+            eligibilityExceptions.join('\n'),
+            { assetKey: 'queree-eligibility-exceptions', trustedSource: true }
+        ),
+    ];
+}
+
 async function loadEngine() {
     if ( engineReady !== undefined ) { return engineReady; }
     const generation = policyGeneration;
@@ -199,12 +212,13 @@ async function loadEngine() {
         ) ) {
             throw new Error('Quer.ee filter profile is incomplete');
         }
-        const version = await sha256(lists.map(details => details.content));
+        const compiledLists = profileCompiledLists(lists);
+        const version = await sha256(compiledLists);
         if ( generation !== policyGeneration ) {
             throw new Error('Quer.ee filter profile changed while loading');
         }
         const loaded = await loadPolicyFrame(frame, {
-            compiledLists: lists.map(details => details.content),
+            compiledLists,
             pslSelfie: publicSuffixList.toSelfie(),
         });
         if ( generation !== policyGeneration ) {
@@ -714,6 +728,9 @@ export async function inspectResults(sourceTabId, items, sourceURL, batchId) {
     let completed = 0;
     try {
         results = await Promise.all(items.map(item => {
+            if ( item.sourceReasons?.length ) {
+                return record(item, 'exclude', item.sourceReasons);
+            }
             const source = sourceDecision(item.url, currentSettings.sourceControls);
             const categorizedItem = {
                 ...item,
@@ -989,7 +1006,7 @@ async function refreshProfile(message) {
         const lists = await Promise.all(requiredLists.map(key =>
             µb.getCompiledFilterList(key)
         ));
-        const version = await sha256(lists.map(details => details.content));
+        const version = await sha256(profileCompiledLists(lists));
         if ( profile?.version === version ) { return; }
     } catch {
     }
