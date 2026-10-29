@@ -37,7 +37,13 @@
             'shreddit-post[post-id],article[data-post-id]'
         );
         if ( post === false || post === null ) {
-            return { url: location.href, recognized: false };
+            return {
+                url: location.href,
+                recognized: false,
+                pending: document.querySelector(
+                    'form input[name="solution"]'
+                ) !== null,
+            };
         }
         const commercial = post.matches('[is-post-commercial-communication]') ||
             post.querySelector(

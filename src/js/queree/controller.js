@@ -451,6 +451,7 @@ async function platformDecision(job, navigationId, url) {
         job.finished || job.navigationId !== navigationId ||
         job.loaded !== true || state?.url !== url
     ) { return; }
+    if ( state.pending === true ) { return { verdict: 'pending' }; }
     if ( state.recognized !== true ) {
         return {
             verdict: 'unresolved',
@@ -524,6 +525,10 @@ async function completed(job, navigationId) {
         const platform = await platformDecision(job, navigationId, url);
         if ( job.finished || job.navigationId !== navigationId ) { return; }
         if ( platform === undefined ) { return; }
+        if ( platform.verdict === 'pending' ) {
+            scheduleCompletion(job);
+            return;
+        }
         finish(job, record(
             job,
             platform.verdict,

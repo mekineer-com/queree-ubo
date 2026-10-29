@@ -210,6 +210,17 @@ for ( const commercial of [ false, true ] ) {
         commercial ? 'reddit_commercial_communication' : undefined
     );
 }
+const redditChallenge = probe({
+    location: {
+        hostname: 'www.reddit.com', pathname: '/r/test/comments/abc123/post/',
+        href: 'https://www.reddit.com/r/test/comments/abc123/post/',
+    },
+    document: {
+        querySelector: selector => selector.includes('form input') ? {} : null,
+    },
+});
+assert.equal(redditChallenge.recognized, false);
+assert.equal(redditChallenge.pending, true);
 console.log('Passed: platform probe isolates official contributor disclosures');
 const keyCode=controller.slice(controller.indexOf('function searchPageURL('),controller.indexOf('export async function inspectResults('));
 const normalize=vm.runInNewContext(keyCode+';searchPageURL',{URL});
@@ -226,6 +237,7 @@ const url = 'https://example.net/article';
 let tabURL = url;
 let verdict;
 let platformResult = { verdict: 'candidate' };
+let completionRescheduled = false;
 let blockProbe = false;
 let resolveProbe;
 const browser = { tabs: {
@@ -250,7 +262,7 @@ const checkCompletion = vm.runInNewContext('(' + controller.slice(
     observationPeriod: 20000,
     challengeTitle: /never-matches/,
     challengeURL: /never-matches/,
-    scheduleCompletion: () => {},
+    scheduleCompletion: () => { completionRescheduled = true; },
     record: (_job, outcome) => outcome,
     finish: (_job, outcome) => { verdict = outcome; },
 });
@@ -302,6 +314,11 @@ platformResult = {
 await checkCompletion(job, 2, true);
 assert.equal(verdict, 'unresolved', 'Unknown platform layouts remain unresolved');
 verdict = undefined;
+platformResult = { verdict: 'pending' };
+completionRescheduled = false;
+await checkCompletion(job, 2, true);
+assert.equal(verdict, undefined, 'A platform challenge may finish before timeout');
+assert.equal(completionRescheduled, true);
 platformResult = { verdict: 'candidate' };
 job.platform = undefined;
 job.requests.clear();
