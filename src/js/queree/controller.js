@@ -434,6 +434,32 @@ function commerceExcludesPage(job, commerce) {
         (signals.has('add-to-cart') || signals.has('add-to-cart-api'));
 }
 
+async function platformDecision(job, navigationId, url) {
+    let state;
+    try {
+        [ state ] = await browser.tabs.executeScript(job.tabId, {
+            file: '/js/queree/platform-probe.js',
+            runAt: 'document_idle',
+        });
+    } catch {
+        return { kind: 'platform_probe_unavailable', platform: job.platform };
+    }
+    if (
+        job.finished || job.navigationId !== navigationId ||
+        job.loaded !== true || state?.url !== url
+    ) { return; }
+    if ( state.recognized !== true ) {
+        return { kind: 'platform_post_unrecognized', platform: job.platform };
+    }
+    if ( state.commercialDisclosure ) {
+        return {
+            kind: 'paid_promotion',
+            platform: job.platform,
+            disclosure: state.commercialDisclosure,
+        };
+    }
+}
+
 async function completed(job, navigationId) {
     if ( job.finished ) { return; }
     let tab;
@@ -499,7 +525,18 @@ async function completed(job, navigationId) {
         scheduleCompletion(job, remaining);
         return;
     }
-    if ( job.platform === undefined ) {
+    if ( job.platform !== undefined ) {
+        const platform = await platformDecision(job, navigationId, url);
+        if ( job.finished || job.navigationId !== navigationId ) { return; }
+        if ( platform?.kind === 'paid_promotion' ) {
+            finish(job, record(job, 'exclude', [ platform ]));
+            return;
+        }
+        if ( platform !== undefined ) {
+            finish(job, record(job, 'unresolved', [ platform ]));
+            return;
+        }
+    } else {
         const commerce = await commerceDecision(job, navigationId, url);
         if ( job.finished || job.navigationId !== navigationId ) { return; }
         if ( commerce?.kind === 'affiliate_link' ) {
@@ -515,13 +552,6 @@ async function completed(job, navigationId) {
             finish(job, record(job, 'unresolved', [ commerce ]));
             return;
         }
-    }
-    if ( job.platform !== undefined ) {
-        finish(job, record(job, 'unresolved', [ {
-            kind: 'poster_policy_not_implemented',
-            platform: job.platform,
-        } ]));
-        return;
     }
     finish(job, record(job, 'candidate'));
 }

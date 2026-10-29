@@ -21,6 +21,7 @@ const source=readFileSync(root + '/src/js/queree/search-results.js','utf8');
 const commerceProbe=readFileSync(root + '/src/js/queree/commerce-probe.js','utf8');
 const background=readFileSync(root + '/src/js/background.js','utf8');
 const firefoxManifest=readFileSync(root + '/platform/firefox/manifest.json','utf8');
+const platformProbe=readFileSync(root + '/src/js/queree/platform-probe.js','utf8');
 const settingsPage=readFileSync(root + '/src/settings.html','utf8');
 for ( const [ name, value ] of Object.entries({
     quereeIncludeCommercialCorporate: false,
@@ -165,6 +166,51 @@ assert.deepEqual(
     }
 );
 console.log('Passed: advertising evidence retains the matched request URL and type');
+const probe = context => vm.runInNewContext(platformProbe, context);
+const cleanYouTube = probe({
+    location: {
+        hostname: 'www.youtube.com', pathname: '/watch',
+        href: 'https://www.youtube.com/watch?v=clean',
+    },
+    document: {
+        querySelector: selector => selector.includes('VideoObject') ||
+            selector.includes('author') ? {} : null,
+        scripts: [ { textContent: '{}' } ],
+    },
+});
+assert.equal(cleanYouTube.recognized, true);
+assert.equal(cleanYouTube.commercialDisclosure, undefined);
+const paidYouTube = probe({
+    location: {
+        hostname: 'www.youtube.com', pathname: '/watch',
+        href: 'https://www.youtube.com/watch?v=paid',
+    },
+    document: {
+        querySelector: () => ({}),
+        scripts: [ { textContent:
+            '{"paidContentOverlay":{"paidContentOverlayRenderer":{}}}' } ],
+    },
+});
+assert.equal(paidYouTube.commercialDisclosure, 'youtube_paid_content');
+const redditPost = commercial => ({
+    matches: () => commercial,
+    querySelector: () => commercial ? {} : null,
+});
+for ( const commercial of [ false, true ] ) {
+    const result = probe({
+        location: {
+            hostname: 'www.reddit.com', pathname: '/r/test/comments/abc123/post/',
+            href: 'https://www.reddit.com/r/test/comments/abc123/post/',
+        },
+        document: { querySelector: () => redditPost(commercial) },
+    });
+    assert.equal(result.recognized, true);
+    assert.equal(
+        result.commercialDisclosure,
+        commercial ? 'reddit_commercial_communication' : undefined
+    );
+}
+console.log('Passed: platform probe isolates official contributor disclosures');
 const keyCode=controller.slice(controller.indexOf('function searchPageURL('),controller.indexOf('export async function inspectResults('));
 const normalize=vm.runInNewContext(keyCode+';searchPageURL',{URL});
 const a='https://www.google.com/search?q=faucet';
@@ -179,6 +225,7 @@ console.log('Passed: result URLs and volatile Google/Bing navigation tokens norm
 const url = 'https://example.net/article';
 let tabURL = url;
 let verdict;
+let platformReason;
 let blockProbe = false;
 let resolveProbe;
 const browser = { tabs: {
@@ -197,6 +244,7 @@ const checkCompletion = vm.runInNewContext('(' + controller.slice(
 ) + ')', {
     browser,
     commerceDecision: async () => undefined,
+    platformDecision: async () => platformReason,
     Date,
     settleDelay: 3000,
     observationPeriod: 20000,
@@ -232,8 +280,17 @@ verdict = undefined;
 tabURL = url;
 job.platform = 'reddit.com';
 await checkCompletion(job, 2, true);
-assert.equal(verdict, 'unresolved', 'A platform post is not accepted before poster checks');
+assert.equal(verdict, 'candidate', 'A recognized clean contribution may pass');
 verdict = undefined;
+platformReason = { kind: 'paid_promotion', platform: 'reddit.com' };
+await checkCompletion(job, 2, true);
+assert.equal(verdict, 'exclude', 'A declared commercial contribution is excluded');
+verdict = undefined;
+platformReason = { kind: 'platform_post_unrecognized', platform: 'reddit.com' };
+await checkCompletion(job, 2, true);
+assert.equal(verdict, 'unresolved', 'Unknown platform layouts remain unresolved');
+verdict = undefined;
+platformReason = undefined;
 job.platform = undefined;
 let committed;
 browser.webNavigation = { onCommitted: { addListener: callback => { committed = callback; } } };

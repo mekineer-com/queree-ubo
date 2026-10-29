@@ -576,7 +576,7 @@ try {
     if (
         platformDefault.platformHidden !== false ||
         platformDefault.unresolved !== 1 ||
-        platformDefault.reasons[0]?.reason !== 'poster_policy_not_implemented'
+        platformDefault.reasons[0]?.reason !== 'platform_post_unrecognized'
     ) {
         throw new Error(`Platform source control failed: ${JSON.stringify(platformDefault)}`);
     }
