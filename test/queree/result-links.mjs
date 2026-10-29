@@ -84,6 +84,9 @@ assert.ok(
 );
 assert.match(controller, /cancelJobs\(batchJobs, 'batch_timeout'\)/);
 console.log('Passed: tab setup and the whole batch have completion deadlines');
+assert.match(source, /Inspecting \$\{message\.completed\} of \$\{message\.total\} results/);
+assert.match(controller, /what: 'quereeInspectionProgress'/);
+console.log('Passed: each settled decision reports bounded batch progress');
 assert.match(
     controller,
     /const requiredLists = \[ 'adguard-generic' \];/,

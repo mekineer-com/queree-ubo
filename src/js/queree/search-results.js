@@ -29,6 +29,7 @@
     let emptyTimer;
     let emptyStartedAt;
     let emptyStored = false;
+    let activeBatchId;
     const sourceSettleDelay = 5000;
     const unknownSourceDeadline = 30000;
     const excluded = new Set();
@@ -216,10 +217,13 @@
         emptyStored = false;
         running = true;
         const scanGeneration = generation;
+        const batchId = `${scanGeneration}-${Date.now()}`;
+        activeBatchId = batchId;
         ensurePanel();
-        status.textContent = `Inspecting ${items.length} results...`;
+        status.textContent = `Inspecting 0 of ${items.length} results...`;
         const decisions = await vAPI.messaging.send('queree', {
             what: 'inspectResults',
+            batchId,
             items: items.map(({ id, url }) => ({ id, url })),
         });
         if ( enabled === false || generation !== scanGeneration ) {
@@ -261,6 +265,7 @@
         excluded.clear();
         unresolved.clear();
         recorded.clear();
+        activeBatchId = undefined;
         panel?.remove();
         style?.remove();
         panel = status = style = toggle = undefined;
@@ -289,11 +294,19 @@
     }
 
     browser.runtime.onMessage.addListener(message => {
-        if ( message?.what !== 'quereeSettingsChanged' ) { return; }
-        if ( message.enabled ) {
-            start();
-        } else {
-            stop();
+        if ( message?.what === 'quereeInspectionProgress' ) {
+            if ( running && message.batchId === activeBatchId ) {
+                status.textContent =
+                    `Inspecting ${message.completed} of ${message.total} results...`;
+            }
+            return;
+        }
+        if ( message?.what === 'quereeSettingsChanged' ) {
+            if ( message.enabled ) {
+                start();
+            } else {
+                stop();
+            }
         }
     });
 

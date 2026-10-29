@@ -660,7 +660,7 @@ function searchPageURL(rawURL) {
     return url.href;
 }
 
-export async function inspectResults(sourceTabId, items, sourceURL) {
+export async function inspectResults(sourceTabId, items, sourceURL, batchId) {
     const currentSettings = settings();
     if ( currentSettings.enabled === false ) { return []; }
     let source = sourceStates.get(sourceTabId);
@@ -699,6 +699,7 @@ export async function inspectResults(sourceTabId, items, sourceURL) {
         cancelJobs(batchJobs, 'batch_timeout');
     }, waves * inspectionTimeout + batchTimeoutSlack);
     let results;
+    let completed = 0;
     try {
         results = await Promise.all(items.map(item => {
             const source = sourceDecision(item.url, currentSettings.sourceControls);
@@ -724,7 +725,16 @@ export async function inspectResults(sourceTabId, items, sourceURL) {
                 seen.set(item.url, pending);
             }
             return pending.then(result => ({ ...result, id: item.id }));
-        }));
+        }).map(pending => Promise.resolve(pending).then(result => {
+            completed += 1;
+            browser.tabs.sendMessage(sourceTabId, {
+                what: 'quereeInspectionProgress',
+                batchId,
+                completed,
+                total: items.length,
+            }).catch(( ) => { });
+            return result;
+        })));
     } finally {
         clearTimeout(batchTimer);
     }
