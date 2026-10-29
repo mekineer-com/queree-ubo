@@ -120,6 +120,17 @@ assert.ok(
         startCode.indexOf('await browser.tabs.create'),
     'Inspection timeout must cover tab creation'
 );
+assert.match(firefoxManifest, /"tabHide"/);
+assert.ok(
+    startCode.indexOf('inspectionTabs.set(tab.id, job)') <
+        startCode.indexOf('await browser.tabs.hide(tab.id)') &&
+    startCode.indexOf('await browser.tabs.hide(tab.id)') <
+        startCode.indexOf('await browser.tabs.update(tab.id, { url: job.url })'),
+    'Inspection tabs must be registered and hidden before navigation'
+);
+assert.match(startCode, /hiddenTabIds\?\.includes\(tab\.id\) !== true/);
+assert.match(startCode, /kind: 'inspection_hide_failed'/);
+console.log('Passed: Firefox inspection tabs fail closed unless natively hidden');
 assert.match(controller, /cancelJobs\(batchJobs, 'batch_timeout'\)/);
 console.log('Passed: tab setup and the whole batch have completion deadlines');
 assert.match(source, /Inspecting \$\{message\.completed\} of \$\{message\.total\} results/);

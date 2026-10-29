@@ -551,6 +551,24 @@ async function start(job) {
         }
         job.tabId = tab.id;
         inspectionTabs.set(tab.id, job);
+        let hiddenTabIds;
+        try {
+            hiddenTabIds = await browser.tabs.hide(tab.id);
+        } catch (reason) {
+            if ( job.finished ) { return; }
+            finish(job, record(job, 'unresolved', [ {
+                kind: 'inspection_hide_failed',
+                detail: reason instanceof Error ? reason.message : String(reason),
+            } ]));
+            return;
+        }
+        if ( job.finished ) { return; }
+        if ( hiddenTabIds?.includes(tab.id) !== true ) {
+            finish(job, record(job, 'unresolved', [ {
+                kind: 'inspection_hide_failed',
+            } ]));
+            return;
+        }
         await browser.tabs.update(tab.id, { url: job.url });
     } catch (reason) {
         job.creating = false;
