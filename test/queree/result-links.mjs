@@ -330,6 +330,16 @@ assert.equal(
     australianCharity.reasons[0].source_items.includes('97092607997'),
     true
 );
+const museum = decideSource(
+    'https://www.desertmuseum.org/about/',
+    defaultSources
+);
+assert.equal(museum.verdict, undefined);
+assert.deepEqual(
+    Array.from(museum.categories),
+    [ 'public_interest_organization' ]
+);
+assert.equal(museum.reasons[0].source_items.includes('Q478839'), true);
 assert.equal(
     decideSource('https://www.facebook.com/example', defaultSources).categories[0],
     'community_contribution'

@@ -1,0 +1,141 @@
+#!/usr/bin/env node
+
+/* globals process */
+
+import { createWriteStream, readFileSync } from 'node:fs';
+import { domainToASCII, pathToFileURL } from 'node:url';
+import { approvedPlatformFromHostname } from '../src/js/queree/platforms.js';
+import { createHash } from 'node:crypto';
+import { finished } from 'node:stream/promises';
+import publicSuffixList from '../src/lib/publicsuffixlist/publicsuffixlist.js';
+import { resolve } from 'node:path';
+
+const [ inputArgument, outputArgument ] = process.argv.slice(2);
+if ( inputArgument === undefined ) {
+    throw new Error(
+        'Usage: tools/make-queree-wikidata-public-interest-domains.mjs ' +
+        'wikidata.json [output.js]'
+    );
+}
+
+const inputPath = resolve(inputArgument);
+const outputPath = resolve(
+    outputArgument || 'src/js/queree/vendor/public-interest-domains.js'
+);
+const pslPath = resolve(
+    'dist/build/uAssets/main/thirdparties/publicsuffix.org/list/' +
+    'effective_tld_names.dat'
+);
+const input = readFileSync(inputPath);
+const pslText = readFileSync(pslPath, 'utf8');
+publicSuffixList.parse(pslText, domainToASCII);
+
+const classes = new Set([ 'Q33506', 'Q167346' ]); // Museum, botanical garden.
+const sharedHosts = new Set([
+    'gmail.com',
+    'instagram.com',
+    'linktr.ee',
+    'sites.google.com',
+]);
+
+function hostname(raw) {
+    let url;
+    try {
+        url = new URL(raw);
+    } catch {
+        return;
+    }
+    if ( url.protocol !== 'http:' && url.protocol !== 'https:' ) { return; }
+    if ( url.username || url.password ) { return; }
+    const value = domainToASCII(url.hostname.toLowerCase().replace(/\.$/, ''));
+    if ( value === '' || publicSuffixList.getDomain(value) === '' ) { return; }
+    return value.replace(/^www\./, '');
+}
+
+const query = [
+    'PREFIX wd: <http://www.wikidata.org/entity/>',
+    'PREFIX wdt: <http://www.wikidata.org/prop/direct/>',
+    'SELECT DISTINCT ?item ?class ?website WHERE {',
+    '  VALUES ?class { wd:Q33506 wd:Q167346 }',
+    '  ?item wdt:P31 ?class;',
+    '        wdt:P856 ?website.',
+    '}',
+].join('\n');
+const parsed = JSON.parse(input);
+const domains = new Map();
+const excluded = {
+    archive: 0,
+    invalid: 0,
+    out_of_scope: 0,
+    platform: 0,
+    shared_host: 0,
+};
+
+for ( const binding of parsed.results?.bindings || [] ) {
+    const item = binding.item?.value?.match(/\/entity\/(Q\d+)$/)?.[1];
+    const itemClass = binding.class?.value?.match(/\/entity\/(Q\d+)$/)?.[1];
+    if ( item === undefined || itemClass === undefined ) {
+        excluded.invalid += 1;
+        continue;
+    }
+    if ( classes.has(itemClass) === false ) {
+        excluded.out_of_scope += 1;
+        continue;
+    }
+    const domain = hostname(binding.website?.value || '');
+    if ( domain === undefined ) {
+        excluded.invalid += 1;
+        continue;
+    }
+    if ( domain === 'web.archive.org' ) {
+        excluded.archive += 1;
+        continue;
+    }
+    if ( approvedPlatformFromHostname(domain) !== undefined ) {
+        excluded.platform += 1;
+        continue;
+    }
+    if ( Array.from(sharedHosts).some(host =>
+        domain === host || domain.endsWith(`.${host}`)
+    ) ) {
+        excluded.shared_host += 1;
+        continue;
+    }
+    let items = domains.get(domain);
+    if ( items === undefined ) {
+        items = new Set();
+        domains.set(domain, items);
+    }
+    items.add(item);
+}
+if ( domains.size === 0 ) { throw new Error('Wikidata response had no usable domains'); }
+
+const sortedDomains = Array.from(domains.keys()).sort();
+const itemsByDomain = Object.fromEntries(sortedDomains.map(domain => [
+    domain,
+    Array.from(domains.get(domain)).sort((a, b) =>
+        Number(a.slice(1)) - Number(b.slice(1))
+    ),
+]));
+const existing = (await import(
+    `${pathToFileURL(outputPath).href}?updated=${Date.now()}`
+)).default.filter(item => item.name !== 'wikidata_museums_botanical_gardens');
+const data = [ ...existing, {
+    name: 'wikidata_museums_botanical_gardens',
+    source: 'https://query.wikidata.org/sparql',
+    license: 'CC0-1.0',
+    classes: Array.from(classes),
+    website_property: 'P856',
+    sha256: createHash('sha256').update(input).digest('hex'),
+    public_suffix_sha256: createHash('sha256').update(pslText).digest('hex'),
+    retrieved_at: new Date().toISOString(),
+    query,
+    excluded,
+    domains: sortedDomains,
+    items_by_domain: itemsByDomain,
+} ];
+const output = createWriteStream(outputPath);
+output.write('/* Generated from official charity and public-interest website fields. */\n\n');
+output.end(`export default ${JSON.stringify(data)};\n`);
+await finished(output);
+console.log(`Wrote ${domains.size} Wikidata public-interest domains to ${outputPath}`);
