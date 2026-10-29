@@ -3,6 +3,7 @@ import {
     listedDomainReasons,
     loadDomainIndexFromBuffer,
 } from '../../src/js/queree/domain-index.js';
+import { Buffer } from 'node:buffer';
 import assert from 'node:assert/strict';
 import commerceFingerprints from '../../src/js/queree/vendor/commerce-fingerprints.js';
 import { detect } from '../../src/js/queree/vendor/opentechalyzer/detect/engine.js';
@@ -59,7 +60,8 @@ const bingURLs=[
     'https://example.org/birding',
     'https://www.nps.gov/articles/birding-for-beginners.htm',
 ];
-const bingHeadings=bingURLs.map(href=>{
+const bingRedirect='https://www.bing.com/ck/a?u=a1'+Buffer.from(bingURLs[0]).toString('base64url');
+const bingHeadings=[bingRedirect,bingURLs[1]].map(href=>{
     const container={};
     const anchor={href,closest:()=>container};
     return {querySelector:()=>anchor};
@@ -68,6 +70,7 @@ bingHeadings.push({querySelector:()=>null});
 const bingResults=vm.runInNewContext('(function(){'+collectCode+';return collect()})()',{
     document:{querySelectorAll:()=>bingHeadings,querySelector:()=>null},
     location:{hostname:'www.bing.com'},processed:new WeakSet(),URL,Date,
+    atob,TextDecoder,Uint8Array,
 });
 assert.deepEqual(Array.from(bingResults,x=>x.url),bingURLs);
 console.log('Passed: Bing adapter collects only direct organic result links');
@@ -150,7 +153,7 @@ assert.equal(normalize(a),normalize(a+'&sei=late-navigation-token'));
 assert.notEqual(normalize(a),normalize(a+'&start=10'));
 assert.notEqual(normalize(a),normalize('https://www.google.com/search?q=pond'));
 const bing='https://www.bing.com/search?q=birdwatching';
-assert.equal(normalize(bing),normalize(bing+'&rdr=1&rdrig=opaque'));
+assert.equal(normalize(bing),normalize(bing+'&form=QBLH&rdr=1&rdrig=opaque'));
 assert.notEqual(normalize(bing),normalize(bing+'&first=11'));
 console.log('Passed: result URLs and volatile Google/Bing navigation tokens normalize correctly');
 
@@ -310,6 +313,9 @@ const defaultSources = {
     professional_publication: false,
     public_interest_organization: true,
 };
+assert.equal(decideSource('https://www.bing.com/search?q=test',defaultSources),undefined);
+assert.equal(decideSource('https://www.google.com/search?q=test',defaultSources),undefined);
+console.log('Passed: charity records cannot classify shared search engines');
 const platformDefault = decideSource(
     'https://www.reddit.com/r/example',
     defaultSources

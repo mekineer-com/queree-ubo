@@ -32,7 +32,9 @@ publicSuffixList.parse(pslText, domainToASCII);
 
 const sharedHosts = new Set([
     'acnc.gov.au',
+    'bing.com',
     'gmail.com',
+    'google.com',
     'instagram.com',
     'linktr.ee',
     'sites.google.com',

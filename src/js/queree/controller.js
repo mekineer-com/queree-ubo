@@ -658,9 +658,15 @@ function searchPageURL(rawURL) {
         // Google adds this navigation token after the result page starts running.
         url.searchParams.delete('sei');
     } else if ( url.hostname === 'www.bing.com' ) {
-        // Bing adds these redirect tokens after the result page starts running.
-        url.searchParams.delete('rdr');
-        url.searchParams.delete('rdrig');
+        const stable = new URL(`${url.origin}${url.pathname}`);
+        for ( const key of [
+            'q', 'first', 'filters', 'qft', 'scope', 'cc', 'setlang', 'mkt',
+        ] ) {
+            for ( const value of url.searchParams.getAll(key) ) {
+                stable.searchParams.append(key, value);
+            }
+        }
+        return stable.href;
     }
     url.hash = '';
     return url.href;

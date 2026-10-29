@@ -43,7 +43,24 @@
                 panelRoot: '#b_content',
                 resultAnchor: heading => heading.querySelector('a[href]'),
                 resultContainer: anchor => anchor.closest('li.b_algo'),
-                resultURL: url => url,
+                resultURL(url) {
+                    if ( url.hostname !== 'www.bing.com' || url.pathname !== '/ck/a' ) {
+                        return url;
+                    }
+                    const encoded = url.searchParams.get('u');
+                    if ( encoded?.startsWith('a1') === false ) { return url; }
+                    let base64 = encoded.slice(2).replace(/-/g, '+').replace(/_/g, '/');
+                    base64 += '='.repeat((4 - base64.length % 4) % 4);
+                    try {
+                        const bytes = Uint8Array.from(atob(base64), char =>
+                            char.charCodeAt(0)
+                        );
+                        const target = new URL(new TextDecoder().decode(bytes));
+                        if ( /^https?:$/.test(target.protocol) ) { return target; }
+                    } catch {
+                    }
+                    return url;
+                },
                 noResults: text => /there are no results for/i.test(text),
             };
         }
