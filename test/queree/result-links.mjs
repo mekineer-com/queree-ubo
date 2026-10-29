@@ -496,6 +496,7 @@ const selectCommerce = commercePolicy.selectCommerceDetection;
 const cartDetection = { name: 'Cart Functionality', categories: [ 'ecommerce' ] };
 const wooDetection = { name: 'WooCommerce', categories: [ 'ecommerce' ] };
 assert.equal(selectCommerce([ cartDetection ], [ 'cart' ]), undefined);
+assert.equal(selectCommerce([ wooDetection ], []).name, 'WooCommerce');
 assert.equal(
     selectCommerce([ cartDetection ], [ 'merchant-offer' ]).name,
     'Cart Functionality'
@@ -509,9 +510,17 @@ assert.equal(
     commercePolicy.commerceExcludesPage({ sourceCategories: [] }, storeDecision),
     true
 );
+assert.equal(
+    commercePolicy.commerceExcludesPage(
+        { sourceCategories: [] },
+        { signals: [] }
+    ),
+    true
+);
 for ( const category of [ 'government_education', 'public_interest_organization' ] ) {
     const job = { sourceCategories: [ category ] };
     assert.equal(commercePolicy.commerceExcludesPage(job, storeDecision), false);
+    assert.equal(commercePolicy.commerceExcludesPage(job, { signals: [] }), false);
     assert.equal(commercePolicy.commerceExcludesPage(job, {
         signals: [ 'merchant-offer', 'add-to-cart' ],
     }), true);
