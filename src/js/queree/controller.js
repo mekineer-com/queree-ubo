@@ -442,22 +442,32 @@ async function platformDecision(job, navigationId, url) {
             runAt: 'document_idle',
         });
     } catch {
-        return { kind: 'platform_probe_unavailable', platform: job.platform };
+        return {
+            verdict: 'unresolved',
+            reason: { kind: 'platform_probe_unavailable', platform: job.platform },
+        };
     }
     if (
         job.finished || job.navigationId !== navigationId ||
         job.loaded !== true || state?.url !== url
     ) { return; }
     if ( state.recognized !== true ) {
-        return { kind: 'platform_post_unrecognized', platform: job.platform };
+        return {
+            verdict: 'unresolved',
+            reason: { kind: 'platform_post_unrecognized', platform: job.platform },
+        };
     }
     if ( state.commercialDisclosure ) {
         return {
-            kind: 'paid_promotion',
-            platform: job.platform,
-            disclosure: state.commercialDisclosure,
+            verdict: 'exclude',
+            reason: {
+                kind: 'paid_promotion',
+                platform: job.platform,
+                disclosure: state.commercialDisclosure,
+            },
         };
     }
+    return { verdict: 'candidate' };
 }
 
 async function completed(job, navigationId) {
@@ -528,14 +538,13 @@ async function completed(job, navigationId) {
     if ( job.platform !== undefined ) {
         const platform = await platformDecision(job, navigationId, url);
         if ( job.finished || job.navigationId !== navigationId ) { return; }
-        if ( platform?.kind === 'paid_promotion' ) {
-            finish(job, record(job, 'exclude', [ platform ]));
-            return;
-        }
-        if ( platform !== undefined ) {
-            finish(job, record(job, 'unresolved', [ platform ]));
-            return;
-        }
+        if ( platform === undefined ) { return; }
+        finish(job, record(
+            job,
+            platform.verdict,
+            platform.reason ? [ platform.reason ] : []
+        ));
+        return;
     } else {
         const commerce = await commerceDecision(job, navigationId, url);
         if ( job.finished || job.navigationId !== navigationId ) { return; }

@@ -225,7 +225,7 @@ console.log('Passed: result URLs and volatile Google/Bing navigation tokens norm
 const url = 'https://example.net/article';
 let tabURL = url;
 let verdict;
-let platformReason;
+let platformResult = { verdict: 'candidate' };
 let blockProbe = false;
 let resolveProbe;
 const browser = { tabs: {
@@ -244,7 +244,7 @@ const checkCompletion = vm.runInNewContext('(' + controller.slice(
 ) + ')', {
     browser,
     commerceDecision: async () => undefined,
-    platformDecision: async () => platformReason,
+    platformDecision: async () => platformResult,
     Date,
     settleDelay: 3000,
     observationPeriod: 20000,
@@ -282,15 +282,21 @@ job.platform = 'reddit.com';
 await checkCompletion(job, 2, true);
 assert.equal(verdict, 'candidate', 'A recognized clean contribution may pass');
 verdict = undefined;
-platformReason = { kind: 'paid_promotion', platform: 'reddit.com' };
+platformResult = {
+    verdict: 'exclude',
+    reason: { kind: 'paid_promotion', platform: 'reddit.com' },
+};
 await checkCompletion(job, 2, true);
 assert.equal(verdict, 'exclude', 'A declared commercial contribution is excluded');
 verdict = undefined;
-platformReason = { kind: 'platform_post_unrecognized', platform: 'reddit.com' };
+platformResult = {
+    verdict: 'unresolved',
+    reason: { kind: 'platform_post_unrecognized', platform: 'reddit.com' },
+};
 await checkCompletion(job, 2, true);
 assert.equal(verdict, 'unresolved', 'Unknown platform layouts remain unresolved');
 verdict = undefined;
-platformReason = undefined;
+platformResult = { verdict: 'candidate' };
 job.platform = undefined;
 let committed;
 browser.webNavigation = { onCommitted: { addListener: callback => { committed = callback; } } };
