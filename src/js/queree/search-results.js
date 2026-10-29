@@ -1,6 +1,6 @@
 /*******************************************************************************
 
-    Quer.ee Google results integration
+    Quer.ee search results integration
     Copyright (C) 2026-present Marcos
 
     This program is free software: you can redistribute it and/or modify
@@ -36,15 +36,56 @@
     const unresolved = new Set();
     const recorded = new Map();
 
+    function searchEngineAdapter(hostname) {
+        if ( hostname === 'www.bing.com' ) {
+            return {
+                headingSelector: '#b_results > li.b_algo h2',
+                panelRoot: '#b_content',
+                resultAnchor: heading => heading.querySelector('a[href]'),
+                resultContainer: anchor => anchor.closest('li.b_algo'),
+                resultURL: url => url,
+                noResults: text => /there are no results for/i.test(text),
+            };
+        }
+        if ( /(^|\.)google\./.test(hostname) ) {
+            return {
+                headingSelector: 'h3',
+                panelRoot: '#search',
+                resultAnchor(heading) {
+                    const anchor = heading.closest('a[href]');
+                    if ( anchor?.closest('.MjjYud, [data-snhf]') === null ) { return; }
+                    return anchor || undefined;
+                },
+                resultContainer: anchor =>
+                    anchor.closest('.MjjYud, [data-snhf]') || anchor.parentElement,
+                resultURL(url) {
+                    if ( /(^|\.)google\./.test(url.hostname) === false ) { return url; }
+                    const target = url.searchParams.get('q') ||
+                        url.searchParams.get('url');
+                    if ( target === null ) { return; }
+                    try {
+                        return new URL(target);
+                    } catch {
+                        // Google's opaque /goto links resolve in the inspection tab.
+                        if ( url.pathname === '/goto' ) { return url; }
+                    }
+                },
+                noResults: text =>
+                    /(?:did not match any documents|no results found for)/i.test(text) ||
+                    document.querySelector('#topstuff [role="heading"]') !== null,
+            };
+        }
+    }
+
+    const adapter = searchEngineAdapter(location.hostname);
+    if ( adapter === undefined ) { return; }
+
     function resultContainer(anchor) {
-        return anchor.closest('.MjjYud, [data-snhf]') || anchor.parentElement;
+        return adapter.resultContainer(anchor);
     }
 
     function resultAnchor(heading) {
-        const anchor = heading.closest('a[href]');
-        if ( anchor === null ) { return; }
-        if ( anchor.closest('.MjjYud, [data-snhf]') === null ) { return; }
-        return anchor;
+        return adapter.resultAnchor(heading) || undefined;
     }
 
     function ensurePanel() {
@@ -73,12 +114,12 @@
             .queree-unresolved { color: #8a4b00; font: 12px/1.3 sans-serif; }
         `;
         document.documentElement.append(style);
-        (document.querySelector('#search') || document.body).prepend(panel);
+        (document.querySelector(adapter.panelRoot) || document.body).prepend(panel);
     }
 
     function collect() {
         const out = [];
-        for ( const heading of document.querySelectorAll('h3') ) {
+        for ( const heading of document.querySelectorAll(adapter.headingSelector) ) {
             const anchor = resultAnchor(heading);
             if ( anchor === undefined ) { continue; }
             if ( processed.has(anchor) ) { continue; }
@@ -90,17 +131,8 @@
                 continue;
             }
             if ( /^https?:$/.test(url.protocol) === false ) { continue; }
-            if ( /(^|\.)google\./.test(url.hostname) ) {
-                const target = url.searchParams.get('q') ||
-                    url.searchParams.get('url');
-                if ( target === null ) { continue; }
-                try {
-                    url = new URL(target);
-                } catch {
-                    // Google's opaque /goto links must resolve in the inspection tab.
-                    if ( url.pathname !== '/goto' ) { continue; }
-                }
-            }
+            url = adapter.resultURL(url);
+            if ( url === undefined ) { continue; }
             if ( /^https?:$/.test(url.protocol) === false ) { continue; }
             processed.add(anchor);
             out.push({
@@ -145,7 +177,7 @@
     function emptySourceStatus() {
         const text = `${document.title}\n${document.body?.textContent || ''}`;
         if (
-            /\/sorry(?:\/|$)/.test(location.pathname) ||
+            /\/(?:sorry|turing\/captcha)(?:\/|$)/.test(location.pathname) ||
             /(?:unusual traffic|verify you are human|not a robot|captcha)/i.test(text) ||
             document.querySelector(
                 'form[action*="/sorry/"], iframe[src*="recaptcha"], #captcha-form'
@@ -153,17 +185,14 @@
         ) {
             return 'challenge';
         }
-        if (
-            /(?:did not match any documents|no results found for)/i.test(text) ||
-            document.querySelector('#topstuff [role="heading"]') !== null
-        ) {
+        if ( adapter.noResults(text) ) {
             return 'no_results';
         }
         return 'unrecognized_markup';
     }
 
     function hasResultAnchor() {
-        return Array.from(document.querySelectorAll('h3')).some(heading =>
+        return Array.from(document.querySelectorAll(adapter.headingSelector)).some(heading =>
             resultAnchor(heading) !== undefined
         );
     }

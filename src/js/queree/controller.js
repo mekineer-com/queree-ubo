@@ -654,8 +654,14 @@ function deterministicDomainReasons(rawURL) {
 
 function searchPageURL(rawURL) {
     const url = new URL(rawURL);
-    // Google adds this navigation token after the result page starts running.
-    url.searchParams.delete('sei');
+    if ( /(^|\.)google\./.test(url.hostname) ) {
+        // Google adds this navigation token after the result page starts running.
+        url.searchParams.delete('sei');
+    } else if ( url.hostname === 'www.bing.com' ) {
+        // Bing adds these redirect tokens after the result page starts running.
+        url.searchParams.delete('rdr');
+        url.searchParams.delete('rdrig');
+    }
     url.hash = '';
     return url.href;
 }

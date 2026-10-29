@@ -30,7 +30,10 @@ for ( const [ name, value ] of Object.entries({
     assert.match(background, new RegExp(`${name}: ${value}`));
     assert.match(settingsPage, new RegExp(`data-setting-name="${name}"`));
 }
-const collectCode=source.slice(source.indexOf('    function resultAnchor('),source.indexOf('    function apply('));
+const collectCode=source.slice(
+    source.indexOf('    function searchEngineAdapter('),
+    source.indexOf('    function apply(')
+);
 const rawURLs=[
  'https://www.google.com/goto?url=CAESopaque',
  'https://www.google.com/url?url=https%3A%2F%2Fexample.net%2Fpage',
@@ -42,18 +45,37 @@ const headings=rawURLs.map(href=>{
     return {closest:()=>anchor};
 });
 headings.push({closest:()=>({href:'https://not-a-result.example/',closest:()=>null})});
-const context={document:{querySelectorAll:()=>headings},processed:new WeakSet(),URL,Date};
+const context={
+    document:{querySelectorAll:()=>headings,querySelector:()=>null},
+    location:{hostname:'www.google.com'},processed:new WeakSet(),URL,Date,
+};
 vm.createContext(context);
-const results=vm.runInContext(collectCode+';collect()',context);
+const results=vm.runInContext('(function(){'+collectCode+';return collect()})()',context);
 assert.deepEqual(Array.from(results,x=>x.url),[
  rawURLs[0], 'https://example.net/page',rawURLs[3],
 ]);
 console.log('Passed: only links inside Google result containers are collected');
+const bingURLs=[
+    'https://example.org/birding',
+    'https://www.nps.gov/articles/birding-for-beginners.htm',
+];
+const bingHeadings=bingURLs.map(href=>{
+    const container={};
+    const anchor={href,closest:()=>container};
+    return {querySelector:()=>anchor};
+});
+bingHeadings.push({querySelector:()=>null});
+const bingResults=vm.runInNewContext('(function(){'+collectCode+';return collect()})()',{
+    document:{querySelectorAll:()=>bingHeadings,querySelector:()=>null},
+    location:{hostname:'www.bing.com'},processed:new WeakSet(),URL,Date,
+});
+assert.deepEqual(Array.from(bingResults,x=>x.url),bingURLs);
+console.log('Passed: Bing adapter collects only direct organic result links');
 const emptyStatusCode=source.slice(
     source.indexOf('    function emptySourceStatus('),
     source.indexOf('    function scheduleEmptyResult(')
 );
-const sourceStatus=(title,text,pathname='/search')=>vm.runInNewContext(
+const sourceStatus=(title,text,pathname='/search',noResults=/no results found for/i)=>vm.runInNewContext(
     emptyStatusCode+';emptySourceStatus()',
     {
         document:{
@@ -62,14 +84,21 @@ const sourceStatus=(title,text,pathname='/search')=>vm.runInNewContext(
             querySelector:()=>null,
             querySelectorAll:()=>[],
         },
+        adapter:{noResults:value=>noResults.test(value)},
         location:{pathname},
     }
 );
 assert.equal(sourceStatus('Google','No results found for this query'),'no_results');
 assert.equal(sourceStatus('Google','Our systems detected unusual traffic'),'challenge');
 assert.equal(sourceStatus('Google','Unexpected page'),'unrecognized_markup');
-console.log('Passed: empty Google pages persist a specific terminal state');
+assert.equal(sourceStatus(
+    'Bing', 'There are no results for this query', '/search',
+    /there are no results for/i
+),'no_results');
+assert.equal(sourceStatus('Bing','Checking your browser','/turing/captcha'),'challenge');
+console.log('Passed: empty Google and Bing pages persist a specific terminal state');
 assert.match(firefoxManifest, /https:\/\/www\.google\.com\/sorry\/\*/);
+assert.match(firefoxManifest, /https:\/\/www\.bing\.com\/search\*/);
 assert.match(source, /const unknownSourceDeadline = 120000;/);
 console.log('Passed: delayed Google challenges replace provisional unknown markup');
 const controller=readFileSync(root + '/src/js/queree/controller.js','utf8');
@@ -120,7 +149,10 @@ const a='https://www.google.com/search?q=faucet';
 assert.equal(normalize(a),normalize(a+'&sei=late-navigation-token'));
 assert.notEqual(normalize(a),normalize(a+'&start=10'));
 assert.notEqual(normalize(a),normalize('https://www.google.com/search?q=pond'));
-console.log('Passed: opaque Google links, plain redirects, non-result links, sei updates, new search and pagination');
+const bing='https://www.bing.com/search?q=birdwatching';
+assert.equal(normalize(bing),normalize(bing+'&rdr=1&rdrig=opaque'));
+assert.notEqual(normalize(bing),normalize(bing+'&first=11'));
+console.log('Passed: result URLs and volatile Google/Bing navigation tokens normalize correctly');
 
 const url = 'https://example.net/article';
 let tabURL = url;
