@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+LOCK="$ROOT/tools/queree-release-sources.lock"
+ASSETS="$ROOT/dist/build/uAssets"
+SOURCE_DEPS="$ROOT/dist/build/queree-release-sources"
+RELEASES="$ROOT/dist/releases"
+
+. "$LOCK"
+
+[ -z "$(git -C "$ROOT" status --porcelain)" ] || {
+    echo "Refusing to release a dirty worktree" >&2
+    exit 1
+}
+
+verify_revision() {
+    directory=$1
+    expected=$2
+    [ -d "$directory/.git" ] || {
+        echo "Missing pinned source checkout: $directory" >&2
+        exit 1
+    }
+    actual=$(git -C "$directory" rev-parse HEAD)
+    [ "$actual" = "$expected" ] || {
+        echo "Wrong revision in $directory: $actual" >&2
+        exit 1
+    }
+}
+
+verify_revision "$ASSETS/main" "$UASSETS_MAIN_COMMIT"
+verify_revision "$ASSETS/prod" "$UASSETS_PROD_COMMIT"
+verify_revision "$SOURCE_DEPS/opentechalyzer" "$OPENTECHALYZER_COMMIT"
+verify_revision "$SOURCE_DEPS/webappanalyzer" "$WEBAPPANALYZER_COMMIT"
+
+version=$(cat "$ROOT/dist/version")
+commit=$(git -C "$ROOT" rev-parse HEAD)
+short_commit=$(git -C "$ROOT" rev-parse --short=9 HEAD)
+release_name="quer-ee-${version}-${short_commit}"
+release="$RELEASES/$release_name"
+[ ! -e "$release" ] || {
+    echo "Release already exists: $release" >&2
+    exit 1
+}
+
+work=$(mktemp -d /tmp/queree-release.XXXXXX)
+cleanup() { rm -rf "$work"; }
+trap cleanup EXIT INT TERM
+source_root="$work/$release_name-source"
+mkdir -p "$source_root"
+git -C "$ROOT" archive "$commit" | tar -x -C "$source_root"
+
+mkdir -p "$source_root/dist/build/uAssets/main"
+mkdir -p "$source_root/dist/build/uAssets/prod"
+git -C "$ASSETS/main" archive "$UASSETS_MAIN_COMMIT" |
+    tar -x -C "$source_root/dist/build/uAssets/main"
+git -C "$ASSETS/prod" archive "$UASSETS_PROD_COMMIT" |
+    tar -x -C "$source_root/dist/build/uAssets/prod"
+
+mkdir -p "$source_root/third_party_sources/opentechalyzer"
+mkdir -p "$source_root/third_party_sources/webappanalyzer"
+git -C "$SOURCE_DEPS/opentechalyzer" archive "$OPENTECHALYZER_COMMIT" |
+    tar -x -C "$source_root/third_party_sources/opentechalyzer"
+git -C "$SOURCE_DEPS/webappanalyzer" archive "$WEBAPPANALYZER_COMMIT" \
+    LICENSE README.md schema.json src/categories.json src/technologies |
+    tar -x -C "$source_root/third_party_sources/webappanalyzer"
+
+cat > "$source_root/SOURCE-MANIFEST.txt" <<EOF
+Quer.ee commit: $commit
+uAssets main: $UASSETS_MAIN_COMMIT
+uAssets production: $UASSETS_PROD_COMMIT
+OpenTechalyzer: $OPENTECHALYZER_COMMIT
+WebAppAnalyzer: $WEBAPPANALYZER_COMMIT
+EOF
+
+(cd "$source_root" && bash tools/make-firefox.sh all)
+xpi="$source_root/dist/build/uBlock0.firefox.xpi"
+python3 - "$xpi" "$version" "$source_root/LICENSE.txt" <<'PY'
+import json
+import sys
+import zipfile
+
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    manifest = json.loads(archive.read("manifest.json"))
+    if manifest.get("name") != "Quer.ee":
+        raise SystemExit("XPI has wrong product name")
+    if manifest.get("version") != sys.argv[2]:
+        raise SystemExit("XPI has wrong version")
+    identifier = manifest.get("browser_specific_settings", {}).get("gecko", {}).get("id")
+    if identifier != "queree@mekineer.com":
+        raise SystemExit("XPI has wrong extension ID")
+    if archive.read("LICENSE.txt") != open(sys.argv[3], "rb").read():
+        raise SystemExit("XPI GPL license differs from source")
+PY
+
+mkdir -p "$release"
+cp "$xpi" "$release/quer-ee-${version}-unsigned.xpi"
+cp "$source_root/LICENSE.txt" "$release/LICENSE.txt"
+cp "$source_root/QUEREE_BUILDING.md" "$release/BUILDING.md"
+cp "$source_root/SOURCE-MANIFEST.txt" "$release/SOURCE-MANIFEST.txt"
+cat > "$release/PRIVATE-UNSIGNED.txt" <<EOF
+Private unsigned build. Do not publish or offer this XPI for normal installation.
+Replace it with the AMO-signed XPI and verify that payload against this build.
+EOF
+
+rm -rf "$source_root/dist/build/uBlock0.firefox"
+rm "$source_root/dist/build/uBlock0.firefox.xpi"
+(cd "$work" && zip -qr \
+    "$release/quer-ee-${version}-source.zip" \
+    "$(basename "$source_root")")
+(cd "$release" && sha256sum \
+    "quer-ee-${version}-unsigned.xpi" \
+    "quer-ee-${version}-source.zip" \
+    LICENSE.txt BUILDING.md SOURCE-MANIFEST.txt > SHA256SUMS)
+chmod -R a-w "$release"
+
+echo "Private release created: $release"
