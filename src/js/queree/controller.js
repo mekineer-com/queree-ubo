@@ -251,6 +251,45 @@ function record(job, verdict, reasons = []) {
     };
 }
 
+async function candidateRecord(job, navigationId, url) {
+    const result = record(job, 'candidate');
+    if ( job.captureDocument !== true ) { return result; }
+    let document;
+    try {
+        [ document ] = await browser.tabs.executeScript(job.tabId, {
+            file: '/js/queree/document-capture.js',
+            runAt: 'document_idle',
+        });
+    } catch (reason) {
+        result.document_error = String(
+            reason instanceof Error ? reason.message : reason
+        ).slice(0, 256);
+    }
+    if (
+        job.finished || job.navigationId !== navigationId ||
+        job.loaded !== true
+    ) { return; }
+    let tab;
+    try {
+        tab = await browser.tabs.get(job.tabId);
+    } catch {
+        return;
+    }
+    if (
+        tab.url.split('#', 1)[0] !== job.destinationURL ||
+        (
+            document !== undefined &&
+            document?.url?.split('#', 1)[0] !== url.split('#', 1)[0]
+        )
+    ) { return; }
+    if ( document === undefined ) { return result; }
+    document.indexing_directives.x_robots_tag = String(
+        job.rootHeaders['x-robots-tag'] || ''
+    ).slice(0, 1024);
+    result.document = document;
+    return result;
+}
+
 function detachFromSource(job) {
     const jobs = sourceJobs.get(job.sourceTabId);
     if ( jobs === undefined ) { return; }
@@ -530,6 +569,11 @@ async function completed(job, navigationId) {
             scheduleCompletion(job);
             return;
         }
+        if ( platform.verdict === 'candidate' ) {
+            const result = await candidateRecord(job, navigationId, url);
+            if ( result !== undefined ) { finish(job, result); }
+            return;
+        }
         finish(job, record(
             job,
             platform.verdict,
@@ -574,7 +618,8 @@ async function completed(job, navigationId) {
         finish(job, record(job, 'unresolved', [ commerce ]));
         return;
     }
-    finish(job, record(job, 'candidate'));
+    const result = await candidateRecord(job, navigationId, url);
+    if ( result !== undefined ) { finish(job, result); }
 }
 
 async function start(job) {
@@ -658,6 +703,7 @@ function enqueue(sourceTabId, item, batchJobs) {
             setCookies: [],
             lastNetworkActivity: Date.now(),
             sourceControls: settings().sourceControls,
+            captureDocument: item.captureDocument === true,
             sourceCategories: item.sourceCategories || [],
             platform: item.platform,
             navigationId: 0,
@@ -778,7 +824,13 @@ function searchPageURL(rawURL) {
     return url.href;
 }
 
-export async function inspectResults(sourceTabId, items, sourceURL, batchId) {
+export async function inspectResults(
+    sourceTabId,
+    items,
+    sourceURL,
+    batchId,
+    options = {}
+) {
     const currentSettings = settings();
     if ( currentSettings.enabled === false ) { return []; }
     let source = sourceStates.get(sourceTabId);
@@ -841,6 +893,7 @@ export async function inspectResults(sourceTabId, items, sourceURL, batchId) {
             if ( pending === undefined ) {
                 pending = enqueue(sourceTabId, {
                     ...categorizedItem,
+                    captureDocument: options.captureDocuments === true,
                     platform: source?.platform,
                 }, batchJobs);
                 seen.set(item.url, pending);

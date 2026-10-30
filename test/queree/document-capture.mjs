@@ -1,0 +1,46 @@
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+
+const root = fileURLToPath(new URL('../..', import.meta.url));
+const source = readFileSync(
+    root + '/src/js/queree/document-capture.js',
+    'utf8'
+);
+
+function capture({ title = '', body = '', robots = [] } = {}) {
+    return vm.runInNewContext(source, {
+        document: {
+            title,
+            body: { innerText: body },
+            querySelectorAll: () => robots.map(content => ({ content })),
+        },
+        location: { href: 'https://example.net/article#section' },
+    });
+}
+
+const result = capture({
+    title: '  A   Personal\tPage  ',
+    body: ' Navigation  link\n\n First\tparagraph. \r\n Second paragraph. ',
+    robots: [ ' noindex, follow ', '', 'max-snippet:50' ],
+});
+assert.equal(result.schema, 1);
+assert.equal(result.url, 'https://example.net/article#section');
+assert.equal(result.title, 'A Personal Page');
+assert.equal(
+    result.body,
+    'Navigation link\nFirst paragraph.\nSecond paragraph.'
+);
+assert.deepEqual(
+    JSON.parse(JSON.stringify(result.indexing_directives.meta_robots)),
+    [ 'noindex, follow', 'max-snippet:50' ]
+);
+assert.equal(result.truncated, false);
+
+const oversized = capture({ body: 'x'.repeat(40000) });
+assert.equal(oversized.body.length, 32768);
+assert.equal(oversized.truncated, true);
+assert.ok(capture({ title: 't'.repeat(600) }).title.length === 512);
+
+console.log('Passed: document capture is normalized and bounded');

@@ -114,6 +114,7 @@ async function inspect(items) {
                 vAPI.messaging.send('queree', {
                     what: 'inspectResults',
                     batchId: 'server-admission',
+                    captureDocuments: true,
                     items: ${JSON.stringify(items)},
                 }).then(done, reason => done({ error: reason.message }));
             `,

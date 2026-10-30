@@ -23,6 +23,8 @@ const background=readFileSync(root + '/src/js/background.js','utf8');
 const firefoxManifest=readFileSync(root + '/platform/firefox/manifest.json','utf8');
 const platformProbe=readFileSync(root + '/src/js/queree/platform-probe.js','utf8');
 const settingsPage=readFileSync(root + '/src/settings.html','utf8');
+const messaging=readFileSync(root + '/src/js/messaging.js','utf8');
+const inspector=readFileSync(root + '/tools/queree-inspect.mjs','utf8');
 for ( const [ name, value ] of Object.entries({
     quereeIncludeCommercialCorporate: false,
     quereeIncludeCommunityContributions: true,
@@ -33,6 +35,12 @@ for ( const [ name, value ] of Object.entries({
     assert.match(background, new RegExp(`${name}: ${value}`));
     assert.match(settingsPage, new RegExp(`data-setting-name="${name}"`));
 }
+assert.match(
+    messaging,
+    /captureDocuments:\s*extensionPage && request\.captureDocuments === true/
+);
+assert.match(inspector, /captureDocuments: true/);
+console.log('Passed: only a privileged extension page may request document capture');
 const collectCode=source.slice(
     source.indexOf('    function searchEngineAdapter('),
     source.indexOf('    function apply(')
@@ -234,6 +242,50 @@ assert.notEqual(normalize(bing),normalize(bing+'&first=11'));
 console.log('Passed: result URLs and volatile Google/Bing navigation tokens normalize correctly');
 
 const url = 'https://example.net/article';
+let captureTabURL = url;
+let captureCalls = 0;
+const capturedDocument = {
+    url,
+    title: 'Personal article',
+    body: 'Article text.',
+    extraction_version: 'rendered-text-v1',
+    truncated: false,
+    indexing_directives: { meta_robots: [], x_robots_tag: '' },
+};
+const captureCandidate = vm.runInNewContext('(' + controller.slice(
+    controller.indexOf('async function candidateRecord('),
+    controller.indexOf('function detachFromSource(')
+) + ')', {
+    browser: { tabs: {
+        executeScript: async () => {
+            captureCalls += 1;
+            return [ structuredClone(capturedDocument) ];
+        },
+        get: async () => ({ url: captureTabURL }),
+    } },
+    record: () => ({ verdict: 'candidate' }),
+});
+const captureJob = {
+    captureDocument: false,
+    destinationURL: url,
+    finished: false,
+    loaded: true,
+    navigationId: 1,
+    rootHeaders: { 'x-robots-tag': 'noindex' },
+    tabId: 1,
+};
+let captureResult = await captureCandidate(captureJob, 1, url);
+assert.equal(captureCalls, 0);
+assert.equal(captureResult.document, undefined);
+captureJob.captureDocument = true;
+captureResult = await captureCandidate(captureJob, 1, url);
+assert.equal(captureCalls, 1);
+assert.equal(captureResult.document.title, 'Personal article');
+assert.equal(captureResult.document.indexing_directives.x_robots_tag, 'noindex');
+captureTabURL = 'https://other.example/article';
+assert.equal(await captureCandidate(captureJob, 1, url), undefined);
+console.log('Passed: worker capture is opt-in and bound to the inspected document');
+
 let tabURL = url;
 let verdict;
 let platformResult = { verdict: 'candidate' };
@@ -255,6 +307,7 @@ const checkCompletion = vm.runInNewContext('(' + controller.slice(
     controller.indexOf('async function start(')
 ) + ')', {
     browser,
+    candidateRecord: async () => 'candidate',
     commerceDecision: async () => undefined,
     platformDecision: async () => platformResult,
     Date,
