@@ -1,4 +1,13 @@
+/* globals process */
+
 import { execFileSync, spawn } from 'node:child_process';
+import {
+    execute,
+    extensionUUID,
+    navigate,
+    sleep,
+    webdriverRequest,
+} from '../../tools/queree-webdriver.mjs';
 import {
     mkdtemp,
     readFile,
@@ -18,7 +27,6 @@ const work = await mkdtemp(resolve(tmpdir(), 'queree-firefox-test-'));
 const extension = resolve(work, 'extension');
 const testXPI = resolve(work, 'queree-test.xpi');
 
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 let slowActive = 0;
 let maxSlowActive = 0;
 let delayedChallengeVisits = 0;
@@ -283,45 +291,6 @@ server.on('upgrade', (request, socket) => {
     socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n' +
         `Connection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
 });
-
-async function webdriverRequest(endpoint, path, body) {
-    const response = await fetch(endpoint + path, {
-        method: body === undefined ? 'GET' : 'POST',
-        headers: body === undefined ? {} : { 'content-type': 'application/json' },
-        body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    const result = await response.json();
-    if ( response.ok === false || result.value?.error ) {
-        throw new Error(`${path}: ${JSON.stringify(result.value ?? result)}`);
-    }
-    return result.value;
-}
-
-async function extensionUUID(profile) {
-    for ( let attempt = 0; attempt < 100; attempt++ ) {
-        const prefs = await readFile(resolve(profile, 'prefs.js'), 'utf8').catch(() => '');
-        const line = prefs.match(/user_pref\("extensions\.webextensions\.uuids",\s*"(.+)"\);/);
-        if ( line ) {
-            const mapping = JSON.parse(JSON.parse(`"${line[1]}"`));
-            if ( mapping['queree@mekineer.com'] ) {
-                return mapping['queree@mekineer.com'];
-            }
-        }
-        await sleep(100);
-    }
-    throw new Error('Extension UUID unavailable');
-}
-
-async function navigate(endpoint, session, url) {
-    await webdriverRequest(endpoint, `/session/${session}/url`, { url });
-}
-
-async function execute(endpoint, session, script) {
-    return webdriverRequest(endpoint, `/session/${session}/execute/sync`, {
-        script,
-        args: [],
-    });
-}
 
 async function configure(endpoint, session, extensionURL, changes) {
     await navigate(endpoint, session, `${extensionURL}/settings.html`);
