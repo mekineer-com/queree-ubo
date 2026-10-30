@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 const root = resolve(import.meta.dirname, '../..');
 const sourceXPI = resolve(root, 'dist/build/uBlock0.firefox.xpi');
 const geckodriver = process.env.GECKODRIVER || 'geckodriver';
+const firefoxBinary = process.env.FIREFOX_BINARY;
 const work = await mkdtemp(resolve(tmpdir(), 'queree-firefox-test-'));
 const extension = resolve(work, 'extension');
 const testXPI = resolve(work, 'queree-test.xpi');
@@ -424,6 +425,16 @@ try {
     const backgroundPath = resolve(extension, 'js/background.js');
     const background = await readFile(backgroundPath, 'utf8');
     await writeFile(backgroundPath, background.replace('autoUpdate: true', 'autoUpdate: false'));
+    const resultsPath = resolve(extension, 'js/queree/search-results.js');
+    const results = await readFile(resultsPath, 'utf8');
+    const fixtureResults = results.replace(
+        'const adapter = searchEngineAdapter(location.hostname);',
+        "const adapter = searchEngineAdapter(['localhost', '127.0.0.1'].includes(location.hostname) ? 'www.google.com' : location.hostname);"
+    );
+    if ( fixtureResults === results ) {
+        throw new Error('Could not configure the fixture search adapter');
+    }
+    await writeFile(resultsPath, fixtureResults);
     execFileSync('zip', [ '-qr', testXPI, '.' ], { cwd: extension });
 
     const port = 4461;
@@ -443,6 +454,7 @@ try {
             browserName: 'firefox',
             pageLoadStrategy: 'eager',
             'moz:firefoxOptions': {
+                ...(firefoxBinary === undefined ? {} : { binary: firefoxBinary }),
                 args: [ '-headless' ],
                 prefs: {
                     'browser.shell.checkDefaultBrowser': false,
