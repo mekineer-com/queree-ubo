@@ -1,4 +1,4 @@
-/* globals process */
+/* globals Buffer, process */
 
 import { execFileSync, spawn } from 'node:child_process';
 import {
@@ -51,6 +51,7 @@ const readinessExpected = {
     socket: 'candidate',
 };
 const scriptletStates = [];
+const contributionRequests = [];
 const upgradedSockets = new Set();
 
 function page(body, title = 'Fixture') {
@@ -58,6 +59,26 @@ function page(body, title = 'Fixture') {
 }
 
 const server = createServer((request, response) => {
+    if ( request.url === '/v1/discoveries' ) {
+        const chunks = [];
+        request.on('data', chunk => chunks.push(chunk));
+        request.on('end', ( ) => {
+            const body = JSON.parse(Buffer.concat(chunks).toString());
+            contributionRequests.push({
+                authorization: request.headers.authorization,
+                body,
+            });
+            response.setHeader('content-type', 'application/json');
+            response.statusCode = 202;
+            response.end(JSON.stringify({
+                schema: 1,
+                results: body.urls.map((url, index) => ({
+                    index, status: 'acknowledged',
+                })),
+            }));
+        });
+        return;
+    }
     response.setHeader('content-type', 'text/html; charset=utf-8');
     if ( request.url === '/search-readiness' ) {
         const origin = `http://localhost:${server.address().port}`;
@@ -303,6 +324,18 @@ async function configure(endpoint, session, extensionURL, changes) {
                 const done = arguments[arguments.length - 1];
                 (async () => {
                     const changes = ${JSON.stringify(changes)};
+                    if ( changes.contributionKey !== undefined ) {
+                        await vAPI.messaging.send('queree', {
+                            what: 'setContributionKey',
+                            key: changes.contributionKey,
+                        });
+                    }
+                    if ( changes.contributionConsent !== undefined ) {
+                        await vAPI.messaging.send('queree', {
+                            what: 'setContributionConsent',
+                            consent: changes.contributionConsent,
+                        });
+                    }
                     if ( changes.whitelist ) {
                         await vAPI.messaging.send('default', {
                             what: 'setWhitelist', whitelist: changes.whitelist,
@@ -404,6 +437,36 @@ try {
         throw new Error('Could not configure the fixture search adapter');
     }
     await writeFile(resultsPath, fixtureResults);
+    const contributionPath = resolve(extension, 'js/queree/contribution.js');
+    const contributionSource = await readFile(contributionPath, 'utf8');
+    const fixtureContribution = contributionSource.replace(
+        "const endpoint = 'https://api.quer.ee/v1/discoveries';",
+        `const endpoint = 'http://localhost:${server.address().port}/v1/discoveries';`
+    );
+    if ( fixtureContribution === contributionSource ) {
+        throw new Error('Could not configure the contribution fixture endpoint');
+    }
+    await writeFile(contributionPath, fixtureContribution);
+    const contributionCorePath = resolve(
+        extension, 'js/queree/contribution-core.js'
+    );
+    const contributionCore = await readFile(contributionCorePath, 'utf8');
+    const fixtureContributionCore = contributionCore
+        .replace(
+            "hostname === 'localhost' ||",
+            "hostname === 'queree-invalid-fixture' ||"
+        )
+        .replace(
+            "hostname.includes('.') === false ||",
+            "hostname === 'queree-single-label-fixture' ||"
+        );
+    if (
+        fixtureContributionCore === contributionCore ||
+        fixtureContributionCore.includes("hostname.includes('.') === false ||")
+    ) {
+        throw new Error('Could not allow the contribution fixture host');
+    }
+    await writeFile(contributionCorePath, fixtureContributionCore);
     execFileSync('zip', [ '-qr', testXPI, '.' ], { cwd: extension });
 
     const port = 4461;
@@ -447,6 +510,8 @@ try {
     await configure(endpoint, session, extensionURL, {
         userFilters: 'localhost##+js(set-constant, quereePersonalScriptlet, 1)\n',
         settings: { autoUpdate: false },
+        contributionKey: `qk_${'x'.repeat(43)}`,
+        contributionConsent: true,
     });
     await sleep(1000);
 
@@ -477,6 +542,22 @@ try {
     ) {
         throw new Error(`Inspection marker/scriptlet isolation failed: ${JSON.stringify(scriptletStates)}`);
     }
+    for ( let attempt = 0; contributionRequests.length === 0 && attempt < 100; attempt++ ) {
+        await sleep(100);
+    }
+    const contribution = contributionRequests[0];
+    if (
+        contributionRequests.length !== 1 ||
+        contribution.authorization !== `Bearer qk_${'x'.repeat(43)}` ||
+        contribution.body.urls.length !== 1 ||
+        contribution.body.urls[0] !== `${origin}/clean` ||
+        Object.keys(contribution.body).sort().join(',') !== 'producer,schema,urls'
+    ) {
+        throw new Error(`Contribution boundary failed: ${JSON.stringify(contributionRequests)}`);
+    }
+    await configureAside(endpoint, session, extensionURL, {
+        contributionConsent: false,
+    });
 
     await configure(endpoint, session, extensionURL, {
         whitelist: 'localhost',

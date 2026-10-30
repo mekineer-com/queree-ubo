@@ -30,6 +30,11 @@ import {
 } from './uri-utils.js';
 
 import {
+    getContributionState,
+    setContributionConsent,
+    setContributionKey,
+} from './queree/contribution.js';
+import {
     inspectResults,
     isInspectionTab,
 } from './queree/controller.js';
@@ -2168,7 +2173,11 @@ vAPI.messaging.listen({
 
 {
 const onMessage = function(request, sender, callback) {
+    const extensionPage = sender.privileged === true;
     switch ( request.what ) {
+    case 'getContributionState':
+        if ( extensionPage === false ) { return vAPI.messaging.UNHANDLED; }
+        return getContributionState().then(callback);
     case 'getSettings':
         callback({ enabled: µb.userSettings.quereeEnabled === true });
         return;
@@ -2179,6 +2188,12 @@ const onMessage = function(request, sender, callback) {
             sender.tabURL,
             request.batchId
         ).then(callback);
+    case 'setContributionConsent':
+        if ( extensionPage === false ) { return vAPI.messaging.UNHANDLED; }
+        return setContributionConsent(request.consent).then(callback);
+    case 'setContributionKey':
+        if ( extensionPage === false ) { return vAPI.messaging.UNHANDLED; }
+        return setContributionKey(request.key).then(callback);
     default:
         return vAPI.messaging.UNHANDLED;
     }

@@ -24,6 +24,7 @@ import {
 import { approvedPlatformFromHostname } from './platforms.js';
 import commerceFingerprints from './vendor/commerce-fingerprints.js';
 import { detect } from './vendor/opentechalyzer/detect/engine.js';
+import { enqueueCandidates } from './contribution.js';
 import { inspectionWindowName } from './constants.js';
 import { onBroadcast } from '../broadcast.js';
 import publicSuffixList from '../../lib/publicsuffixlist/publicsuffixlist.js';
@@ -862,6 +863,7 @@ export async function inspectResults(sourceTabId, items, sourceURL, batchId) {
     if ( source.calls === 0 && sourceJobs.has(sourceTabId) === false ) {
         sourceStates.delete(sourceTabId);
     }
+    enqueueCandidates(results).catch(( ) => { });
     return results;
 }
 

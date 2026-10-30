@@ -210,6 +210,52 @@ function synchronizeDOM() {
 
 /******************************************************************************/
 
+async function refreshContribution() {
+    const state = await vAPI.messaging.send('queree', {
+        what: 'getContributionState',
+    });
+    if ( state instanceof Object === false ) { return; }
+    qs$('#quereeContribute').checked = state.consent === true;
+    const parts = [ state.hasKey ? 'Invitation key saved' : 'Invitation key required' ];
+    if ( state.queued ) { parts.push(`${state.queued} waiting to send`); }
+    if ( state.discarded ) { parts.push(`${state.discarded} discarded`); }
+    if ( state.lastError ) { parts.push(`Last error: ${state.lastError}`); }
+    qs$('#quereeContributionStatus').textContent = parts.join(' · ');
+}
+
+function setupContribution() {
+    dom.on('#quereeContribute', 'change', async ev => {
+        await vAPI.messaging.send('queree', {
+            what: 'setContributionConsent',
+            consent: ev.target.checked,
+        });
+        refreshContribution();
+    });
+    dom.on('#quereeSaveKey', 'click', async ( ) => {
+        const input = qs$('#quereeInvitationKey');
+        const key = input.value.trim();
+        if ( /^qk_[A-Za-z0-9_-]{43}$/.test(key) === false ) {
+            qs$('#quereeContributionStatus').textContent = 'Invitation key is invalid';
+            return;
+        }
+        await vAPI.messaging.send('queree', {
+            what: 'setContributionKey', key,
+        });
+        input.value = '';
+        refreshContribution();
+    });
+    dom.on('#quereeClearKey', 'click', async ( ) => {
+        await vAPI.messaging.send('queree', {
+            what: 'setContributionKey', key: '',
+        });
+        qs$('#quereeInvitationKey').value = '';
+        refreshContribution();
+    });
+    refreshContribution();
+}
+
+/******************************************************************************/
+
 function changeUserSettings(name, value) {
     vAPI.messaging.send('dashboard', {
         what: 'userSettings',
@@ -298,6 +344,7 @@ function onUserSettingsReceived(details) {
     dom.on('#reset', 'click', resetUserData);
     dom.on('#restoreFilePicker', 'change', handleImportFilePicker);
 
+    setupContribution();
     synchronizeDOM();
 }
 

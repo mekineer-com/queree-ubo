@@ -118,7 +118,6 @@ const userSettingsDefault = {
     parseAllABPHideFilters: true,
     popupPanelSections: 0b111,
     prefetchingDisabled: true,
-    quereeContribute: false,
     quereeEnabled: true,
     quereeIncludeCommercialCorporate: false,
     quereeIncludeCommunityContributions: true,

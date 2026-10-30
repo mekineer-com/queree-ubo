@@ -1,0 +1,258 @@
+import {
+    enqueue,
+    nextBatch,
+    normalizeShareableURL,
+    sanitizeState,
+} from './contribution-core.js';
+import µb from '../background.js';
+
+const endpoint = 'https://api.quer.ee/v1/discoveries';
+const storageKey = 'quereeContributionState';
+const alarmName = 'quereeContributionRetry';
+const keyPattern = /^qk_[A-Za-z0-9_-]{43}$/;
+const backoff = [ 60e3, 5 * 60e3, 30 * 60e3, 2 * 60 * 60e3 ];
+
+let serial = Promise.resolve();
+let sending = false;
+let pumpRequested = false;
+let activeRequest;
+let activeRequestTimedOut = false;
+
+function mutate(task) {
+    const run = serial.then(async ( ) => {
+        const bin = await vAPI.storage.get(storageKey);
+        const state = sanitizeState(bin?.[storageKey]);
+        const result = await task(state);
+        await vAPI.storage.set({ [storageKey]: state });
+        return result;
+    });
+    serial = run.catch(( ) => { });
+    return run;
+}
+
+function hex(buffer) {
+    return Array.from(new Uint8Array(buffer), byte =>
+        byte.toString(16).padStart(2, '0')
+    ).join('');
+}
+
+async function producer(decision) {
+    const version = decision.profile?.version;
+    if ( /^[0-9a-f]{64}$/.test(version || '') === false ) { return; }
+    const deterministic = JSON.stringify(decision.deterministic_profile || {});
+    const digest = await crypto.subtle.digest(
+        'SHA-256', new TextEncoder().encode(deterministic)
+    );
+    return {
+        extension_release: `${vAPI.app.version}+queree.1`,
+        policy_revision: 'queree-policy-1',
+        ad_profile_digest: `sha256:${version}`,
+        deterministic_manifest_digest: `sha256:${hex(digest)}`,
+    };
+}
+
+function entryId() {
+    return crypto.randomUUID();
+}
+
+export async function enqueueCandidates(decisions) {
+    const entries = [];
+    for ( const decision of decisions ) {
+        if ( decision?.verdict !== 'candidate' ) { continue; }
+        const url = normalizeShareableURL(decision.url);
+        if ( url === undefined ) { continue; }
+        const details = await producer(decision);
+        if ( details === undefined ) { continue; }
+        entries.push({ id: entryId(), url, producer: details });
+    }
+    if ( entries.length === 0 ) { return; }
+    await mutate(state => {
+        if ( state.consent === false ) { return; }
+        Object.assign(state, enqueue(state, entries));
+    });
+    pump();
+}
+
+async function retry(reason, retryAfter = 0) {
+    await mutate(state => {
+        if ( state.consent === false ) { return; }
+        state.attempts += 1;
+        const delay = retryAfter || backoff[Math.min(
+            state.attempts - 1, backoff.length - 1
+        )];
+        state.retryAt = Date.now() + delay;
+        state.lastError = reason;
+        vAPI.alarms.create(alarmName, { when: state.retryAt });
+    });
+}
+
+async function send(snapshot) {
+    activeRequest = new AbortController();
+    activeRequestTimedOut = false;
+    const timeout = setTimeout(( ) => {
+        activeRequestTimedOut = true;
+        activeRequest?.abort();
+    }, 30000);
+    let response;
+    try {
+        response = await fetch(endpoint, {
+            method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${snapshot.key}`,
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(snapshot.batch.payload),
+            cache: 'no-store',
+            credentials: 'omit',
+            redirect: 'error',
+            referrerPolicy: 'no-referrer',
+            signal: activeRequest.signal,
+        });
+    } finally {
+        clearTimeout(timeout);
+    }
+    if ( response.status === 401 || response.status === 403 ) {
+        await mutate(state => {
+            state.lastError = 'authentication';
+            state.retryAt = 0;
+        });
+        return false;
+    }
+    if ( response.status === 429 || response.status >= 500 ) {
+        const seconds = Number.parseInt(response.headers.get('Retry-After'), 10);
+        const retryAfter = Number.isFinite(seconds)
+            ? Math.min(Math.max(seconds * 1000, 60e3), 2 * 60 * 60e3)
+            : 0;
+        await retry('temporary', retryAfter);
+        return false;
+    }
+    if ( response.ok === false ) {
+        await mutate(state => {
+            state.lastError = `server_${response.status}`;
+            state.retryAt = 0;
+        });
+        return false;
+    }
+    const body = await response.json();
+    if ( body?.schema !== 1 || Array.isArray(body.results) === false ) {
+        await retry('invalid_response');
+        return false;
+    }
+    const remove = new Set();
+    for ( const result of body.results ) {
+        if (
+            Number.isInteger(result?.index) &&
+            [ 'acknowledged', 'invalid' ].includes(result.status)
+        ) {
+            const entry = snapshot.batch.entries[result.index];
+            if ( entry !== undefined ) { remove.add(entry.id); }
+        }
+    }
+    if ( remove.size !== snapshot.batch.entries.length ) {
+        await retry('invalid_response');
+        return false;
+    }
+    await mutate(state => {
+        state.outbox = state.outbox.filter(entry => remove.has(entry.id) === false);
+        state.attempts = 0;
+        state.retryAt = 0;
+        state.lastError = '';
+    });
+    return remove.size !== 0;
+}
+
+async function pump() {
+    if ( sending ) {
+        pumpRequested = true;
+        return;
+    }
+    sending = true;
+    try {
+        for (;;) {
+            const snapshot = await mutate(state => {
+                if (
+                    state.consent === false ||
+                    keyPattern.test(state.key) === false ||
+                    state.lastError === 'authentication' ||
+                    state.lastError.startsWith('server_') ||
+                    state.retryAt > Date.now()
+                ) {
+                    return;
+                }
+                const batch = nextBatch(state);
+                return batch && { batch, key: state.key };
+            });
+            if ( snapshot === undefined ) { break; }
+            let progressed;
+            try {
+                progressed = await send(snapshot);
+            } catch (reason) {
+                if ( activeRequestTimedOut ) {
+                    await retry('timeout');
+                } else if ( reason?.name !== 'AbortError' ) {
+                    await retry('transport');
+                }
+                break;
+            } finally {
+                activeRequest = undefined;
+                activeRequestTimedOut = false;
+            }
+            if ( progressed === false ) { break; }
+        }
+    } finally {
+        sending = false;
+        if ( pumpRequested ) {
+            pumpRequested = false;
+            pump();
+        }
+    }
+}
+
+export function getContributionState() {
+    return mutate(state => ({
+        consent: state.consent,
+        hasKey: keyPattern.test(state.key),
+        queued: state.outbox.length,
+        discarded: state.discarded,
+        lastError: state.lastError,
+    }));
+}
+
+export async function setContributionConsent(consent) {
+    if ( consent === false ) { activeRequest?.abort(); }
+    await mutate(state => {
+        state.consent = consent === true;
+        if ( state.consent === false ) {
+            Object.assign(state, {
+                outbox: [], attempts: 0, retryAt: 0, lastError: '',
+            });
+            vAPI.alarms.clear(alarmName);
+        }
+    });
+    if ( consent ) { pump(); }
+    return getContributionState();
+}
+
+export async function setContributionKey(key) {
+    if ( key !== '' && keyPattern.test(key) === false ) {
+        throw new Error('Invitation key is invalid');
+    }
+    activeRequest?.abort();
+    await mutate(state => {
+        state.key = key;
+        state.attempts = 0;
+        state.retryAt = 0;
+        state.lastError = key === '' ? 'key_required' : '';
+    });
+    if ( key !== '' ) { pump(); }
+    return getContributionState();
+}
+
+vAPI.alarms.onAlarm.addListener(alarm => {
+    if ( alarm.name === alarmName ) { pump(); }
+});
+
+µb.isReadyPromise.then(async ( ) => {
+    await mutate(state => Object.assign(state, sanitizeState(state)));
+    pump();
+});
