@@ -40,6 +40,7 @@ assert.match(
     /captureDocuments:\s*extensionPage && request\.captureDocuments === true/
 );
 assert.match(inspector, /captureDocuments: true/);
+assert.match(inspector, /script: 230000/);
 console.log('Passed: only a privileged extension page may request document capture');
 const collectCode=source.slice(
     source.indexOf('    function searchEngineAdapter('),

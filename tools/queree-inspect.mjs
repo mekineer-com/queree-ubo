@@ -96,7 +96,8 @@ async function inspect(items) {
     session = created.sessionId;
     await webdriverRequest(endpoint, `/session/${session}/timeouts`, {
         pageLoad: 30000,
-        script: 180000,
+        // The extension's two-wave five-page batch can legitimately take 190s.
+        script: 230000,
     });
     await webdriverRequest(endpoint, `/session/${session}/moz/addon/install`, {
         path: workerXPI,
