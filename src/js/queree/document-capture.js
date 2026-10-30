@@ -19,18 +19,18 @@
         .filter(Boolean)
         .join('\n');
     const metaRobots = Array.from(document.querySelectorAll(
-        'meta[name="robots" i],meta[name="googlebot" i]'
+        'meta[name="robots" i]'
     ), element => String(element.content || '').trim().slice(0, 512)).filter(Boolean);
     return {
         schema: 1,
         url: location.href,
         title,
         body: normalizedBody.slice(0, bodyLimit),
-        extraction_version: 'rendered-text-v1',
+        extraction_version: 'rendered-text-v2',
         truncated: normalizedBody.length > bodyLimit,
         indexing_directives: {
             meta_robots: metaRobots.slice(0, 8),
-            x_robots_tag: '',
+            x_robots_tag: [],
         },
     };
 })()

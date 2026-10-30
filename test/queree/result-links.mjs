@@ -248,9 +248,9 @@ const capturedDocument = {
     url,
     title: 'Personal article',
     body: 'Article text.',
-    extraction_version: 'rendered-text-v1',
+    extraction_version: 'rendered-text-v2',
     truncated: false,
-    indexing_directives: { meta_robots: [], x_robots_tag: '' },
+    indexing_directives: { meta_robots: [], x_robots_tag: [] },
 };
 const captureCandidate = vm.runInNewContext('(' + controller.slice(
     controller.indexOf('async function candidateRecord('),
@@ -271,8 +271,9 @@ const captureJob = {
     finished: false,
     loaded: true,
     navigationId: 1,
-    rootHeaders: { 'x-robots-tag': 'noindex' },
+    rootHeaders: {},
     tabId: 1,
+    xRobotsTags: [ 'noindex' ],
 };
 let captureResult = await captureCandidate(captureJob, 1, url);
 assert.equal(captureCalls, 0);
@@ -281,7 +282,10 @@ captureJob.captureDocument = true;
 captureResult = await captureCandidate(captureJob, 1, url);
 assert.equal(captureCalls, 1);
 assert.equal(captureResult.document.title, 'Personal article');
-assert.equal(captureResult.document.indexing_directives.x_robots_tag, 'noindex');
+assert.deepEqual(
+    Array.from(captureResult.document.indexing_directives.x_robots_tag),
+    [ 'noindex' ]
+);
 captureTabURL = 'https://other.example/article';
 assert.equal(await captureCandidate(captureJob, 1, url), undefined);
 console.log('Passed: worker capture is opt-in and bound to the inspected document');

@@ -283,9 +283,9 @@ async function candidateRecord(job, navigationId, url) {
         )
     ) { return; }
     if ( document === undefined ) { return result; }
-    document.indexing_directives.x_robots_tag = String(
-        job.rootHeaders['x-robots-tag'] || ''
-    ).slice(0, 1024);
+    document.indexing_directives.x_robots_tag = job.xRobotsTags
+        .slice(0, 8)
+        .map(value => value.slice(0, 1024));
     result.document = document;
     return result;
 }
@@ -700,6 +700,7 @@ function enqueue(sourceTabId, item, batchJobs) {
             requests: new Set(),
             requestHosts: new Set(),
             rootHeaders: {},
+            xRobotsTags: [],
             setCookies: [],
             lastNetworkActivity: Date.now(),
             sourceControls: settings().sourceControls,
@@ -956,6 +957,7 @@ export function filterInspectionRequest(fctxt, requestId) {
         job.requests.clear();
         job.requestHosts.clear();
         job.rootHeaders = {};
+        job.xRobotsTags = [];
         job.setCookies = [];
         job.navigationId += 1;
         job.statusCode = undefined;
@@ -1024,6 +1026,9 @@ export function filterInspectionHeaders(
         job.setCookies = [];
         for ( const header of responseHeaders ) {
             const name = header.name.toLowerCase();
+            if ( name === 'x-robots-tag' ) {
+                job.xRobotsTags.push(String(header.value || ''));
+            }
             if ( name === 'set-cookie' ) {
                 job.setCookies.push(header.value || '');
                 continue;

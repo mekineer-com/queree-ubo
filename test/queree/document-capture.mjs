@@ -14,7 +14,10 @@ function capture({ title = '', body = '', robots = [] } = {}) {
         document: {
             title,
             body: { innerText: body },
-            querySelectorAll: () => robots.map(content => ({ content })),
+            querySelectorAll: selector => {
+                assert.equal(selector, 'meta[name="robots" i]');
+                return robots.map(content => ({ content }));
+            },
         },
         location: { href: 'https://example.net/article#section' },
     });
@@ -37,6 +40,11 @@ assert.deepEqual(
     [ 'noindex, follow', 'max-snippet:50' ]
 );
 assert.equal(result.truncated, false);
+assert.deepEqual(
+    JSON.parse(JSON.stringify(result.indexing_directives.x_robots_tag)),
+    []
+);
+assert.equal(result.extraction_version, 'rendered-text-v2');
 
 const oversized = capture({ body: 'x'.repeat(40000) });
 assert.equal(oversized.body.length, 32768);
