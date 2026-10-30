@@ -74,9 +74,9 @@ async function prepareWorkerXPI() {
 async function inspect(items) {
     await assertIsolatedNetwork();
     await prepareWorkerXPI();
-    driver = spawn(geckodriver, [ '--host', '127.0.0.1', '--port', String(port) ], {
-        stdio: 'ignore',
-    });
+    driver = spawn(geckodriver, [
+        '--host', '127.0.0.1', '--port', String(port), '--log', 'error',
+    ], { stdio: [ 'ignore', 'ignore', 'inherit' ] });
     await waitForWebDriver(endpoint);
     const created = await webdriverRequest(endpoint, '/session', {
         capabilities: { alwaysMatch: {
