@@ -130,6 +130,7 @@
         status = panel.querySelector('span');
         toggle = panel.querySelector('button');
         toggle.addEventListener('click', ( ) => {
+            pruneDetachedResults();
             excludedVisible = !excludedVisible;
             for ( const node of excluded ) {
                 node.hidden = !excludedVisible;
@@ -149,6 +150,20 @@
         `;
         document.documentElement.append(style);
         (document.querySelector(adapter.panelRoot) || document.body).prepend(panel);
+    }
+
+    function pruneDetachedResults() {
+        for ( const results of [ excluded, unresolved ] ) {
+            for ( const node of results ) {
+                if ( node.isConnected === false ) { results.delete(node); }
+            }
+        }
+    }
+
+    function updateStatus() {
+        if ( status === undefined ) { return; }
+        pruneDetachedResults();
+        status.textContent = `${excluded.size} excluded, ${unresolved.size} unresolved`;
     }
 
     function collect() {
@@ -260,6 +275,7 @@
         }
         const items = collect();
         if ( items.length === 0 ) {
+            updateStatus();
             if ( recorded.size === 0 && hasResultAnchor() === false ) {
                 scheduleEmptyResult();
             }
@@ -297,7 +313,7 @@
                 apply(item, decision);
             }
         }
-        status.textContent = `${excluded.size} excluded, ${unresolved.size} unresolved`;
+        updateStatus();
         running = false;
         if ( rescan ) {
             rescan = false;

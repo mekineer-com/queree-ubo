@@ -146,6 +146,7 @@ assert.equal(sourceStatus('Bing','Checking your browser','/turing/captcha'),'cha
 console.log('Passed: empty Google and Bing pages classify to a terminal state');
 assert.doesNotMatch(source, /quereeLastResults|setInterval/);
 assert.match(source, /function scheduleScan\(\)/);
+assert.match(source, /if \( node\.isConnected === false \) \{ results\.delete\(node\); \}/);
 console.log('Passed: search pages neither persist results nor poll settings');
 assert.match(firefoxManifest, /https:\/\/www\.google\.com\/sorry\/\*/);
 assert.match(firefoxManifest, /https:\/\/www\.bing\.com\/search\*/);
