@@ -382,6 +382,27 @@ async function configure(endpoint, session, extensionURL, changes) {
         if ( selected !== changes.contributionConsent ) {
             throw new Error('Firefox did not apply contribution consent');
         }
+        let state;
+        for ( let attempt = 0; attempt < 50; attempt++ ) {
+            state = await webdriverRequest(
+                endpoint,
+                `/session/${session}/execute/async`,
+                {
+                    script: `
+                        const done = arguments[arguments.length - 1];
+                        vAPI.messaging.send('queree', {
+                            what: 'getContributionState',
+                        }).then(done);
+                    `,
+                    args: [],
+                }
+            );
+            if ( state?.consent === changes.contributionConsent ) { break; }
+            await sleep(100);
+        }
+        if ( state?.consent !== changes.contributionConsent ) {
+            throw new Error(`Contribution gate did not change: ${JSON.stringify(state)}`);
+        }
     }
 }
 
@@ -513,6 +534,7 @@ try {
                     'browser.shell.checkDefaultBrowser': false,
                     'browser.startup.page': 0,
                     'datareporting.healthreport.uploadEnabled': false,
+                    'extensions.webextOptionalPermissionPrompts': false,
                 },
             },
         } },
