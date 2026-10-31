@@ -95,6 +95,7 @@ for ( const [ category, sources ] of Object.entries(data.categories) ) {
 }
 EOF
 
+(cd "$source_root" && npm test)
 (cd "$source_root" && bash tools/make-firefox.sh all)
 xpi="$source_root/dist/build/uBlock0.firefox.xpi"
 python3 - "$xpi" "$version" "$source_root/LICENSE.txt" \
