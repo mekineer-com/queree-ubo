@@ -330,12 +330,6 @@ async function configure(endpoint, session, extensionURL, changes) {
                             key: changes.contributionKey,
                         });
                     }
-                    if ( changes.contributionConsent !== undefined ) {
-                        await vAPI.messaging.send('queree', {
-                            what: 'setContributionConsent',
-                            consent: changes.contributionConsent,
-                        });
-                    }
                     if ( changes.whitelist ) {
                         await vAPI.messaging.send('default', {
                             what: 'setWhitelist', whitelist: changes.whitelist,
@@ -362,6 +356,33 @@ async function configure(endpoint, session, extensionURL, changes) {
         }
     );
     if ( result?.error ) { throw new Error(result.error); }
+    if ( changes.contributionConsent !== undefined ) {
+        const element = await webdriverRequest(
+            endpoint,
+            `/session/${session}/element`,
+            { using: 'css selector', value: '#quereeContribute' }
+        );
+        const id = element['element-6066-11e4-a52e-4f735466cecf'];
+        let selected = await webdriverRequest(
+            endpoint,
+            `/session/${session}/element/${id}/selected`
+        );
+        if ( selected !== changes.contributionConsent ) {
+            await webdriverRequest(
+                endpoint,
+                `/session/${session}/element/${id}/click`,
+                {}
+            );
+            await sleep(500);
+            selected = await webdriverRequest(
+                endpoint,
+                `/session/${session}/element/${id}/selected`
+            );
+        }
+        if ( selected !== changes.contributionConsent ) {
+            throw new Error('Firefox did not apply contribution consent');
+        }
+    }
 }
 
 async function configureAside(endpoint, session, extensionURL, changes) {
