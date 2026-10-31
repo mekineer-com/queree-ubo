@@ -15,6 +15,7 @@
 import {
     domainIndexData,
     listedDomainReasons,
+    listedHostnameReasons,
     loadDomainIndex,
 } from './domain-index.js';
 import {
@@ -53,12 +54,18 @@ const browserPolicyErrors = new Set([
     'NS_ERROR_EMAILTRACKING_URI',
 ]);
 const commercialDomainLists = domainIndexData.categories.commercial_domain;
+const affiliateReferralLists = domainIndexData.categories.affiliate_referral;
 const corporateDomainLists = domainIndexData.categories.commercial_corporate;
 const institutionalDomainLists = domainIndexData.categories.professional_publication;
 const publicInterestDomainLists = domainIndexData.categories.public_interest_organization;
 const deterministicProfile = {
     engine: 'opentechalyzer:a3d30e479c91c06732ef88867d69b7feef8f3f35',
     fingerprints: 'webappanalyzer:d91f7e510e93457041bea874e8a9ffb011e3e4fe',
+    affiliate_referral_lists: affiliateReferralLists.map(item => ({
+        name: item.name,
+        sha256: item.sha256,
+        retrieved_at: item.retrieved_at,
+    })),
     domain_lists: commercialDomainLists.map(item => ({
         name: item.name,
         sha256: item.sha256,
@@ -81,6 +88,20 @@ const deterministicProfile = {
         rule: item.rule,
     })),
 };
+
+function affiliateReferralReasons(hostnames) {
+    const reasons = new Map();
+    for ( const hostname of hostnames ) {
+        for ( const reason of listedHostnameReasons(
+            hostname,
+            affiliateReferralLists,
+            'affiliate_referral'
+        ) ) {
+            reasons.set(`${reason.list}:${reason.matched_hostname}`, reason);
+        }
+    }
+    return Array.from(reasons.values()).slice(0, 3);
+}
 
 const inspectionTabs = new Map();
 const pendingJobs = [];
@@ -397,6 +418,10 @@ async function commerceDecision(job, navigationId, url) {
             file: '/js/queree/vendor/commerce-signals.js',
             runAt: 'document_idle',
         });
+        await browser.tabs.executeScript(job.tabId, {
+            file: '/js/queree/vendor/affiliate-disclosure.js',
+            runAt: 'document_idle',
+        });
         [ state ] = await browser.tabs.executeScript(job.tabId, {
             file: '/js/queree/commerce-probe.js',
             runAt: 'document_idle',
@@ -414,6 +439,17 @@ async function commerceDecision(job, navigationId, url) {
             relation: 'sponsored',
             links: state.sponsoredLinks,
         };
+    }
+    if ( state.affiliateDisclosure !== undefined ) {
+        const referrals = affiliateReferralReasons(state.outboundHostnames);
+        if ( referrals.length !== 0 ) {
+            return {
+                kind: 'affiliate_link',
+                relation: 'disclosed_referral',
+                disclosure: state.affiliateDisclosure,
+                referrals,
+            };
+        }
     }
     let detections;
     try {

@@ -33,7 +33,20 @@ export function listedDomainReasons(rawURL, lists, kind) {
         return [];
     }
     if ( url.protocol !== 'http:' && url.protocol !== 'https:' ) { return []; }
-    const target = url.hostname.toLowerCase().replace(/\.$/, '');
+    return listedHostnameReasons(url.hostname, lists, kind);
+}
+
+export function listedHostnameReasons(rawHostname, lists, kind) {
+    if ( loaded === false ) { throw new Error('Quer.ee domain index is not loaded'); }
+    if ( typeof rawHostname !== 'string' ) { return []; }
+    const target = rawHostname.toLowerCase().replace(/\.$/, '');
+    let parsed;
+    try {
+        parsed = new URL(`https://${target}/`).hostname;
+    } catch {
+        return [];
+    }
+    if ( target === '' || parsed !== target ) { return []; }
     container.setNeedle(target);
     const reasons = [];
     for ( const list of lists ) {

@@ -12,6 +12,9 @@
     const htmlLimit = 512 * 1024;
     const itemLimit = 256;
     const valueLimit = 2048;
+    const affiliateTextLimit = 64 * 1024;
+    const anchorLimit = 2048;
+    const hostnameLimit = 256;
 
     const domSelectors = [];
     for ( const selector of signals.dom ) {
@@ -114,6 +117,27 @@
         link => link.href
     ).slice(0, 3);
 
+    const visibleText = document.body?.innerText || '';
+    const halfTextLimit = affiliateTextLimit / 2;
+    const affiliateText = visibleText.length <= affiliateTextLimit
+        ? visibleText
+        : visibleText.slice(0, halfTextLimit) + '\n' +
+            visibleText.slice(-halfTextLimit);
+    const affiliateDisclosure =
+        globalThis.__quereeAffiliateDisclosure?.(affiliateText);
+    const outboundHostnames = new Set();
+    let anchorsExamined = 0;
+    for ( const link of document.querySelectorAll('a[href],area[href]') ) {
+        if ( anchorsExamined++ === anchorLimit ) { break; }
+        let target;
+        try { target = new URL(link.href); } catch { continue; }
+        if ( target.protocol !== 'http:' && target.protocol !== 'https:' ) {
+            continue;
+        }
+        outboundHostnames.add(target.hostname.toLowerCase().replace(/\.$/, ''));
+        if ( outboundHostnames.size === hostnameLimit ) { break; }
+    }
+
     const scriptSrcs = [];
     const scriptContents = [];
     let scriptContentLength = 0;
@@ -146,5 +170,7 @@
         domSelectors,
         activeCommerce: [ ...new Set(activeCommerce) ],
         sponsoredLinks: sponsoredLinks.map(url => url.slice(0, valueLimit)),
+        affiliateDisclosure,
+        outboundHostnames: Array.from(outboundHostnames),
     };
 })()

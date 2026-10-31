@@ -250,6 +250,18 @@ const server = createServer((request, response) => {
         `, 'Bing fixture'));
         return;
     }
+    if ( request.url?.startsWith('/search-affiliate') ) {
+        const origin = `http://localhost:${server.address().port}`;
+        response.end(page(`
+            <main id="search">
+                <div class="MjjYud" id="affiliate-both"><a href="${origin}/affiliate/disclosed"><h3>Disclosed referral</h3></a></div>
+                <div class="MjjYud" id="affiliate-link-only"><a href="${origin}/affiliate/link-only"><h3>Referral link only</h3></a></div>
+                <div class="MjjYud" id="affiliate-disclosure-only"><a href="${origin}/affiliate/disclosure-only"><h3>Disclosure only</h3></a></div>
+                <div class="MjjYud" id="affiliate-quoted"><a href="${origin}/affiliate/quoted"><h3>Quoted disclosure</h3></a></div>
+            </main>
+        `, 'Affiliate fixture'));
+        return;
+    }
     if ( request.url?.startsWith('/search') ) {
         const origin = `http://localhost:${server.address().port}`;
         response.setHeader('set-cookie', 'queree_personal=secret; Path=/; SameSite=Lax');
@@ -304,6 +316,23 @@ const server = createServer((request, response) => {
             ? page('<p>Personal page with no advertising requests.</p>')
             : page('<script>fetch("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js")</script>')
         );
+        return;
+    }
+    if ( request.url?.startsWith('/affiliate/') ) {
+        const link = '<a href="https://elehear.sjv.io/offer">Product</a>';
+        const disclosure =
+            'When you buy through our links, we may earn a commission.';
+        let body;
+        if ( request.url === '/affiliate/disclosed' ) {
+            body = `<p>${disclosure}</p>${link}`;
+        } else if ( request.url === '/affiliate/link-only' ) {
+            body = `<p>Independent article.</p>${link}`;
+        } else if ( request.url === '/affiliate/disclosure-only' ) {
+            body = `<p>${disclosure}</p><a href="https://ordinary.example/">Source</a>`;
+        } else {
+            body = `<p>The phrase &quot;${disclosure}&quot; is common online.</p>${link}`;
+        }
+        response.end(page(body));
         return;
     }
     if ( request.url === '/ad-frame' ) {
@@ -545,6 +574,10 @@ async function waitForResults(endpoint, session, timeout = 180000) {
                 bingHidden: hidden('#bing-result'),
                 bingPrefixHidden: hidden('#bing-prefix-result'),
                 bingDirectHidden: hidden('#bing-direct-result'),
+                affiliateBothHidden: hidden('#affiliate-both'),
+                affiliateLinkOnlyHidden: hidden('#affiliate-link-only'),
+                affiliateDisclosureOnlyHidden: hidden('#affiliate-disclosure-only'),
+                affiliateQuotedHidden: hidden('#affiliate-quoted'),
                 wafDelayedHidden: hidden('#waf-delayed-result'),
                 wafStuckHidden: hidden('#waf-stuck-result'),
                 acceptedHidden: hidden('#accepted-result'),
@@ -893,6 +926,17 @@ try {
     await configure(endpoint, session, extensionURL, {
         settings: { quereeSimultaneousInspections: 2 },
     });
+    await navigate(endpoint, session, `${origin}/search-affiliate`);
+    const affiliate = await waitForResults(endpoint, session);
+    if (
+        affiliate.affiliateBothHidden !== true ||
+        affiliate.affiliateLinkOnlyHidden !== false ||
+        affiliate.affiliateDisclosureOnlyHidden !== false ||
+        affiliate.affiliateQuotedHidden !== false ||
+        affiliate.unresolved !== 0
+    ) {
+        throw new Error(`Affiliate evidence failed: ${JSON.stringify(affiliate)}`);
+    }
     maxSlowActive = 0;
     await navigate(endpoint, session, `${origin}/search-concurrency`);
     const concurrency = await waitForResults(endpoint, session);
@@ -1006,6 +1050,7 @@ try {
         scriptletIsolation: result,
         trustedIsolation: trusted,
         bing,
+        affiliate,
         concurrency: { maxActive: maxSlowActive, result: concurrency },
         errors,
         navigation,

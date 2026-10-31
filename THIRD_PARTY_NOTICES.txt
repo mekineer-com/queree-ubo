@@ -62,6 +62,16 @@ The pinned AdGuard Base filter snapshot is from AdGuard Filters:
 https://github.com/AdguardTeam/AdguardFilters
 It is licensed under GPLv3; LICENSE.txt contains the GPLv3 terms.
 
+HaGeZi Referral Blocklist
+-------------------------
+Affiliate and tracking referral hostname data come from HaGeZi's Referral
+Blocklist:
+https://github.com/hagezi/dns-blocklists
+
+The source is licensed under GPLv3; LICENSE.txt contains the GPLv3 terms.
+Quer.ee parses the list's hostname rules and compiles them into a separate
+affiliate-evidence trie. Membership alone never excludes a page.
+
 Commerce fingerprints
 ---------------------
 Quer.ee's generated commerce fingerprints use these preferred sources:

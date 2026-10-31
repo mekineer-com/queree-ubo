@@ -4,6 +4,7 @@
 
 import { mkdirSync, writeFileSync } from 'node:fs';
 import HNTrieContainer from '../src/js/hntrie.js';
+import affiliateReferral from '../src/js/queree/vendor/affiliate-referral-domains.js';
 import commercial from '../src/js/queree/vendor/commercial-domains.js';
 import corporate from '../src/js/queree/vendor/corporate-domains.js';
 import { createHash } from 'node:crypto';
@@ -13,6 +14,7 @@ import publicInterest from '../src/js/queree/vendor/public-interest-domains.js';
 const outputBinary = 'src/assets/queree/domain-index.bin';
 const outputManifest = 'src/js/queree/vendor/domain-index-data.js';
 const groups = {
+    affiliate_referral: affiliateReferral,
     commercial_domain: commercial,
     commercial_corporate: corporate,
     professional_publication: institutional,
