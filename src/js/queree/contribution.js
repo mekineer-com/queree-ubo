@@ -273,13 +273,27 @@ export async function setContributionKey(key) {
     if ( key !== '' && keyPattern.test(key) === false ) {
         throw new Error('Invitation key is invalid');
     }
+    if ( key === '' ) {
+        contributionAllowed = false;
+        permissionGeneration += 1;
+    }
     activeRequest?.abort();
     await mutate(state => {
         state.key = key;
+        if ( key === '' ) {
+            state.consent = false;
+            state.outbox = [];
+            vAPI.alarms.clear(alarmName);
+        }
         state.attempts = 0;
         state.retryAt = 0;
         state.lastError = key === '' ? 'key_required' : '';
     });
+    if ( key === '' ) {
+        browser.permissions.remove({
+            data_collection: Array.from(contributionDataPermissions),
+        }).catch(( ) => { });
+    }
     if ( key !== '' ) { pump(); }
     return getContributionState();
 }

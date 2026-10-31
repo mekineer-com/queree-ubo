@@ -65,6 +65,8 @@ assert.equal(manifest.browser_specific_settings.gecko_android, undefined);
 assert(manifest.permissions.includes('contextualIdentities'));
 assert(manifest.permissions.includes('cookies'));
 assert.match(settingsScript, /permissions\.request\(\{\s*data_collection:/);
+assert.match(settingsScript, /checkbox\.disabled = state\.hasKey === false/);
+assert.match(settingsPage, /id="quereeContribute" type="checkbox" disabled/);
 assert.match(contributionScript, /permissions\.onRemoved\.addListener/);
 assert.match(contributionScript, /hasContributionDataPermissions/);
 console.log('Passed: optional contribution requires Firefox data consent');
