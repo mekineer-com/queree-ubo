@@ -26,6 +26,18 @@ assert.match(
     ),
     /earn a commission/i
 );
+assert.match(
+    affiliateDisclosure(
+        'We may earn money when you click a partner link. Learn more.'
+    ),
+    /earn money/i
+);
+assert.match(
+    affiliateDisclosure(
+        'We may earn money from our partners when you click a link.'
+    ),
+    /earn money/i
+);
 assert.equal(
     affiliateDisclosure('We do not use affiliate links or earn commissions.'),
     undefined
@@ -804,6 +816,9 @@ assert.match(controller, /relation: 'disclosed_referral'/);
 assert.match(controller, /affiliateReferralReasons\(state\.outboundHostnames\)/);
 assert.match(commerceProbe, /hostnameLimit = 256/);
 console.log('Passed: disclosed referral evidence requires a bounded hostname match');
+assert.match(controller, /relation: 'disclosed_commercial_cta'/);
+assert.match(commerceProbe, /affiliateCommercialCTA = 'get pricing'/);
+console.log('Passed: disclosed Get Pricing links are separate affiliate evidence');
 
 const commercialDomains = url => listedDomainReasons(
     url,

@@ -450,6 +450,14 @@ async function commerceDecision(job, navigationId, url) {
                 referrals,
             };
         }
+        if ( state.affiliateCommercialCTA !== undefined ) {
+            return {
+                kind: 'affiliate_link',
+                relation: 'disclosed_commercial_cta',
+                disclosure: state.affiliateDisclosure,
+                call_to_action: state.affiliateCommercialCTA,
+            };
+        }
     }
     let detections;
     try {

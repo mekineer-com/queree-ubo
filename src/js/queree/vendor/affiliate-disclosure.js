@@ -11,6 +11,7 @@
         /\bwhen you (?:buy|purchase) through (?:our|these|the) links,? (?:we|i) may earn (?:an? )?commissions?\b/i,
         /\b(?:we|i) may earn (?:an? )?commissions? (?:if|when) you (?:buy|purchase) through (?:our|these|the) links\b/i,
         /\bthis (?:page|article|post) contains affiliate links,? (?:and )?(?:we|i) may earn (?:an? )?commissions?\b/i,
+        /\b(?:we|i) may earn money (?:from (?:our|the) partners )?when you click (?:on )?(?:a|our|the) (?:partner )?links?\b/i,
         /\bas an amazon associate,? (?:we|i) earn from qualifying purchases\b/i,
     ];
     const openingQuotes = new Set([ '"', "'", '\u2018', '\u201C' ]);

@@ -255,6 +255,7 @@ const server = createServer((request, response) => {
         response.end(page(`
             <main id="search">
                 <div class="MjjYud" id="affiliate-both"><a href="${origin}/affiliate/disclosed"><h3>Disclosed referral</h3></a></div>
+                <div class="MjjYud" id="affiliate-cta"><a href="${origin}/affiliate/cta"><h3>Disclosed commercial action</h3></a></div>
                 <div class="MjjYud" id="affiliate-link-only"><a href="${origin}/affiliate/link-only"><h3>Referral link only</h3></a></div>
                 <div class="MjjYud" id="affiliate-disclosure-only"><a href="${origin}/affiliate/disclosure-only"><h3>Disclosure only</h3></a></div>
                 <div class="MjjYud" id="affiliate-quoted"><a href="${origin}/affiliate/quoted"><h3>Quoted disclosure</h3></a></div>
@@ -325,12 +326,19 @@ const server = createServer((request, response) => {
         let body;
         if ( request.url === '/affiliate/disclosed' ) {
             body = `<p>${disclosure}</p>${link}`;
+        } else if ( request.url === '/affiliate/cta' ) {
+            body = '<p>We may earn money when you click a partner link.</p>' +
+                '<a href="/ordinary-partner">Get Pricing</a>';
         } else if ( request.url === '/affiliate/link-only' ) {
-            body = `<p>Independent article.</p>${link}`;
+            body = '<p>Independent article.</p>' +
+                '<a href="https://elehear.sjv.io/offer">Get Pricing</a>';
         } else if ( request.url === '/affiliate/disclosure-only' ) {
-            body = `<p>${disclosure}</p><a href="https://ordinary.example/">Source</a>`;
+            body = `<p>${disclosure}</p>` +
+                '<a href="https://ordinary.example/">Source</a>' +
+                '<div style="display:none"><a href="/hidden">Get Pricing</a></div>';
         } else {
-            body = `<p>The phrase &quot;${disclosure}&quot; is common online.</p>${link}`;
+            body = `<p>The phrase &quot;${disclosure}&quot; is common online.</p>` +
+                '<a href="https://elehear.sjv.io/offer">Get Pricing</a>';
         }
         response.end(page(body));
         return;
@@ -578,6 +586,7 @@ async function waitForResults(endpoint, session, timeout = 180000) {
                 bingPrefixHidden: hidden('#bing-prefix-result'),
                 bingDirectHidden: hidden('#bing-direct-result'),
                 affiliateBothHidden: hidden('#affiliate-both'),
+                affiliateCTAHidden: hidden('#affiliate-cta'),
                 affiliateLinkOnlyHidden: hidden('#affiliate-link-only'),
                 affiliateDisclosureOnlyHidden: hidden('#affiliate-disclosure-only'),
                 affiliateQuotedHidden: hidden('#affiliate-quoted'),
@@ -933,6 +942,7 @@ try {
     const affiliate = await waitForResults(endpoint, session);
     if (
         affiliate.affiliateBothHidden !== true ||
+        affiliate.affiliateCTAHidden !== true ||
         affiliate.affiliateLinkOnlyHidden !== false ||
         affiliate.affiliateDisclosureOnlyHidden !== false ||
         affiliate.affiliateQuotedHidden !== false ||

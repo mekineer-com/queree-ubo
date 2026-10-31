@@ -126,9 +126,26 @@
     const affiliateDisclosure =
         globalThis.__quereeAffiliateDisclosure?.(affiliateText);
     const outboundHostnames = new Set();
+    let affiliateCommercialCTA;
+    const isDisplayed = element => {
+        for ( let node = element; node !== null; node = node.parentElement ) {
+            const display = getComputedStyle(node);
+            if ( display.display === 'none' || display.visibility === 'hidden' ) {
+                return false;
+            }
+        }
+        return true;
+    };
     let anchorsExamined = 0;
     for ( const link of document.querySelectorAll('a[href],area[href]') ) {
         if ( anchorsExamined++ === anchorLimit ) { break; }
+        if (
+            affiliateCommercialCTA === undefined && link.localName === 'a' &&
+            link.textContent.replace(/\s+/g, ' ').trim().toLowerCase() === 'get pricing' &&
+            isDisplayed(link)
+        ) {
+            affiliateCommercialCTA = 'get pricing';
+        }
         let target;
         try { target = new URL(link.href); } catch { continue; }
         if ( target.protocol !== 'http:' && target.protocol !== 'https:' ) {
@@ -171,6 +188,7 @@
         activeCommerce: [ ...new Set(activeCommerce) ],
         sponsoredLinks: sponsoredLinks.map(url => url.slice(0, valueLimit)),
         affiliateDisclosure,
+        affiliateCommercialCTA,
         outboundHostnames: Array.from(outboundHostnames),
     };
 })()
