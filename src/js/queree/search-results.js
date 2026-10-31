@@ -26,6 +26,7 @@
     let status;
     let style;
     let toggle;
+    let scanTimer;
     let emptyTimer;
     let emptyStartedAt;
     let emptyStored = false;
@@ -197,17 +198,6 @@
         item.heading.after(label);
     }
 
-    async function storeResults(sourceStatus = 'complete') {
-        await browser.storage.local.set({
-            quereeLastResults: JSON.stringify({
-                schema: 1,
-                captured_at: Date.now(),
-                source_status: sourceStatus,
-                results: Array.from(recorded.values()),
-            }),
-        });
-    }
-
     function emptySourceStatus() {
         const text = `${document.title}\n${document.body?.textContent || ''}`;
         if (
@@ -259,7 +249,6 @@
                 : sourceStatus === 'no_results'
                     ? 'No Google results'
                     : 'Google results could not be read';
-            await storeResults(sourceStatus);
         }, Math.min(delay, Math.max(0, remaining)));
     }
 
@@ -307,14 +296,21 @@
                 recorded.set(item.url, decision);
                 apply(item, decision);
             }
-            await storeResults();
         }
         status.textContent = `${excluded.size} excluded, ${unresolved.size} unresolved`;
         running = false;
         if ( rescan ) {
             rescan = false;
-            scan();
+            scheduleScan();
         }
+    }
+
+    function scheduleScan() {
+        clearTimeout(scanTimer);
+        scanTimer = setTimeout(( ) => {
+            scanTimer = undefined;
+            scan();
+        }, 250);
     }
 
     function stop() {
@@ -322,7 +318,9 @@
         enabled = false;
         generation += 1;
         clearTimeout(emptyTimer);
+        clearTimeout(scanTimer);
         emptyTimer = undefined;
+        scanTimer = undefined;
         emptyStartedAt = undefined;
         emptyStored = false;
         observer?.disconnect();
@@ -353,7 +351,7 @@
                 clearTimeout(emptyTimer);
                 emptyTimer = undefined;
             }
-            scan();
+            scheduleScan();
         });
         observer.observe(document.documentElement, {
             childList: true,
@@ -378,26 +376,6 @@
             }
         }
     });
-
-    browser.storage.onChanged.addListener((changes, area) => {
-        if ( area !== 'local' || changes.quereeEnabled === undefined ) { return; }
-        if ( changes.quereeEnabled.newValue !== false ) {
-            start();
-        } else {
-            stop();
-        }
-    });
-
-    setInterval(async ( ) => {
-        const latest = await vAPI.messaging.send('queree', {
-            what: 'getSettings',
-        });
-        if ( latest?.enabled === true ) {
-            start();
-        } else {
-            stop();
-        }
-    }, 1000);
 
     const currentSettings = await vAPI.messaging.send('queree', {
         what: 'getSettings',

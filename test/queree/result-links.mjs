@@ -138,7 +138,10 @@ assert.equal(sourceStatus(
     /there are no results for/i
 ),'no_results');
 assert.equal(sourceStatus('Bing','Checking your browser','/turing/captcha'),'challenge');
-console.log('Passed: empty Google and Bing pages persist a specific terminal state');
+console.log('Passed: empty Google and Bing pages classify to a terminal state');
+assert.doesNotMatch(source, /quereeLastResults|setInterval/);
+assert.match(source, /function scheduleScan\(\)/);
+console.log('Passed: search pages neither persist results nor poll settings');
 assert.match(firefoxManifest, /https:\/\/www\.google\.com\/sorry\/\*/);
 assert.match(firefoxManifest, /https:\/\/www\.bing\.com\/search\*/);
 assert.match(source, /const unknownSourceDeadline = 120000;/);
