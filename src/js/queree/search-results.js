@@ -171,6 +171,7 @@
         for ( const heading of document.querySelectorAll(adapter.headingSelector) ) {
             const anchor = resultAnchor(heading);
             if ( anchor === undefined ) { continue; }
+            if ( processed.has(anchor) ) { continue; }
             let url;
             try {
                 url = new URL(anchor.href);
@@ -182,22 +183,14 @@
             url = adapter.resultURL(url);
             if ( url === undefined ) { continue; }
             if ( /^https?:$/.test(url.protocol) === false ) { continue; }
-            const item = {
+            processed.add(anchor);
+            out.push({
                 id: `${Date.now()}-${out.length}`,
                 url: url.href,
                 anchor,
                 heading,
                 sourceReasons: adapter.sourceReasons(url),
-            };
-            const previous = recorded.get(item.url);
-            if ( previous !== undefined ) {
-                processed.add(anchor);
-                apply(item, previous);
-                continue;
-            }
-            if ( processed.has(anchor) ) { continue; }
-            processed.add(anchor);
-            out.push(item);
+            });
         }
         return out;
     }
@@ -210,7 +203,6 @@
             return;
         }
         if ( decision.verdict !== 'unresolved' ) { return; }
-        if ( unresolved.has(container) ) { return; }
         unresolved.add(container);
         const label = document.createElement('div');
         label.className = 'queree-unresolved';

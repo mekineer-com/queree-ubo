@@ -87,8 +87,7 @@ const headings=rawURLs.map(href=>{
 headings.push({closest:()=>({href:'https://not-a-result.example/',closest:()=>null})});
 const context={
     document:{querySelectorAll:()=>headings,querySelector:()=>null},
-    location:{hostname:'www.google.com'},processed:new WeakSet(),recorded:new Map(),
-    apply:()=>{},URL,Date,
+    location:{hostname:'www.google.com'},processed:new WeakSet(),URL,Date,
 };
 vm.createContext(context);
 const results=vm.runInContext('(function(){'+collectCode+';return collect()})()',context);
@@ -110,8 +109,7 @@ const bingHeadings=[bingRedirect,bingURLs[1],bingURLs[2]].map(href=>{
 bingHeadings.push({querySelector:()=>null});
 const bingResults=vm.runInNewContext('(function(){'+collectCode+';return collect()})()',{
     document:{querySelectorAll:()=>bingHeadings,querySelector:()=>null},
-    location:{hostname:'www.bing.com'},processed:new WeakSet(),recorded:new Map(),
-    apply:()=>{},URL,Date,
+    location:{hostname:'www.bing.com'},processed:new WeakSet(),URL,Date,
     atob,TextDecoder,Uint8Array,
 });
 assert.deepEqual(Array.from(bingResults,x=>x.url),bingURLs);
@@ -149,8 +147,6 @@ console.log('Passed: empty Google and Bing pages classify to a terminal state');
 assert.doesNotMatch(source, /quereeLastResults|setInterval/);
 assert.match(source, /function scheduleScan\(\)/);
 assert.match(source, /if \( node\.isConnected === false \) \{ results\.delete\(node\); \}/);
-assert.match(source, /const previous = recorded\.get\(item\.url\)/);
-assert.match(source, /apply\(item, previous\)/);
 console.log('Passed: search pages neither persist results nor poll settings');
 assert.match(firefoxManifest, /https:\/\/www\.google\.com\/sorry\/\*/);
 assert.match(firefoxManifest, /https:\/\/www\.bing\.com\/search\*/);
