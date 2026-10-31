@@ -405,7 +405,10 @@ const server = createServer((request, response) => {
         maxSlowActive = Math.max(maxSlowActive, slowActive);
         setTimeout(( ) => {
             slowActive -= 1;
-            response.end(page('<p>Slow personal page.</p>'));
+            response.end(request.url === '/slow-a'
+                ? page('<script>fetch("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js")</script>')
+                : page('<p>Slow personal page.</p>')
+            );
         }, 1000);
         return;
     }
@@ -939,9 +942,29 @@ try {
     }
     maxSlowActive = 0;
     await navigate(endpoint, session, `${origin}/search-concurrency`);
+    const streaming = await waitForValue(
+        endpoint,
+        session,
+        `
+            const status = document.querySelector(
+                '#queree-results-control span'
+            )?.textContent || '';
+            return {
+                status,
+                hidden: getComputedStyle(
+                    document.querySelector('#search .MjjYud')
+                ).display === 'none',
+            };
+        `,
+        value => value.status.startsWith('1 of 2 results inspected') && value.hidden,
+        30000
+    );
     const concurrency = await waitForResults(endpoint, session);
     if ( maxSlowActive !== 2 ) {
         throw new Error(`Expected two simultaneous inspections, saw ${maxSlowActive}`);
+    }
+    if ( concurrency.status.startsWith('1 excluded') === false ) {
+        throw new Error(`Streamed exclusion was lost: ${JSON.stringify(concurrency)}`);
     }
 
     await navigate(endpoint, session, `${origin}/search-errors`);
@@ -1052,6 +1075,7 @@ try {
         bing,
         affiliate,
         concurrency: { maxActive: maxSlowActive, result: concurrency },
+        streaming,
         errors,
         navigation,
         waf,

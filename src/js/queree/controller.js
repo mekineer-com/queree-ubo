@@ -955,6 +955,11 @@ export async function inspectResults(
                 batchId,
                 completed,
                 total: items.length,
+                decision: {
+                    id: result.id,
+                    verdict: result.verdict,
+                    reasons: result.reasons,
+                },
             }).catch(( ) => { });
             return result;
         })));

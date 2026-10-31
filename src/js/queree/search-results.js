@@ -39,6 +39,7 @@
     let emptyStartedAt;
     let emptyStored = false;
     let activeBatchId;
+    const activeItems = new Map();
     const sourceSettleDelay = 5000;
     const unknownSourceDeadline = 120000;
     const maxExcludedSelectors = 256;
@@ -233,7 +234,7 @@
         const additions = Array.from(new Set(selectors)).filter(selector =>
             excludedSelectors.has(selector) === false
         );
-        if ( additions.length === 0 ) { return; }
+        if ( additions.length === 0 ) { return stylesheetOperation; }
         const hiddenCSS = exclusionCSS(additions);
         const markerCSS = exclusionMarkerCSS(additions);
         const currentHiddenLength = Array.from(
@@ -523,6 +524,8 @@
         }
         const batchId = `${scanGeneration}-${Date.now()}`;
         activeBatchId = batchId;
+        activeItems.clear();
+        for ( const item of freshItems ) { activeItems.set(item.id, item); }
         startProgress(freshItems.length);
         let decisions;
         try {
@@ -540,6 +543,7 @@
             activeBatchId = undefined;
         }
         if ( enabled === false || generation !== scanGeneration ) {
+            activeItems.clear();
             running = false;
             return;
         }
@@ -554,6 +558,7 @@
             }
             await addExclusionSelectors(pendingSelectors);
         }
+        activeItems.clear();
         updateStatus();
         running = false;
         if ( rescan ) {
@@ -595,6 +600,7 @@
         excludedSelectors.clear();
         exclusionStylesheets.clear();
         recorded.clear();
+        activeItems.clear();
         activeBatchId = undefined;
         panel?.remove();
         style?.remove();
@@ -627,6 +633,17 @@
     browser.runtime.onMessage.addListener(message => {
         if ( message?.what === 'quereeInspectionProgress' ) {
             if ( running && message.batchId === activeBatchId ) {
+                const decision = message.decision;
+                const item = activeItems.get(decision?.id);
+                if (
+                    item !== undefined &&
+                    /^(?:candidate|exclude|unresolved)$/.test(decision.verdict)
+                ) {
+                    recorded.set(item.url, decision);
+                    const pendingSelectors = [];
+                    apply(item, decision, pendingSelectors);
+                    addExclusionSelectors(pendingSelectors).catch(( ) => { });
+                }
                 updateProgress(message.completed, message.total);
             }
             return;

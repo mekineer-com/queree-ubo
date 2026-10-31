@@ -274,6 +274,7 @@ assert.match(
 );
 assert.match(source, /progressDots = \(progressDots \+ 1\) % 4/);
 assert.match(controller, /what: 'quereeInspectionProgress'/);
+assert.match(controller, /decision: \{\s*id: result\.id/);
 console.log('Passed: each settled decision reports bounded batch progress');
 assert.match(
     controller,
