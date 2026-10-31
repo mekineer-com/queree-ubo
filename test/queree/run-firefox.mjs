@@ -243,7 +243,13 @@ const server = createServer((request, response) => {
             </main>
             <script>setTimeout(() => fetch('/state-probe?frame=source&value=' +
                 window.quereePersonalScriptlet), 100);</script>
+            <iframe src="/source-frame"></iframe>
         `, 'Search fixture'));
+        return;
+    }
+    if ( request.url === '/source-frame' ) {
+        response.end(page(`<script>fetch('/state-probe?frame=source-iframe&value=' +
+            window.quereePersonalScriptlet)</script>`));
         return;
     }
     if ( request.url === '/ad' || request.url?.startsWith('/ad?') ) {
@@ -619,7 +625,11 @@ try {
     if (
         scriptletStates.some(state =>
             state.frame === 'source' && state.value === '1'
-        ) === false || cleanCookieHeader.includes('queree_personal=')
+        ) === false ||
+        scriptletStates.some(state =>
+            state.frame === 'source-iframe' && state.value === '1'
+        ) === false ||
+        cleanCookieHeader.includes('queree_personal=')
     ) {
         throw new Error(`Container isolation failed: ${JSON.stringify({
             scriptletStates, cleanCookieHeader,

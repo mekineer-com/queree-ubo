@@ -14,9 +14,16 @@
 
 const storageKey = 'quereeInspectionCookieStoreId';
 const listeners = new Set();
+const contextualIdentities = browser.contextualIdentities;
+const supported =
+    contextualIdentities instanceof Object &&
+    typeof contextualIdentities.create === 'function' &&
+    typeof contextualIdentities.get === 'function' &&
+    typeof contextualIdentities.query === 'function';
 
-let allowedCookieStoreIds;
+let allowedCookieStoreIds = supported ? undefined : null;
 let containerCreation;
+let contextFailure;
 let creatingContainer = false;
 let inspectionCookieStoreId;
 let refreshSerial = Promise.resolve();
@@ -26,37 +33,53 @@ function notify() {
 }
 
 async function refreshAllowedCookieStores() {
-    const identities = await browser.contextualIdentities.query({});
-    const ids = [
-        'firefox-default',
-        ...identities.map(identity => identity.cookieStoreId),
-    ].filter(id => id !== inspectionCookieStoreId);
-    if ( await browser.extension.isAllowedIncognitoAccess().catch(( ) => false) ) {
-        ids.push('firefox-private');
+    try {
+        const identities = await contextualIdentities.query({});
+        const ids = [
+            'firefox-default',
+            ...identities.map(identity => identity.cookieStoreId),
+        ].filter(id => id !== inspectionCookieStoreId);
+        if ( await browser.extension.isAllowedIncognitoAccess() ) {
+            ids.push('firefox-private');
+        }
+        ids.sort();
+        contextFailure = undefined;
+        if (
+            allowedCookieStoreIds?.length === ids.length &&
+            allowedCookieStoreIds.every((id, index) => id === ids[index])
+        ) {
+            return;
+        }
+        allowedCookieStoreIds = ids;
+        notify();
+    } catch (reason) {
+        contextFailure = reason;
     }
-    allowedCookieStoreIds = ids;
-    notify();
 }
 
 function refresh() {
-    refreshSerial = refreshSerial.then(refreshAllowedCookieStores);
+    if ( supported === false ) { return refreshSerial; }
+    refreshSerial = refreshSerial
+        .catch(( ) => { })
+        .then(refreshAllowedCookieStores);
     return refreshSerial;
 }
 
 async function removeStaleTabs(cookieStoreId) {
     const tabs = await browser.tabs.query({ cookieStoreId });
-    const ids = tabs.map(tab => tab.id).filter(Number.isInteger);
+    const ids = tabs.filter(tab => tab.hidden).map(tab => tab.id);
     if ( ids.length !== 0 ) { await browser.tabs.remove(ids); }
 }
 
 const ready = (async ( ) => {
+    if ( supported === false ) { return; }
     const stored = await browser.storage.local.get(storageKey);
     const id = stored?.[storageKey];
     if ( typeof id === 'string' ) {
         try {
-            await browser.contextualIdentities.get(id);
+            await contextualIdentities.get(id);
             inspectionCookieStoreId = id;
-            await removeStaleTabs(id);
+            await removeStaleTabs(id).catch(( ) => { });
         } catch {
             await browser.storage.local.remove(storageKey);
         }
@@ -65,7 +88,9 @@ const ready = (async ( ) => {
 })();
 
 export function ordinaryCookieStoreIds() {
-    return allowedCookieStoreIds?.slice();
+    return Array.isArray(allowedCookieStoreIds)
+        ? allowedCookieStoreIds.slice()
+        : allowedCookieStoreIds;
 }
 
 export function onOrdinaryCookieStoresChanged(listener) {
@@ -74,6 +99,11 @@ export function onOrdinaryCookieStoresChanged(listener) {
 
 export async function getInspectionCookieStoreId() {
     await ready;
+    if ( supported === false ) {
+        throw new Error('Firefox container API is unavailable');
+    }
+    await refresh();
+    if ( contextFailure !== undefined ) { throw contextFailure; }
     if ( inspectionCookieStoreId !== undefined ) {
         return inspectionCookieStoreId;
     }
@@ -81,7 +111,7 @@ export async function getInspectionCookieStoreId() {
     containerCreation = (async ( ) => {
         creatingContainer = true;
         try {
-            const identity = await browser.contextualIdentities.create({
+            const identity = await contextualIdentities.create({
                 name: 'Quer.ee',
                 color: 'blue',
                 icon: 'fingerprint',
@@ -94,6 +124,7 @@ export async function getInspectionCookieStoreId() {
             creatingContainer = false;
         }
         await refresh();
+        if ( contextFailure !== undefined ) { throw contextFailure; }
         return inspectionCookieStoreId;
     })();
     try {
@@ -103,20 +134,18 @@ export async function getInspectionCookieStoreId() {
     }
 }
 
-browser.contextualIdentities.onCreated.addListener(( ) => {
-    if ( creatingContainer === false ) { refresh().catch(( ) => { }); }
-});
-
-browser.contextualIdentities.onRemoved.addListener(details => {
-    if (
-        details?.contextualIdentity?.cookieStoreId === inspectionCookieStoreId
-    ) {
-        inspectionCookieStoreId = undefined;
-        browser.storage.local.remove(storageKey).catch(( ) => { });
-    }
-    refresh().catch(( ) => { });
-});
-
-browser.contextualIdentities.onUpdated.addListener(( ) => {
-    refresh().catch(( ) => { });
-});
+if ( supported ) {
+    contextualIdentities.onCreated.addListener(( ) => {
+        if ( creatingContainer === false ) { refresh(); }
+    });
+    contextualIdentities.onRemoved.addListener(details => {
+        if (
+            details?.contextualIdentity?.cookieStoreId === inspectionCookieStoreId
+        ) {
+            inspectionCookieStoreId = undefined;
+            browser.storage.local.remove(storageKey).catch(( ) => { });
+        }
+        refresh();
+    });
+    contextualIdentities.onUpdated.addListener(( ) => refresh());
+}

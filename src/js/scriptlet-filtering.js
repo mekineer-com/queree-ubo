@@ -59,14 +59,15 @@ const contentScriptRegisterer = {
             this.hostnameToDetails.delete(hostname);
         }
         const id = this.id++;
-        const promise = browser.contentScripts.register({
+        const options = {
             js: [ { code } ],
             allFrames: true,
             matches: [ `*://*.${hostname}/*` ],
             matchAboutBlank: true,
             runAt: 'document_start',
-            cookieStoreId,
-        }).then(handle => {
+        };
+        if ( cookieStoreId !== null ) { options.cookieStoreId = cookieStoreId; }
+        const promise = browser.contentScripts.register(options).then(handle => {
             const details = this.hostnameToDetails.get(hostname);
             if ( details === undefined ) { return; }
             if ( details.id !== id ) { return; }

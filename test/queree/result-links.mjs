@@ -169,9 +169,11 @@ assert.match(startCode, /hiddenTabIds\?\.includes\(tab\.id\) !== true/);
 assert.match(startCode, /kind: 'inspection_hide_failed'/);
 assert.match(startCode, /cookieStoreId/);
 assert.match(startCode, /windowId: job\.sourceWindowId/);
-assert.match(scriptletFiltering, /cookieStoreId,/);
+assert.match(scriptletFiltering, /options\.cookieStoreId = cookieStoreId/);
 assert.doesNotMatch(scriptletFiltering, /quereeIsInspectionTab|inspectionWindowName/);
 assert.match(inspectionContext, /tabs\.query\(\{ cookieStoreId \}\)/);
+assert.match(inspectionContext, /supported === false/);
+assert.match(scriptletFiltering, /cookieStoreId !== null/);
 assert.match(controller, /closed\.finally\(\( \) => job\.resolve\(result\)\)/);
 assert.match(controller, /kind: 'download_response'/);
 console.log('Passed: Firefox inspection tabs use an isolated cookie store');
@@ -179,8 +181,8 @@ assert.match(controller, /const maxSimultaneousInspections = 8;/);
 assert.match(settingsPage, /max="8"[^>]+quereeSimultaneousInspections/);
 assert.match(commerceProbe, /outerHTML\.slice\(0, htmlLimit\)/);
 assert.match(commerceProbe, /scriptContentLength >= 256 \* 1024/);
-assert.match(controller, /vAPI\.scriptletsInjector\(new URL\(url\)\.hostname/);
-assert.doesNotMatch(commerceProbe, /globalThis\[?path|globalThis;\s*for \( const path/);
+assert.match(commerceProbe, /const page = globalThis\.wrappedJSObject/);
+assert.doesNotMatch(controller, /scriptletsInjector|queree-.*marker/);
 console.log('Passed: inspection concurrency and commerce payloads are bounded');
 assert.match(controller, /cancelJobs\(batchJobs, 'batch_timeout'\)/);
 console.log('Passed: tab setup and the whole batch have completion deadlines');
@@ -654,6 +656,14 @@ for ( const hostname of [
         hostname
     );
 }
+assert.equal(
+    listedDomainReasons(
+        'https://boorowamuseum.wordpress.com/example',
+        domainIndexData.categories.public_interest_organization,
+        'source_category'
+    )[0]?.list,
+    'wikidata_museums_botanical_gardens'
+);
 console.log('Passed: source categories use independent visibility controls');
 
 const evidenceBundle = html => ({

@@ -15,8 +15,5 @@ const nonExclusiveHosts = new Set([
 ]);
 
 export function isNonExclusiveHost(domain) {
-    for ( const host of nonExclusiveHosts ) {
-        if ( domain === host || domain.endsWith(`.${host}`) ) { return true; }
-    }
-    return false;
+    return nonExclusiveHosts.has(domain);
 }
