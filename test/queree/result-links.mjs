@@ -173,6 +173,7 @@ assert.match(scriptletFiltering, /cookieStoreId,/);
 assert.doesNotMatch(scriptletFiltering, /quereeIsInspectionTab|inspectionWindowName/);
 assert.match(inspectionContext, /tabs\.query\(\{ cookieStoreId \}\)/);
 assert.match(controller, /closed\.finally\(\( \) => job\.resolve\(result\)\)/);
+assert.match(controller, /kind: 'download_response'/);
 console.log('Passed: Firefox inspection tabs use an isolated cookie store');
 assert.match(controller, /const maxSimultaneousInspections = 8;/);
 assert.match(settingsPage, /max="8"[^>]+quereeSimultaneousInspections/);

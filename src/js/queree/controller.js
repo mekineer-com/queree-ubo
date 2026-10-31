@@ -1032,12 +1032,19 @@ export function filterInspectionHeaders(
 ) {
     const job = inspectionTabs.get(fctxt.tabId);
     if ( job === undefined ) { return; }
+    let downloadable = false;
     if ( fctxt.isRootDocument() ) {
         job.statusCode = statusCode;
         job.rootHeaders = {};
         job.setCookies = [];
         for ( const header of responseHeaders ) {
             const name = header.name.toLowerCase();
+            if (
+                name === 'content-disposition' &&
+                /(?:^|;)\s*attachment(?:;|$)/i.test(header.value || '')
+            ) {
+                downloadable = true;
+            }
             if ( name === 'x-robots-tag' ) {
                 job.xRobotsTags.push(String(header.value || ''));
             }
@@ -1049,6 +1056,12 @@ export function filterInspectionHeaders(
             job.rootHeaders[name] = job.rootHeaders[name]
                 ? `${job.rootHeaders[name]}, ${value}`
                 : value;
+        }
+        if ( downloadable ) {
+            finish(job, record(job, 'unresolved', [ {
+                kind: 'download_response',
+            } ]));
+            return { cancel: true };
         }
     }
     let match;
