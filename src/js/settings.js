@@ -19,6 +19,8 @@
     Home: https://github.com/gorhill/uBlock
 */
 
+/* globals browser */
+
 import { dom, qs$, qsa$ } from './dom.js';
 import { setAccentColor, setTheme } from './theme.js';
 import { i18n$ } from './i18n.js';
@@ -319,7 +321,10 @@ function onValueChanged(ev) {
         value = Math.min(Math.max(Math.floor(parseInt(value, 10) || 0), 0), 1000000);
         break;
     case 'quereeSimultaneousInspections':
-        value = Math.max(Math.floor(parseInt(value, 10) || 1), 1);
+        value = Math.min(
+            Math.max(Math.floor(parseInt(value, 10) || 1), 1),
+            8
+        );
         break;
     default:
         break;

@@ -41,6 +41,7 @@ const scrollLimit = 20;
 const observationPeriod = 20000;
 const inspectionTimeout = 90000;
 const batchTimeoutSlack = 10000;
+const maxSimultaneousInspections = 8;
 const commerceConfidence = 50;
 const challengeTitle = /(?:just a moment|attention required|verify you are human|prove your humanity)/i;
 const challengeURL = /[?&](?:captcha|challenge)=/i;
@@ -114,7 +115,10 @@ function settings() {
         },
         simultaneousInspections: Math.max(
             1,
-            Math.floor(Number(µb.userSettings.quereeSimultaneousInspections) || 1)
+            Math.min(
+                maxSimultaneousInspections,
+                Math.floor(Number(µb.userSettings.quereeSimultaneousInspections) || 1)
+            )
         ),
     };
 }

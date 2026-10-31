@@ -9,6 +9,9 @@
 (( ) => {
     const signals = globalThis.__quereeCommerceSignals;
     if ( signals === undefined ) { return; }
+    const htmlLimit = 512 * 1024;
+    const itemLimit = 256;
+    const valueLimit = 2048;
 
     const domSelectors = [];
     for ( const selector of signals.dom ) {
@@ -32,13 +35,18 @@
         if ( value === undefined ) { continue; }
         jsGlobals[path] = typeof value === 'object' || typeof value === 'function'
             ? 'defined'
-            : String(value);
+            : String(value).slice(0, valueLimit);
     }
 
     const metas = {};
-    for ( const meta of document.querySelectorAll('meta[name],meta[property]') ) {
+    for ( const meta of Array.from(
+        document.querySelectorAll('meta[name],meta[property]')
+    ).slice(0, itemLimit) ) {
         const name = meta.getAttribute('name') || meta.getAttribute('property');
-        if ( name ) { metas[name.toLowerCase()] = meta.content || ''; }
+        if ( name ) {
+            metas[name.toLowerCase().slice(0, valueLimit)] =
+                String(meta.content || '').slice(0, valueLimit);
+        }
     }
 
     const activeCommerce = [];
@@ -85,7 +93,10 @@
         }
         return Object.values(value).some(hasMerchantOffer);
     };
-    for ( const script of document.querySelectorAll('script[type="application/ld+json"]') ) {
+    for ( const script of Array.from(
+        document.querySelectorAll('script[type="application/ld+json"]')
+    ).slice(0, 32) ) {
+        if ( script.textContent.length > 256 * 1024 ) { continue; }
         try {
             if ( hasMerchantOffer(JSON.parse(script.textContent)) ) {
                 activeCommerce.push('merchant-offer');
@@ -100,25 +111,37 @@
         link => link.href
     ).slice(0, 3);
 
+    const scriptSrcs = [];
+    const scriptContents = [];
+    let scriptContentLength = 0;
+    for ( const script of Array.from(document.scripts).slice(0, itemLimit) ) {
+        if ( script.src ) {
+            scriptSrcs.push(script.src.slice(0, valueLimit));
+            continue;
+        }
+        if ( scriptContentLength >= 256 * 1024 ) { continue; }
+        const content = script.textContent.slice(
+            0,
+            Math.min(64 * 1024, 256 * 1024 - scriptContentLength)
+        );
+        if ( content === '' ) { continue; }
+        scriptContents.push(content);
+        scriptContentLength += content.length;
+    }
+
     return {
         url: location.href,
-        html: document.documentElement.outerHTML,
-        scriptSrcs: Array.from(
-            document.scripts,
-            script => script.src
-        ).filter(Boolean),
-        scriptContents: Array.from(
-            document.scripts,
-            script => script.src ? '' : script.textContent
-        ).filter(Boolean),
+        html: document.documentElement.outerHTML.slice(0, htmlLimit),
+        scriptSrcs,
+        scriptContents,
         stylesheetSrcs: Array.from(
             document.querySelectorAll('link[rel~="stylesheet"][href]'),
-            link => link.href
-        ),
+            link => link.href.slice(0, valueLimit)
+        ).slice(0, itemLimit),
         metas,
         jsGlobals,
         domSelectors,
         activeCommerce: [ ...new Set(activeCommerce) ],
-        sponsoredLinks,
+        sponsoredLinks: sponsoredLinks.map(url => url.slice(0, valueLimit)),
     };
 })()
