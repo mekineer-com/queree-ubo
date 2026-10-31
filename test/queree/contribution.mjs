@@ -6,6 +6,7 @@ import {
     nextBatch,
     normalizeShareableURL,
     sanitizeState,
+    shareableDecisionURL,
 } from '../../src/js/queree/contribution-core.js';
 import assert from 'node:assert/strict';
 
@@ -23,6 +24,7 @@ assert.equal(
 for ( const url of [
     'https://example.com/?private=1',
     'https://example.com/#private',
+    'https://example.com/path;session=private',
     'https://user@example.com/',
     'http://127.0.0.1/',
     'http://localhost/',
@@ -30,6 +32,21 @@ for ( const url of [
 ] ) {
     assert.equal(normalizeShareableURL(url), undefined, url);
 }
+assert.equal(
+    shareableDecisionURL({
+        verdict: 'candidate',
+        original_url: 'https://example.com/article',
+        url: 'https://example.com/article;session=private',
+    }),
+    'https://example.com/article'
+);
+assert.equal(
+    shareableDecisionURL({
+        verdict: 'candidate',
+        url: 'https://example.com/redirected',
+    }),
+    undefined
+);
 
 let state = emptyState();
 state.consent = true;

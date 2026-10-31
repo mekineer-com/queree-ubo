@@ -29,6 +29,7 @@ export function normalizeShareableURL(raw) {
     try { url = new URL(raw); } catch { return; }
     if ( /^https?:$/.test(url.protocol) === false ) { return; }
     if ( url.username || url.password ) { return; }
+    if ( url.pathname.includes(';') ) { return; }
     const hostname = url.hostname.toLowerCase();
     if (
         hostname === 'localhost' ||
@@ -44,6 +45,11 @@ export function normalizeShareableURL(raw) {
     const normalized = url.href;
     if ( encoder.encode(normalized).length > 2048 ) { return; }
     return normalized;
+}
+
+export function shareableDecisionURL(decision) {
+    if ( decision?.verdict !== 'candidate' ) { return; }
+    return normalizeShareableURL(decision.original_url);
 }
 
 export function sanitizeState(raw, now = Date.now()) {

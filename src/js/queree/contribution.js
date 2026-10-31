@@ -1,8 +1,10 @@
+/* globals browser */
+
 import {
     enqueue,
     nextBatch,
-    normalizeShareableURL,
     sanitizeState,
+    shareableDecisionURL,
 } from './contribution-core.js';
 import µb from '../background.js';
 
@@ -17,6 +19,8 @@ let sending = false;
 let pumpRequested = false;
 let activeRequest;
 let activeRequestTimedOut = false;
+let contributionAllowed = false;
+let permissionGeneration = 0;
 
 function mutate(task) {
     const run = serial.then(async ( ) => {
@@ -56,10 +60,10 @@ function entryId() {
 }
 
 export async function enqueueCandidates(decisions) {
+    if ( contributionAllowed === false ) { return; }
     const entries = [];
     for ( const decision of decisions ) {
-        if ( decision?.verdict !== 'candidate' ) { continue; }
-        const url = normalizeShareableURL(decision.url);
+        const url = shareableDecisionURL(decision);
         if ( url === undefined ) { continue; }
         const details = await producer(decision);
         if ( details === undefined ) { continue; }
@@ -67,15 +71,15 @@ export async function enqueueCandidates(decisions) {
     }
     if ( entries.length === 0 ) { return; }
     await mutate(state => {
-        if ( state.consent === false ) { return; }
+        if ( contributionAllowed === false || state.consent === false ) { return; }
         Object.assign(state, enqueue(state, entries));
     });
-    pump();
+    if ( contributionAllowed ) { pump(); }
 }
 
 async function retry(reason, retryAfter = 0) {
     await mutate(state => {
-        if ( state.consent === false ) { return; }
+        if ( contributionAllowed === false || state.consent === false ) { return; }
         state.attempts += 1;
         const delay = retryAfter || backoff[Math.min(
             state.attempts - 1, backoff.length - 1
@@ -87,6 +91,7 @@ async function retry(reason, retryAfter = 0) {
 }
 
 async function send(snapshot) {
+    if ( contributionAllowed === false ) { return false; }
     activeRequest = new AbortController();
     activeRequestTimedOut = false;
     const timeout = setTimeout(( ) => {
@@ -94,7 +99,9 @@ async function send(snapshot) {
         activeRequest?.abort();
     }, 30000);
     let response;
+    let body;
     try {
+        if ( contributionAllowed === false ) { return false; }
         response = await fetch(endpoint, {
             method: 'POST',
             headers: {
@@ -108,6 +115,7 @@ async function send(snapshot) {
             referrerPolicy: 'no-referrer',
             signal: activeRequest.signal,
         });
+        if ( response.ok ) { body = await response.json(); }
     } finally {
         clearTimeout(timeout);
     }
@@ -133,7 +141,6 @@ async function send(snapshot) {
         });
         return false;
     }
-    const body = await response.json();
     if ( body?.schema !== 1 || Array.isArray(body.results) === false ) {
         await retry('invalid_response');
         return false;
@@ -162,6 +169,7 @@ async function send(snapshot) {
 }
 
 async function pump() {
+    if ( contributionAllowed === false ) { return; }
     if ( sending ) {
         pumpRequested = true;
         return;
@@ -171,6 +179,7 @@ async function pump() {
         for (;;) {
             const snapshot = await mutate(state => {
                 if (
+                    contributionAllowed === false ||
                     state.consent === false ||
                     keyPattern.test(state.key) === false ||
                     state.lastError === 'authentication' ||
@@ -183,6 +192,7 @@ async function pump() {
                 return batch && { batch, key: state.key };
             });
             if ( snapshot === undefined ) { break; }
+            if ( contributionAllowed === false ) { break; }
             let progressed;
             try {
                 progressed = await send(snapshot);
@@ -210,7 +220,7 @@ async function pump() {
 
 export function getContributionState() {
     return mutate(state => ({
-        consent: state.consent,
+        consent: contributionAllowed && state.consent,
         hasKey: keyPattern.test(state.key),
         queued: state.outbox.length,
         discarded: state.discarded,
@@ -219,7 +229,21 @@ export function getContributionState() {
 }
 
 export async function setContributionConsent(consent) {
-    if ( consent === false ) { activeRequest?.abort(); }
+    let generation;
+    if ( consent === false ) {
+        contributionAllowed = false;
+        permissionGeneration += 1;
+        activeRequest?.abort();
+    } else {
+        generation = permissionGeneration;
+        const permissions = await browser.permissions.getAll().catch(( ) => ({}));
+        if (
+            generation !== permissionGeneration ||
+            hasContributionDataPermissions(permissions) === false
+        ) {
+            consent = false;
+        }
+    }
     await mutate(state => {
         state.consent = consent === true;
         if ( state.consent === false ) {
@@ -229,7 +253,8 @@ export async function setContributionConsent(consent) {
             vAPI.alarms.clear(alarmName);
         }
     });
-    if ( consent ) { pump(); }
+    contributionAllowed = consent === true && generation === permissionGeneration;
+    if ( contributionAllowed ) { pump(); }
     return getContributionState();
 }
 
@@ -269,15 +294,26 @@ browser.permissions.onRemoved.addListener(permissions => {
             contributionDataPermissions.has(value)
         )
     ) {
+        contributionAllowed = false;
+        permissionGeneration += 1;
+        activeRequest?.abort();
         setContributionConsent(false).catch(( ) => { });
     }
 });
 
 µb.isReadyPromise.then(async ( ) => {
+    const generation = permissionGeneration;
     await mutate(state => Object.assign(state, sanitizeState(state)));
     const permissions = await browser.permissions.getAll().catch(( ) => ({}));
-    if ( hasContributionDataPermissions(permissions) === false ) {
+    if (
+        generation !== permissionGeneration ||
+        hasContributionDataPermissions(permissions) === false
+    ) {
         await setContributionConsent(false);
+        return;
     }
-    pump();
+    const consent = await mutate(state => state.consent === true);
+    if ( generation !== permissionGeneration ) { return; }
+    contributionAllowed = consent;
+    if ( contributionAllowed ) { pump(); }
 });

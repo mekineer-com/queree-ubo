@@ -242,6 +242,7 @@ function record(job, verdict, reasons = []) {
         schema: 1,
         id: job.id,
         url: job.destinationURL || job.url,
+        original_url: job.url,
         verdict,
         reasons,
         profile: profile && { id: profile.id, version: profile.version },
@@ -834,6 +835,8 @@ export async function inspectResults(
 ) {
     const currentSettings = settings();
     if ( currentSettings.enabled === false ) { return []; }
+    const allowContribution = await browser.tabs.get(sourceTabId)
+        .then(tab => tab.incognito !== true, ( ) => false);
     let source = sourceStates.get(sourceTabId);
     if ( source === undefined ) {
         source = { generation: 0, calls: 0, pageURL: searchPageURL(sourceURL) };
@@ -917,7 +920,7 @@ export async function inspectResults(
     if ( source.calls === 0 && sourceJobs.has(sourceTabId) === false ) {
         sourceStates.delete(sourceTabId);
     }
-    enqueueCandidates(results).catch(( ) => { });
+    if ( allowContribution ) { enqueueCandidates(results).catch(( ) => { }); }
     return results;
 }
 
