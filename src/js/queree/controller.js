@@ -1017,8 +1017,10 @@ export function filterInspectionRequest(fctxt, requestId) {
         } ]));
         return { cancel: true };
     }
-    if ( match?.result === 1 && job.platform === undefined ) {
-        finish(job, record(job, 'exclude', [ advertisingReason(fctxt, match) ]));
+    if ( match?.result === 1 ) {
+        if ( job.platform === undefined ) {
+            finish(job, record(job, 'exclude', [ advertisingReason(fctxt, match) ]));
+        }
         return { cancel: true };
     }
     return { cancel: false };
@@ -1079,8 +1081,10 @@ export function filterInspectionHeaders(
         } ]));
         return { cancel: true };
     }
-    if ( match?.result === 1 && job.platform === undefined ) {
-        finish(job, record(job, 'exclude', [ advertisingReason(fctxt, match) ]));
+    if ( match?.result === 1 ) {
+        if ( job.platform === undefined ) {
+            finish(job, record(job, 'exclude', [ advertisingReason(fctxt, match) ]));
+        }
         return { cancel: true };
     }
     return {};

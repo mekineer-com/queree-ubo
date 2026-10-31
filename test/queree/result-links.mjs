@@ -196,6 +196,10 @@ assert.match(
     'Quer.ee eligibility must not classify ordinary EasyList tracking blocks as advertising'
 );
 assert.match(controller, /@@\|\|static\.ads-twitter\.com\/uwt\.js\$script/);
+assert.match(
+    controller,
+    /if \( match\?\.result === 1 \) \{\s*if \( job\.platform === undefined \)/
+);
 console.log('Passed: conversion-only X tag is a native uBO eligibility exception');
 const advertisingReasonCode=controller.slice(
     controller.indexOf('function advertisingReason('),
