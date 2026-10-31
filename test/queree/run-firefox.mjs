@@ -245,6 +245,7 @@ const server = createServer((request, response) => {
             <main id="b_content"><ol id="b_results">
                 <li class="b_algo" id="bing-result"><h2><a href="https://www.bing.com/ck/a?p=old&u=a1${excludedEncoded}&x=1">Bing ad page</a></h2></li>
                 <li class="b_algo" id="bing-prefix-result"><h2><a href="https://www.bing.com/ck/a?p=other&u=a1${cleanEncoded}&x=1">Bing clean prefix page</a></h2></li>
+                <li class="b_algo" id="bing-direct-result"><h2><a href="${origin}/ad?bing-direct=1">Bing direct ad page</a></h2></li>
             </ol></main>
         `, 'Bing fixture'));
         return;
@@ -543,6 +544,7 @@ async function waitForResults(endpoint, session, timeout = 180000) {
                 platformHidden: hidden('#platform-result'),
                 bingHidden: hidden('#bing-result'),
                 bingPrefixHidden: hidden('#bing-prefix-result'),
+                bingDirectHidden: hidden('#bing-direct-result'),
                 wafDelayedHidden: hidden('#waf-delayed-result'),
                 wafStuckHidden: hidden('#waf-stuck-result'),
                 acceptedHidden: hidden('#accepted-result'),
@@ -559,6 +561,17 @@ async function waitForResults(endpoint, session, timeout = 180000) {
         await sleep(500);
     }
     throw new Error(`Results did not finish: ${JSON.stringify(result)}`);
+}
+
+async function waitForValue(endpoint, session, script, accept, timeout = 5000) {
+    const deadline = Date.now() + timeout;
+    let value;
+    while ( Date.now() < deadline ) {
+        value = await execute(endpoint, session, script);
+        if ( accept(value) ) { return value; }
+        await sleep(100);
+    }
+    throw new Error(`Timed out waiting for browser value: ${JSON.stringify(value)}`);
 }
 
 await new Promise((resolve, reject) => {
@@ -706,22 +719,73 @@ try {
     if ( adVisits !== 1 ) {
         throw new Error(`DOM replacement repeated inspection ${adVisits} times`);
     }
+    await execute(endpoint, session, `
+        const extra = document.createElement('div');
+        extra.id = 'extra-ad-result';
+        extra.className = 'MjjYud';
+        extra.innerHTML = '<a href="${origin}/ad"><h3>Repeated ad result</h3></a>';
+        document.querySelector('#search').append(extra);
+    `);
+    cosmetic.insertedCount = await waitForValue(
+        endpoint,
+        session,
+        `return document.querySelector('#queree-results-control span').textContent;`,
+        value => value.startsWith('4 excluded')
+    );
+    await execute(endpoint, session,
+        `document.querySelector('#extra-ad-result').remove();`
+    );
+    cosmetic.removedCount = await waitForValue(
+        endpoint,
+        session,
+        `return document.querySelector('#queree-results-control span').textContent;`,
+        value => value.startsWith('3 excluded')
+    );
+    if ( adVisits !== 1 ) {
+        throw new Error(`Repeated URL was inspected ${adVisits} times`);
+    }
     await execute(endpoint, session,
         `document.querySelector('#queree-results-control button').click();`
     );
-    await sleep(250);
-    cosmetic.shown = await execute(endpoint, session,
-        `return getComputedStyle(document.querySelector('#ad-result')).display;`
+    cosmetic.shown = await waitForValue(
+        endpoint,
+        session,
+        `return getComputedStyle(document.querySelector('#ad-result')).display;`,
+        value => value !== 'none'
     );
-    await execute(endpoint, session,
-        `document.querySelector('#queree-results-control button').click();`
+    await execute(endpoint, session, `
+        document.querySelector('#queree-results-control button').click();
+        document.querySelector('#search').append(document.createElement('i'));
+    `);
+    cosmetic.hiddenAgain = await waitForValue(
+        endpoint,
+        session,
+        `return getComputedStyle(document.querySelector('#ad-result')).display;`,
+        value => value === 'none'
     );
-    await sleep(250);
-    cosmetic.hiddenAgain = await execute(endpoint, session,
-        `return getComputedStyle(document.querySelector('#ad-result')).display;`
+    cosmetic.statusAfterToggle = await waitForValue(
+        endpoint,
+        session,
+        `return document.querySelector('#queree-results-control span').textContent;`,
+        value => value.includes('Inspecting') === false
     );
-    if ( cosmetic.shown === 'none' || cosmetic.hiddenAgain !== 'none' ) {
+    if (
+        cosmetic.shown === 'none' || cosmetic.hiddenAgain !== 'none' ||
+        cosmetic.statusAfterToggle.includes('unavailable')
+    ) {
         throw new Error(`Cosmetic toggle failed: ${JSON.stringify(cosmetic)}`);
+    }
+    await execute(endpoint, session, `
+        const original = document.querySelector('#challenge-result');
+        original.replaceWith(original.cloneNode(true));
+    `);
+    await sleep(500);
+    const unresolvedLabels = await execute(
+        endpoint, session,
+        `return document.querySelectorAll('#challenge-result .queree-unresolved').length;`
+    );
+    if ( unresolvedLabels !== 1 ) {
+        throw new Error(`Unresolved label duplicated ${unresolvedLabels} times`);
     }
 
     const expected = {
@@ -793,7 +857,10 @@ try {
 
     await navigate(endpoint, session, `${origin}/search-bing?engine=bing`);
     const bing = await waitForResults(endpoint, session);
-    if ( bing.bingHidden !== true || bing.bingPrefixHidden !== false ) {
+    if (
+        bing.bingHidden !== true || bing.bingPrefixHidden !== false ||
+        bing.bingDirectHidden !== true
+    ) {
         throw new Error(`Bing selector isolation failed: ${JSON.stringify(bing)}`);
     }
     const bingRerendered = await execute(endpoint, session, `

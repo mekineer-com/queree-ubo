@@ -23,6 +23,7 @@
     let excludedVisible = false;
     let hidingUnavailable = false;
     let stylesheetOperation = Promise.resolve();
+    let stylesheetOperationsPending = 0;
     let observer;
     let panel;
     let status;
@@ -104,7 +105,7 @@
                     /^\/(?:goto|url)$/.test(url.pathname),
                 resultAnchor(heading) {
                     const anchor = heading.closest('a[href]');
-                    if ( anchor?.closest('.MjjYud') === null ) { return; }
+                    if ( anchor?.closest(this.containerSelector) === null ) { return; }
                     return anchor || undefined;
                 },
                 titlePath: linkSelector => `${linkSelector} h3`,
@@ -190,6 +191,7 @@
 
     function changeStylesheets(blocks, add) {
         if ( blocks.length === 0 ) { return stylesheetOperation; }
+        stylesheetOperationsPending += 1;
         stylesheetOperation = stylesheetOperation.then(( ) =>
             new Promise(resolve => {
                 for ( const css of blocks ) {
@@ -197,7 +199,7 @@
                 }
                 vAPI.userStylesheet.apply(resolve);
             })
-        );
+        ).finally(( ) => { stylesheetOperationsPending -= 1; });
         return stylesheetOperation;
     }
 
@@ -245,13 +247,15 @@
         status = panel.querySelector('span');
         toggle = panel.querySelector('button');
         toggle.addEventListener('click', async ( ) => {
-            toggle.disabled = true;
+            const button = toggle;
+            button.disabled = true;
             excludedVisible = !excludedVisible;
             await changeStylesheets(
                 Array.from(exclusionStylesheets), excludedVisible === false
             );
-            toggle.textContent = excludedVisible ? 'Hide excluded' : 'Show excluded';
-            toggle.disabled = false;
+            if ( enabled === false || toggle !== button ) { return; }
+            button.textContent = excludedVisible ? 'Hide excluded' : 'Show excluded';
+            button.disabled = false;
             updateStatus();
         });
         style = document.createElement('style');
@@ -271,15 +275,13 @@
 
     function updateStatus() {
         if ( status === undefined ) { return; }
+        if ( stylesheetOperationsPending !== 0 ) { return; }
         const unresolved = document.querySelectorAll('.queree-unresolved').length;
         const excluded = matchedExcludedContainers();
-        if (
+        const presentationFailed =
             excludedVisible === false &&
-            excluded.some(node => getComputedStyle(node).display !== 'none')
-        ) {
-            hidingUnavailable = true;
-        }
-        status.textContent = hidingUnavailable
+            excluded.some(node => getComputedStyle(node).display !== 'none');
+        status.textContent = hidingUnavailable || presentationFailed
             ? `Result hiding unavailable, ${unresolved} unresolved`
             : `${excluded.length} excluded, ${unresolved} unresolved`;
     }
@@ -324,6 +326,9 @@
             return;
         }
         if ( decision.verdict !== 'unresolved' ) { return; }
+        if ( item.heading.nextElementSibling?.classList.contains('queree-unresolved') ) {
+            return;
+        }
         const label = document.createElement('div');
         label.className = 'queree-unresolved';
         const reason = decision.reasons?.[0];
