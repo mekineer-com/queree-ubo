@@ -179,6 +179,8 @@ assert.match(controller, /const maxSimultaneousInspections = 8;/);
 assert.match(settingsPage, /max="8"[^>]+quereeSimultaneousInspections/);
 assert.match(commerceProbe, /outerHTML\.slice\(0, htmlLimit\)/);
 assert.match(commerceProbe, /scriptContentLength >= 256 \* 1024/);
+assert.match(controller, /vAPI\.scriptletsInjector\(new URL\(url\)\.hostname/);
+assert.doesNotMatch(commerceProbe, /globalThis\[?path|globalThis;\s*for \( const path/);
 console.log('Passed: inspection concurrency and commerce payloads are bounded');
 assert.match(controller, /cancelJobs\(batchJobs, 'batch_timeout'\)/);
 console.log('Passed: tab setup and the whole batch have completion deadlines');

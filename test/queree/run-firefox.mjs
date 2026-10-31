@@ -233,6 +233,7 @@ const server = createServer((request, response) => {
                 <div class="MjjYud" id="clean-result"><a href="${origin}/clean"><h3>Clean page</h3></a></div>
                 <div class="MjjYud" id="challenge-result"><a href="${origin}/challenge"><h3>Challenge page</h3></a></div>
                 <div class="MjjYud" id="method-result"><a href="${origin}/method"><h3>HEAD ad request</h3></a></div>
+                <div class="MjjYud" id="store-result"><a href="${origin}/store-global"><h3>Store global</h3></a></div>
             </main>
         `, 'Search fixture'));
         return;
@@ -258,6 +259,13 @@ const server = createServer((request, response) => {
     }
     if ( request.url === '/method' ) {
         response.end(page('<script>fetch("https://abcdefgh.xyz/", { method: "HEAD" })</script>'));
+        return;
+    }
+    if ( request.url === '/store-global' ) {
+        response.end(page(`
+            <p>$10.00</p><button class="add-to-cart">Add to cart</button>
+            <script>window.Shopify = { shop: 'fixture' };</script>
+        `));
         return;
     }
     if ( request.url === '/challenge' ) {
@@ -431,6 +439,7 @@ async function waitForResults(endpoint, session, timeout = 180000) {
                 cleanHidden: document.querySelector('#clean-result')?.hidden,
                 challengeHidden: document.querySelector('#challenge-result')?.hidden,
                 methodHidden: document.querySelector('#method-result')?.hidden,
+                storeHidden: document.querySelector('#store-result')?.hidden,
                 missingHidden: document.querySelector('#missing-result')?.hidden,
                 redirectPlatformHidden: document.querySelector('#redirect-platform-result')?.hidden,
                 navigationHidden: document.querySelector('#navigation-result')?.hidden,
@@ -569,6 +578,7 @@ try {
         cleanHidden: false,
         challengeHidden: false,
         methodHidden: true,
+        storeHidden: true,
         unresolved: 1,
     };
     const failures = Object.entries(expected).filter(

@@ -21,23 +21,6 @@
         }
     }
 
-    const jsGlobals = {};
-    for ( const path of signals.js ) {
-        let value = globalThis;
-        try {
-            for ( const part of path.split('.') ) {
-                value = value?.[part];
-                if ( value === undefined ) { break; }
-            }
-        } catch {
-            value = undefined;
-        }
-        if ( value === undefined ) { continue; }
-        jsGlobals[path] = typeof value === 'object' || typeof value === 'function'
-            ? 'defined'
-            : String(value).slice(0, valueLimit);
-    }
-
     const metas = {};
     for ( const meta of Array.from(
         document.querySelectorAll('meta[name],meta[property]')
@@ -139,7 +122,6 @@
             link => link.href.slice(0, valueLimit)
         ).slice(0, itemLimit),
         metas,
-        jsGlobals,
         domSelectors,
         activeCommerce: [ ...new Set(activeCommerce) ],
         sponsoredLinks: sponsoredLinks.map(url => url.slice(0, valueLimit)),

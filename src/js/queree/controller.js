@@ -12,6 +12,7 @@
 
 /* globals browser */
 
+import './vendor/commerce-signals.js';
 import {
     domainIndexData,
     listedDomainReasons,
@@ -56,6 +57,8 @@ const commercialDomainLists = domainIndexData.categories.commercial_domain;
 const corporateDomainLists = domainIndexData.categories.commercial_corporate;
 const institutionalDomainLists = domainIndexData.categories.professional_publication;
 const publicInterestDomainLists = domainIndexData.categories.public_interest_organization;
+const commerceJSPaths = globalThis.__quereeCommerceSignals.js;
+delete globalThis.__quereeCommerceSignals;
 const deterministicProfile = {
     engine: 'opentechalyzer:a3d30e479c91c06732ef88867d69b7feef8f3f35',
     fingerprints: 'webappanalyzer:d91f7e510e93457041bea874e8a9ffb011e3e4fe',
@@ -390,9 +393,52 @@ async function advanceScroll(job, navigationId) {
     scheduleCompletion(job);
 }
 
+async function pageJSGlobals(job, url) {
+    const markerId = `queree-${crypto.randomUUID()}`;
+    const mainWorld = `(() => {
+        const values = {};
+        for ( const path of ${JSON.stringify(commerceJSPaths)} ) {
+            let value = globalThis;
+            try {
+                for ( const part of path.split('.') ) {
+                    value = value?.[part];
+                    if ( value === undefined ) { break; }
+                }
+            } catch {
+                value = undefined;
+            }
+            if ( value === undefined ) { continue; }
+            values[path] = typeof value === 'object' || typeof value === 'function'
+                ? 'defined'
+                : String(value).slice(0, 2048);
+        }
+        const marker = document.createElement('meta');
+        marker.id = ${JSON.stringify(markerId)};
+        marker.textContent = JSON.stringify(values);
+        document.documentElement.append(marker);
+    })();`;
+    const injector = vAPI.scriptletsInjector(new URL(url).hostname, {
+        mainWorld,
+        filters: [],
+    });
+    const [ values ] = await browser.tabs.executeScript(job.tabId, {
+        code: `${injector}\n;(() => {
+            const marker = document.getElementById(${JSON.stringify(markerId)});
+            if ( marker === null ) { return {}; }
+            const json = marker.textContent;
+            marker.remove();
+            try { return JSON.parse(json); } catch { return {}; }
+        })()`,
+        runAt: 'document_idle',
+    });
+    return values instanceof Object ? values : {};
+}
+
 async function commerceDecision(job, navigationId, url) {
     let state;
+    let jsGlobals;
     try {
+        jsGlobals = await pageJSGlobals(job, url);
         await browser.tabs.executeScript(job.tabId, {
             file: '/js/queree/vendor/commerce-signals.js',
             runAt: 'document_idle',
@@ -431,7 +477,7 @@ async function commerceDecision(job, navigationId, url) {
             cssContents: [],
             metas: state.metas,
             requestHosts: [ ...job.requestHosts ],
-            jsGlobals: state.jsGlobals,
+            jsGlobals,
             domSelectors: new Set(state.domSelectors),
             dns: { txt: [], mx: [], cname: [], ns: [], a: [] },
             certSubdomains: [],
