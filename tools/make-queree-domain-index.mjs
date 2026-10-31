@@ -4,10 +4,12 @@
 
 import { mkdirSync, writeFileSync } from 'node:fs';
 import HNTrieContainer from '../src/js/hntrie.js';
+import { approvedPlatformFromHostname } from '../src/js/queree/platforms.js';
 import commercial from '../src/js/queree/vendor/commercial-domains.js';
 import corporate from '../src/js/queree/vendor/corporate-domains.js';
 import { createHash } from 'node:crypto';
 import institutional from '../src/js/queree/vendor/institutional-domains.js';
+import { isNonExclusiveHost } from './queree-nonexclusive-hosts.mjs';
 import publicInterest from '../src/js/queree/vendor/public-interest-domains.js';
 
 const outputBinary = 'src/assets/queree/domain-index.bin';
@@ -23,11 +25,27 @@ const categories = {};
 
 for ( const [ category, sources ] of Object.entries(groups) ) {
     categories[category] = sources.map(source => {
-        const root = container.createTrieFromIterable(source.domains);
+        let filteredDomains = source.domains;
+        let compile_excluded;
+        if ( category === 'public_interest_organization' ) {
+            compile_excluded = { platform: 0, nonexclusive_host: 0 };
+            filteredDomains = filteredDomains.filter(domain => {
+                if ( approvedPlatformFromHostname(domain) !== undefined ) {
+                    compile_excluded.platform += 1;
+                    return false;
+                }
+                if ( isNonExclusiveHost(domain) ) {
+                    compile_excluded.nonexclusive_host += 1;
+                    return false;
+                }
+                return true;
+            });
+        }
+        const root = container.createTrieFromIterable(filteredDomains);
         const { domains, items_by_domain, ...metadata } = source;
         void domains;
         void items_by_domain;
-        return { ...metadata, root };
+        return { ...metadata, ...(compile_excluded && { compile_excluded }), root };
     });
 }
 
@@ -35,6 +53,15 @@ for ( const [ category, sources ] of Object.entries(groups) ) {
     for ( let i = 0; i < sources.length; i++ ) {
         const root = categories[category][i].root;
         for ( const domain of sources[i].domains ) {
+            if (
+                category === 'public_interest_organization' &&
+                (
+                    approvedPlatformFromHostname(domain) !== undefined ||
+                    isNonExclusiveHost(domain)
+                )
+            ) {
+                continue;
+            }
             container.setNeedle(domain);
             if ( container.matches(root) === -1 ) {
                 throw new Error(`Domain index lost ${domain} from ${sources[i].name}`);

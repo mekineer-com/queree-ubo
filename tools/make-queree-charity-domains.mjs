@@ -3,10 +3,12 @@
 /* globals process */
 
 import { createReadStream, createWriteStream, readFileSync } from 'node:fs';
+import { approvedPlatformFromHostname } from '../src/js/queree/platforms.js';
 import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { domainToASCII } from 'node:url';
 import { finished } from 'node:stream/promises';
+import { isNonExclusiveHost } from './queree-nonexclusive-hosts.mjs';
 import publicSuffixList from '../src/lib/publicsuffixlist/publicsuffixlist.js';
 import { resolve } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -80,6 +82,7 @@ const jq = spawn('jq', [
 const jqExited = new Promise(resolveStatus => jq.on('exit', resolveStatus));
 
 const domains = new Set();
+const excluded = { platform: 0, nonexclusive_host: 0 };
 let extractDate = '';
 let record;
 
@@ -88,6 +91,14 @@ function finishRecord() {
     const website = normalizeWebsite(record.web);
     if ( website === undefined ) { return; }
     if ( website !== normalizeEmailDomain(record.email) ) { return; }
+    if ( approvedPlatformFromHostname(website) !== undefined ) {
+        excluded.platform += 1;
+        return;
+    }
+    if ( isNonExclusiveHost(website) ) {
+        excluded.nonexclusive_host += 1;
+        return;
+    }
     domains.add(website);
 }
 
@@ -130,6 +141,7 @@ const data = [ {
     public_suffix_sha256: createHash('sha256').update(pslText).digest('hex'),
     extract_date: extractDate,
     rule: 'registered_website_email_domain_match',
+    excluded,
     domains: Array.from(domains).sort(),
 } ];
 const output = createWriteStream(outputPath);

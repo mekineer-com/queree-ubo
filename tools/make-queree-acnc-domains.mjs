@@ -8,6 +8,7 @@ import { approvedPlatformFromHostname } from '../src/js/queree/platforms.js';
 import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { finished } from 'node:stream/promises';
+import { isNonExclusiveHost } from './queree-nonexclusive-hosts.mjs';
 import publicSuffixList from '../src/lib/publicsuffixlist/publicsuffixlist.js';
 import { resolve } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -29,16 +30,6 @@ const pslPath = resolve(
 );
 const pslText = readFileSync(pslPath, 'utf8');
 publicSuffixList.parse(pslText, domainToASCII);
-
-const sharedHosts = new Set([
-    'acnc.gov.au',
-    'bing.com',
-    'gmail.com',
-    'google.com',
-    'instagram.com',
-    'linktr.ee',
-    'sites.google.com',
-]);
 
 async function sha256(path) {
     const hash = createHash('sha256');
@@ -75,7 +66,7 @@ const extract = spawn('python3', [ '-c', [
 ].join('\n'), inputPath ], { stdio: [ 'ignore', 'pipe', 'inherit' ] });
 const extractExited = new Promise(resolveStatus => extract.on('exit', resolveStatus));
 const domains = new Map();
-const excluded = { invalid: 0, missing_website: 0, platform: 0, shared_host: 0 };
+const excluded = { invalid: 0, missing_website: 0, platform: 0, nonexclusive_host: 0 };
 const lines = createInterface({ input: extract.stdout, crlfDelay: Infinity });
 
 for await ( const line of lines ) {
@@ -93,10 +84,8 @@ for await ( const line of lines ) {
         excluded.platform += 1;
         continue;
     }
-    if ( Array.from(sharedHosts).some(host =>
-        domain === host || domain.endsWith(`.${host}`)
-    ) ) {
-        excluded.shared_host += 1;
+    if ( isNonExclusiveHost(domain) ) {
+        excluded.nonexclusive_host += 1;
         continue;
     }
     let abns = domains.get(domain);

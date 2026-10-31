@@ -7,6 +7,7 @@ import { domainToASCII, pathToFileURL } from 'node:url';
 import { approvedPlatformFromHostname } from '../src/js/queree/platforms.js';
 import { createHash } from 'node:crypto';
 import { finished } from 'node:stream/promises';
+import { isNonExclusiveHost } from './queree-nonexclusive-hosts.mjs';
 import publicSuffixList from '../src/lib/publicsuffixlist/publicsuffixlist.js';
 import { resolve } from 'node:path';
 
@@ -31,13 +32,6 @@ const pslText = readFileSync(pslPath, 'utf8');
 publicSuffixList.parse(pslText, domainToASCII);
 
 const classes = new Set([ 'Q33506', 'Q167346' ]); // Museum, botanical garden.
-const sharedHosts = new Set([
-    'gmail.com',
-    'instagram.com',
-    'linktr.ee',
-    'sites.google.com',
-]);
-
 function hostname(raw) {
     let url;
     try {
@@ -68,7 +62,7 @@ const excluded = {
     invalid: 0,
     out_of_scope: 0,
     platform: 0,
-    shared_host: 0,
+    nonexclusive_host: 0,
 };
 
 for ( const binding of parsed.results?.bindings || [] ) {
@@ -95,10 +89,8 @@ for ( const binding of parsed.results?.bindings || [] ) {
         excluded.platform += 1;
         continue;
     }
-    if ( Array.from(sharedHosts).some(host =>
-        domain === host || domain.endsWith(`.${host}`)
-    ) ) {
-        excluded.shared_host += 1;
+    if ( isNonExclusiveHost(domain) ) {
+        excluded.nonexclusive_host += 1;
         continue;
     }
     let items = domains.get(domain);

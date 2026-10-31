@@ -630,6 +630,24 @@ assert.equal(
     decideSource('https://www.facebook.com/example', defaultSources).categories[0],
     'community_contribution'
 );
+for ( const hostname of [
+    'bbc.co.uk',
+    'github.com',
+    'hotmail.com',
+    'humanitix.com',
+    'wix.com',
+    'wordpress.com',
+] ) {
+    assert.deepEqual(
+        listedDomainReasons(
+            `https://${hostname}/example`,
+            domainIndexData.categories.public_interest_organization,
+            'source_category'
+        ),
+        [],
+        hostname
+    );
+}
 console.log('Passed: source categories use independent visibility controls');
 
 const evidenceBundle = html => ({
