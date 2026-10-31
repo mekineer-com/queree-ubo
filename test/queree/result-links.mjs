@@ -191,6 +191,8 @@ assert.match(source, /function changeStylesheets\(add, remove = \[\]\)/);
 assert.match(source, /vAPI\.userStylesheet\.apply\(resolve\)/);
 assert.doesNotMatch(source, /queree-filter-active|queree-show-excluded/);
 assert.match(source, /content: "Excluded by Quer\.ee" !important/);
+assert.match(source, /align-items: center; display: flex/);
+assert.match(source, /button \{ flex: none; margin-left: auto; \}/);
 console.log('Passed: search pages use ephemeral CSS without persisting results');
 assert.match(firefoxManifest, /https:\/\/www\.google\.com\/sorry\/\*/);
 assert.match(firefoxManifest, /https:\/\/www\.bing\.com\/search\*/);

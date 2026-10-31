@@ -297,11 +297,11 @@
         style.textContent = `
             #queree-results-control {
                 background: #f4f0e5; border: 1px solid #8e7e54; color: #282417;
-                font: 13px/1.4 sans-serif; margin: 8px 0; padding: 7px 10px;
+                align-items: center; display: flex; font: 13px/1.4 sans-serif;
+                gap: 8px; margin: 8px 0; padding: 7px 16px;
                 position: sticky; top: 0; z-index: 2147483647;
             }
-            #queree-results-control strong { margin-right: 8px; }
-            #queree-results-control button { margin-left: 8px; }
+            #queree-results-control button { flex: none; margin-left: auto; }
             .queree-unresolved { color: #8a4b00; font: 12px/1.3 sans-serif; }
         `;
         document.documentElement.append(style);
