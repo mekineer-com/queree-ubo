@@ -21,6 +21,7 @@
     let running = false;
     let rescan = false;
     let excludedVisible = false;
+    let hidingUnavailable = false;
     let observer;
     let panel;
     let status;
@@ -33,8 +34,10 @@
     let activeBatchId;
     const sourceSettleDelay = 5000;
     const unknownSourceDeadline = 120000;
-    const excluded = new Set();
-    const unresolved = new Set();
+    const maxExcludedSelectors = 256;
+    const maxExclusionCSSLength = 64 * 1024;
+    const excludedSelectors = new Set();
+    const exclusionStylesheets = new Set();
     const recorded = new Map();
 
     function searchEngineAdapter(hostname) {
@@ -42,8 +45,15 @@
             return {
                 headingSelector: '#b_results > li.b_algo h2',
                 panelRoot: '#b_content',
+                containerSelector: '#b_results > li.b_algo',
+                stableLinkParameters: [ 'u' ],
                 resultAnchor: heading => heading.querySelector('a[href]'),
-                resultContainer: anchor => anchor.closest('li.b_algo'),
+                titlePath: linkSelector => `h2 ${linkSelector}`,
+                exclusionSelectors(titlePaths) {
+                    return titlePaths.map(path =>
+                        `${this.containerSelector}:has(${path})`
+                    );
+                },
                 resultURL(url) {
                     if ( url.hostname !== 'www.bing.com' || url.pathname !== '/ck/a' ) {
                         return url;
@@ -84,13 +94,20 @@
             return {
                 headingSelector: 'h3',
                 panelRoot: '#search',
+                containerSelector: ':is(.MjjYud, [data-snhf])',
+                stableLinkParameters: [ 'q', 'url' ],
                 resultAnchor(heading) {
                     const anchor = heading.closest('a[href]');
                     if ( anchor?.closest('.MjjYud, [data-snhf]') === null ) { return; }
                     return anchor || undefined;
                 },
-                resultContainer: anchor =>
-                    anchor.closest('.MjjYud, [data-snhf]') || anchor.parentElement,
+                titlePath: linkSelector => `${linkSelector} h3`,
+                exclusionSelectors(titlePaths) {
+                    const container = this.containerSelector;
+                    return titlePaths.map(path =>
+                        `${container}:has(${path}):not(:has(${container} ${path}))`
+                    );
+                },
                 resultURL(url) {
                     if ( /(^|\.)google\./.test(url.hostname) === false ) { return url; }
                     const target = url.searchParams.get('q') ||
@@ -114,12 +131,78 @@
     const adapter = searchEngineAdapter(location.hostname);
     if ( adapter === undefined ) { return; }
 
-    function resultContainer(anchor) {
-        return adapter.resultContainer(anchor);
-    }
-
     function resultAnchor(heading) {
         return adapter.resultAnchor(heading) || undefined;
+    }
+
+    function hrefAttributeSelectors(anchor) {
+        const selectors = new Set();
+        const hrefs = new Set([ anchor.getAttribute('href'), anchor.href ]);
+        for ( const href of hrefs ) {
+            if ( typeof href !== 'string' || href === '' ) { continue; }
+            selectors.add(`[href=${CSS.escape(href)}]`);
+            for ( const name of adapter.stableLinkParameters ) {
+                const match = href.match(new RegExp(`[?&]${name}=([^&#]*)`));
+                if ( match === null ) { continue; }
+                for ( const separator of [ '?', '&' ] ) {
+                    selectors.add(
+                        `[href*=${CSS.escape(`${separator}${name}=${match[1]}`)}]`
+                    );
+                }
+            }
+        }
+        return Array.from(selectors);
+    }
+
+    function selectorsForExcludedResult(anchor) {
+        const titlePaths = hrefAttributeSelectors(anchor).map(adapter.titlePath);
+        return adapter.exclusionSelectors(titlePaths);
+    }
+
+    function exclusionCSS(selectors) {
+        return `
+            html.queree-filter-active:not(.queree-show-excluded)
+            :is(${selectors.join(',\n')}) {
+                display: none !important;
+            }
+        `;
+    }
+
+    async function addExclusionSelectors(selectors) {
+        const additions = Array.from(new Set(selectors)).filter(selector =>
+            excludedSelectors.has(selector) === false
+        );
+        if ( additions.length === 0 ) { return; }
+        const css = exclusionCSS(additions);
+        const currentLength = Array.from(
+            exclusionStylesheets, block => block.length
+        ).reduce((total, length) => total + length, 0);
+        if (
+            excludedSelectors.size + additions.length > maxExcludedSelectors ||
+            currentLength + css.length > maxExclusionCSSLength
+        ) {
+            hidingUnavailable = true;
+            return;
+        }
+        for ( const selector of additions ) { excludedSelectors.add(selector); }
+        exclusionStylesheets.add(css);
+        await new Promise(resolve => {
+            vAPI.userStylesheet.add(css);
+            vAPI.userStylesheet.apply(resolve);
+        });
+    }
+
+    function matchedExcludedCount() {
+        if ( excludedSelectors.size === 0 ) { return 0; }
+        try {
+            return document.querySelectorAll(
+                Array.from(excludedSelectors).join(',')
+            ).length;
+        } catch ( reason ) {
+            hidingUnavailable = true;
+            console.error('Quer.ee could not match excluded results', reason);
+            return 0;
+        }
     }
 
     function ensurePanel() {
@@ -130,11 +213,10 @@
         status = panel.querySelector('span');
         toggle = panel.querySelector('button');
         toggle.addEventListener('click', ( ) => {
-            pruneDetachedResults();
             excludedVisible = !excludedVisible;
-            for ( const node of excluded ) {
-                node.hidden = !excludedVisible;
-            }
+            document.documentElement.classList.toggle(
+                'queree-show-excluded', excludedVisible
+            );
             toggle.textContent = excludedVisible ? 'Hide excluded' : 'Show excluded';
         });
         style = document.createElement('style');
@@ -152,18 +234,13 @@
         (document.querySelector(adapter.panelRoot) || document.body).prepend(panel);
     }
 
-    function pruneDetachedResults() {
-        for ( const results of [ excluded, unresolved ] ) {
-            for ( const node of results ) {
-                if ( node.isConnected === false ) { results.delete(node); }
-            }
-        }
-    }
-
     function updateStatus() {
         if ( status === undefined ) { return; }
-        pruneDetachedResults();
-        status.textContent = `${excluded.size} excluded, ${unresolved.size} unresolved`;
+        const unresolved = document.querySelectorAll('.queree-unresolved').length;
+        const excluded = matchedExcludedCount();
+        status.textContent = hidingUnavailable
+            ? `Result hiding unavailable, ${unresolved} unresolved`
+            : `${excluded} excluded, ${unresolved} unresolved`;
     }
 
     function collect() {
@@ -195,15 +272,12 @@
         return out;
     }
 
-    function apply(item, decision) {
-        const container = resultContainer(item.anchor);
+    function apply(item, decision, pendingSelectors) {
         if ( decision.verdict === 'exclude' ) {
-            excluded.add(container);
-            container.hidden = !excludedVisible;
+            pendingSelectors.push(...selectorsForExcludedResult(item.anchor));
             return;
         }
         if ( decision.verdict !== 'unresolved' ) { return; }
-        unresolved.add(container);
         const label = document.createElement('div');
         label.className = 'queree-unresolved';
         const reason = decision.reasons?.[0];
@@ -305,13 +379,15 @@
             return;
         }
         if ( Array.isArray(decisions) ) {
+            const pendingSelectors = [];
             const byId = new Map(decisions.map(decision => [ decision.id, decision ]));
             for ( const item of items ) {
                 const decision = byId.get(item.id);
                 if ( decision === undefined ) { continue; }
                 recorded.set(item.url, decision);
-                apply(item, decision);
+                apply(item, decision, pendingSelectors);
             }
+            await addExclusionSelectors(pendingSelectors);
         }
         updateStatus();
         running = false;
@@ -341,12 +417,18 @@
         emptyStored = false;
         observer?.disconnect();
         observer = undefined;
-        for ( const node of excluded ) { node.hidden = false; }
+        document.documentElement.classList.remove(
+            'queree-filter-active', 'queree-show-excluded'
+        );
+        for ( const css of exclusionStylesheets ) {
+            vAPI.userStylesheet.remove(css);
+        }
+        vAPI.userStylesheet.apply();
         for ( const node of document.querySelectorAll('.queree-unresolved') ) {
             node.remove();
         }
-        excluded.clear();
-        unresolved.clear();
+        excludedSelectors.clear();
+        exclusionStylesheets.clear();
         recorded.clear();
         activeBatchId = undefined;
         panel?.remove();
@@ -356,12 +438,14 @@
         running = false;
         rescan = false;
         excludedVisible = false;
+        hidingUnavailable = false;
     }
 
     function start() {
         if ( enabled ) { return; }
         enabled = true;
         generation += 1;
+        document.documentElement.classList.add('queree-filter-active');
         observer = new MutationObserver(( ) => {
             if ( emptyStored === false && recorded.size === 0 ) {
                 clearTimeout(emptyTimer);

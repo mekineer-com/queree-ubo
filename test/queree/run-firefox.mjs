@@ -235,8 +235,8 @@ const server = createServer((request, response) => {
         response.setHeader('set-cookie', 'queree_personal=secret; Path=/; SameSite=Lax');
         response.end(page(`
             <main id="search">
-                <div class="MjjYud" id="ad-result"><a href="${origin}/ad"><div><h3>Ad page</h3></div></a></div>
-                <div class="MjjYud" id="clean-result"><a href="${origin}/clean"><h3>Clean page</h3></a></div>
+                <div class="MjjYud" id="ad-group"><div data-snhf id="ad-result"><a href="${origin}/ad"><div><h3>Ad page</h3></div></a></div></div>
+                <div class="MjjYud" id="clean-result"><a href="${origin}/clean"><h3>Clean page</h3></a><a href="${origin}/ad">Citation</a></div>
                 <div class="MjjYud" id="challenge-result"><a href="${origin}/challenge"><h3>Challenge page</h3></a></div>
                 <div class="MjjYud" id="method-result"><a href="${origin}/method"><h3>HEAD ad request</h3></a></div>
                 <div class="MjjYud" id="store-result"><a href="${origin}/store-global"><h3>Store global</h3></a></div>
@@ -390,6 +390,9 @@ async function configure(endpoint, session, extensionURL, changes) {
     );
     if ( result?.error ) { throw new Error(result.error); }
     if ( changes.contributionConsent !== undefined ) {
+        // Direct fixture messages bypass the settings page's refreshContribution().
+        await navigate(endpoint, session, `${extensionURL}/settings.html`);
+        await sleep(500);
         const element = await webdriverRequest(
             endpoint,
             `/session/${session}/element`,
@@ -458,21 +461,27 @@ async function waitForResults(endpoint, session, timeout = 180000) {
     while ( Date.now() < deadline ) {
         result = await execute(endpoint, session, `
             const panel = document.querySelector('#queree-results-control');
+            const hidden = selector => {
+                const node = document.querySelector(selector);
+                return node === null
+                    ? undefined
+                    : getComputedStyle(node).display === 'none';
+            };
             return {
                 status: panel?.querySelector('span')?.textContent || '',
-                adHidden: document.querySelector('#ad-result')?.hidden,
-                cleanHidden: document.querySelector('#clean-result')?.hidden,
-                challengeHidden: document.querySelector('#challenge-result')?.hidden,
-                methodHidden: document.querySelector('#method-result')?.hidden,
-                storeHidden: document.querySelector('#store-result')?.hidden,
-                missingHidden: document.querySelector('#missing-result')?.hidden,
-                downloadHidden: document.querySelector('#download-result')?.hidden,
-                redirectPlatformHidden: document.querySelector('#redirect-platform-result')?.hidden,
-                navigationHidden: document.querySelector('#navigation-result')?.hidden,
-                platformHidden: document.querySelector('#platform-result')?.hidden,
-                wafDelayedHidden: document.querySelector('#waf-delayed-result')?.hidden,
-                wafStuckHidden: document.querySelector('#waf-stuck-result')?.hidden,
-                acceptedHidden: document.querySelector('#accepted-result')?.hidden,
+                adHidden: hidden('#ad-result'),
+                cleanHidden: hidden('#clean-result'),
+                challengeHidden: hidden('#challenge-result'),
+                methodHidden: hidden('#method-result'),
+                storeHidden: hidden('#store-result'),
+                missingHidden: hidden('#missing-result'),
+                downloadHidden: hidden('#download-result'),
+                redirectPlatformHidden: hidden('#redirect-platform-result'),
+                navigationHidden: hidden('#navigation-result'),
+                platformHidden: hidden('#platform-result'),
+                wafDelayedHidden: hidden('#waf-delayed-result'),
+                wafStuckHidden: hidden('#waf-stuck-result'),
+                acceptedHidden: hidden('#accepted-result'),
                 unresolved: document.querySelectorAll('.queree-unresolved').length,
                 reasons: Array.from(document.querySelectorAll('.queree-unresolved'), node => ({
                     reason: node.dataset.reason,
@@ -598,6 +607,34 @@ try {
     scriptletStates.length = 0;
     await navigate(endpoint, session, `${origin}/search`);
     const result = await waitForResults(endpoint, session);
+    const cosmetic = await execute(endpoint, session, `
+        const display = selector =>
+            getComputedStyle(document.querySelector(selector)).display;
+        const original = document.querySelector('#ad-result');
+        const replacement = original.cloneNode(true);
+        original.replaceWith(replacement);
+        const replaced = display('#ad-result');
+        const moved = document.createElement('div');
+        moved.id = 'ad-result';
+        moved.setAttribute('data-snhf', '');
+        moved.append(replacement.querySelector('a'));
+        replacement.replaceWith(moved);
+        const movedDisplay = display('#ad-result');
+        const group = display('#ad-group');
+        const neighbor = display('#clean-result');
+        document.querySelector('#queree-results-control button').click();
+        const shown = display('#ad-result');
+        document.querySelector('#queree-results-control button').click();
+        const hiddenAgain = display('#ad-result');
+        return { replaced, movedDisplay, group, neighbor, shown, hiddenAgain };
+    `);
+    if (
+        cosmetic.replaced !== 'none' || cosmetic.movedDisplay !== 'none' ||
+        cosmetic.group === 'none' || cosmetic.neighbor === 'none' ||
+        cosmetic.shown === 'none' || cosmetic.hiddenAgain !== 'none'
+    ) {
+        throw new Error(`Cosmetic result hiding failed: ${JSON.stringify(cosmetic)}`);
+    }
 
     const expected = {
         adHidden: true,
@@ -715,7 +752,7 @@ try {
     await waitForResults(endpoint, session, readinessTimeout);
     const readiness = await execute(endpoint, session, `
         return Object.fromEntries(Array.from(document.querySelectorAll('[id^="ready-"]'), node => [
-            node.id.slice(6), node.hidden ? 'exclude' :
+            node.id.slice(6), getComputedStyle(node).display === 'none' ? 'exclude' :
                 node.querySelector('.queree-unresolved') ? 'unresolved' : 'candidate'
         ]));
     `);
@@ -770,7 +807,7 @@ try {
     const restoredResult = await execute(
         endpoint,
         session,
-        `return document.querySelector('#ad-result')?.hidden;`
+        `return getComputedStyle(document.querySelector('#ad-result')).display === 'none';`
     );
     if ( restoredResult === true ) {
         throw new Error('Disabling Quer.ee left a result hidden');
@@ -778,6 +815,7 @@ try {
 
     console.log(JSON.stringify({
         passed: true,
+        cosmetic,
         scriptletIsolation: result,
         trustedIsolation: trusted,
         concurrency: { maxActive: maxSlowActive, result: concurrency },
