@@ -26,10 +26,14 @@ const firefoxBinary = process.env.FIREFOX_BINARY;
 const work = await mkdtemp(resolve(tmpdir(), 'queree-firefox-test-'));
 const extension = resolve(work, 'extension');
 const testXPI = resolve(work, 'queree-test.xpi');
+const inspectionTimeout = 90000;
+const readinessConcurrency = 4;
+const batchTimeoutSlack = 10000;
 
 let slowActive = 0;
 let maxSlowActive = 0;
 let delayedChallengeVisits = 0;
+let cleanCookieHeader = '';
 const readinessExpected = {
     // These never contain clean content: catch the ads or leave them unresolved.
     'blank-200': [ 'exclude', 'unresolved' ],
@@ -212,6 +216,7 @@ const server = createServer((request, response) => {
             <main id="search">
                 <div class="MjjYud" id="missing-result"><a href="${origin}/missing"><h3>Missing page</h3></a></div>
                 <div class="MjjYud" id="redirect-platform-result"><a href="${origin}/to-platform"><h3>Redirected platform</h3></a></div>
+                <div class="MjjYud" id="download-result"><a href="${origin}/download"><h3>Download response</h3></a></div>
             </main>
         `, 'Error fixture'));
         return;
@@ -227,6 +232,7 @@ const server = createServer((request, response) => {
     }
     if ( request.url?.startsWith('/search') ) {
         const origin = `http://localhost:${server.address().port}`;
+        response.setHeader('set-cookie', 'queree_personal=secret; Path=/; SameSite=Lax');
         response.end(page(`
             <main id="search">
                 <div class="MjjYud" id="ad-result"><a href="${origin}/ad"><div><h3>Ad page</h3></div></a></div>
@@ -235,6 +241,8 @@ const server = createServer((request, response) => {
                 <div class="MjjYud" id="method-result"><a href="${origin}/method"><h3>HEAD ad request</h3></a></div>
                 <div class="MjjYud" id="store-result"><a href="${origin}/store-global"><h3>Store global</h3></a></div>
             </main>
+            <script>setTimeout(() => fetch('/state-probe?frame=source&value=' +
+                window.quereePersonalScriptlet), 100);</script>
         `, 'Search fixture'));
         return;
     }
@@ -268,6 +276,12 @@ const server = createServer((request, response) => {
         `));
         return;
     }
+    if ( request.url === '/download' ) {
+        response.setHeader('content-disposition', 'attachment; filename="fixture.bin"');
+        response.setHeader('content-type', 'application/octet-stream');
+        response.end('not a page');
+        return;
+    }
     if ( request.url === '/challenge' ) {
         response.end(page('<p>Checking your browser</p>', 'Just a moment...'));
         return;
@@ -296,6 +310,11 @@ const server = createServer((request, response) => {
     }
     if ( request.url === '/late-navigation' ) {
         response.end(page('<script>setTimeout(() => location.href = "/clean?late=1", 1000)</script>'));
+        return;
+    }
+    if ( request.url === '/clean' ) {
+        cleanCookieHeader = request.headers.cookie || '';
+        response.end(page('<p>Personal page with no advertising requests.</p>', 'Clean page'));
         return;
     }
     if ( request.url?.startsWith('/slow-') ) {
@@ -441,6 +460,7 @@ async function waitForResults(endpoint, session, timeout = 180000) {
                 methodHidden: document.querySelector('#method-result')?.hidden,
                 storeHidden: document.querySelector('#store-result')?.hidden,
                 missingHidden: document.querySelector('#missing-result')?.hidden,
+                downloadHidden: document.querySelector('#download-result')?.hidden,
                 redirectPlatformHidden: document.querySelector('#redirect-platform-result')?.hidden,
                 navigationHidden: document.querySelector('#navigation-result')?.hidden,
                 platformHidden: document.querySelector('#platform-result')?.hidden,
@@ -596,6 +616,15 @@ try {
     ) {
         throw new Error(`Inspection marker/scriptlet isolation failed: ${JSON.stringify(scriptletStates)}`);
     }
+    if (
+        scriptletStates.some(state =>
+            state.frame === 'source' && state.value === '1'
+        ) === false || cleanCookieHeader.includes('queree_personal=')
+    ) {
+        throw new Error(`Container isolation failed: ${JSON.stringify({
+            scriptletStates, cleanCookieHeader,
+        })}`);
+    }
     for ( let attempt = 0; contributionRequests.length === 0 && attempt < 100; attempt++ ) {
         await sleep(100);
     }
@@ -642,8 +671,10 @@ try {
     const errorReasons = new Set(errors.reasons.map(reason => reason.reason));
     if (
         errors.missingHidden !== false ||
+        errors.downloadHidden !== false ||
         errors.redirectPlatformHidden !== false ||
-        errorReasons.has('http_error') === false
+        errorReasons.has('http_error') === false ||
+        errorReasons.has('download_response') === false
     ) {
         throw new Error(`Error/redirect policy failed: ${JSON.stringify(errors)}`);
     }
@@ -665,10 +696,13 @@ try {
     }
 
     await configure(endpoint, session, extensionURL, {
-        settings: { quereeSimultaneousInspections: 4 },
+        settings: { quereeSimultaneousInspections: readinessConcurrency },
     });
     await navigate(endpoint, session, `${origin}/search-readiness`);
-    await waitForResults(endpoint, session, 470000);
+    const readinessTimeout =
+        Math.ceil(Object.keys(readinessExpected).length / readinessConcurrency) *
+        inspectionTimeout + batchTimeoutSlack + 10000;
+    await waitForResults(endpoint, session, readinessTimeout);
     const readiness = await execute(endpoint, session, `
         return Object.fromEntries(Array.from(document.querySelectorAll('[id^="ready-"]'), node => [
             node.id.slice(6), node.hidden ? 'exclude' :
