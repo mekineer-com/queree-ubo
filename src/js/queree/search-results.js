@@ -299,12 +299,14 @@
                 background: #f4f0e5; border: 1px solid #8e7e54; color: #282417;
                 align-items: center; display: flex; font: 13px/1.4 sans-serif;
                 gap: 8px; margin: 8px 0 calc(8px + 0.7em); padding: 7px 16px;
+                position: sticky; z-index: 2147483647;
             }
             #queree-results-control button { flex: none; margin-left: auto; }
             .queree-unresolved { color: #8a4b00; font: 12px/1.3 sans-serif; }
         `;
         document.documentElement.append(style);
         (document.querySelector(adapter.panelRoot) || document.body).prepend(panel);
+        panel.style.top = `${panel.offsetHeight * 2}px`;
     }
 
     function updateStatus() {
