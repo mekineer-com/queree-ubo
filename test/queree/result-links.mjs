@@ -44,7 +44,8 @@ assert.match(
     /captureDocuments:\s*extensionPage && request\.captureDocuments === true/
 );
 assert.match(inspector, /captureDocuments: true/);
-assert.match(inspector, /script: 230000/);
+assert.match(inspector, /const simultaneousInspections = 4/);
+assert.match(inspector, /const scriptTimeout = waves \* inspectionTimeout/);
 console.log('Passed: only a privileged extension page may request document capture');
 const manifest=JSON.parse(firefoxManifest);
 assert.deepEqual(

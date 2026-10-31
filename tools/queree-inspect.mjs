@@ -22,6 +22,9 @@ const endpoint = `http://127.0.0.1:${port}`;
 const work = await mkdtemp(resolve(tmpdir(), 'queree-inspect-'));
 const extension = resolve(work, 'extension');
 const workerXPI = resolve(work, 'queree-worker.xpi');
+const simultaneousInspections = 4;
+const inspectionTimeout = 90000;
+const batchTimeoutSlack = 10000;
 
 let driver;
 let session;
@@ -94,10 +97,11 @@ async function inspect(items) {
         } },
     });
     session = created.sessionId;
+    const waves = Math.ceil(items.length / simultaneousInspections);
+    const scriptTimeout = waves * inspectionTimeout + batchTimeoutSlack + 30000;
     await webdriverRequest(endpoint, `/session/${session}/timeouts`, {
         pageLoad: 30000,
-        // The extension's two-wave five-page batch can legitimately take 190s.
-        script: 230000,
+        script: scriptTimeout,
     });
     await webdriverRequest(endpoint, `/session/${session}/moz/addon/install`, {
         path: workerXPI,
@@ -106,6 +110,22 @@ async function inspect(items) {
     const uuid = await extensionUUID(created.capabilities['moz:profile']);
     await navigate(endpoint, session, `moz-extension://${uuid}/settings.html`);
     await sleep(500);
+    const configured = await webdriverRequest(
+        endpoint,
+        `/session/${session}/execute/async`,
+        {
+            script: `
+                const done = arguments[arguments.length - 1];
+                vAPI.messaging.send('dashboard', {
+                    what: 'userSettings',
+                    name: 'quereeSimultaneousInspections',
+                    value: ${simultaneousInspections},
+                }).then(done, reason => done({ error: reason.message }));
+            `,
+            args: [],
+        }
+    );
+    if ( configured?.error ) { throw new Error(configured.error); }
     const result = await webdriverRequest(
         endpoint,
         `/session/${session}/execute/async`,
@@ -131,10 +151,13 @@ async function inspect(items) {
 
 try {
     const items = parseInput(await readFile('/dev/stdin', 'utf8'));
+    const waves = Math.ceil(items.length / simultaneousInspections);
+    const overallTimeout =
+        waves * inspectionTimeout + batchTimeoutSlack + 60000;
     const timeout = new Promise((_, reject) => {
         deadline = setTimeout(
             ( ) => reject(new Error('Inspection timed out')),
-            240000
+            overallTimeout
         );
     });
     const result = await Promise.race([
