@@ -254,7 +254,7 @@ const server = createServer((request, response) => {
         response.setHeader('set-cookie', 'queree_personal=secret; Path=/; SameSite=Lax');
         response.end(page(`
             <main id="search">
-                <div class="MjjYud" id="ad-group"><div data-snhf id="ad-result"><a href="${origin}/ad"><div><h3>Ad page</h3></div></a></div></div>
+                <div class="MjjYud" id="ad-group"><div class="MjjYud" id="ad-result"><div data-snhf><a href="${origin}/ad"><div><h3>Ad page</h3></div></a></div><div data-sncf>Ad page snippet</div></div></div>
                 <div class="MjjYud" id="clean-result"><a href="${origin}/clean"><h3>Clean page</h3></a><a href="${origin}/ad">Citation</a></div>
                 <div class="MjjYud" id="challenge-result"><a href="${origin}/challenge"><h3>Challenge page</h3></a></div>
                 <div class="MjjYud" id="method-result"><a href="${origin}/method"><h3>HEAD ad request</h3></a></div>
@@ -680,7 +680,7 @@ try {
         const replaced = display('#ad-result');
         const moved = document.createElement('div');
         moved.id = 'ad-result';
-        moved.setAttribute('data-snhf', '');
+        moved.className = 'MjjYud';
         moved.append(replacement.querySelector('a'));
         replacement.replaceWith(moved);
         const movedDisplay = display('#ad-result');
@@ -691,7 +691,7 @@ try {
             10
         );
         const hidden = Array.from(
-            document.querySelectorAll('.MjjYud, [data-snhf]')
+            document.querySelectorAll('.MjjYud')
         ).filter(node => getComputedStyle(node).display === 'none').length;
         return { replaced, movedDisplay, group, neighbor, reported, hidden };
     `);

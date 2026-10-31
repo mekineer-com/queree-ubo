@@ -97,14 +97,14 @@
             return {
                 headingSelector: 'h3',
                 panelRoot: '#search',
-                containerSelector: ':is(.MjjYud, [data-snhf])',
+                containerSelector: '.MjjYud',
                 stableLinkParameters: [ 'q', 'url' ],
                 isRedirectURL: url =>
                     /(^|\.)google\./.test(url.hostname) &&
                     /^\/(?:goto|url)$/.test(url.pathname),
                 resultAnchor(heading) {
                     const anchor = heading.closest('a[href]');
-                    if ( anchor?.closest('.MjjYud, [data-snhf]') === null ) { return; }
+                    if ( anchor?.closest('.MjjYud') === null ) { return; }
                     return anchor || undefined;
                 },
                 titlePath: linkSelector => `${linkSelector} h3`,
