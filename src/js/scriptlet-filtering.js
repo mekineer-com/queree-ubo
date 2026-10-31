@@ -21,15 +21,19 @@
 
 /******************************************************************************/
 
+/* globals browser */
+
 import {
     domainFromHostname,
     hostnameFromURI,
 } from './uri-utils.js';
 
+import {
+    onOrdinaryCookieStoresChanged,
+    ordinaryCookieStoreIds,
+} from './queree/inspection-context.js';
 import { MRUCache } from './mrucache.js';
 import { ScriptletFilteringEngine } from './scriptlet-filtering-core.js';
-
-import { inspectionWindowName } from './queree/constants.js';
 import logger from './logger.js';
 import { onBroadcast } from './broadcast.js';
 import { redirectEngine as reng } from './redirect-engine.js';
@@ -44,6 +48,8 @@ const contentScriptRegisterer = {
     register(hostname, code) {
         if ( browser.contentScripts === undefined ) { return false; }
         if ( hostname === '' ) { return false; }
+        const cookieStoreId = ordinaryCookieStoreIds();
+        if ( cookieStoreId === undefined ) { return false; }
         const details = this.hostnameToDetails.get(hostname);
         if ( details !== undefined ) {
             if ( code === details.code ) {
@@ -59,6 +65,7 @@ const contentScriptRegisterer = {
             matches: [ `*://*.${hostname}/*` ],
             matchAboutBlank: true,
             runAt: 'document_start',
+            cookieStoreId,
         }).then(handle => {
             const details = this.hostnameToDetails.get(hostname);
             if ( details === undefined ) { return; }
@@ -105,6 +112,8 @@ const contentScriptRegisterer = {
         }
     },
 };
+
+onOrdinaryCookieStoresChanged(( ) => contentScriptRegisterer.reset());
 
 /******************************************************************************/
 
@@ -358,31 +367,13 @@ export class ScriptletFilteringEngineEx extends ScriptletFilteringEngine {
         }
         const code = contentScript.join('\n\n');
 
-        const guardedCode = `
-            (() => {
-                const run = () => {
-                    ${code}
-                };
-                if ( self === self.top ) {
-                    if ( self.name !== ${JSON.stringify(inspectionWindowName)} ) {
-                        run();
-                    }
-                    return;
-                }
-                browser.runtime.sendMessage({
-                    what: 'quereeIsInspectionTab'
-                }).then(skip => {
-                    if ( skip !== true ) { run(); }
-                }, run);
-            })();
-        `;
         const isAlreadyInjected = contentScriptRegisterer.register(
             hostname,
-            guardedCode
+            code
         );
         if ( isAlreadyInjected !== true ) {
             vAPI.tabs.executeScript(details.tabId, {
-                code: guardedCode,
+                code,
                 frameId: details.frameId,
                 matchAboutBlank: true,
                 runAt: 'document_start',

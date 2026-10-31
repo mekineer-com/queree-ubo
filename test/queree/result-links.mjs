@@ -27,6 +27,7 @@ const messaging=readFileSync(root + '/src/js/messaging.js','utf8');
 const inspector=readFileSync(root + '/tools/queree-inspect.mjs','utf8');
 const settingsScript=readFileSync(root + '/src/js/settings.js','utf8');
 const contributionScript=readFileSync(root + '/src/js/queree/contribution.js','utf8');
+const scriptletFiltering=readFileSync(root + '/src/js/scriptlet-filtering.js','utf8');
 for ( const [ name, value ] of Object.entries({
     quereeIncludeCommercialCorporate: false,
     quereeIncludeCommunityContributions: true,
@@ -57,7 +58,9 @@ assert.deepEqual(
     }
 );
 assert.equal(manifest.browser_specific_settings.gecko.strict_min_version, '140.0');
-assert.equal(manifest.browser_specific_settings.gecko_android.strict_min_version, '142.0');
+assert.equal(manifest.browser_specific_settings.gecko_android, undefined);
+assert(manifest.permissions.includes('contextualIdentities'));
+assert(manifest.permissions.includes('cookies'));
 assert.match(settingsScript, /permissions\.request\(\{\s*data_collection:/);
 assert.match(contributionScript, /permissions\.onRemoved\.addListener/);
 assert.match(contributionScript, /hasContributionDataPermissions/);
@@ -160,7 +163,11 @@ assert.ok(
 );
 assert.match(startCode, /hiddenTabIds\?\.includes\(tab\.id\) !== true/);
 assert.match(startCode, /kind: 'inspection_hide_failed'/);
-console.log('Passed: Firefox inspection tabs fail closed unless natively hidden');
+assert.match(startCode, /cookieStoreId/);
+assert.match(startCode, /windowId: job\.sourceWindowId/);
+assert.match(scriptletFiltering, /cookieStoreId,/);
+assert.doesNotMatch(scriptletFiltering, /quereeIsInspectionTab|inspectionWindowName/);
+console.log('Passed: Firefox inspection tabs use an isolated cookie store');
 assert.match(controller, /cancelJobs\(batchJobs, 'batch_timeout'\)/);
 console.log('Passed: tab setup and the whole batch have completion deadlines');
 assert.match(source, /Inspecting \$\{message\.completed\} of \$\{message\.total\} results/);

@@ -25,7 +25,7 @@ import { approvedPlatformFromHostname } from './platforms.js';
 import commerceFingerprints from './vendor/commerce-fingerprints.js';
 import { detect } from './vendor/opentechalyzer/detect/engine.js';
 import { enqueueCandidates } from './contribution.js';
-import { inspectionWindowName } from './constants.js';
+import { getInspectionCookieStoreId } from './inspection-context.js';
 import { onBroadcast } from '../broadcast.js';
 import publicSuffixList from '../../lib/publicsuffixlist/publicsuffixlist.js';
 import µb from '../background.js';
@@ -631,17 +631,14 @@ async function start(job) {
         finish(job, record(job, 'unresolved', [ { kind: 'incomplete_load' } ]));
     }, inspectionTimeout);
     try {
-        const tab = await browser.tabs.create({ active: false, url: 'about:blank' });
-        job.creating = false;
-        if ( job.finished ) {
-            releaseSlot(job, browser.tabs.remove(tab.id));
-            return;
-        }
-        await browser.tabs.executeScript(tab.id, {
-            code: `window.name = ${JSON.stringify(inspectionWindowName)};`,
-            matchAboutBlank: true,
-            runAt: 'document_start',
+        const cookieStoreId = await getInspectionCookieStoreId();
+        const tab = await browser.tabs.create({
+            active: false,
+            cookieStoreId,
+            url: 'about:blank',
+            windowId: job.sourceWindowId,
         });
+        job.creating = false;
         if ( job.finished ) {
             releaseSlot(job, browser.tabs.remove(tab.id));
             return;
@@ -689,12 +686,13 @@ function dispatch() {
     }
 }
 
-function enqueue(sourceTabId, item, batchJobs) {
+function enqueue(sourceTabId, sourceWindowId, item, batchJobs) {
     return new Promise(resolve => {
         const job = {
             id: item.id,
             url: item.url,
             sourceTabId,
+            sourceWindowId,
             resolve,
             started: false,
             finished: false,
@@ -835,8 +833,14 @@ export async function inspectResults(
 ) {
     const currentSettings = settings();
     if ( currentSettings.enabled === false ) { return []; }
-    const allowContribution = await browser.tabs.get(sourceTabId)
-        .then(tab => tab.incognito !== true, ( ) => false);
+    const sourceTab = await browser.tabs.get(sourceTabId).catch(( ) => undefined);
+    if ( sourceTab === undefined || sourceTab.incognito === true ) {
+        return items.map(item => record(item, 'unresolved', [ {
+            kind: sourceTab === undefined
+                ? 'source_closed'
+                : 'private_window_unsupported',
+        } ]));
+    }
     let source = sourceStates.get(sourceTabId);
     if ( source === undefined ) {
         source = { generation: 0, calls: 0, pageURL: searchPageURL(sourceURL) };
@@ -895,7 +899,7 @@ export async function inspectResults(
             }
             let pending = seen.get(item.url);
             if ( pending === undefined ) {
-                pending = enqueue(sourceTabId, {
+                pending = enqueue(sourceTabId, sourceTab.windowId, {
                     ...categorizedItem,
                     captureDocument: options.captureDocuments === true,
                     platform: source?.platform,
@@ -920,7 +924,7 @@ export async function inspectResults(
     if ( source.calls === 0 && sourceJobs.has(sourceTabId) === false ) {
         sourceStates.delete(sourceTabId);
     }
-    if ( allowContribution ) { enqueueCandidates(results).catch(( ) => { }); }
+    enqueueCandidates(results).catch(( ) => { });
     return results;
 }
 
@@ -1272,11 +1276,6 @@ browser.storage.onChanged.addListener((changes, area) => {
     if ( changes.quereeSimultaneousInspections !== undefined ) {
         dispatch();
     }
-});
-
-browser.runtime.onMessage.addListener((message, sender) => {
-    if ( message?.what !== 'quereeIsInspectionTab' ) { return; }
-    return Promise.resolve(isInspectionTab(sender.tab?.id));
 });
 
 onBroadcast(message => {
