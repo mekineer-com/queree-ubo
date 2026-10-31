@@ -34,6 +34,7 @@
     let progressCompleted = 0;
     let progressTotal = 0;
     let progressDots = 0;
+    let summaryTimer;
     let emptyTimer;
     let emptyStartedAt;
     let emptyStored = false;
@@ -42,6 +43,7 @@
     const unknownSourceDeadline = 120000;
     const maxExcludedSelectors = 256;
     const maxExclusionCSSLength = 64 * 1024;
+    const summaryHoldDuration = 2000;
     const excludedSelectors = new Set();
     const exclusionStylesheets = new Map();
     const recorded = new Map();
@@ -288,7 +290,7 @@
             if ( enabled === false || toggle !== button ) { return; }
             button.textContent = excludedVisible ? 'Hide excluded' : 'Show excluded';
             button.disabled = false;
-            updateStatus();
+            holdStatusSummary();
             if ( excludedVisible ) {
                 matchedExcludedContainers()[0]?.scrollIntoView({ block: 'center' });
             }
@@ -306,7 +308,7 @@
         `;
         document.documentElement.append(style);
         (document.querySelector(adapter.panelRoot) || document.body).prepend(panel);
-        panel.style.top = `${panel.offsetHeight * 2}px`;
+        panel.style.top = `${panel.offsetHeight * 1.8}px`;
     }
 
     function updateStatus() {
@@ -323,7 +325,7 @@
     }
 
     function renderProgress() {
-        if ( status === undefined ) { return; }
+        if ( status === undefined || summaryTimer !== undefined ) { return; }
         status.textContent =
             `${progressCompleted} of ${progressTotal} results inspected` +
             '.'.repeat(progressDots);
@@ -353,6 +355,19 @@
         progressCompleted = completed;
         progressTotal = total;
         renderProgress();
+    }
+
+    function holdStatusSummary() {
+        clearTimeout(summaryTimer);
+        updateStatus();
+        summaryTimer = setTimeout(( ) => {
+            summaryTimer = undefined;
+            if ( progressTimer === undefined ) {
+                updateStatus();
+            } else {
+                renderProgress();
+            }
+        }, summaryHoldDuration);
     }
 
     function collect() {
@@ -561,9 +576,11 @@
         generation += 1;
         clearTimeout(emptyTimer);
         clearTimeout(scanTimer);
+        clearTimeout(summaryTimer);
         stopProgress();
         emptyTimer = undefined;
         scanTimer = undefined;
+        summaryTimer = undefined;
         emptyStartedAt = undefined;
         emptyStored = false;
         observer?.disconnect();
