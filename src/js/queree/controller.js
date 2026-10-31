@@ -328,8 +328,9 @@ function finish(job, result) {
         inspectionTabs.delete(job.tabId);
         removal = browser.tabs.remove(job.tabId);
     }
-    if ( job.started ) { releaseSlot(job, removal); }
-    job.resolve(result);
+    const closed = Promise.resolve(removal).catch(( ) => { });
+    if ( job.started ) { releaseSlot(job, closed); }
+    closed.finally(( ) => job.resolve(result));
     if ( job.started === false && dispatchPaused === false ) { dispatch(); }
 }
 

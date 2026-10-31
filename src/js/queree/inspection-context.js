@@ -43,6 +43,12 @@ function refresh() {
     return refreshSerial;
 }
 
+async function removeStaleTabs(cookieStoreId) {
+    const tabs = await browser.tabs.query({ cookieStoreId });
+    const ids = tabs.map(tab => tab.id).filter(Number.isInteger);
+    if ( ids.length !== 0 ) { await browser.tabs.remove(ids); }
+}
+
 const ready = (async ( ) => {
     const stored = await browser.storage.local.get(storageKey);
     const id = stored?.[storageKey];
@@ -50,6 +56,7 @@ const ready = (async ( ) => {
         try {
             await browser.contextualIdentities.get(id);
             inspectionCookieStoreId = id;
+            await removeStaleTabs(id);
         } catch {
             await browser.storage.local.remove(storageKey);
         }
