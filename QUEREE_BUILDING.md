@@ -48,3 +48,6 @@ Node 18.17 or newer. Its locked `package-lock.json` controls its build dependenc
 The extension is GPLv3; see `LICENSE.txt`. Third-party source snapshots retain
 their own license and notice files. Do not distribute an XPI without providing
 equivalent access to the exact corresponding source archive.
+
+The release source also includes `QUEREE_PRIVACY.md`, which describes the
+optional data transmission that must be declared during Mozilla submission.

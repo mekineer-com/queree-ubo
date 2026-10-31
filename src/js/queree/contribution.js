@@ -233,6 +233,17 @@ export async function setContributionConsent(consent) {
     return getContributionState();
 }
 
+const contributionDataPermissions = new Set([
+    'browsingActivity',
+    'authenticationInfo',
+    'technicalAndInteraction',
+]);
+
+function hasContributionDataPermissions(permissions) {
+    const granted = new Set(permissions?.data_collection || []);
+    return Array.from(contributionDataPermissions).every(value => granted.has(value));
+}
+
 export async function setContributionKey(key) {
     if ( key !== '' && keyPattern.test(key) === false ) {
         throw new Error('Invitation key is invalid');
@@ -252,7 +263,21 @@ vAPI.alarms.onAlarm.addListener(alarm => {
     if ( alarm.name === alarmName ) { pump(); }
 });
 
+browser.permissions.onRemoved.addListener(permissions => {
+    if (
+        permissions.data_collection?.some(value =>
+            contributionDataPermissions.has(value)
+        )
+    ) {
+        setContributionConsent(false).catch(( ) => { });
+    }
+});
+
 µb.isReadyPromise.then(async ( ) => {
     await mutate(state => Object.assign(state, sanitizeState(state)));
+    const permissions = await browser.permissions.getAll().catch(( ) => ({}));
+    if ( hasContributionDataPermissions(permissions) === false ) {
+        await setContributionConsent(false);
+    }
     pump();
 });

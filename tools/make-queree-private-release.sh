@@ -98,6 +98,7 @@ mkdir -p "$release"
 cp "$xpi" "$release/quer-ee-${version}-unsigned.xpi"
 cp "$source_root/LICENSE.txt" "$release/LICENSE.txt"
 cp "$source_root/QUEREE_BUILDING.md" "$release/BUILDING.md"
+cp "$source_root/QUEREE_PRIVACY.md" "$release/PRIVACY.md"
 cp "$source_root/SOURCE-MANIFEST.txt" "$release/SOURCE-MANIFEST.txt"
 cat > "$release/PRIVATE-UNSIGNED.txt" <<EOF
 Private unsigned build. Do not publish or offer this XPI for normal installation.
@@ -112,7 +113,7 @@ rm "$source_root/dist/build/uBlock0.firefox.xpi"
 (cd "$release" && sha256sum \
     "quer-ee-${version}-unsigned.xpi" \
     "quer-ee-${version}-source.zip" \
-    LICENSE.txt BUILDING.md SOURCE-MANIFEST.txt > SHA256SUMS)
+    LICENSE.txt BUILDING.md PRIVACY.md SOURCE-MANIFEST.txt > SHA256SUMS)
 chmod -R a-w "$release"
 
 echo "Private release created: $release"

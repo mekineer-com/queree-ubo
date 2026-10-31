@@ -25,6 +25,8 @@ const platformProbe=readFileSync(root + '/src/js/queree/platform-probe.js','utf8
 const settingsPage=readFileSync(root + '/src/settings.html','utf8');
 const messaging=readFileSync(root + '/src/js/messaging.js','utf8');
 const inspector=readFileSync(root + '/tools/queree-inspect.mjs','utf8');
+const settingsScript=readFileSync(root + '/src/js/settings.js','utf8');
+const contributionScript=readFileSync(root + '/src/js/queree/contribution.js','utf8');
 for ( const [ name, value ] of Object.entries({
     quereeIncludeCommercialCorporate: false,
     quereeIncludeCommunityContributions: true,
@@ -42,6 +44,24 @@ assert.match(
 assert.match(inspector, /captureDocuments: true/);
 assert.match(inspector, /script: 230000/);
 console.log('Passed: only a privileged extension page may request document capture');
+const manifest=JSON.parse(firefoxManifest);
+assert.deepEqual(
+    manifest.browser_specific_settings.gecko.data_collection_permissions,
+    {
+        required: [ 'none' ],
+        optional: [
+            'browsingActivity',
+            'authenticationInfo',
+            'technicalAndInteraction',
+        ],
+    }
+);
+assert.equal(manifest.browser_specific_settings.gecko.strict_min_version, '140.0');
+assert.equal(manifest.browser_specific_settings.gecko_android.strict_min_version, '142.0');
+assert.match(settingsScript, /permissions\.request\(\{\s*data_collection:/);
+assert.match(contributionScript, /permissions\.onRemoved\.addListener/);
+assert.match(contributionScript, /hasContributionDataPermissions/);
+console.log('Passed: optional contribution requires Firefox data consent');
 const collectCode=source.slice(
     source.indexOf('    function searchEngineAdapter('),
     source.indexOf('    function apply(')

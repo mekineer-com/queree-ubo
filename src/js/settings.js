@@ -223,12 +223,38 @@ async function refreshContribution() {
     qs$('#quereeContributionStatus').textContent = parts.join(' · ');
 }
 
+const contributionDataPermissions = [
+    'browsingActivity',
+    'authenticationInfo',
+    'technicalAndInteraction',
+];
+
 function setupContribution() {
     dom.on('#quereeContribute', 'change', async ev => {
+        if ( ev.target.checked ) {
+            let granted = false;
+            try {
+                granted = await browser.permissions.request({
+                    data_collection: contributionDataPermissions,
+                });
+            } catch {
+            }
+            if ( granted === false ) {
+                ev.target.checked = false;
+                qs$('#quereeContributionStatus').textContent =
+                    'Firefox data permission is required to contribute';
+                return;
+            }
+        }
         await vAPI.messaging.send('queree', {
             what: 'setContributionConsent',
             consent: ev.target.checked,
         });
+        if ( ev.target.checked === false ) {
+            browser.permissions.remove({
+                data_collection: contributionDataPermissions,
+            }).catch(( ) => { });
+        }
         refreshContribution();
     });
     dom.on('#quereeSaveKey', 'click', async ( ) => {
