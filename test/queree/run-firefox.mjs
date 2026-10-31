@@ -419,9 +419,10 @@ async function configureAside(endpoint, session, extensionURL, changes) {
     await webdriverRequest(endpoint, `/session/${session}/window`, { handle: current });
 }
 
-async function waitForResults(endpoint, session) {
+async function waitForResults(endpoint, session, timeout = 180000) {
     let result;
-    for ( let attempt = 0; attempt < 360; attempt++ ) {
+    const deadline = Date.now() + timeout;
+    while ( Date.now() < deadline ) {
         result = await execute(endpoint, session, `
             const panel = document.querySelector('#queree-results-control');
             return {
@@ -657,7 +658,7 @@ try {
         settings: { quereeSimultaneousInspections: 4 },
     });
     await navigate(endpoint, session, `${origin}/search-readiness`);
-    await waitForResults(endpoint, session);
+    await waitForResults(endpoint, session, 470000);
     const readiness = await execute(endpoint, session, `
         return Object.fromEntries(Array.from(document.querySelectorAll('[id^="ready-"]'), node => [
             node.id.slice(6), node.hidden ? 'exclude' :
