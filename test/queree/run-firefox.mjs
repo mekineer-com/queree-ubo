@@ -555,7 +555,10 @@ async function waitForResults(endpoint, session, timeout = 180000) {
                 })),
             };
         `);
-        if ( result.status.includes('Inspecting') === false && result.status !== '' ) {
+        if (
+            /^\d+ of \d+ results inspected\.{0,3}$/.test(result.status) === false &&
+            result.status !== ''
+        ) {
             return result;
         }
         await sleep(500);
@@ -767,7 +770,7 @@ try {
         endpoint,
         session,
         `return document.querySelector('#queree-results-control span').textContent;`,
-        value => value.includes('Inspecting') === false
+        value => value.includes('results inspected') === false
     );
     if (
         cosmetic.shown === 'none' || cosmetic.hiddenAgain !== 'none' ||

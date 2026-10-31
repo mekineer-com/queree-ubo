@@ -30,6 +30,10 @@
     let style;
     let toggle;
     let scanTimer;
+    let progressTimer;
+    let progressCompleted = 0;
+    let progressTotal = 0;
+    let progressDots = 0;
     let emptyTimer;
     let emptyStartedAt;
     let emptyStored = false;
@@ -286,6 +290,39 @@
             : `${excluded.length} excluded, ${unresolved} unresolved`;
     }
 
+    function renderProgress() {
+        if ( status === undefined ) { return; }
+        status.textContent =
+            `${progressCompleted} of ${progressTotal} results inspected` +
+            '.'.repeat(progressDots);
+    }
+
+    function stopProgress() {
+        clearTimeout(progressTimer);
+        progressTimer = undefined;
+    }
+
+    function animateProgress() {
+        progressDots = (progressDots + 1) % 4;
+        renderProgress();
+        progressTimer = setTimeout(animateProgress, 400);
+    }
+
+    function startProgress(total) {
+        stopProgress();
+        progressCompleted = 0;
+        progressTotal = total;
+        progressDots = 0;
+        renderProgress();
+        progressTimer = setTimeout(animateProgress, 400);
+    }
+
+    function updateProgress(completed, total) {
+        progressCompleted = completed;
+        progressTotal = total;
+        renderProgress();
+    }
+
     function collect() {
         const out = [];
         for ( const heading of document.querySelectorAll(adapter.headingSelector) ) {
@@ -439,16 +476,22 @@
         }
         const batchId = `${scanGeneration}-${Date.now()}`;
         activeBatchId = batchId;
-        status.textContent = `Inspecting 0 of ${freshItems.length} results...`;
-        const decisions = await vAPI.messaging.send('queree', {
-            what: 'inspectResults',
-            batchId,
-            items: freshItems.map(({ id, url, sourceReasons }) => ({
-                id,
-                url,
-                sourceReasons,
-            })),
-        });
+        startProgress(freshItems.length);
+        let decisions;
+        try {
+            decisions = await vAPI.messaging.send('queree', {
+                what: 'inspectResults',
+                batchId,
+                items: freshItems.map(({ id, url, sourceReasons }) => ({
+                    id,
+                    url,
+                    sourceReasons,
+                })),
+            });
+        } finally {
+            stopProgress();
+            activeBatchId = undefined;
+        }
         if ( enabled === false || generation !== scanGeneration ) {
             running = false;
             return;
@@ -486,6 +529,7 @@
         generation += 1;
         clearTimeout(emptyTimer);
         clearTimeout(scanTimer);
+        stopProgress();
         emptyTimer = undefined;
         scanTimer = undefined;
         emptyStartedAt = undefined;
@@ -531,8 +575,7 @@
     browser.runtime.onMessage.addListener(message => {
         if ( message?.what === 'quereeInspectionProgress' ) {
             if ( running && message.batchId === activeBatchId ) {
-                status.textContent =
-                    `Inspecting ${message.completed} of ${message.total} results...`;
+                updateProgress(message.completed, message.total);
             }
             return;
         }
