@@ -33,6 +33,7 @@ const batchTimeoutSlack = 10000;
 let slowActive = 0;
 let maxSlowActive = 0;
 let delayedChallengeVisits = 0;
+let adVisits = 0;
 let cleanCookieHeader = '';
 const readinessExpected = {
     // These never contain clean content: catch the ads or leave them unresolved.
@@ -230,6 +231,24 @@ const server = createServer((request, response) => {
         `, 'Navigation fixture'));
         return;
     }
+    if ( request.url?.startsWith('/search-bing') ) {
+        const origin = `http://localhost:${server.address().port}`;
+        let excludedTarget = `${origin}/bing-prefix`;
+        while ( excludedTarget.length % 3 !== 0 ) { excludedTarget += 'x'; }
+        const cleanTarget = `${excludedTarget}?clean=1`;
+        const excludedEncoded = Buffer.from(excludedTarget).toString('base64url');
+        const cleanEncoded = Buffer.from(cleanTarget).toString('base64url');
+        if ( cleanEncoded.startsWith(excludedEncoded) === false ) {
+            throw new Error('Bing prefix fixture is invalid');
+        }
+        response.end(page(`
+            <main id="b_content"><ol id="b_results">
+                <li class="b_algo" id="bing-result"><h2><a href="https://www.bing.com/ck/a?p=old&u=a1${excludedEncoded}&x=1">Bing ad page</a></h2></li>
+                <li class="b_algo" id="bing-prefix-result"><h2><a href="https://www.bing.com/ck/a?p=other&u=a1${cleanEncoded}&x=1">Bing clean prefix page</a></h2></li>
+            </ol></main>
+        `, 'Bing fixture'));
+        return;
+    }
     if ( request.url?.startsWith('/search') ) {
         const origin = `http://localhost:${server.address().port}`;
         response.setHeader('set-cookie', 'queree_personal=secret; Path=/; SameSite=Lax');
@@ -241,21 +260,49 @@ const server = createServer((request, response) => {
                 <div class="MjjYud" id="method-result"><a href="${origin}/method"><h3>HEAD ad request</h3></a></div>
                 <div class="MjjYud" id="store-result"><a href="${origin}/store-global"><h3>Store global</h3></a></div>
             </main>
-            <script>setTimeout(() => fetch('/state-probe?frame=source&value=' +
-                window.quereePersonalScriptlet), 100);</script>
+            <script>
+                let sourceAttempts = 0;
+                const reportSourceState = () => {
+                    if (window.quereePersonalScriptlet === undefined && sourceAttempts++ < 20) {
+                        setTimeout(reportSourceState, 100);
+                        return;
+                    }
+                    fetch('/state-probe?frame=source&value=' +
+                        window.quereePersonalScriptlet);
+                };
+                reportSourceState();
+            </script>
             <iframe src="/source-frame"></iframe>
         `, 'Search fixture'));
         return;
     }
     if ( request.url === '/source-frame' ) {
-        response.end(page(`<script>fetch('/state-probe?frame=source-iframe&value=' +
-            window.quereePersonalScriptlet)</script>`));
+        response.end(page(`<script>
+            let attempts = 0;
+            const report = () => {
+                if (window.quereePersonalScriptlet === undefined && attempts++ < 20) {
+                    setTimeout(report, 100);
+                    return;
+                }
+                fetch('/state-probe?frame=source-iframe&value=' +
+                    window.quereePersonalScriptlet);
+            };
+            report();
+        </script>`));
         return;
     }
     if ( request.url === '/ad' || request.url?.startsWith('/ad?') ) {
+        adVisits += 1;
         response.end(page(`<script>
             window.quereePersonalScriptlet = 0;
         </script><iframe src="/ad-frame"></iframe>`));
+        return;
+    }
+    if ( request.url?.startsWith('/bing-prefix') ) {
+        response.end(request.url.includes('?clean=1')
+            ? page('<p>Personal page with no advertising requests.</p>')
+            : page('<script>fetch("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js")</script>')
+        );
         return;
     }
     if ( request.url === '/ad-frame' ) {
@@ -399,6 +446,18 @@ async function configure(endpoint, session, extensionURL, changes) {
             { using: 'css selector', value: '#quereeContribute' }
         );
         const id = element['element-6066-11e4-a52e-4f735466cecf'];
+        let enabled = false;
+        for ( let attempt = 0; attempt < 50; attempt++ ) {
+            enabled = await webdriverRequest(
+                endpoint,
+                `/session/${session}/element/${id}/enabled`
+            );
+            if ( enabled ) { break; }
+            await sleep(100);
+        }
+        if ( enabled === false ) {
+            throw new Error('Invitation key did not enable contribution consent');
+        }
         let selected = await webdriverRequest(
             endpoint,
             `/session/${session}/element/${id}/selected`
@@ -409,11 +468,14 @@ async function configure(endpoint, session, extensionURL, changes) {
                 `/session/${session}/element/${id}/click`,
                 {}
             );
-            await sleep(500);
-            selected = await webdriverRequest(
-                endpoint,
-                `/session/${session}/element/${id}/selected`
-            );
+            for ( let attempt = 0; attempt < 50; attempt++ ) {
+                selected = await webdriverRequest(
+                    endpoint,
+                    `/session/${session}/element/${id}/selected`
+                );
+                if ( selected === changes.contributionConsent ) { break; }
+                await sleep(100);
+            }
         }
         if ( selected !== changes.contributionConsent ) {
             throw new Error('Firefox did not apply contribution consent');
@@ -479,6 +541,8 @@ async function waitForResults(endpoint, session, timeout = 180000) {
                 redirectPlatformHidden: hidden('#redirect-platform-result'),
                 navigationHidden: hidden('#navigation-result'),
                 platformHidden: hidden('#platform-result'),
+                bingHidden: hidden('#bing-result'),
+                bingPrefixHidden: hidden('#bing-prefix-result'),
                 wafDelayedHidden: hidden('#waf-delayed-result'),
                 wafStuckHidden: hidden('#waf-stuck-result'),
                 acceptedHidden: hidden('#accepted-result'),
@@ -518,7 +582,7 @@ try {
     const results = await readFile(resultsPath, 'utf8');
     const fixtureResults = results.replace(
         'const adapter = searchEngineAdapter(location.hostname);',
-        "const adapter = searchEngineAdapter(['localhost', '127.0.0.1'].includes(location.hostname) ? 'www.google.com' : location.hostname);"
+        "const adapter = searchEngineAdapter(['localhost', '127.0.0.1'].includes(location.hostname) ? new URL(location.href).searchParams.get('engine') === 'bing' ? 'www.bing.com' : 'www.google.com' : location.hostname);"
     );
     if ( fixtureResults === results ) {
         throw new Error('Could not configure the fixture search adapter');
@@ -622,18 +686,42 @@ try {
         const movedDisplay = display('#ad-result');
         const group = display('#ad-group');
         const neighbor = display('#clean-result');
-        document.querySelector('#queree-results-control button').click();
-        const shown = display('#ad-result');
-        document.querySelector('#queree-results-control button').click();
-        const hiddenAgain = display('#ad-result');
-        return { replaced, movedDisplay, group, neighbor, shown, hiddenAgain };
+        const reported = Number.parseInt(
+            document.querySelector('#queree-results-control span').textContent,
+            10
+        );
+        const hidden = Array.from(
+            document.querySelectorAll('.MjjYud, [data-snhf]')
+        ).filter(node => getComputedStyle(node).display === 'none').length;
+        return { replaced, movedDisplay, group, neighbor, reported, hidden };
     `);
     if (
         cosmetic.replaced !== 'none' || cosmetic.movedDisplay !== 'none' ||
         cosmetic.group === 'none' || cosmetic.neighbor === 'none' ||
-        cosmetic.shown === 'none' || cosmetic.hiddenAgain !== 'none'
+        cosmetic.reported !== cosmetic.hidden
     ) {
         throw new Error(`Cosmetic result hiding failed: ${JSON.stringify(cosmetic)}`);
+    }
+    await sleep(7500);
+    if ( adVisits !== 1 ) {
+        throw new Error(`DOM replacement repeated inspection ${adVisits} times`);
+    }
+    await execute(endpoint, session,
+        `document.querySelector('#queree-results-control button').click();`
+    );
+    await sleep(250);
+    cosmetic.shown = await execute(endpoint, session,
+        `return getComputedStyle(document.querySelector('#ad-result')).display;`
+    );
+    await execute(endpoint, session,
+        `document.querySelector('#queree-results-control button').click();`
+    );
+    await sleep(250);
+    cosmetic.hiddenAgain = await execute(endpoint, session,
+        `return getComputedStyle(document.querySelector('#ad-result')).display;`
+    );
+    if ( cosmetic.shown === 'none' || cosmetic.hiddenAgain !== 'none' ) {
+        throw new Error(`Cosmetic toggle failed: ${JSON.stringify(cosmetic)}`);
     }
 
     const expected = {
@@ -701,6 +789,23 @@ try {
     }
     if ( trusted.adHidden !== true || trusted.methodHidden !== true ) {
         throw new Error(`Trusted-site isolation failed: ${JSON.stringify(trusted)}`);
+    }
+
+    await navigate(endpoint, session, `${origin}/search-bing?engine=bing`);
+    const bing = await waitForResults(endpoint, session);
+    if ( bing.bingHidden !== true || bing.bingPrefixHidden !== false ) {
+        throw new Error(`Bing selector isolation failed: ${JSON.stringify(bing)}`);
+    }
+    const bingRerendered = await execute(endpoint, session, `
+        const original = document.querySelector('#bing-result');
+        const replacement = original.cloneNode(true);
+        replacement.querySelector('a').href =
+            replacement.querySelector('a').href.replace('p=old', 'p=new');
+        original.replaceWith(replacement);
+        return getComputedStyle(replacement).display === 'none';
+    `);
+    if ( bingRerendered === false ) {
+        throw new Error('Bing click-token change revealed an excluded result');
     }
 
     await configure(endpoint, session, extensionURL, {
@@ -818,6 +923,7 @@ try {
         cosmetic,
         scriptletIsolation: result,
         trustedIsolation: trusted,
+        bing,
         concurrency: { maxActive: maxSlowActive, result: concurrency },
         errors,
         navigation,

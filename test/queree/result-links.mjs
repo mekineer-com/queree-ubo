@@ -144,11 +144,52 @@ assert.equal(sourceStatus(
 ),'no_results');
 assert.equal(sourceStatus('Bing','Checking your browser','/turing/captcha'),'challenge');
 console.log('Passed: empty Google and Bing pages classify to a terminal state');
+function escapedSelectorValues(hostname, href, rawHref = href) {
+    const escaped = [];
+    vm.runInNewContext(
+        `(function(){${collectCode};hrefAttributeSelectors(anchor)})()`,
+        {
+            anchor: { href, getAttribute: ( ) => rawHref },
+            atob,
+            CSS: { escape: value => {
+                escaped.push(value);
+                return `escaped-${escaped.length}`;
+            } },
+            document: { querySelector: ( ) => null },
+            location: { hostname },
+            TextDecoder,
+            Uint8Array,
+            URL,
+        }
+    );
+    return Array.from(new Set(escaped));
+}
+assert.deepEqual(
+    escapedSelectorValues(
+        'www.google.com', 'https://different.example/find?q=lamp'
+    ),
+    [ 'https://different.example/find?q=lamp' ]
+);
+assert.deepEqual(
+    escapedSelectorValues(
+        'www.bing.com',
+        'https://www.bing.com/ck/a?p=volatile&u=a1TARGET&x=1'
+    ).sort(),
+    [ '?u=a1TARGET&', '?u=a1TARGET', '&u=a1TARGET&', '&u=a1TARGET' ].sort()
+);
+assert.deepEqual(
+    escapedSelectorValues(
+        'www.google.com', 'https://www.google.com/url?q=&source=web'
+    ),
+    []
+);
+console.log('Passed: redirect selectors are scoped, terminated and non-empty');
 assert.doesNotMatch(source, /quereeLastResults|setInterval/);
 assert.match(source, /function scheduleScan\(\)/);
 assert.doesNotMatch(source, /container\.hidden|const excluded = new Set/);
-assert.match(source, /vAPI\.userStylesheet\.add\(css\)/);
-assert.match(source, /queree-filter-active:not\(\.queree-show-excluded\)/);
+assert.match(source, /function changeStylesheets\(blocks, add\)/);
+assert.match(source, /vAPI\.userStylesheet\.apply\(resolve\)/);
+assert.doesNotMatch(source, /queree-filter-active|queree-show-excluded/);
 console.log('Passed: search pages use ephemeral CSS without persisting results');
 assert.match(firefoxManifest, /https:\/\/www\.google\.com\/sorry\/\*/);
 assert.match(firefoxManifest, /https:\/\/www\.bing\.com\/search\*/);

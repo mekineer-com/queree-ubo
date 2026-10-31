@@ -22,6 +22,7 @@
     let rescan = false;
     let excludedVisible = false;
     let hidingUnavailable = false;
+    let stylesheetOperation = Promise.resolve();
     let observer;
     let panel;
     let status;
@@ -47,6 +48,8 @@
                 panelRoot: '#b_content',
                 containerSelector: '#b_results > li.b_algo',
                 stableLinkParameters: [ 'u' ],
+                isRedirectURL: url =>
+                    url.hostname === 'www.bing.com' && url.pathname === '/ck/a',
                 resultAnchor: heading => heading.querySelector('a[href]'),
                 titlePath: linkSelector => `h2 ${linkSelector}`,
                 exclusionSelectors(titlePaths) {
@@ -96,6 +99,9 @@
                 panelRoot: '#search',
                 containerSelector: ':is(.MjjYud, [data-snhf])',
                 stableLinkParameters: [ 'q', 'url' ],
+                isRedirectURL: url =>
+                    /(^|\.)google\./.test(url.hostname) &&
+                    /^\/(?:goto|url)$/.test(url.pathname),
                 resultAnchor(heading) {
                     const anchor = heading.closest('a[href]');
                     if ( anchor?.closest('.MjjYud, [data-snhf]') === null ) { return; }
@@ -138,15 +144,30 @@
     function hrefAttributeSelectors(anchor) {
         const selectors = new Set();
         const hrefs = new Set([ anchor.getAttribute('href'), anchor.href ]);
+        let isRedirect = false;
+        try {
+            isRedirect = adapter.isRedirectURL(new URL(anchor.href));
+        } catch {
+        }
         for ( const href of hrefs ) {
             if ( typeof href !== 'string' || href === '' ) { continue; }
-            selectors.add(`[href=${CSS.escape(href)}]`);
+            if ( isRedirect === false ) {
+                selectors.add(`[href=${CSS.escape(href)}]`);
+                continue;
+            }
             for ( const name of adapter.stableLinkParameters ) {
                 const match = href.match(new RegExp(`[?&]${name}=([^&#]*)`));
-                if ( match === null ) { continue; }
+                if ( match === null || match[1] === '' ) { continue; }
                 for ( const separator of [ '?', '&' ] ) {
                     selectors.add(
-                        `[href*=${CSS.escape(`${separator}${name}=${match[1]}`)}]`
+                        `[href*=${CSS.escape(
+                            `${separator}${name}=${match[1]}&`
+                        )}]`
+                    );
+                    selectors.add(
+                        `[href$=${CSS.escape(
+                            `${separator}${name}=${match[1]}`
+                        )}]`
                     );
                 }
             }
@@ -161,11 +182,23 @@
 
     function exclusionCSS(selectors) {
         return `
-            html.queree-filter-active:not(.queree-show-excluded)
             :is(${selectors.join(',\n')}) {
                 display: none !important;
             }
         `;
+    }
+
+    function changeStylesheets(blocks, add) {
+        if ( blocks.length === 0 ) { return stylesheetOperation; }
+        stylesheetOperation = stylesheetOperation.then(( ) =>
+            new Promise(resolve => {
+                for ( const css of blocks ) {
+                    vAPI.userStylesheet[add ? 'add' : 'remove'](css);
+                }
+                vAPI.userStylesheet.apply(resolve);
+            })
+        );
+        return stylesheetOperation;
     }
 
     async function addExclusionSelectors(selectors) {
@@ -186,22 +219,21 @@
         }
         for ( const selector of additions ) { excludedSelectors.add(selector); }
         exclusionStylesheets.add(css);
-        await new Promise(resolve => {
-            vAPI.userStylesheet.add(css);
-            vAPI.userStylesheet.apply(resolve);
-        });
+        if ( excludedVisible === false ) {
+            await changeStylesheets([ css ], true);
+        }
     }
 
-    function matchedExcludedCount() {
-        if ( excludedSelectors.size === 0 ) { return 0; }
+    function matchedExcludedContainers() {
+        if ( excludedSelectors.size === 0 ) { return []; }
         try {
-            return document.querySelectorAll(
+            return Array.from(document.querySelectorAll(
                 Array.from(excludedSelectors).join(',')
-            ).length;
+            ));
         } catch ( reason ) {
             hidingUnavailable = true;
             console.error('Quer.ee could not match excluded results', reason);
-            return 0;
+            return [];
         }
     }
 
@@ -212,12 +244,15 @@
         panel.innerHTML = '<strong>Quer.ee</strong> <span></span> <button type="button">Show excluded</button>';
         status = panel.querySelector('span');
         toggle = panel.querySelector('button');
-        toggle.addEventListener('click', ( ) => {
+        toggle.addEventListener('click', async ( ) => {
+            toggle.disabled = true;
             excludedVisible = !excludedVisible;
-            document.documentElement.classList.toggle(
-                'queree-show-excluded', excludedVisible
+            await changeStylesheets(
+                Array.from(exclusionStylesheets), excludedVisible === false
             );
             toggle.textContent = excludedVisible ? 'Hide excluded' : 'Show excluded';
+            toggle.disabled = false;
+            updateStatus();
         });
         style = document.createElement('style');
         style.textContent = `
@@ -237,10 +272,16 @@
     function updateStatus() {
         if ( status === undefined ) { return; }
         const unresolved = document.querySelectorAll('.queree-unresolved').length;
-        const excluded = matchedExcludedCount();
+        const excluded = matchedExcludedContainers();
+        if (
+            excludedVisible === false &&
+            excluded.some(node => getComputedStyle(node).display !== 'none')
+        ) {
+            hidingUnavailable = true;
+        }
         status.textContent = hidingUnavailable
             ? `Result hiding unavailable, ${unresolved} unresolved`
-            : `${excluded} excluded, ${unresolved} unresolved`;
+            : `${excluded.length} excluded, ${unresolved} unresolved`;
     }
 
     function collect() {
@@ -274,7 +315,12 @@
 
     function apply(item, decision, pendingSelectors) {
         if ( decision.verdict === 'exclude' ) {
-            pendingSelectors.push(...selectorsForExcludedResult(item.anchor));
+            const selectors = selectorsForExcludedResult(item.anchor);
+            if ( selectors.length === 0 ) {
+                hidingUnavailable = true;
+            } else {
+                pendingSelectors.push(...selectors);
+            }
             return;
         }
         if ( decision.verdict !== 'unresolved' ) { return; }
@@ -361,14 +407,38 @@
         emptyStored = false;
         running = true;
         const scanGeneration = generation;
+        ensurePanel();
+        const pendingSelectors = [];
+        const freshItems = [];
+        for ( const item of items ) {
+            const decision = recorded.get(item.url);
+            if ( decision === undefined ) {
+                freshItems.push(item);
+            } else {
+                apply(item, decision, pendingSelectors);
+            }
+        }
+        await addExclusionSelectors(pendingSelectors);
+        if ( enabled === false || generation !== scanGeneration ) {
+            running = false;
+            return;
+        }
+        if ( freshItems.length === 0 ) {
+            updateStatus();
+            running = false;
+            if ( rescan ) {
+                rescan = false;
+                scheduleScan();
+            }
+            return;
+        }
         const batchId = `${scanGeneration}-${Date.now()}`;
         activeBatchId = batchId;
-        ensurePanel();
-        status.textContent = `Inspecting 0 of ${items.length} results...`;
+        status.textContent = `Inspecting 0 of ${freshItems.length} results...`;
         const decisions = await vAPI.messaging.send('queree', {
             what: 'inspectResults',
             batchId,
-            items: items.map(({ id, url, sourceReasons }) => ({
+            items: freshItems.map(({ id, url, sourceReasons }) => ({
                 id,
                 url,
                 sourceReasons,
@@ -379,9 +449,9 @@
             return;
         }
         if ( Array.isArray(decisions) ) {
-            const pendingSelectors = [];
+            pendingSelectors.length = 0;
             const byId = new Map(decisions.map(decision => [ decision.id, decision ]));
-            for ( const item of items ) {
+            for ( const item of freshItems ) {
                 const decision = byId.get(item.id);
                 if ( decision === undefined ) { continue; }
                 recorded.set(item.url, decision);
@@ -417,13 +487,7 @@
         emptyStored = false;
         observer?.disconnect();
         observer = undefined;
-        document.documentElement.classList.remove(
-            'queree-filter-active', 'queree-show-excluded'
-        );
-        for ( const css of exclusionStylesheets ) {
-            vAPI.userStylesheet.remove(css);
-        }
-        vAPI.userStylesheet.apply();
+        changeStylesheets(Array.from(exclusionStylesheets), false);
         for ( const node of document.querySelectorAll('.queree-unresolved') ) {
             node.remove();
         }
@@ -445,7 +509,6 @@
         if ( enabled ) { return; }
         enabled = true;
         generation += 1;
-        document.documentElement.classList.add('queree-filter-active');
         observer = new MutationObserver(( ) => {
             if ( emptyStored === false && recorded.size === 0 ) {
                 clearTimeout(emptyTimer);
