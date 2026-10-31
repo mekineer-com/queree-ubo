@@ -43,11 +43,25 @@ cmp /tmp/commerce-fingerprints.js \
 The release was prepared with Node 24 and npm 11. Building OpenTechalyzer requires
 Node 18.17 or newer. Its locked `package-lock.json` controls its build dependencies.
 
+## Domain Index
+
+The tracked domain-list modules are corresponding source for the compact
+hostname index. Rebuild the binary and metadata after changing those modules or
+their generators:
+
+```sh
+node tools/make-queree-domain-index.mjs
+```
+
+The build is deterministic. `THIRD_PARTY_NOTICES.txt` records each dataset's
+source, license, attribution, and the transformations Quer.ee applies.
+
 ## Licensing
 
-The extension is GPLv3; see `LICENSE.txt`. Third-party source snapshots retain
-their own license and notice files. Do not distribute an XPI without providing
-equivalent access to the exact corresponding source archive.
+The extension is GPLv3; see `LICENSE.txt`. Dataset and derived-code attribution
+is in `THIRD_PARTY_NOTICES.txt`. Third-party source snapshots retain their own
+license and notice files. Do not distribute an XPI without providing equivalent
+access to the exact corresponding source archive.
 
 The release source also includes `QUEREE_PRIVACY.md`, which describes the
 optional data transmission that must be declared during Mozilla submission.

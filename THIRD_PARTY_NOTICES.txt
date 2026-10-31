@@ -1,0 +1,75 @@
+Quer.ee third-party data and code notices
+=========================================
+
+Quer.ee is a GPLv3 fork of uBlock Origin. See LICENSE.txt for the extension
+license and full warranty disclaimer. The following notices cover additional
+data and code incorporated into Quer.ee-specific filtering.
+
+UT1 blacklists
+--------------
+Shopping, banking, and press domain data are adapted from blacklists managed by
+Universite Toulouse Capitole and Fabrice Prigent, mirrored by Olivier Berten at
+https://github.com/olbat/ut1-blacklists. The source lists are licensed under
+Creative Commons Attribution-ShareAlike 4.0 International:
+https://creativecommons.org/licenses/by-sa/4.0/
+
+Quer.ee selects categories, normalizes and removes domains, and compiles the
+remaining data into a hostname trie. The adapted UT1-derived portions remain
+available under CC BY-SA 4.0.
+
+Dropship Filters
+----------------
+Retailer domain data are adapted from Lalaggi's Dropship Filters project:
+https://gitlab.com/Lalaggi/dropship-filters. The source is licensed under
+Creative Commons Attribution-ShareAlike 4.0 International:
+https://creativecommons.org/licenses/by-sa/4.0/
+
+Quer.ee selects and normalizes domains and compiles them into a hostname trie.
+The adapted Dropship Filters-derived portion remains available under
+CC BY-SA 4.0.
+
+Charity Commission for England and Wales
+----------------------------------------
+Registered-charity website data come from the Charity Commission public
+register. Quer.ee selects registered records whose website and contact-email
+domains agree, removes nonexclusive hosts, and compiles the remaining domains.
+Contains public sector information licensed under the Open Government Licence
+v3.0: https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/
+
+Australian Charities and Not-for-profits Commission
+---------------------------------------------------
+Registered-charity website data come from the Australian Charities and
+Not-for-profits Commission (ACNC):
+https://data.gov.au/data/dataset/acnc-register
+
+Licensed under Creative Commons Attribution 3.0 Australia:
+https://creativecommons.org/licenses/by/3.0/au/
+
+Quer.ee normalizes the website fields, removes platforms and nonexclusive
+hosts, and compiles the remaining domains into a hostname trie.
+
+Wikidata
+--------
+Public-company, museum, and botanical-garden website data are derived from
+Wikidata queries. Wikidata structured data are dedicated to the public domain
+under CC0 1.0: https://creativecommons.org/publicdomain/zero/1.0/
+Quer.ee selects specified entity classes, normalizes website domains, removes
+platforms and nonexclusive hosts, and compiles the remaining domains.
+
+AdGuard Base filter
+-------------------
+The pinned AdGuard Base filter snapshot is from AdGuard Filters:
+https://github.com/AdguardTeam/AdguardFilters
+It is licensed under GPLv3; LICENSE.txt contains the GPLv3 terms.
+
+Commerce fingerprints
+---------------------
+Quer.ee's generated commerce fingerprints use these preferred sources:
+
+- OpenTechalyzer by Houseofmvps, MIT License:
+  https://github.com/Houseofmvps/opentechalyzer
+- WebAppAnalyzer by Enthec, GPLv3:
+  https://github.com/enthec/webappanalyzer
+
+Their exact source snapshots and license files are included in the
+corresponding Quer.ee source archive.

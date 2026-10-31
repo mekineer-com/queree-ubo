@@ -72,11 +72,33 @@ uAssets main: $UASSETS_MAIN_COMMIT
 uAssets production: $UASSETS_PROD_COMMIT
 OpenTechalyzer: $OPENTECHALYZER_COMMIT
 WebAppAnalyzer: $WEBAPPANALYZER_COMMIT
+AdGuard Base snapshot SHA-256: $(sha256sum "$source_root/assets/queree/adguard-ads.txt" | cut -d' ' -f1)
+EOF
+SOURCE_ROOT="$source_root" node --input-type=module <<'EOF' >> "$source_root/SOURCE-MANIFEST.txt"
+import { pathToFileURL } from 'node:url';
+import { resolve } from 'node:path';
+
+const root = process.env.SOURCE_ROOT;
+const path = resolve(root, 'src/js/queree/vendor/domain-index-data.js');
+const data = (await import(`${pathToFileURL(path).href}?release`)).default;
+for ( const [ category, sources ] of Object.entries(data.categories) ) {
+    for ( const source of sources ) {
+        if ( typeof source.license !== 'string' || source.license === '' ) {
+            throw new Error(`Domain source has no license: ${source.name}`);
+        }
+        console.log(
+            `Domain data: ${category} | ${source.name} | ` +
+            `${source.license} | sha256:${source.sha256} | ` +
+            source.source
+        );
+    }
+}
 EOF
 
 (cd "$source_root" && bash tools/make-firefox.sh all)
 xpi="$source_root/dist/build/uBlock0.firefox.xpi"
-python3 - "$xpi" "$version" "$source_root/LICENSE.txt" <<'PY'
+python3 - "$xpi" "$version" "$source_root/LICENSE.txt" \
+    "$source_root/THIRD_PARTY_NOTICES.txt" <<'PY'
 import json
 import sys
 import zipfile
@@ -92,11 +114,15 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
         raise SystemExit("XPI has wrong extension ID")
     if archive.read("LICENSE.txt") != open(sys.argv[3], "rb").read():
         raise SystemExit("XPI GPL license differs from source")
+    notices = open(sys.argv[4], "rb").read()
+    if archive.read("THIRD_PARTY_NOTICES.txt") != notices:
+        raise SystemExit("XPI third-party notices differ from source")
 PY
 
 mkdir -p "$release"
 cp "$xpi" "$release/quer-ee-${version}-unsigned.xpi"
 cp "$source_root/LICENSE.txt" "$release/LICENSE.txt"
+cp "$source_root/THIRD_PARTY_NOTICES.txt" "$release/THIRD_PARTY_NOTICES.txt"
 cp "$source_root/QUEREE_BUILDING.md" "$release/BUILDING.md"
 cp "$source_root/QUEREE_PRIVACY.md" "$release/PRIVACY.md"
 cp "$source_root/SOURCE-MANIFEST.txt" "$release/SOURCE-MANIFEST.txt"
@@ -113,7 +139,8 @@ rm "$source_root/dist/build/uBlock0.firefox.xpi"
 (cd "$release" && sha256sum \
     "quer-ee-${version}-unsigned.xpi" \
     "quer-ee-${version}-source.zip" \
-    LICENSE.txt BUILDING.md PRIVACY.md SOURCE-MANIFEST.txt > SHA256SUMS)
+    LICENSE.txt THIRD_PARTY_NOTICES.txt BUILDING.md PRIVACY.md \
+    SOURCE-MANIFEST.txt > SHA256SUMS)
 chmod -R a-w "$release"
 
 echo "Private release created: $release"
