@@ -43,7 +43,7 @@
     const maxExcludedSelectors = 256;
     const maxExclusionCSSLength = 64 * 1024;
     const excludedSelectors = new Set();
-    const exclusionStylesheets = new Set();
+    const exclusionStylesheets = new Map();
     const recorded = new Map();
 
     function searchEngineAdapter(hostname) {
@@ -193,14 +193,34 @@
         `;
     }
 
-    function changeStylesheets(blocks, add) {
-        if ( blocks.length === 0 ) { return stylesheetOperation; }
+    function exclusionMarkerCSS(selectors) {
+        const targets = `:is(${selectors.join(',\n')})`;
+        return `
+            ${targets} {
+                background-color: rgba(217, 145, 0, 0.12) !important;
+                box-shadow: inset 4px 0 #a65f00 !important;
+            }
+            ${targets}::before {
+                background: #8a4b00 !important;
+                color: #fff !important;
+                content: "Excluded by Quer.ee" !important;
+                display: inline-block !important;
+                font: 600 12px/1.4 sans-serif !important;
+                margin: 0 0 6px 6px !important;
+                padding: 2px 7px !important;
+            }
+        `;
+    }
+
+    function changeStylesheets(add, remove = []) {
+        if ( add.length === 0 && remove.length === 0 ) {
+            return stylesheetOperation;
+        }
         stylesheetOperationsPending += 1;
         stylesheetOperation = stylesheetOperation.then(( ) =>
             new Promise(resolve => {
-                for ( const css of blocks ) {
-                    vAPI.userStylesheet[add ? 'add' : 'remove'](css);
-                }
+                for ( const css of remove ) { vAPI.userStylesheet.remove(css); }
+                for ( const css of add ) { vAPI.userStylesheet.add(css); }
                 vAPI.userStylesheet.apply(resolve);
             })
         ).finally(( ) => { stylesheetOperationsPending -= 1; });
@@ -212,22 +232,27 @@
             excludedSelectors.has(selector) === false
         );
         if ( additions.length === 0 ) { return; }
-        const css = exclusionCSS(additions);
-        const currentLength = Array.from(
-            exclusionStylesheets, block => block.length
+        const hiddenCSS = exclusionCSS(additions);
+        const markerCSS = exclusionMarkerCSS(additions);
+        const currentHiddenLength = Array.from(
+            exclusionStylesheets.keys(), block => block.length
+        ).reduce((total, length) => total + length, 0);
+        const currentMarkerLength = Array.from(
+            exclusionStylesheets.values(), block => block.length
         ).reduce((total, length) => total + length, 0);
         if (
             excludedSelectors.size + additions.length > maxExcludedSelectors ||
-            currentLength + css.length > maxExclusionCSSLength
+            currentHiddenLength + hiddenCSS.length > maxExclusionCSSLength ||
+            currentMarkerLength + markerCSS.length > maxExclusionCSSLength
         ) {
             hidingUnavailable = true;
             return;
         }
         for ( const selector of additions ) { excludedSelectors.add(selector); }
-        exclusionStylesheets.add(css);
-        if ( excludedVisible === false ) {
-            await changeStylesheets([ css ], true);
-        }
+        exclusionStylesheets.set(hiddenCSS, markerCSS);
+        await changeStylesheets([
+            excludedVisible ? markerCSS : hiddenCSS,
+        ]);
     }
 
     function matchedExcludedContainers() {
@@ -254,13 +279,19 @@
             const button = toggle;
             button.disabled = true;
             excludedVisible = !excludedVisible;
+            const hidden = Array.from(exclusionStylesheets.keys());
+            const markers = Array.from(exclusionStylesheets.values());
             await changeStylesheets(
-                Array.from(exclusionStylesheets), excludedVisible === false
+                excludedVisible ? markers : hidden,
+                excludedVisible ? hidden : markers
             );
             if ( enabled === false || toggle !== button ) { return; }
             button.textContent = excludedVisible ? 'Hide excluded' : 'Show excluded';
             button.disabled = false;
             updateStatus();
+            if ( excludedVisible ) {
+                matchedExcludedContainers()[0]?.scrollIntoView({ block: 'center' });
+            }
         });
         style = document.createElement('style');
         style.textContent = `
@@ -536,7 +567,10 @@
         emptyStored = false;
         observer?.disconnect();
         observer = undefined;
-        changeStylesheets(Array.from(exclusionStylesheets), false);
+        changeStylesheets([], [
+            ...exclusionStylesheets.keys(),
+            ...exclusionStylesheets.values(),
+        ]);
         for ( const node of document.querySelectorAll('.queree-unresolved') ) {
             node.remove();
         }

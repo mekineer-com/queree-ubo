@@ -756,6 +756,17 @@ try {
         `return getComputedStyle(document.querySelector('#ad-result')).display;`,
         value => value !== 'none'
     );
+    cosmetic.marker = await waitForValue(
+        endpoint,
+        session,
+        `return getComputedStyle(document.querySelector('#ad-result'), '::before').content;`,
+        value => value.includes('Excluded by Quer.ee')
+    );
+    cosmetic.cleanMarker = await execute(
+        endpoint,
+        session,
+        `return getComputedStyle(document.querySelector('#clean-result'), '::before').content;`
+    );
     await execute(endpoint, session, `
         document.querySelector('#queree-results-control button').click();
         document.querySelector('#search').append(document.createElement('i'));
@@ -774,6 +785,7 @@ try {
     );
     if (
         cosmetic.shown === 'none' || cosmetic.hiddenAgain !== 'none' ||
+        cosmetic.cleanMarker.includes('Excluded by Quer.ee') ||
         cosmetic.statusAfterToggle.includes('unavailable')
     ) {
         throw new Error(`Cosmetic toggle failed: ${JSON.stringify(cosmetic)}`);
