@@ -29,6 +29,7 @@ const settingsScript=readFileSync(root + '/src/js/settings.js','utf8');
 const contributionScript=readFileSync(root + '/src/js/queree/contribution.js','utf8');
 const scriptletFiltering=readFileSync(root + '/src/js/scriptlet-filtering.js','utf8');
 const inspectionContext=readFileSync(root + '/src/js/queree/inspection-context.js','utf8');
+const startup=readFileSync(root + '/src/js/start.js','utf8');
 for ( const [ name, value ] of Object.entries({
     quereeIncludeCommercialCorporate: false,
     quereeIncludeCommunityContributions: true,
@@ -180,6 +181,8 @@ assert.match(controller, /kind: 'download_response'/);
 console.log('Passed: Firefox inspection tabs use an isolated cookie store');
 assert.match(controller, /const maxSimultaneousInspections = 8;/);
 assert.match(settingsPage, /max="8"[^>]+quereeSimultaneousInspections/);
+assert.match(settingsPage, /hidden Firefox tab inside a dedicated Quer\.ee container/);
+assert.match(startup, /settings\.html\?welcome=1/);
 assert.match(commerceProbe, /outerHTML\.slice\(0, htmlLimit\)/);
 assert.match(commerceProbe, /scriptContentLength >= 256 \* 1024/);
 assert.match(commerceProbe, /const page = globalThis\.wrappedJSObject/);
