@@ -8,12 +8,16 @@ import { DatabaseSync } from 'node:sqlite';
 import { approvedPlatforms } from '../src/js/queree/platforms.js';
 import corporate from '../src/js/queree/vendor/corporate-domains.js';
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import institutional from '../src/js/queree/vendor/institutional-domains.js';
 import publicInterest from '../src/js/queree/vendor/public-interest-domains.js';
 import { restrictedSourceNamespaces } from '../src/js/queree/restricted-namespaces.js';
 
 const output = resolve(process.argv[2] || 'dist/queree-source-taxonomy.sqlite3');
 const manifestPath = `${output}.json`;
+const sourceCommit = execFileSync('git', [ 'rev-parse', 'HEAD' ], {
+    encoding: 'utf8',
+}).trim();
 const precedence = [
     'community_contribution',
     'government_education',
@@ -77,7 +81,7 @@ database.exec(`
     CREATE TABLE source_domain (
         category TEXT NOT NULL,
         domain TEXT NOT NULL,
-        PRIMARY KEY (category, domain)
+        PRIMARY KEY (domain, category)
     ) WITHOUT ROWID;
 `);
 const insertMetadata = database.prepare(
@@ -85,6 +89,7 @@ const insertMetadata = database.prepare(
 );
 insertMetadata.run('schema', '1');
 insertMetadata.run('revision', revision);
+insertMetadata.run('source_commit', sourceCommit);
 insertMetadata.run('precedence', JSON.stringify(precedence));
 insertMetadata.run('sources', JSON.stringify(sources));
 const insertDomain = database.prepare(
@@ -104,6 +109,7 @@ const artifact = readFileSync(output);
 const manifest = {
     schema: 1,
     revision,
+    source_commit: sourceCommit,
     sha256: createHash('sha256').update(artifact).digest('hex'),
     byte_length: artifact.length,
     row_count: rows.length,
