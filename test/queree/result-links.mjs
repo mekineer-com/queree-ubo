@@ -76,7 +76,7 @@ assert.match(quereeScript, /checkbox\.disabled = state\.hasKey === false/);
 assert.match(quereePage, /id="quereeContribute" type="checkbox" disabled/);
 assert.match(dashboardPage, /data-pane="queree\.html"[^>]*>Quer\.ee</);
 assert.match(popupPage, /href="https:\/\/quer\.ee\/"/);
-assert.match(popupPage, /src="img\/queree-eye\.svg"/);
+assert.match(popupPage, /src="img\/queree-mark\.svg"/);
 assert.match(
     readFileSync(root + '/src/js/popup-fenix.js','utf8'),
     /dom\.attr\(ev\.currentTarget, 'href'\)/

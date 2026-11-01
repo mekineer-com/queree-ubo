@@ -10,7 +10,7 @@
 
 */
 
-const approvedPlatforms = [
+export const approvedPlatforms = [
     'facebook.com',
     'linkedin.com',
     'reddit.com',
