@@ -207,16 +207,27 @@ body.needSave #revertRules {
     margin-top: 6px;
     text-align: center;
     }
-.toolRibbon .queree-settings > img {
-    block-size: 1em;
-    inline-size: 1em;
-    }
 :root.mobile.no-tooltips .toolRibbon .tool {
     font-size: 1.6em;
     }
 
 #basicTools .needPick:not(.canPick) {
     visibility: hidden;
+    }
+
+#quereeSettings {
+    align-items: center;
+    background-color: var(--popup-toolbar-surface);
+    color: inherit;
+    column-gap: var(--popup-gap-thin);
+    display: flex;
+    justify-content: center;
+    min-height: 2.25em;
+    text-decoration: none;
+    }
+#quereeSettings > img {
+    block-size: 1.25em;
+    inline-size: 1.25em;
     }
 
 #extraTools .fa-icon {
@@ -775,6 +786,9 @@ body:not([data-more*="e"]) [data-more="e"] {
     line-height: 1.4;
     }
 :root.desktop .tool:hover {
+    background-color: var(--popup-toolbar-surface-hover);
+    }
+:root.desktop #quereeSettings:hover {
     background-color: var(--popup-toolbar-surface-hover);
     }
 :root.desktop #moreOrLess > span:hover {
