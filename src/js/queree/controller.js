@@ -13,6 +13,18 @@
 /* globals browser */
 
 import {
+    beginInspectionHistory,
+    discardInspectionHistory,
+    finishInspectionHistory,
+    observeHistoryCommit,
+    setInspectionHistoryEnabled,
+    trackInspectionRedirect,
+} from './inspection-history.js';
+import {
+    createInspectionCookieStore,
+    removeInspectionCookieStore,
+} from './inspection-context.js';
+import {
     domainIndexData,
     listedDomainReasons,
     loadDomainIndex,
@@ -25,7 +37,6 @@ import { approvedPlatformFromHostname } from './platforms.js';
 import commerceFingerprints from './vendor/commerce-fingerprints.js';
 import { detect } from './vendor/opentechalyzer/detect/engine.js';
 import { enqueueCandidates } from './contribution.js';
-import { getInspectionCookieStoreId } from './inspection-context.js';
 import { onBroadcast } from '../broadcast.js';
 import publicSuffixList from '../../lib/publicsuffixlist/publicsuffixlist.js';
 import µb from '../background.js';
@@ -41,6 +52,7 @@ const scrollLimit = 20;
 const observationPeriod = 20000;
 const inspectionTimeout = 90000;
 const batchTimeoutSlack = 10000;
+const resourceCleanupTimeout = 5000;
 const maxSimultaneousInspections = 8;
 const commerceConfidence = 50;
 const affiliateReferralThreshold = 3;
@@ -130,6 +142,7 @@ function now() {
 function settings() {
     return {
         enabled: µb.userSettings.quereeEnabled === true,
+        cleanHistory: µb.userSettings.quereeCleanHistory === true,
         sourceControls: {
             commercial_corporate:
                 µb.userSettings.quereeIncludeCommercialCorporate === true,
@@ -146,11 +159,13 @@ function settings() {
             1,
             Math.min(
                 maxSimultaneousInspections,
-                Math.floor(Number(µb.userSettings.quereeSimultaneousInspections) || 1)
+                Math.floor(Number(µb.userSettings.quereeSimultaneousInspections) || 2)
             )
         ),
     };
 }
+
+setInspectionHistoryEnabled(µb.userSettings.quereeCleanHistory === true);
 
 function policyFrame() {
     return document.querySelector('#quereePolicyEngine')?.contentWindow;
@@ -346,20 +361,89 @@ function releaseSlot(job, pending = Promise.resolve()) {
     });
 }
 
+async function cleanupJobResources(job) {
+    let cookieStoreId = job.cookieStoreId;
+    if ( cookieStoreId === undefined && job.contextPromise !== undefined ) {
+        try {
+            cookieStoreId = await job.contextPromise;
+            job.cookieStoreId = cookieStoreId;
+        } catch {
+        }
+    }
+    let tabId = job.tabId;
+    if ( tabId === undefined && job.tabPromise !== undefined ) {
+        try {
+            const tab = await job.tabPromise;
+            tabId = tab.id;
+            job.tabId = tabId;
+        } catch {
+        }
+    }
+    if ( tabId !== undefined ) {
+        inspectionTabs.delete(tabId);
+        let tabClosed = true;
+        try {
+            await browser.tabs.remove(tabId);
+        } catch {
+            try {
+                const tabs = await browser.tabs.query({});
+                tabClosed = tabs.some(tab => tab.id === tabId) === false;
+            } catch {
+                tabClosed = false;
+            }
+        }
+        if ( tabClosed === false ) {
+            discardInspectionHistory(tabId);
+            if ( cookieStoreId !== undefined ) {
+                removeInspectionCookieStore(cookieStoreId).catch(( ) => { });
+            }
+            return false;
+        }
+        const cleanup = finishInspectionHistory(tabId).finally(( ) => {
+            if ( cookieStoreId !== undefined ) {
+                removeInspectionCookieStore(cookieStoreId).catch(( ) => { });
+            }
+        });
+        cleanup.catch(( ) => { });
+        return true;
+    }
+    if ( cookieStoreId !== undefined ) {
+        removeInspectionCookieStore(cookieStoreId).catch(( ) => { });
+    }
+    return true;
+}
+
+function finalizeJobResources(job) {
+    const cleanup = cleanupJobResources(job);
+    cleanup.catch(( ) => { });
+    return new Promise(resolve => {
+        const timer = setTimeout(( ) => resolve(false), resourceCleanupTimeout);
+        cleanup.then(value => {
+            clearTimeout(timer);
+            resolve(value);
+        }, ( ) => {
+            clearTimeout(timer);
+            resolve(false);
+        });
+    });
+}
+
 function finish(job, result) {
     if ( job.finished ) { return; }
     job.finished = true;
     clearTimeout(job.timeout);
     clearTimeout(job.settleTimer);
     detachFromSource(job);
-    let removal;
-    if ( job.tabId !== undefined ) {
-        inspectionTabs.delete(job.tabId);
-        removal = browser.tabs.remove(job.tabId);
-    }
-    const closed = Promise.resolve(removal).catch(( ) => { });
-    if ( job.started ) { releaseSlot(job, closed); }
-    closed.finally(( ) => job.resolve(result));
+    const finalized = finalizeJobResources(job).then(cleaned => cleaned
+        ? result
+        : record(job, 'unresolved', [ { kind: 'inspection_cleanup_failed' } ])
+    ).catch(( ) => record(
+        job,
+        'unresolved',
+        [ { kind: 'inspection_cleanup_failed' } ]
+    ));
+    if ( job.started ) { releaseSlot(job, finalized); }
+    finalized.then(job.resolve);
     if ( job.started === false && dispatchPaused === false ) { dispatch(); }
 }
 
@@ -674,19 +758,20 @@ async function start(job) {
         finish(job, record(job, 'unresolved', [ { kind: 'incomplete_load' } ]));
     }, inspectionTimeout);
     try {
-        const cookieStoreId = await getInspectionCookieStoreId();
-        const tab = await browser.tabs.create({
+        job.contextPromise = createInspectionCookieStore();
+        const cookieStoreId = await job.contextPromise;
+        job.cookieStoreId = cookieStoreId;
+        if ( job.finished ) { return; }
+        job.tabPromise = browser.tabs.create({
             active: false,
             cookieStoreId,
             url: 'about:blank',
             windowId: job.sourceWindowId,
         });
-        job.creating = false;
-        if ( job.finished ) {
-            releaseSlot(job, browser.tabs.remove(tab.id));
-            return;
-        }
+        const tab = await job.tabPromise;
         job.tabId = tab.id;
+        job.creating = false;
+        if ( job.finished ) { return; }
         inspectionTabs.set(tab.id, job);
         let hiddenTabIds;
         try {
@@ -706,6 +791,8 @@ async function start(job) {
             } ]));
             return;
         }
+        await beginInspectionHistory(tab.id, job.url, job.cleanHistory);
+        if ( job.finished ) { return; }
         await browser.tabs.update(tab.id, { url: job.url });
     } catch (reason) {
         job.creating = false;
@@ -714,7 +801,9 @@ async function start(job) {
             return;
         }
         finish(job, record(job, 'unresolved', [ {
-            kind: 'navigation_failed',
+            kind: job.tabPromise === undefined
+                ? 'inspection_context_failed'
+                : 'navigation_failed',
             detail: reason instanceof Error ? reason.message : String(reason),
         } ]));
     }
@@ -746,6 +835,7 @@ function enqueue(sourceTabId, sourceWindowId, item, batchJobs) {
             setCookies: [],
             lastNetworkActivity: Date.now(),
             sourceControls: settings().sourceControls,
+            cleanHistory: settings().cleanHistory,
             captureDocument: item.captureDocument === true,
             sourceCategories: item.sourceCategories || [],
             platform: item.platform,
@@ -1136,6 +1226,9 @@ export function filterInspectionHeaders(
 export function inspectionRequestFinished(details) {
     const job = inspectionTabs.get(details.tabId);
     if ( job === undefined || job.requests.delete(details.requestId) === false ) { return; }
+    if ( details.type === 'main_frame' && details.redirectUrl ) {
+        trackInspectionRedirect(details.tabId, details.redirectUrl);
+    }
     job.lastNetworkActivity = Date.now();
     // Firefox intentionally cancelled this after Quer.ee evaluated the request.
     if (
@@ -1285,6 +1378,7 @@ browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
 
 browser.webNavigation.onCommitted.addListener(details => {
     if ( details.frameId !== 0 ) { return; }
+    observeHistoryCommit(details);
     cancelSource(details.tabId, 'source_navigated', 'document_committed');
     const job = inspectionTabs.get(details.tabId);
     if ( job === undefined ) { return; }
@@ -1340,6 +1434,9 @@ browser.storage.onChanged.addListener((changes, area) => {
     }
     if ( changes.quereeSimultaneousInspections !== undefined ) {
         dispatch();
+    }
+    if ( changes.quereeCleanHistory !== undefined ) {
+        setInspectionHistoryEnabled(changes.quereeCleanHistory.newValue === true);
     }
 });
 

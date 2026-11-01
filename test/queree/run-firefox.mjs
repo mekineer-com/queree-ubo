@@ -35,6 +35,7 @@ let maxSlowActive = 0;
 let delayedChallengeVisits = 0;
 let adVisits = 0;
 let cleanCookieHeader = '';
+let historyConcurrentVisits = 0;
 const readinessExpected = {
     // These never contain clean content: catch the ads or leave them unresolved.
     'blank-200': [ 'exclude', 'unresolved' ],
@@ -201,6 +202,22 @@ const server = createServer((request, response) => {
                 <div class="MjjYud"><a href="${origin}/slow-b"><h3>Slow B</h3></a></div>
             </main>
         `, 'Concurrency fixture'));
+        return;
+    }
+    if ( request.url === '/search-history' ) {
+        const origin = `http://localhost:${server.address().port}`;
+        response.end(page(`<main id="search">
+            <div class="MjjYud"><a href="${origin}/history-concurrent"><h3>Concurrent visit</h3></a></div>
+            <div class="MjjYud"><a href="${origin}/history-delete"><h3>Inspection only</h3></a></div>
+            <div class="MjjYud"><a href="${origin}/history-prior"><h3>Prior visit</h3></a></div>
+        </main>`, 'History fixture'));
+        return;
+    }
+    if ( request.url === '/search-history-disable' ) {
+        const origin = `http://localhost:${server.address().port}`;
+        response.end(page(`<main id="search">
+            <div class="MjjYud"><a href="${origin}/history-disabled"><h3>Disable cleanup</h3></a></div>
+        </main>`, 'History disable fixture'));
         return;
     }
     if ( request.url?.startsWith('/search-platform') ) {
@@ -416,6 +433,27 @@ const server = createServer((request, response) => {
         response.end(page('<p>Personal page with no advertising requests.</p>', 'Clean page'));
         return;
     }
+    if ( request.url === '/history-delete' ) {
+        response.end(page(`<p>Inspection-only page.</p><script>
+            document.cookie = 'queree_inspection=1; SameSite=Lax';
+            localStorage.setItem('queree-inspection', '1');
+            indexedDB.open('queree-inspection');
+        </script>`));
+        return;
+    }
+    if ( request.url === '/history-concurrent' ) {
+        const respond = ( ) => response.end(page('<p>Concurrent history control.</p>'));
+        if ( historyConcurrentVisits++ === 0 ) {
+            setTimeout(respond, 5000);
+        } else {
+            respond();
+        }
+        return;
+    }
+    if ( request.url === '/history-prior' || request.url === '/history-disabled' ) {
+        response.end(page('<p>Ordinary history control.</p>'));
+        return;
+    }
     if ( request.url?.startsWith('/slow-') ) {
         slowActive += 1;
         maxSlowActive = Math.max(maxSlowActive, slowActive);
@@ -566,6 +604,144 @@ async function configureAside(endpoint, session, extensionURL, changes) {
     await webdriverRequest(endpoint, `/session/${session}/window`, { handle: current });
 }
 
+async function enableHistoryCleanup(endpoint, session, extensionURL) {
+    await navigate(endpoint, session, `${extensionURL}/settings.html`);
+    const element = await webdriverRequest(
+        endpoint,
+        `/session/${session}/element`,
+        { using: 'css selector', value: '#quereeCleanHistory' }
+    );
+    const elementId = element['element-6066-11e4-a52e-4f735466cecf'];
+    await webdriverRequest(
+        endpoint,
+        `/session/${session}/element/${elementId}/click`,
+        {}
+    );
+    const state = await webdriverRequest(
+        endpoint,
+        `/session/${session}/execute/async`,
+        {
+            script: `
+                const done = arguments[arguments.length - 1];
+                Promise.all([
+                    browser.permissions.contains({ permissions: [ 'history' ] }),
+                    vAPI.messaging.send('dashboard', { what: 'userSettings' }),
+                ]).then(([ permitted, settings ]) => done({
+                    permitted,
+                    enabled: settings.quereeCleanHistory === true,
+                })).catch(reason => done({ error: reason.message }));
+            `,
+            args: [],
+        }
+    );
+    if ( state.error || state.permitted !== true || state.enabled !== true ) {
+        throw new Error(`Optional history permission failed: ${JSON.stringify(state)}`);
+    }
+}
+
+async function disableHistoryCleanupAside(endpoint, session, extensionURL) {
+    const current = await webdriverRequest(endpoint, `/session/${session}/window`);
+    const created = await webdriverRequest(endpoint, `/session/${session}/window/new`, {
+        type: 'tab',
+    });
+    await webdriverRequest(endpoint, `/session/${session}/window`, {
+        handle: created.handle,
+    });
+    await navigate(endpoint, session, `${extensionURL}/settings.html`);
+    const element = await webdriverRequest(
+        endpoint,
+        `/session/${session}/element`,
+        { using: 'css selector', value: '#quereeCleanHistory' }
+    );
+    const elementId = element['element-6066-11e4-a52e-4f735466cecf'];
+    await webdriverRequest(
+        endpoint,
+        `/session/${session}/element/${elementId}/click`,
+        {}
+    );
+    const state = await webdriverRequest(
+        endpoint,
+        `/session/${session}/execute/async`,
+        {
+            script: `
+                const done = arguments[arguments.length - 1];
+                Promise.all([
+                    browser.permissions.contains({ permissions: [ 'history' ] }),
+                    vAPI.messaging.send('dashboard', { what: 'userSettings' }),
+                ]).then(([ permitted, settings ]) => done({
+                    permitted,
+                    enabled: settings.quereeCleanHistory === true,
+                })).catch(reason => done({ error: reason.message }));
+            `,
+            args: [],
+        }
+    );
+    await fetch(`${endpoint}/session/${session}/window`, { method: 'DELETE' });
+    await webdriverRequest(endpoint, `/session/${session}/window`, { handle: current });
+    if ( state.error || state.permitted !== false || state.enabled !== false ) {
+        throw new Error(`History permission removal failed: ${JSON.stringify(state)}`);
+    }
+}
+
+async function readInspectionState(endpoint, session, extensionURL, urls) {
+    const current = await webdriverRequest(endpoint, `/session/${session}/window`);
+    const created = await webdriverRequest(endpoint, `/session/${session}/window/new`, {
+        type: 'tab',
+    });
+    await webdriverRequest(endpoint, `/session/${session}/window`, {
+        handle: created.handle,
+    });
+    await navigate(endpoint, session, `${extensionURL}/settings.html`);
+    const result = await webdriverRequest(
+        endpoint,
+        `/session/${session}/execute/async`,
+        {
+            script: `
+                const done = arguments[arguments.length - 1];
+                const urls = ${JSON.stringify(urls)};
+                Promise.all(urls.map(url => browser.history.getVisits({ url })))
+                    .then(async visits => {
+                        const stored = await browser.storage.local.get([
+                            'quereeInspectionCookieStoreIds',
+                            'quereeTestScriptletRegistrations',
+                            'quereeTestLastInspectionCookieStoreId',
+                        ]);
+                        const lastId = stored.quereeTestLastInspectionCookieStoreId;
+                        let containerExists = false;
+                        let cookies = [];
+                        if ( lastId ) {
+                            try {
+                                await browser.contextualIdentities.get(lastId);
+                                containerExists = true;
+                            } catch {
+                            }
+                            try {
+                                cookies = await browser.cookies.getAll({ storeId: lastId });
+                            } catch {
+                            }
+                        }
+                        done({
+                            visits: visits.map(items => items.length),
+                            containers: containerExists ? 1 : 0,
+                            owned: stored.quereeInspectionCookieStoreIds?.length || 0,
+                            scriptletRegistrations:
+                                stored.quereeTestScriptletRegistrations || 0,
+                            cookies: cookies.filter(cookie =>
+                                cookie.name === 'queree_inspection'
+                            ).length,
+                        });
+                    })
+                    .catch(reason => done({ error: reason.message }));
+            `,
+            args: [],
+        }
+    );
+    await fetch(`${endpoint}/session/${session}/window`, { method: 'DELETE' });
+    await webdriverRequest(endpoint, `/session/${session}/window`, { handle: current });
+    if ( result.error ) { throw new Error(`Inspection-state read failed: ${result.error}`); }
+    return result;
+}
+
 async function waitForResults(endpoint, session, timeout = 180000) {
     let result;
     const deadline = Date.now() + timeout;
@@ -688,6 +864,38 @@ try {
         throw new Error('Could not allow the contribution fixture host');
     }
     await writeFile(contributionCorePath, fixtureContributionCore);
+    const inspectionContextPath = resolve(
+        extension,
+        'js/queree/inspection-context.js'
+    );
+    const inspectionContext = await readFile(inspectionContextPath, 'utf8');
+    const fixtureInspectionContext = inspectionContext.replace(
+        'ownedCookieStoreIds.add(identity.cookieStoreId);',
+        `await browser.storage.local.set({
+            quereeTestLastInspectionCookieStoreId: identity.cookieStoreId,
+        });
+        ownedCookieStoreIds.add(identity.cookieStoreId);`
+    );
+    if ( fixtureInspectionContext === inspectionContext ) {
+        throw new Error('Could not instrument inspection-container ownership');
+    }
+    await writeFile(inspectionContextPath, fixtureInspectionContext);
+    const scriptletPath = resolve(extension, 'js/scriptlet-filtering.js');
+    const scriptletSource = await readFile(scriptletPath, 'utf8');
+    const fixtureScriptlets = scriptletSource.replace(
+        'const promise = browser.contentScripts.register(options).then(handle => {',
+        `const promise = browser.contentScripts.register(options).then(handle => {
+            browser.storage.local.get('quereeTestScriptletRegistrations').then(stored =>
+                browser.storage.local.set({
+                    quereeTestScriptletRegistrations:
+                        (stored.quereeTestScriptletRegistrations || 0) + 1,
+                })
+            );`
+    );
+    if ( fixtureScriptlets === scriptletSource ) {
+        throw new Error('Could not instrument scriptlet registration');
+    }
+    await writeFile(scriptletPath, fixtureScriptlets);
     execFileSync('zip', [ '-qr', testXPI, '.' ], { cwd: extension });
 
     const port = 4461;
@@ -735,6 +943,7 @@ try {
         contributionKey: `qk_${'x'.repeat(43)}`,
         contributionConsent: true,
     });
+    await enableHistoryCleanup(endpoint, session, extensionURL);
     await sleep(1000);
 
     const origin = `http://localhost:${server.address().port}`;
@@ -909,6 +1118,93 @@ try {
     await configureAside(endpoint, session, extensionURL, {
         contributionConsent: false,
     });
+
+    const historyURLs = [
+        `${origin}/history-delete`,
+        `${origin}/history-prior`,
+        `${origin}/history-concurrent`,
+    ];
+    await navigate(endpoint, session, historyURLs[1]);
+    await navigate(endpoint, session, `${origin}/search-history`);
+    for ( let attempt = 0; historyConcurrentVisits === 0 && attempt < 100; attempt++ ) {
+        await sleep(100);
+    }
+    if ( historyConcurrentVisits === 0 ) {
+        throw new Error('Concurrent inspection did not start');
+    }
+    const historySearchWindow = await webdriverRequest(
+        endpoint,
+        `/session/${session}/window`
+    );
+    const ordinaryVisit = await webdriverRequest(
+        endpoint,
+        `/session/${session}/window/new`,
+        { type: 'tab' }
+    );
+    await webdriverRequest(endpoint, `/session/${session}/window`, {
+        handle: ordinaryVisit.handle,
+    });
+    await navigate(endpoint, session, historyURLs[2]);
+    await webdriverRequest(endpoint, `/session/${session}/window`, {
+        handle: historySearchWindow,
+    });
+    const historyResult = await waitForResults(endpoint, session);
+    if (
+        historyResult.status !== '0 excluded, 0 unresolved' ||
+        historyResult.unresolved !== 0
+    ) {
+        throw new Error(`History fixture filtering changed: ${JSON.stringify(historyResult)}`);
+    }
+    const inspectionState = await readInspectionState(
+        endpoint,
+        session,
+        extensionURL,
+        historyURLs
+    );
+    if (
+        inspectionState.visits[0] !== 0 ||
+        inspectionState.visits[1] < 1 ||
+        inspectionState.visits[2] < 1 ||
+        inspectionState.containers !== 0 ||
+        inspectionState.owned !== 0 ||
+        inspectionState.scriptletRegistrations < 1 ||
+        inspectionState.scriptletRegistrations > 20 ||
+        inspectionState.cookies !== 0
+    ) {
+        throw new Error(`Inspection cleanup failed: ${JSON.stringify(inspectionState)}`);
+    }
+    await webdriverRequest(endpoint, `/session/${session}/window`, {
+        handle: ordinaryVisit.handle,
+    });
+    await fetch(`${endpoint}/session/${session}/window`, { method: 'DELETE' });
+    await webdriverRequest(endpoint, `/session/${session}/window`, {
+        handle: historySearchWindow,
+    });
+
+    const disabledHistoryURL = `${origin}/history-disabled`;
+    await navigate(endpoint, session, `${origin}/search-history-disable`);
+    await disableHistoryCleanupAside(endpoint, session, extensionURL);
+    const disabledHistoryResult = await waitForResults(endpoint, session);
+    if ( disabledHistoryResult.status !== '0 excluded, 0 unresolved' ) {
+        throw new Error(
+            `History-disable filtering changed: ${JSON.stringify(disabledHistoryResult)}`
+        );
+    }
+    await enableHistoryCleanup(endpoint, session, extensionURL);
+    const disabledHistoryState = await readInspectionState(
+        endpoint,
+        session,
+        extensionURL,
+        [ disabledHistoryURL ]
+    );
+    if (
+        disabledHistoryState.visits[0] < 1 ||
+        disabledHistoryState.containers !== 0
+    ) {
+        throw new Error(
+            `Disabled history cleanup was not preserved: ${JSON.stringify(disabledHistoryState)}`
+        );
+    }
 
     await configure(endpoint, session, extensionURL, {
         whitelist: 'localhost',
@@ -1102,6 +1398,8 @@ try {
         readiness,
         platformDefault,
         platformDisabled,
+        inspectionCleanup: inspectionState,
+        disabledHistoryCleanup: disabledHistoryState,
         disabled: true,
     }, null, 2));
 } finally {

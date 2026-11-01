@@ -49,8 +49,15 @@ const contentScriptRegisterer = {
         if ( browser.contentScripts === undefined ) { return false; }
         if ( hostname === '' ) { return false; }
         const cookieStoreId = ordinaryCookieStoreIds();
-        if ( cookieStoreId === undefined ) { return false; }
         const details = this.hostnameToDetails.get(hostname);
+        if ( cookieStoreId === undefined ) {
+            if ( details?.code === code ) { return false; }
+            if ( details !== undefined ) { this.unregisterHandle(details.handle); }
+            this.hostnameToDetails.set(hostname, {
+                id: this.id++, handle: undefined, code,
+            });
+            return false;
+        }
         if ( details !== undefined ) {
             if ( code === details.code ) {
                 return details.handle instanceof Promise === false;
@@ -103,7 +110,18 @@ const contentScriptRegisterer = {
         }
         this.hostnameToDetails.clear();
     },
+    refreshCookieStores() {
+        const registrations = Array.from(
+            this.hostnameToDetails,
+            ([ hostname, details ]) => [ hostname, details.code ]
+        );
+        this.reset();
+        for ( const [ hostname, code ] of registrations ) {
+            this.register(hostname, code);
+        }
+    },
     unregisterHandle(handle) {
+        if ( handle === undefined ) { return; }
         if ( handle instanceof Promise ) {
             handle.then(handle => {
                 if ( handle ) { handle.unregister(); }
@@ -114,7 +132,7 @@ const contentScriptRegisterer = {
     },
 };
 
-onOrdinaryCookieStoresChanged(( ) => contentScriptRegisterer.reset());
+onOrdinaryCookieStoresChanged(( ) => contentScriptRegisterer.refreshCookieStores());
 
 /******************************************************************************/
 

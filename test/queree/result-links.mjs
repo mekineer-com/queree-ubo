@@ -23,6 +23,7 @@ const commerceProbe=readFileSync(root + '/src/js/queree/commerce-probe.js','utf8
 const background=readFileSync(root + '/src/js/background.js','utf8');
 const firefoxManifest=readFileSync(root + '/platform/firefox/manifest.json','utf8');
 const platformProbe=readFileSync(root + '/src/js/queree/platform-probe.js','utf8');
+const privacy=readFileSync(root + '/QUEREE_PRIVACY.md','utf8');
 const settingsPage=readFileSync(root + '/src/settings.html','utf8');
 const messaging=readFileSync(root + '/src/js/messaging.js','utf8');
 const inspector=readFileSync(root + '/tools/queree-inspect.mjs','utf8');
@@ -30,6 +31,7 @@ const settingsScript=readFileSync(root + '/src/js/settings.js','utf8');
 const contributionScript=readFileSync(root + '/src/js/queree/contribution.js','utf8');
 const scriptletFiltering=readFileSync(root + '/src/js/scriptlet-filtering.js','utf8');
 const inspectionContext=readFileSync(root + '/src/js/queree/inspection-context.js','utf8');
+const inspectionHistory=readFileSync(root + '/src/js/queree/inspection-history.js','utf8');
 const startup=readFileSync(root + '/src/js/start.js','utf8');
 for ( const [ name, value ] of Object.entries({
     quereeIncludeCommercialCorporate: false,
@@ -210,7 +212,7 @@ const startCode=controller.slice(
 );
 assert.ok(
     startCode.indexOf('job.timeout = setTimeout') <
-        startCode.indexOf('await browser.tabs.create'),
+        startCode.indexOf('job.tabPromise = browser.tabs.create'),
     'Inspection timeout must cover tab creation'
 );
 assert.match(firefoxManifest, /"tabHide"/);
@@ -228,14 +230,26 @@ assert.match(startCode, /windowId: job\.sourceWindowId/);
 assert.match(scriptletFiltering, /options\.cookieStoreId = cookieStoreId/);
 assert.doesNotMatch(scriptletFiltering, /quereeIsInspectionTab|inspectionWindowName/);
 assert.match(inspectionContext, /tabs\.query\(\{ cookieStoreId \}\)/);
+assert.match(inspectionContext, /contextualIdentities\.remove\(cookieStoreId\)/);
+assert.match(inspectionContext, /const ownedCookieStoreIds = new Set\(\)/);
+assert.match(inspectionContext, /const tabIds = tabs\.map\(tab => tab\.id\)/);
 assert.match(inspectionContext, /supported === false/);
 assert.match(scriptletFiltering, /cookieStoreId !== null/);
-assert.match(controller, /closed\.finally\(\( \) => job\.resolve\(result\)\)/);
+assert.match(controller, /function finalizeJobResources\(job\)/);
+assert.match(controller, /removeInspectionCookieStore\(cookieStoreId\)/);
+assert.match(firefoxManifest, /"optional_permissions": \[\s*"history"/);
+assert.match(inspectionHistory, /history\.getVisits\(\{ url \}\)/);
+assert.match(inspectionHistory, /visits\.length !== 1/);
+assert.match(inspectionHistory, /history\.deleteUrl\(\{ url: entry\.url \}\)/);
+assert.match(inspectionHistory, /setInspectionHistoryEnabled\(false\)/);
+assert.match(privacy, /fresh disposable container/);
+assert.match(privacy, /final check is not atomic/);
 assert.match(controller, /kind: 'download_response'/);
-console.log('Passed: Firefox inspection tabs use an isolated cookie store');
+console.log('Passed: Firefox inspections have disposable state and guarded history');
 assert.match(controller, /const maxSimultaneousInspections = 8;/);
+assert.match(background, /quereeSimultaneousInspections: 2/);
 assert.match(settingsPage, /max="8"[^>]+quereeSimultaneousInspections/);
-assert.match(settingsPage, /hidden Firefox tab inside a dedicated Quer\.ee container/);
+assert.match(settingsPage, /hidden Firefox tab inside a disposable container/);
 assert.match(startup, /settings\.html\?welcome=1/);
 assert.match(commerceProbe, /outerHTML\.slice\(0, htmlLimit\)/);
 assert.match(commerceProbe, /scriptContentLength >= 256 \* 1024/);
@@ -500,6 +514,7 @@ vm.runInNewContext(controller.slice(
     browser,
     inspectionTabs: new Map([[1, job]]),
     cancelSource: () => {},
+    observeHistoryCommit: () => {},
     resetScroll: target => { target.scrollDone = false; },
     Date,
     clearTimeout,

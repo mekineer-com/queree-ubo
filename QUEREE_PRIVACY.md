@@ -6,17 +6,30 @@ the browser and do not require data transmission to Quer.ee.
 ## Search-Result Inspection
 
 When filtering is enabled, Quer.ee loads each recognized Google or Bing result
-in a normal hidden Firefox tab. These tabs use a dedicated persistent Quer.ee
-container, so they do not receive cookies or logins from the user's ordinary
-tabs. Sites can still receive the user's IP address, ordinary browser/network
-metadata, and cookies previously created inside the Quer.ee container. Visits
-may appear in Firefox history or recently closed tabs, and other installed
-extensions may also run in the hidden tabs.
+in a normal hidden Firefox tab. Each tab uses a fresh disposable container, so
+it does not receive cookies or logins from the user's ordinary tabs or another
+inspection. After the tab closes, Quer.ee removes the owned container instead
+of reusing its cookies and container-scoped site storage.
+Sites can still receive the user's IP address and ordinary browser/network
+metadata. Inspection tabs may appear in Firefox's Recently Closed Tabs, and
+other installed extensions may also run in the hidden tabs.
+
+Optional history cleanup requires Firefox's `history` permission. Quer.ee checks
+an exact URL before inspection and preserves it when prior visits exist. After
+inspection it deletes the URL only when it recorded its own visit, observed no
+ordinary visit, and exactly one new visit remains. Firefox deletion removes all
+visits to that exact URL and the final check is not atomic: an indistinguishable
+simultaneous or accidental visit can still be removed in the narrow interval
+before deletion. Without permission, inspection visits remain in history.
+Firefox Sync may propagate an exact-URL history deletion to other devices;
+Quer.ee cannot inspect unsynced visits on those devices before deleting.
 
 Quer.ee closes each inspection tab after a bounded check. It cancels advertising
 requests recognized by its inspection filter and attachment responses, but it
-cannot guarantee that a page will not create another side effect. The master
-Quer.ee setting disables hidden inspection.
+cannot guarantee that a page will not create another side effect. Failed or
+uncertain cleanup preserves history. Unconfirmed tab closure makes the result
+unresolved; failed container removal retains the owned ID for bounded retry. The
+master Quer.ee setting disables hidden inspection.
 
 ## Optional Shared-Index Contribution
 

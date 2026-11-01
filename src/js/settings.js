@@ -233,6 +233,43 @@ const contributionDataPermissions = [
     'technicalAndInteraction',
 ];
 
+async function setupHistoryCleanup(enabled) {
+    const checkbox = qs$('#quereeCleanHistory');
+    const status = qs$('#quereeHistoryStatus');
+    let permitted = false;
+    try {
+        permitted = await browser.permissions.contains({ permissions: [ 'history' ] });
+    } catch {
+    }
+    checkbox.checked = enabled === true && permitted;
+    if ( enabled === true && permitted === false ) {
+        changeUserSettings('quereeCleanHistory', false);
+    }
+    status.textContent = permitted
+        ? 'History cleanup permission granted'
+        : 'History cleanup is off';
+    dom.on(checkbox, 'change', async ev => {
+        let checked = ev.target.checked;
+        if ( checked ) {
+            try {
+                checked = await browser.permissions.request({
+                    permissions: [ 'history' ],
+                });
+            } catch {
+                checked = false;
+            }
+        }
+        ev.target.checked = checked;
+        changeUserSettings('quereeCleanHistory', checked);
+        if ( checked === false ) {
+            browser.permissions.remove({ permissions: [ 'history' ] }).catch(( ) => { });
+        }
+        status.textContent = checked
+            ? 'History cleanup permission granted'
+            : 'History cleanup is off';
+    });
+}
+
 function setupContribution() {
     dom.on('#quereeContribute', 'change', async ev => {
         if ( ev.target.checked ) {
@@ -358,6 +395,7 @@ function onUserSettingsReceived(details) {
             continue;
         }
         checkbox.checked = details[name] === true;
+        if ( name === 'quereeCleanHistory' ) { continue; }
         dom.on(checkbox, 'change', onchange);
     }
 
@@ -378,6 +416,7 @@ function onUserSettingsReceived(details) {
     dom.on('#restoreFilePicker', 'change', handleImportFilePicker);
 
     setupContribution();
+    setupHistoryCleanup(details.quereeCleanHistory);
     synchronizeDOM();
 }
 
