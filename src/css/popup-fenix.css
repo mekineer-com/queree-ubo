@@ -207,6 +207,10 @@ body.needSave #revertRules {
     margin-top: 6px;
     text-align: center;
     }
+.toolRibbon .queree-settings > img {
+    block-size: 1em;
+    inline-size: 1em;
+    }
 :root.mobile.no-tooltips .toolRibbon .tool {
     font-size: 1.6em;
     }
