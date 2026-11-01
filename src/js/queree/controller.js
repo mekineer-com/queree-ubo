@@ -21,6 +21,10 @@ import {
     trackInspectionRedirect,
 } from './inspection-history.js';
 import {
+    createDecisionCache,
+    decisionPolicyFingerprint,
+} from './decision-cache.js';
+import {
     createInspectionCookieStore,
     removeInspectionCookieStore,
 } from './inspection-context.js';
@@ -34,6 +38,7 @@ import {
     restrictedSourceNamespaces,
 } from './restricted-namespaces.js';
 import { approvedPlatformFromHostname } from './platforms.js';
+import cacheStorage from '../cachestorage.js';
 import commerceFingerprints from './vendor/commerce-fingerprints.js';
 import { detect } from './vendor/opentechalyzer/detect/engine.js';
 import { enqueueCandidates } from './contribution.js';
@@ -71,6 +76,10 @@ const corporateDomainLists = domainIndexData.categories.commercial_corporate;
 const institutionalDomainLists = domainIndexData.categories.professional_publication;
 const publicInterestDomainLists = domainIndexData.categories.public_interest_organization;
 const deterministicProfile = {
+    domain_index: {
+        sha256: domainIndexData.sha256,
+        byte_length: domainIndexData.byte_length,
+    },
     engine: 'opentechalyzer:a3d30e479c91c06732ef88867d69b7feef8f3f35',
     fingerprints: 'webappanalyzer:d91f7e510e93457041bea874e8a9ffb011e3e4fe',
     affiliate_referral_lists: affiliateReferralLists.map(item => ({
@@ -101,6 +110,9 @@ const deterministicProfile = {
         rule: item.rule,
     })),
 };
+const decisionCache = createDecisionCache(cacheStorage, {
+    onError: reason => console.info('Quer.ee decision cache:', reason),
+});
 
 function affiliateReferralEvidence(urls) {
     const reasons = new Map();
@@ -297,6 +309,18 @@ function record(job, verdict, reasons = []) {
         deterministic_profile: deterministicProfile,
         source_categories: job.sourceCategories || [],
         observed_at: now(),
+    };
+}
+
+function cachedRecord(item, verdict) {
+    return {
+        schema: 1,
+        id: item.id,
+        url: item.url,
+        original_url: item.url,
+        verdict,
+        reasons: [],
+        cached: true,
     };
 }
 
@@ -834,7 +858,7 @@ function enqueue(sourceTabId, sourceWindowId, item, batchJobs) {
             xRobotsTags: [],
             setCookies: [],
             lastNetworkActivity: Date.now(),
-            sourceControls: settings().sourceControls,
+            sourceControls: item.sourceControls,
             cleanHistory: settings().cleanHistory,
             captureDocument: item.captureDocument === true,
             sourceCategories: item.sourceCategories || [],
@@ -981,6 +1005,11 @@ export async function inspectResults(
     }
     const sourceGeneration = source.generation;
     const expectedPolicyGeneration = policyGeneration;
+    const cacheFingerprint = await decisionPolicyFingerprint(
+        deterministicProfile,
+        currentSettings.sourceControls
+    );
+    const useDecisionCache = options.captureDocuments !== true;
     source.calls += 1;
     try {
         await loadEngine();
@@ -1012,7 +1041,7 @@ export async function inspectResults(
     let results;
     let completed = 0;
     try {
-        results = await Promise.all(items.map(item => {
+        results = await Promise.all(items.map(async item => {
             if ( item.sourceReasons?.length ) {
                 return record(item, 'exclude', item.sourceReasons);
             }
@@ -1030,14 +1059,30 @@ export async function inspectResults(
                     return record(categorizedItem, 'exclude', reasons);
                 }
             }
+            if ( useDecisionCache ) {
+                const verdict = await decisionCache.get(
+                    item.url,
+                    cacheFingerprint
+                );
+                if ( verdict !== undefined ) {
+                    return cachedRecord(categorizedItem, verdict);
+                }
+            }
             let pending = seen.get(item.url);
             if ( pending === undefined ) {
                 pending = enqueue(sourceTabId, sourceTab.windowId, {
                     ...categorizedItem,
                     captureDocument: options.captureDocuments === true,
                     platform: source?.platform,
+                    sourceControls: currentSettings.sourceControls,
                 }, batchJobs);
                 seen.set(item.url, pending);
+                if ( useDecisionCache ) {
+                    pending.then(result => decisionCache.put([ {
+                        url: item.url,
+                        verdict: result.verdict,
+                    } ], cacheFingerprint)).catch(( ) => { });
+                }
             }
             return pending.then(result => ({ ...result, id: item.id }));
         }).map(pending => Promise.resolve(pending).then(result => {
@@ -1062,12 +1107,21 @@ export async function inspectResults(
     if ( source.calls === 0 && sourceJobs.has(sourceTabId) === false ) {
         sourceStates.delete(sourceTabId);
     }
-    enqueueCandidates(results).catch(( ) => { });
+    enqueueCandidates(results.filter(result => result.cached !== true)).catch(( ) => { });
     return results;
 }
 
 export function isInspectionTab(tabId) {
     return inspectionTabs.has(tabId);
+}
+
+export async function getDecisionCacheState() {
+    return { count: await decisionCache.count() };
+}
+
+export async function clearDecisionCache() {
+    await decisionCache.clear();
+    return { count: 0 };
 }
 
 function contextDetails(fctxt) {

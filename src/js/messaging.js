@@ -23,6 +23,12 @@ import * as s14e from './s14e-serializer.js';
 import * as sfp from './static-filtering-parser.js';
 
 import {
+    clearDecisionCache,
+    getDecisionCacheState,
+    inspectResults,
+    isInspectionTab,
+} from './queree/controller.js';
+import {
     domainFromHostname,
     domainFromURI,
     hostnameFromURI,
@@ -34,10 +40,6 @@ import {
     setContributionConsent,
     setContributionKey,
 } from './queree/contribution.js';
-import {
-    inspectResults,
-    isInspectionTab,
-} from './queree/controller.js';
 
 import {
     permanentFirewall,
@@ -2175,6 +2177,12 @@ vAPI.messaging.listen({
 const onMessage = function(request, sender, callback) {
     const extensionPage = sender.privileged === true;
     switch ( request.what ) {
+    case 'clearDecisionCache':
+        if ( extensionPage === false ) { return vAPI.messaging.UNHANDLED; }
+        return clearDecisionCache().then(callback);
+    case 'getDecisionCacheState':
+        if ( extensionPage === false ) { return vAPI.messaging.UNHANDLED; }
+        return getDecisionCacheState().then(callback);
     case 'getContributionState':
         if ( extensionPage === false ) { return vAPI.messaging.UNHANDLED; }
         return getContributionState().then(callback);

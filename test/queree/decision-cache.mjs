@@ -1,5 +1,9 @@
+import {
+    canonicalPageURL,
+    createDecisionCache,
+    decisionPolicyFingerprint,
+} from '../../src/js/queree/decision-cache.js';
 import assert from 'node:assert/strict';
-import { canonicalPageURL } from '../../src/js/queree/decision-cache.js';
 
 assert.equal(
     canonicalPageURL(
@@ -25,5 +29,149 @@ assert.equal(
 );
 assert.equal(canonicalPageURL('not a URL'), undefined);
 assert.equal(canonicalPageURL('file:///tmp/page.html'), undefined);
+for ( const [ tracked, clean ] of [
+    [
+        'https://e.com/p?a=b,c:d/e&utm_source=x',
+        'https://e.com/p?a=b,c:d/e',
+    ],
+    [ 'https://e.com/p?flag&utm_source=x', 'https://e.com/p?flag' ],
+    [ 'https://e.com/p?a=x%20y&utm_source=x', 'https://e.com/p?a=x%20y' ],
+    [ "https://e.com/p?a=~!'()&utm_source=x", "https://e.com/p?a=~!'()" ],
+] ) {
+    assert.equal(canonicalPageURL(tracked), canonicalPageURL(clean));
+}
+assert.equal(
+    canonicalPageURL('https://www.google.com/goto?url=opaque'),
+    undefined
+);
+assert.equal(
+    canonicalPageURL('https://www.bing.com/ck/a?u=opaque'),
+    undefined
+);
+
+class MemoryStorage {
+    constructor() {
+        this.data = new Map();
+        this.setCalls = 0;
+    }
+
+    async keys(pattern) {
+        return new Set(Array.from(this.data.keys()).filter(key =>
+            pattern.test(key)
+        ));
+    }
+
+    async get(keys) {
+        return Object.fromEntries(keys.filter(key => this.data.has(key)).map(
+            key => [ key, this.data.get(key) ]
+        ));
+    }
+
+    async set(bin) {
+        this.setCalls += 1;
+        for ( const [ key, value ] of Object.entries(bin) ) {
+            this.data.set(key, value);
+        }
+    }
+
+    async remove(keys) {
+        for ( const key of [ keys ].flat() ) { this.data.delete(key); }
+    }
+}
+
+class FlakyStorage extends MemoryStorage {
+    constructor() {
+        super();
+        this.failures = 0;
+    }
+
+    async get(keys) {
+        if ( this.failures !== 0 ) {
+            this.failures -= 1;
+            throw new Error('temporary read failure');
+        }
+        return super.get(keys);
+    }
+}
+
+const sourceControls = {
+    commercial_corporate: false,
+    community_contribution: true,
+    government_education: true,
+    professional_publication: false,
+    public_interest_organization: true,
+};
+const fingerprint = await decisionPolicyFingerprint(
+    { domain_lists: [ { sha256: 'a'.repeat(64) } ] },
+    sourceControls
+);
+const changedFingerprint = await decisionPolicyFingerprint(
+    { domain_lists: [ { sha256: 'a'.repeat(64) } ] },
+    { ...sourceControls, professional_publication: true }
+);
+assert.notEqual(fingerprint, changedFingerprint);
+
+let time = Date.UTC(2026, 9, 31);
+const storage = new MemoryStorage();
+const cache = createDecisionCache(
+    storage,
+    { now: ( ) => time, maxEntries: 2 }
+);
+await cache.put([ {
+    url: 'https://example.com/article?utm_source=test',
+    verdict: 'candidate',
+} ], fingerprint);
+const writesAfterPut = storage.setCalls;
+assert.equal(
+    await cache.get('https://example.com/article?fbclid=tracking', fingerprint),
+    'candidate'
+);
+assert.equal(storage.setCalls, writesAfterPut);
+assert.equal(
+    await cache.get('https://example.com/article?edition=print', fingerprint),
+    undefined
+);
+assert.equal(
+    await cache.get('https://example.com/article', changedFingerprint),
+    undefined
+);
+
+await cache.put([
+    { url: 'https://excluded.example/', verdict: 'exclude' },
+    { url: 'https://unresolved.example/', verdict: 'unresolved' },
+    { url: 'https://newest.example/', verdict: 'candidate' },
+], fingerprint);
+assert.equal(storage.data.size, 2);
+assert.equal(await cache.get('https://unresolved.example/', fingerprint), undefined);
+
+time += 181 * 24 * 60 * 60 * 1000;
+assert.equal(await cache.get('https://excluded.example/', fingerprint), undefined);
+assert.equal(await cache.count(), 0);
+await cache.clear();
+assert.equal(await cache.count(), 0);
+assert.equal(storage.data.size, 0);
+
+const flakyStorage = new FlakyStorage();
+const warmCache = createDecisionCache(flakyStorage, { now: ( ) => time });
+await warmCache.put([ {
+    url: 'https://resilient.example/',
+    verdict: 'candidate',
+} ], fingerprint);
+flakyStorage.failures = 1;
+const errors = [];
+const coldCache = createDecisionCache(flakyStorage, {
+    now: ( ) => time,
+    onError: reason => errors.push(reason),
+});
+assert.equal(
+    await coldCache.get('https://resilient.example/', fingerprint),
+    undefined
+);
+assert.equal(flakyStorage.data.size, 1);
+assert.equal(
+    await coldCache.get('https://resilient.example/', fingerprint),
+    'candidate'
+);
+assert.equal(errors.length, 1);
 
 console.log('Passed: conservative Quer.ee decision-cache URL identity');

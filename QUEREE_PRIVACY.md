@@ -31,6 +31,14 @@ uncertain cleanup preserves history. Unconfirmed tab closure makes the result
 unresolved; failed container removal retains the owned ID for bounded retry. The
 master Quer.ee setting disables hidden inspection.
 
+Quer.ee locally remembers hashes of recently inspected page URLs so the same
+page can reuse a passed or excluded decision without another hidden visit.
+Each entry stores a URL hash, verdict and expiry day. It stores neither the
+plaintext URL nor later access times, though the fixed lifetime makes the
+approximate inspection day inferable from the expiry. Someone able to read the
+browser profile can still test guessed URLs against their hashes. The settings
+page reports the entry count and can clear only these remembered decisions.
+
 ## Optional Shared-Index Contribution
 
 Contribution is off by default. If a user enables it, Firefox asks permission to

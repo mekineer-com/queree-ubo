@@ -10,7 +10,29 @@
 
 */
 
+import { decisionPolicyRevision } from './policy.js';
+
 const trackingParameter = /^(?:utm_.+|gclid|dclid|gbraid|wbraid|fbclid|msclkid|mc_cid|mc_eid|srsltid|_ga|_gl)$/i;
+const cacheKeyPrefix = 'quereeDecision/1/';
+const currentKeyPattern = /^quereeDecision\/1\/([0-9a-f]{64})\/([0-9a-f]{64})$/;
+const allKeyPattern = /^quereeDecision\//;
+const millisecondsPerDay = 24 * 60 * 60 * 1000;
+const lifetimeDays = {
+    candidate: 90,
+    exclude: 180,
+};
+
+async function sha256(value) {
+    const data = new TextEncoder().encode(value);
+    const digest = await crypto.subtle.digest('SHA-256', data);
+    return Array.from(new Uint8Array(digest), byte =>
+        byte.toString(16).padStart(2, '0')
+    ).join('');
+}
+
+function currentDay(now) {
+    return Math.floor(now() / millisecondsPerDay);
+}
 
 export function canonicalPageURL(rawURL) {
     let url;
@@ -20,11 +42,214 @@ export function canonicalPageURL(rawURL) {
         return;
     }
     if ( /^https?:$/.test(url.protocol) === false ) { return; }
+    if (
+        (
+            /(^|\.)google\./.test(url.hostname) &&
+            /^\/(?:goto|url)$/.test(url.pathname)
+        ) || (
+            url.hostname === 'www.bing.com' && url.pathname === '/ck/a'
+        )
+    ) {
+        return;
+    }
     url.hash = '';
-    for ( const name of new Set(url.searchParams.keys()) ) {
-        if ( trackingParameter.test(name) ) {
-            url.searchParams.delete(name);
+    if ( url.search === '' ) { return url.href; }
+    const parts = url.search.slice(1).split('&');
+    const kept = parts.filter(part => {
+        const separator = part.indexOf('=');
+        const rawName = separator === -1 ? part : part.slice(0, separator);
+        let name;
+        try {
+            name = decodeURIComponent(rawName.replace(/\+/g, ' '));
+        } catch {
+            return true;
+        }
+        return trackingParameter.test(name) === false;
+    });
+    if ( kept.length === parts.length ) { return url.href; }
+    const base = new URL(url.href);
+    base.search = '';
+    return kept.length === 0
+        ? base.href
+        : `${base.href}?${kept.join('&')}`;
+}
+
+function liveEntry(value, day) {
+    return Array.isArray(value) &&
+        [ 'p', 'x' ].includes(value[0]) &&
+        Number.isInteger(value[1]) &&
+        value[1] > day;
+}
+
+function report(onError, reason) {
+    try {
+        onError(reason);
+    } catch {
+    }
+}
+
+export async function decisionPolicyFingerprint(
+    deterministicProfile,
+    sourceControls
+) {
+    return sha256(JSON.stringify([
+        1,
+        decisionPolicyRevision,
+        deterministicProfile,
+        sourceControls,
+    ]));
+}
+
+async function decisionKey(rawURL, policyFingerprint) {
+    const canonicalURL = canonicalPageURL(rawURL);
+    if ( canonicalURL === undefined ) { return; }
+    const urlHash = await sha256(canonicalURL);
+    return `${cacheKeyPrefix}${policyFingerprint}/${urlHash}`;
+}
+
+class DecisionCache {
+    constructor(storage, options = {}) {
+        this.storage = storage;
+        this.now = options.now || Date.now;
+        this.onError = options.onError || (( ) => { });
+        this.maxEntries = options.maxEntries || 10000;
+        this.entriesPromise = undefined;
+        this.serial = Promise.resolve();
+    }
+
+    async load() {
+        if ( this.entriesPromise !== undefined ) { return this.entriesPromise; }
+        const promise = (async ( ) => {
+            const keys = Array.from(await this.storage.keys(allKeyPattern));
+            const bin = keys.length === 0
+                ? {}
+                : await this.storage.get(keys);
+            if ( keys.length !== 0 && bin === undefined ) {
+                throw new Error('Quer.ee decision cache could not be read');
+            }
+            const entries = new Map();
+            const remove = [];
+            const day = currentDay(this.now);
+            for ( const key of keys ) {
+                if ( currentKeyPattern.test(key) === false ) {
+                    remove.push(key);
+                    continue;
+                }
+                if ( Object.hasOwn(bin || {}, key) === false ) { continue; }
+                const value = bin[key];
+                if ( liveEntry(value, day) === false ) {
+                    remove.push(key);
+                    continue;
+                }
+                entries.set(key, value);
+            }
+            remove.push(...this.prune(entries));
+            if ( remove.length !== 0 ) { await this.storage.remove(remove); }
+            return entries;
+        })();
+        this.entriesPromise = promise;
+        try {
+            return await promise;
+        } catch (reason) {
+            if ( this.entriesPromise === promise ) {
+                this.entriesPromise = undefined;
+            }
+            throw reason;
         }
     }
-    return url.href;
+
+    prune(entries) {
+        const keys = [];
+        const day = currentDay(this.now);
+        for ( const [ key, value ] of entries ) {
+            if ( liveEntry(value, day) ) { continue; }
+            entries.delete(key);
+            keys.push(key);
+        }
+        const excess = entries.size - this.maxEntries;
+        if ( excess <= 0 ) { return keys; }
+        const overflow = Array.from(entries.entries())
+            .sort((a, b) => a[1][1] - b[1][1] || a[0].localeCompare(b[0]))
+            .slice(0, excess)
+            .map(entry => entry[0]);
+        for ( const key of overflow ) { entries.delete(key); }
+        return keys.concat(overflow);
+    }
+
+    async get(rawURL, policyFingerprint) {
+        try {
+            await this.serial;
+            const key = await decisionKey(rawURL, policyFingerprint);
+            if ( key === undefined ) { return; }
+            const entries = await this.load();
+            const value = entries.get(key);
+            if ( value === undefined ) { return; }
+            if ( value[1] <= currentDay(this.now) ) {
+                entries.delete(key);
+                await this.storage.remove(key);
+                return;
+            }
+            return value[0] === 'p' ? 'candidate' : 'exclude';
+        } catch (reason) {
+            report(this.onError, reason);
+        }
+    }
+
+    async put(decisions, policyFingerprint) {
+        const run = this.serial.then(async ( ) => {
+            const entries = await this.load();
+            const day = currentDay(this.now);
+            const additions = {};
+            for ( const decision of decisions ) {
+                const lifetime = lifetimeDays[decision.verdict];
+                if ( lifetime === undefined ) { continue; }
+                const key = await decisionKey(decision.url, policyFingerprint);
+                if ( key === undefined ) { continue; }
+                const value = [
+                    decision.verdict === 'candidate' ? 'p' : 'x',
+                    day + lifetime,
+                ];
+                entries.set(key, value);
+                additions[key] = value;
+            }
+            const remove = this.prune(entries);
+            if ( remove.length !== 0 ) {
+                for ( const key of remove ) { delete additions[key]; }
+                await this.storage.remove(remove);
+            }
+            if ( Object.keys(additions).length !== 0 ) {
+                await this.storage.set(additions);
+            }
+        });
+        this.serial = run.catch(reason => report(this.onError, reason));
+        return run;
+    }
+
+    async count() {
+        try {
+            await this.serial;
+            const entries = await this.load();
+            const remove = this.prune(entries);
+            if ( remove.length !== 0 ) { await this.storage.remove(remove); }
+            return entries.size;
+        } catch (reason) {
+            report(this.onError, reason);
+            return 0;
+        }
+    }
+
+    async clear() {
+        const run = this.serial.then(async ( ) => {
+            const entries = await this.load();
+            const keys = Array.from(await this.storage.keys(allKeyPattern));
+            entries.clear();
+            if ( keys.length !== 0 ) { await this.storage.remove(keys); }
+        });
+        this.serial = run.catch(reason => report(this.onError, reason));
+        return run;
+    }
+}
+
+export function createDecisionCache(storage, options) {
+    return new DecisionCache(storage, options);
 }

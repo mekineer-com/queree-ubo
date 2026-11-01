@@ -34,6 +34,7 @@ let slowActive = 0;
 let maxSlowActive = 0;
 let delayedChallengeVisits = 0;
 let adVisits = 0;
+let cachePageVisits = 0;
 let cleanCookieHeader = '';
 let historyConcurrentVisits = 0;
 const readinessExpected = {
@@ -221,9 +222,10 @@ const server = createServer((request, response) => {
         return;
     }
     if ( request.url?.startsWith('/search-platform') ) {
+        const port = server.address().port;
         response.end(page(`
             <main id="search">
-                <div class="MjjYud" id="platform-result"><a href="https://www.reddit.com/r/test/comments/fixture"><h3>Platform post</h3></a></div>
+                <div class="MjjYud" id="platform-result"><a href="http://reddit.localhost:${port}/r/test/comments/fixture"><h3>Platform post</h3></a></div>
             </main>
         `, 'Platform fixture'));
         return;
@@ -279,6 +281,13 @@ const server = createServer((request, response) => {
                 <div class="MjjYud" id="affiliate-prose"><a href="${origin}/affiliate/prose"><h3>Affiliate prose</h3></a></div>
             </main>
         `, 'Affiliate fixture'));
+        return;
+    }
+    if ( request.url?.startsWith('/search-cache') ) {
+        const origin = `http://localhost:${server.address().port}`;
+        response.end(page(`<main id="search">
+            <div class="MjjYud"><a href="${origin}/cache-page"><h3>Cache page</h3></a></div>
+        </main>`, 'Cache fixture'));
         return;
     }
     if ( request.url?.startsWith('/search') ) {
@@ -420,7 +429,10 @@ const server = createServer((request, response) => {
     }
     if ( request.url === '/to-platform' ) {
         response.statusCode = 302;
-        response.setHeader('location', 'https://www.reddit.com/r/test/comments/redirected');
+        response.setHeader(
+            'location',
+            `http://reddit.localhost:${server.address().port}/r/test/comments/redirected`
+        );
         response.end();
         return;
     }
@@ -431,6 +443,11 @@ const server = createServer((request, response) => {
     if ( request.url === '/clean' ) {
         cleanCookieHeader = request.headers.cookie || '';
         response.end(page('<p>Personal page with no advertising requests.</p>', 'Clean page'));
+        return;
+    }
+    if ( request.url === '/cache-page' ) {
+        cachePageVisits += 1;
+        response.end(page('<p>Cacheable personal page.</p>', 'Cache page'));
         return;
     }
     if ( request.url === '/history-delete' ) {
@@ -602,6 +619,75 @@ async function configureAside(endpoint, session, extensionURL, changes) {
     await configure(endpoint, session, extensionURL, changes);
     await fetch(`${endpoint}/session/${session}/window`, { method: 'DELETE' });
     await webdriverRequest(endpoint, `/session/${session}/window`, { handle: current });
+}
+
+async function clearDecisionCacheAside(endpoint, session, extensionURL) {
+    const current = await webdriverRequest(endpoint, `/session/${session}/window`);
+    const created = await webdriverRequest(endpoint, `/session/${session}/window/new`, {
+        type: 'tab',
+    });
+    await webdriverRequest(endpoint, `/session/${session}/window`, {
+        handle: created.handle,
+    });
+    await navigate(endpoint, session, `${extensionURL}/settings.html`);
+    const element = await webdriverRequest(
+        endpoint,
+        `/session/${session}/element`,
+        { using: 'css selector', value: '#quereeClearDecisionCache' }
+    );
+    await webdriverRequest(
+        endpoint,
+        `/session/${session}/element/${element['element-6066-11e4-a52e-4f735466cecf']}/click`,
+        {}
+    );
+    const state = await webdriverRequest(
+        endpoint,
+        `/session/${session}/execute/async`,
+        {
+            script: `
+                const done = arguments[arguments.length - 1];
+                vAPI.messaging.send('queree', {
+                    what: 'getDecisionCacheState',
+                }).then(done).catch(reason => done({ error: reason.message }));
+            `,
+            args: [],
+        }
+    );
+    await fetch(`${endpoint}/session/${session}/window`, { method: 'DELETE' });
+    await webdriverRequest(endpoint, `/session/${session}/window`, { handle: current });
+    if ( state?.count !== 0 ) {
+        throw new Error(`Decision-cache clear failed: ${JSON.stringify(state)}`);
+    }
+}
+
+async function captureDocumentAside(endpoint, session, extensionURL, url) {
+    const current = await webdriverRequest(endpoint, `/session/${session}/window`);
+    const created = await webdriverRequest(endpoint, `/session/${session}/window/new`, {
+        type: 'tab',
+    });
+    await webdriverRequest(endpoint, `/session/${session}/window`, {
+        handle: created.handle,
+    });
+    await navigate(endpoint, session, `${extensionURL}/settings.html`);
+    const result = await webdriverRequest(
+        endpoint,
+        `/session/${session}/execute/async`,
+        {
+            script: `
+                const done = arguments[arguments.length - 1];
+                vAPI.messaging.send('queree', {
+                    what: 'inspectResults',
+                    items: [ { id: 'capture', url: ${JSON.stringify(url)} } ],
+                    batchId: 'capture-cache-bypass',
+                    captureDocuments: true,
+                }).then(done).catch(reason => done({ error: reason.message }));
+            `,
+            args: [],
+        }
+    );
+    await fetch(`${endpoint}/session/${session}/window`, { method: 'DELETE' });
+    await webdriverRequest(endpoint, `/session/${session}/window`, { handle: current });
+    return result;
 }
 
 async function enableHistoryCleanup(endpoint, session, extensionURL) {
@@ -870,6 +956,26 @@ try {
         throw new Error('Could not allow the contribution fixture host');
     }
     await writeFile(contributionCorePath, fixtureContributionCore);
+    const platformsPath = resolve(extension, 'js/queree/platforms.js');
+    const platformsSource = await readFile(platformsPath, 'utf8');
+    const fixturePlatforms = platformsSource.replace(
+        "    'reddit.com',",
+        "    'reddit.localhost',\n    'reddit.com',"
+    );
+    if ( fixturePlatforms === platformsSource ) {
+        throw new Error('Could not configure the local platform fixture');
+    }
+    await writeFile(platformsPath, fixturePlatforms);
+    const platformProbePath = resolve(extension, 'js/queree/platform-probe.js');
+    const platformProbeSource = await readFile(platformProbePath, 'utf8');
+    const fixturePlatformProbe = platformProbeSource.replace(
+        "if ( hostname === 'reddit.com' || hostname.endsWith('.reddit.com') ) {",
+        "if ( hostname === 'reddit.localhost' || hostname === 'reddit.com' || hostname.endsWith('.reddit.com') ) {"
+    );
+    if ( fixturePlatformProbe === platformProbeSource ) {
+        throw new Error('Could not configure the local platform probe');
+    }
+    await writeFile(platformProbePath, fixturePlatformProbe);
     const inspectionContextPath = resolve(
         extension,
         'js/queree/inspection-context.js'
@@ -1121,9 +1227,59 @@ try {
     ) {
         throw new Error(`Contribution boundary failed: ${JSON.stringify(contributionRequests)}`);
     }
+
+    await navigate(endpoint, session, `${origin}/search-cache`);
+    const cacheFirst = await waitForResults(endpoint, session);
+    for ( let attempt = 0; contributionRequests.length < 2 && attempt < 100; attempt++ ) {
+        await sleep(100);
+    }
+    if (
+        cacheFirst.status !== '0 excluded, 0 unresolved' ||
+        cachePageVisits !== 1 || contributionRequests.length !== 2
+    ) {
+        throw new Error(`Decision-cache first pass failed: ${JSON.stringify({
+            cacheFirst, cachePageVisits, contributions: contributionRequests.length,
+        })}`);
+    }
+    await navigate(endpoint, session, `${origin}/search-cache?repeat=1`);
+    const cacheHit = await waitForResults(endpoint, session);
+    await sleep(500);
+    if (
+        cacheHit.status !== '0 excluded, 0 unresolved' ||
+        cachePageVisits !== 1 || contributionRequests.length !== 2
+    ) {
+        throw new Error(`Decision-cache hit failed: ${JSON.stringify({
+            cacheHit, cachePageVisits, contributions: contributionRequests.length,
+        })}`);
+    }
     await configureAside(endpoint, session, extensionURL, {
         contributionConsent: false,
     });
+    const captured = await captureDocumentAside(
+        endpoint,
+        session,
+        extensionURL,
+        `${origin}/cache-page`
+    );
+    if (
+        captured?.[0]?.document?.body !== 'Cacheable personal page.' ||
+        cachePageVisits !== 2
+    ) {
+        throw new Error(`Document capture used cache: ${JSON.stringify({
+            captured, cachePageVisits,
+        })}`);
+    }
+    await clearDecisionCacheAside(endpoint, session, extensionURL);
+    await navigate(endpoint, session, `${origin}/search-cache?cleared=1`);
+    const cacheCleared = await waitForResults(endpoint, session);
+    if (
+        cacheCleared.status !== '0 excluded, 0 unresolved' ||
+        cachePageVisits !== 3
+    ) {
+        throw new Error(`Decision-cache clear failed: ${JSON.stringify({
+            cacheCleared, cachePageVisits,
+        })}`);
+    }
 
     const historyURLs = [
         `${origin}/history-delete`,
@@ -1212,6 +1368,7 @@ try {
         );
     }
 
+    await clearDecisionCacheAside(endpoint, session, extensionURL);
     await configure(endpoint, session, extensionURL, {
         whitelist: 'localhost',
     });
@@ -1365,6 +1522,7 @@ try {
         settings: { quereeIncludeCommunityContributions: true },
     });
 
+    await clearDecisionCacheAside(endpoint, session, extensionURL);
     await navigate(endpoint, session, `${origin}/search?before-disable=1`);
     const beforeDisable = await waitForResults(endpoint, session);
     if ( beforeDisable.adHidden !== true ) {
@@ -1373,11 +1531,10 @@ try {
     await configureAside(endpoint, session, extensionURL, {
         settings: { quereeEnabled: false },
     });
-    await sleep(1500);
-    const disabledPanel = await execute(
-        endpoint,
-        session,
-        `return document.querySelector('#queree-results-control') !== null;`
+    const disabledPanel = await waitForValue(
+        endpoint, session,
+        `return document.querySelector('#queree-results-control') !== null;`,
+        value => value === false
     );
     if ( disabledPanel ) { throw new Error('Quer.ee ran while disabled'); }
     const restoredResult = await execute(

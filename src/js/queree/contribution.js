@@ -6,6 +6,7 @@ import {
     sanitizeState,
     shareableDecisionURL,
 } from './contribution-core.js';
+import { decisionPolicyRevision } from './policy.js';
 import µb from '../background.js';
 
 const endpoint = 'https://api.quer.ee/v1/discoveries';
@@ -49,7 +50,7 @@ async function producer(decision) {
     );
     return {
         extension_release: `${vAPI.app.version}+queree.1`,
-        policy_revision: 'queree-policy-1',
+        policy_revision: decisionPolicyRevision,
         ad_profile_digest: `sha256:${version}`,
         deterministic_manifest_digest: `sha256:${hex(digest)}`,
     };

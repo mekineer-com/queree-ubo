@@ -258,6 +258,25 @@ async function setupHistoryCleanup(enabled) {
     });
 }
 
+async function refreshDecisionCache() {
+    const state = await vAPI.messaging.send('queree', {
+        what: 'getDecisionCacheState',
+    });
+    if ( Number.isInteger(state?.count) === false ) { return; }
+    qs$('#quereeDecisionCacheStatus').textContent =
+        `${state.count.toLocaleString()} stored decisions`;
+}
+
+function setupDecisionCache() {
+    dom.on('#quereeClearDecisionCache', 'click', async ( ) => {
+        await vAPI.messaging.send('queree', {
+            what: 'clearDecisionCache',
+        });
+        refreshDecisionCache();
+    });
+    refreshDecisionCache();
+}
+
 function setupContribution() {
     dom.on('#quereeContribute', 'change', async ev => {
         if ( ev.target.checked ) {
@@ -404,6 +423,7 @@ function onUserSettingsReceived(details) {
     dom.on('#restoreFilePicker', 'change', handleImportFilePicker);
 
     setupContribution();
+    setupDecisionCache();
     setupHistoryCleanup(details.quereeCleanHistory);
     synchronizeDOM();
 }
