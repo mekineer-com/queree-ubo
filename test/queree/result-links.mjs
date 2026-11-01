@@ -77,6 +77,10 @@ assert.match(quereePage, /id="quereeContribute" type="checkbox" disabled/);
 assert.match(dashboardPage, /data-pane="queree\.html"[^>]*>Quer\.ee</);
 assert.match(popupPage, /href="https:\/\/quer\.ee\/"/);
 assert.match(popupPage, /src="img\/queree-eye\.svg"/);
+assert.match(
+    readFileSync(root + '/src/js/popup-fenix.js','utf8'),
+    /dom\.attr\(ev\.currentTarget, 'href'\)/
+);
 assert.doesNotMatch(settingsPage, /data-setting-name="queree/);
 assert.doesNotMatch(settingsScript, /queree[A-Z]/);
 assert.match(contributionScript, /permissions\.onRemoved\.addListener/);
