@@ -220,9 +220,9 @@ body.needSave #revertRules {
     align-items: center;
     display: flex;
     justify-content: center;
+    left: calc(25% + var(--popup-gap-thin) + var(--popup-gap-extra-thin));
     position: absolute;
-    right: calc(25% + var(--popup-gap-extra-thin));
-    top: var(--popup-gap-extra-thin);
+    top: calc(var(--popup-gap-thin) + var(--popup-gap-extra-thin));
     z-index: 1;
     }
 #quereeSettings > img {
