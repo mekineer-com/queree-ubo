@@ -216,7 +216,7 @@ body.needSave #revertRules {
     visibility: hidden;
     }
 
-#quereeSettings {
+#quereeWebsite {
     align-items: center;
     display: flex;
     justify-content: center;
@@ -225,7 +225,7 @@ body.needSave #revertRules {
     top: calc(var(--popup-gap-thin) + var(--popup-gap-extra-thin));
     z-index: 1;
     }
-#quereeSettings > img {
+#quereeWebsite > img {
     block-size: 3em;
     inline-size: 3em;
     }
@@ -788,7 +788,7 @@ body:not([data-more*="e"]) [data-more="e"] {
 :root.desktop .tool:hover {
     background-color: var(--popup-toolbar-surface-hover);
     }
-:root.desktop #quereeSettings:hover {
+:root.desktop #quereeWebsite:hover {
     filter: brightness(1.2);
     }
 :root.desktop #moreOrLess > span:hover {

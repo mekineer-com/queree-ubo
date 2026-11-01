@@ -75,7 +75,7 @@ assert.match(quereeScript, /permissions\.request\(\{\s*data_collection:/);
 assert.match(quereeScript, /checkbox\.disabled = state\.hasKey === false/);
 assert.match(quereePage, /id="quereeContribute" type="checkbox" disabled/);
 assert.match(dashboardPage, /data-pane="queree\.html"[^>]*>Quer\.ee</);
-assert.match(popupPage, /href="dashboard\.html#queree\.html"/);
+assert.match(popupPage, /href="https:\/\/quer\.ee\/"/);
 assert.match(popupPage, /src="img\/queree-eye\.svg"/);
 assert.doesNotMatch(settingsPage, /data-setting-name="queree/);
 assert.doesNotMatch(settingsScript, /queree[A-Z]/);
