@@ -19,8 +19,6 @@
     Home: https://github.com/gorhill/uBlock
 */
 
-/* globals browser */
-
 import { dom, qs$, qsa$ } from './dom.js';
 import { setAccentColor, setTheme } from './theme.js';
 import { i18n$ } from './i18n.js';
@@ -212,105 +210,6 @@ function synchronizeDOM() {
 
 /******************************************************************************/
 
-async function refreshContribution() {
-    const state = await vAPI.messaging.send('queree', {
-        what: 'getContributionState',
-    });
-    if ( state instanceof Object === false ) { return; }
-    const checkbox = qs$('#quereeContribute');
-    checkbox.checked = state.hasKey && state.consent === true;
-    checkbox.disabled = state.hasKey === false;
-    const parts = [ state.hasKey ? 'Invitation key saved' : 'Invitation key required' ];
-    if ( state.queued ) { parts.push(`${state.queued} waiting to send`); }
-    if ( state.discarded ) { parts.push(`${state.discarded} discarded`); }
-    if ( state.lastError ) { parts.push(`Last error: ${state.lastError}`); }
-    qs$('#quereeContributionStatus').textContent = parts.join(' · ');
-}
-
-const contributionDataPermissions = [
-    'browsingActivity',
-    'authenticationInfo',
-    'technicalAndInteraction',
-];
-
-async function setupHistoryCleanup(enabled) {
-    const checkbox = qs$('#quereeCleanHistory');
-    const status = qs$('#quereeHistoryStatus');
-    let permitted = false;
-    try {
-        permitted = await browser.permissions.contains({ permissions: [ 'history' ] });
-    } catch {
-    }
-    checkbox.checked = enabled === true && permitted;
-    if ( enabled === true && permitted === false ) {
-        changeUserSettings('quereeCleanHistory', false);
-    }
-    status.textContent = checkbox.checked
-        ? 'History cleanup is on'
-        : 'History cleanup is off';
-    dom.on(checkbox, 'change', async ev => {
-        const checked = ev.target.checked;
-        ev.target.checked = checked;
-        changeUserSettings('quereeCleanHistory', checked);
-        status.textContent = checked
-            ? 'History cleanup is on'
-            : 'History cleanup is off';
-    });
-}
-
-function setupContribution() {
-    dom.on('#quereeContribute', 'change', async ev => {
-        if ( ev.target.checked ) {
-            let granted = false;
-            try {
-                granted = await browser.permissions.request({
-                    data_collection: contributionDataPermissions,
-                });
-            } catch {
-            }
-            if ( granted === false ) {
-                ev.target.checked = false;
-                qs$('#quereeContributionStatus').textContent =
-                    'Firefox data permission is required to contribute';
-                return;
-            }
-        }
-        await vAPI.messaging.send('queree', {
-            what: 'setContributionConsent',
-            consent: ev.target.checked,
-        });
-        if ( ev.target.checked === false ) {
-            browser.permissions.remove({
-                data_collection: contributionDataPermissions,
-            }).catch(( ) => { });
-        }
-        refreshContribution();
-    });
-    dom.on('#quereeSaveKey', 'click', async ( ) => {
-        const input = qs$('#quereeInvitationKey');
-        const key = input.value.trim();
-        if ( /^qk_[A-Za-z0-9_-]{43}$/.test(key) === false ) {
-            qs$('#quereeContributionStatus').textContent = 'Invitation key is invalid';
-            return;
-        }
-        await vAPI.messaging.send('queree', {
-            what: 'setContributionKey', key,
-        });
-        input.value = '';
-        refreshContribution();
-    });
-    dom.on('#quereeClearKey', 'click', async ( ) => {
-        await vAPI.messaging.send('queree', {
-            what: 'setContributionKey', key: '',
-        });
-        qs$('#quereeInvitationKey').value = '';
-        refreshContribution();
-    });
-    refreshContribution();
-}
-
-/******************************************************************************/
-
 function changeUserSettings(name, value) {
     vAPI.messaging.send('dashboard', {
         what: 'userSettings',
@@ -347,12 +246,6 @@ function onValueChanged(ev) {
     case 'largeMediaSize':
         value = Math.min(Math.max(Math.floor(parseInt(value, 10) || 0), 0), 1000000);
         break;
-    case 'quereeSimultaneousInspections':
-        value = Math.min(
-            Math.max(Math.floor(parseInt(value, 10) || 1), 1),
-            8
-        );
-        break;
     default:
         break;
     }
@@ -383,7 +276,6 @@ function onUserSettingsReceived(details) {
             continue;
         }
         checkbox.checked = details[name] === true;
-        if ( name === 'quereeCleanHistory' ) { continue; }
         dom.on(checkbox, 'change', onchange);
     }
 
@@ -403,8 +295,6 @@ function onUserSettingsReceived(details) {
     dom.on('#reset', 'click', resetUserData);
     dom.on('#restoreFilePicker', 'change', handleImportFilePicker);
 
-    setupContribution();
-    setupHistoryCleanup(details.quereeCleanHistory);
     synchronizeDOM();
 }
 

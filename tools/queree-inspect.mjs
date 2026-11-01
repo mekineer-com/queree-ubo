@@ -108,7 +108,7 @@ async function inspect(items) {
         temporary: true,
     });
     const uuid = await extensionUUID(created.capabilities['moz:profile']);
-    await navigate(endpoint, session, `moz-extension://${uuid}/settings.html`);
+    await navigate(endpoint, session, `moz-extension://${uuid}/queree.html`);
     await sleep(500);
     const configured = await webdriverRequest(
         endpoint,

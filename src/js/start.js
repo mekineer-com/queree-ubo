@@ -157,7 +157,7 @@ const onVersionReady = async lastVersion => {
     if ( lastVersionInt === 0 ) {
         vAPI.net.unsuspend({ all: true, discard: true });
         vAPI.tabs.open({
-            url: '/settings.html?welcome=1',
+            url: '/dashboard.html#queree.html',
             select: true,
         });
         return;

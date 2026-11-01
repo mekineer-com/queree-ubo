@@ -14,25 +14,6 @@
 
 <body>
 <div class="fieldset">
-    <div class="fieldset-header">Quer.ee</div>
-    <div class="li"><label><span class="input checkbox"><input type="checkbox" data-setting-name="quereeEnabled" data-setting-type="bool"><svg viewBox="0 0 24 24"><path d="M1.73,12.91 8.1,19.28 22.79,4.59"/></svg></span><span>Filter Google and Bing results locally</span></label></div>
-    <div class="li synopsis">How filtering works: Quer.ee loads each search result in a hidden Firefox tab inside a disposable container. The visited site still sees your IP address, and visits may remain in Firefox history; the option below removes inspection-only visits when safe. Turn off the setting above to stop these inspections.</div>
-    <div class="li"><label><span class="input checkbox"><input type="checkbox" data-setting-name="quereeIncludeCommunityContributions" data-setting-type="bool"><svg viewBox="0 0 24 24"><path d="M1.73,12.91 8.1,19.28 22.79,4.59"/></svg></span><span>Community contributions</span></label></div>
-    <div class="li"><label><span class="input checkbox"><input type="checkbox" data-setting-name="quereeIncludePublicInterestOrganizations" data-setting-type="bool"><svg viewBox="0 0 24 24"><path d="M1.73,12.91 8.1,19.28 22.79,4.59"/></svg></span><span>Public-interest organizations</span></label></div>
-    <div class="li"><label><span class="input checkbox"><input type="checkbox" data-setting-name="quereeIncludeGovernmentEducation" data-setting-type="bool"><svg viewBox="0 0 24 24"><path d="M1.73,12.91 8.1,19.28 22.79,4.59"/></svg></span><span>Government and education</span></label></div>
-    <div class="li"><label><span class="input checkbox"><input type="checkbox" data-setting-name="quereeIncludeProfessionalPublications" data-setting-type="bool"><svg viewBox="0 0 24 24"><path d="M1.73,12.91 8.1,19.28 22.79,4.59"/></svg></span><span>Professional publications</span></label></div>
-    <div class="li"><label><span class="input checkbox"><input type="checkbox" data-setting-name="quereeIncludeCommercialCorporate" data-setting-type="bool"><svg viewBox="0 0 24 24"><path d="M1.73,12.91 8.1,19.28 22.79,4.59"/></svg></span><span>Commercial and corporate sites</span></label></div>
-    <div class="li"><label>Simultaneous inspections&nbsp;<input type="number" min="1" max="8" data-setting-name="quereeSimultaneousInspections" data-setting-type="value"></label></div>
-    <div class="li"><label><span class="input checkbox"><input id="quereeCleanHistory" type="checkbox" data-setting-name="quereeCleanHistory" data-setting-type="bool"><svg viewBox="0 0 24 24"><path d="M1.73,12.91 8.1,19.28 22.79,4.59"/></svg></span><span>Remove inspection-only history when safe</span></label></div>
-    <div class="li synopsis">Known prior and ordinary visits are kept; an indistinguishable simultaneous visit may also be removed, and Firefox Sync may propagate deletion to other devices.</div>
-    <div class="li" id="quereeHistoryStatus"></div>
-    <div class="li"><label><span class="input checkbox"><input id="quereeContribute" type="checkbox" disabled><svg viewBox="0 0 24 24"><path d="M1.73,12.91 8.1,19.28 22.79,4.59"/></svg></span><span>Contribute eligible results to the shared index</span></label></div>
-    <div class="li synopsis">When enabled, Quer.ee shares eligible result URLs it inspects, including results you do not click. Disabling clears anything waiting to send, but cannot recall URLs already received.</div>
-    <div class="li"><label>Invitation key&nbsp;<input id="quereeInvitationKey" type="password" autocomplete="off" spellcheck="false"></label>&nbsp;<button id="quereeSaveKey" type="button">Save key</button>&nbsp;<button id="quereeClearKey" type="button">Clear key</button></div>
-    <div class="li" id="quereeContributionStatus"></div>
-</div>
-<hr>
-<div class="fieldset">
     <div class="li"><label><span class="input checkbox"><input type="checkbox" data-setting-name="collapseBlocked" data-setting-type="bool"><svg viewBox="0 0 24 24"><path d="M1.73,12.91 8.1,19.28 22.79,4.59"/></svg></span><span data-i18n="settingsCollapseBlockedPrompt">_</span></label></div>
     <div class="li"><label><span class="input checkbox"><input type="checkbox" data-setting-name="showIconBadge" data-setting-type="bool"><svg viewBox="0 0 24 24"><path d="M1.73,12.91 8.1,19.28 22.79,4.59"/></svg></span><span data-i18n="settingsIconBadgePrompt">_</span></label></div>
     <div class="li"><label><span class="input checkbox"><input type="checkbox" data-setting-name="contextMenuEnabled" data-setting-type="bool"><svg viewBox="0 0 24 24"><path d="M1.73,12.91 8.1,19.28 22.79,4.59"/></svg></span><span data-i18n="settingsContextMenuPrompt">_</span></label></div>

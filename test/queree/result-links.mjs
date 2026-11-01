@@ -24,9 +24,12 @@ const background=readFileSync(root + '/src/js/background.js','utf8');
 const firefoxManifest=readFileSync(root + '/platform/firefox/manifest.json','utf8');
 const platformProbe=readFileSync(root + '/src/js/queree/platform-probe.js','utf8');
 const privacy=readFileSync(root + '/QUEREE_PRIVACY.md','utf8');
+const dashboardPage=readFileSync(root + '/src/dashboard.html','utf8');
+const quereePage=readFileSync(root + '/src/queree.html','utf8');
 const settingsPage=readFileSync(root + '/src/settings.html','utf8');
 const messaging=readFileSync(root + '/src/js/messaging.js','utf8');
 const inspector=readFileSync(root + '/tools/queree-inspect.mjs','utf8');
+const quereeScript=readFileSync(root + '/src/js/queree.js','utf8');
 const settingsScript=readFileSync(root + '/src/js/settings.js','utf8');
 const contributionScript=readFileSync(root + '/src/js/queree/contribution.js','utf8');
 const scriptletFiltering=readFileSync(root + '/src/js/scriptlet-filtering.js','utf8');
@@ -41,7 +44,7 @@ for ( const [ name, value ] of Object.entries({
     quereeIncludePublicInterestOrganizations: true,
 }) ) {
     assert.match(background, new RegExp(`${name}: ${value}`));
-    assert.match(settingsPage, new RegExp(`data-setting-name="${name}"`));
+    assert.match(quereePage, new RegExp(`data-setting-name="${name}"`));
 }
 assert.match(
     messaging,
@@ -67,9 +70,12 @@ assert.equal(manifest.browser_specific_settings.gecko.strict_min_version, '140.0
 assert.equal(manifest.browser_specific_settings.gecko_android, undefined);
 assert(manifest.permissions.includes('contextualIdentities'));
 assert(manifest.permissions.includes('cookies'));
-assert.match(settingsScript, /permissions\.request\(\{\s*data_collection:/);
-assert.match(settingsScript, /checkbox\.disabled = state\.hasKey === false/);
-assert.match(settingsPage, /id="quereeContribute" type="checkbox" disabled/);
+assert.match(quereeScript, /permissions\.request\(\{\s*data_collection:/);
+assert.match(quereeScript, /checkbox\.disabled = state\.hasKey === false/);
+assert.match(quereePage, /id="quereeContribute" type="checkbox" disabled/);
+assert.match(dashboardPage, /data-pane="queree\.html"[^>]*>Quer\.ee</);
+assert.doesNotMatch(settingsPage, /data-setting-name="queree/);
+assert.doesNotMatch(settingsScript, /queree[A-Z]/);
 assert.match(contributionScript, /permissions\.onRemoved\.addListener/);
 assert.match(contributionScript, /hasContributionDataPermissions/);
 console.log('Passed: optional contribution requires Firefox data consent');
@@ -249,9 +255,9 @@ assert.match(controller, /kind: 'download_response'/);
 console.log('Passed: Firefox inspections have disposable state and guarded history');
 assert.match(controller, /const maxSimultaneousInspections = 8;/);
 assert.match(background, /quereeSimultaneousInspections: 2/);
-assert.match(settingsPage, /max="8"[^>]+quereeSimultaneousInspections/);
-assert.match(settingsPage, /hidden Firefox tab inside a disposable container/);
-assert.match(startup, /settings\.html\?welcome=1/);
+assert.match(quereePage, /max="8"[^>]+quereeSimultaneousInspections/);
+assert.match(quereePage, /hidden Firefox tab inside a disposable container/);
+assert.match(startup, /dashboard\.html#queree\.html/);
 assert.match(commerceProbe, /outerHTML\.slice\(0, htmlLimit\)/);
 assert.match(commerceProbe, /scriptContentLength >= 256 \* 1024/);
 assert.match(commerceProbe, /const page = globalThis\.wrappedJSObject/);

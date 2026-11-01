@@ -498,7 +498,7 @@ server.on('upgrade', (request, socket) => {
 });
 
 async function configure(endpoint, session, extensionURL, changes) {
-    await navigate(endpoint, session, `${extensionURL}/settings.html`);
+    await navigate(endpoint, session, `${extensionURL}/queree.html`);
     await sleep(500);
     const result = await webdriverRequest(
         endpoint,
@@ -542,7 +542,7 @@ async function configure(endpoint, session, extensionURL, changes) {
     if ( result?.error ) { throw new Error(result.error); }
     if ( changes.contributionConsent !== undefined ) {
         // Direct fixture messages bypass the settings page's refreshContribution().
-        await navigate(endpoint, session, `${extensionURL}/settings.html`);
+        await navigate(endpoint, session, `${extensionURL}/queree.html`);
         await sleep(500);
         const element = await webdriverRequest(
             endpoint,
@@ -629,7 +629,7 @@ async function clearDecisionCacheAside(endpoint, session, extensionURL) {
     await webdriverRequest(endpoint, `/session/${session}/window`, {
         handle: created.handle,
     });
-    await navigate(endpoint, session, `${extensionURL}/settings.html`);
+    await navigate(endpoint, session, `${extensionURL}/queree.html`);
     const state = await webdriverRequest(
         endpoint,
         `/session/${session}/execute/async`,
@@ -660,7 +660,7 @@ async function captureDocumentAside(endpoint, session, extensionURL, url) {
     await webdriverRequest(endpoint, `/session/${session}/window`, {
         handle: created.handle,
     });
-    await navigate(endpoint, session, `${extensionURL}/settings.html`);
+    await navigate(endpoint, session, `${extensionURL}/queree.html`);
     const result = await webdriverRequest(
         endpoint,
         `/session/${session}/execute/async`,
@@ -683,7 +683,7 @@ async function captureDocumentAside(endpoint, session, extensionURL, url) {
 }
 
 async function enableHistoryCleanup(endpoint, session, extensionURL) {
-    await navigate(endpoint, session, `${extensionURL}/settings.html`);
+    await navigate(endpoint, session, `${extensionURL}/queree.html`);
     const element = await webdriverRequest(
         endpoint,
         `/session/${session}/element`,
@@ -731,7 +731,7 @@ async function disableHistoryCleanupAside(endpoint, session, extensionURL) {
     await webdriverRequest(endpoint, `/session/${session}/window`, {
         handle: created.handle,
     });
-    await navigate(endpoint, session, `${extensionURL}/settings.html`);
+    await navigate(endpoint, session, `${extensionURL}/queree.html`);
     const element = await webdriverRequest(
         endpoint,
         `/session/${session}/element`,
@@ -775,7 +775,7 @@ async function readInspectionState(endpoint, session, extensionURL, urls) {
     await webdriverRequest(endpoint, `/session/${session}/window`, {
         handle: created.handle,
     });
-    await navigate(endpoint, session, `${extensionURL}/settings.html`);
+    await navigate(endpoint, session, `${extensionURL}/queree.html`);
     const result = await webdriverRequest(
         endpoint,
         `/session/${session}/execute/async`,
