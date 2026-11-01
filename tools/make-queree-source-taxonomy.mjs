@@ -15,6 +15,9 @@ import { restrictedSourceNamespaces } from '../src/js/queree/restricted-namespac
 
 const output = resolve(process.argv[2] || 'dist/queree-source-taxonomy.sqlite3');
 const manifestPath = `${output}.json`;
+if ( execFileSync('git', [ 'status', '--porcelain' ], { encoding: 'utf8' }).trim() ) {
+    throw new Error('Refusing to generate taxonomy from a dirty worktree');
+}
 const sourceCommit = execFileSync('git', [ 'rev-parse', 'HEAD' ], {
     encoding: 'utf8',
 }).trim();
