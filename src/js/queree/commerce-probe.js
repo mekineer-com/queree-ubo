@@ -12,9 +12,8 @@
     const htmlLimit = 512 * 1024;
     const itemLimit = 256;
     const valueLimit = 2048;
-    const affiliateTextLimit = 64 * 1024;
     const anchorLimit = 2048;
-    const hostnameLimit = 256;
+    const outboundURLLimit = 256;
 
     const domSelectors = [];
     for ( const selector of signals.dom ) {
@@ -117,42 +116,25 @@
         link => link.href
     ).slice(0, 3);
 
-    const visibleText = document.body?.innerText || '';
-    const halfTextLimit = affiliateTextLimit / 2;
-    const affiliateText = visibleText.length <= affiliateTextLimit
-        ? visibleText
-        : visibleText.slice(0, halfTextLimit) + '\n' +
-            visibleText.slice(-halfTextLimit);
-    const affiliateDisclosure =
-        globalThis.__quereeAffiliateDisclosure?.(affiliateText);
-    const outboundHostnames = new Set();
-    let affiliateCommercialCTA;
-    const isDisplayed = element => {
-        for ( let node = element; node !== null; node = node.parentElement ) {
-            const display = getComputedStyle(node);
-            if ( display.display === 'none' || display.visibility === 'hidden' ) {
-                return false;
-            }
-        }
-        return true;
-    };
+    const outboundURLs = new Set();
     let anchorsExamined = 0;
     for ( const link of document.querySelectorAll('a[href],area[href]') ) {
         if ( anchorsExamined++ === anchorLimit ) { break; }
-        if (
-            affiliateCommercialCTA === undefined && link.localName === 'a' &&
-            link.textContent.replace(/\s+/g, ' ').trim().toLowerCase() === 'get pricing' &&
-            isDisplayed(link)
-        ) {
-            affiliateCommercialCTA = 'get pricing';
-        }
+        if ( link.checkVisibility({
+            opacityProperty: true,
+            visibilityProperty: true,
+        }) === false ) { continue; }
         let target;
         try { target = new URL(link.href); } catch { continue; }
         if ( target.protocol !== 'http:' && target.protocol !== 'https:' ) {
             continue;
         }
-        outboundHostnames.add(target.hostname.toLowerCase().replace(/\.$/, ''));
-        if ( outboundHostnames.size === hostnameLimit ) { break; }
+        target.hash = '';
+        if ( target.origin === location.origin || target.href.length > valueLimit ) {
+            continue;
+        }
+        outboundURLs.add(target.href);
+        if ( outboundURLs.size === outboundURLLimit ) { break; }
     }
 
     const scriptSrcs = [];
@@ -187,8 +169,6 @@
         domSelectors,
         activeCommerce: [ ...new Set(activeCommerce) ],
         sponsoredLinks: sponsoredLinks.map(url => url.slice(0, valueLimit)),
-        affiliateDisclosure,
-        affiliateCommercialCTA,
-        outboundHostnames: Array.from(outboundHostnames),
+        outboundURLs: Array.from(outboundURLs),
     };
 })()

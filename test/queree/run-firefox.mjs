@@ -254,11 +254,12 @@ const server = createServer((request, response) => {
         const origin = `http://localhost:${server.address().port}`;
         response.end(page(`
             <main id="search">
-                <div class="MjjYud" id="affiliate-both"><a href="${origin}/affiliate/disclosed"><h3>Disclosed referral</h3></a></div>
-                <div class="MjjYud" id="affiliate-cta"><a href="${origin}/affiliate/cta"><h3>Disclosed commercial action</h3></a></div>
-                <div class="MjjYud" id="affiliate-link-only"><a href="${origin}/affiliate/link-only"><h3>Referral link only</h3></a></div>
-                <div class="MjjYud" id="affiliate-disclosure-only"><a href="${origin}/affiliate/disclosure-only"><h3>Disclosure only</h3></a></div>
-                <div class="MjjYud" id="affiliate-quoted"><a href="${origin}/affiliate/quoted"><h3>Quoted disclosure</h3></a></div>
+                <div class="MjjYud" id="affiliate-repeated"><a href="${origin}/affiliate/repeated"><h3>Repeated referrals</h3></a></div>
+                <div class="MjjYud" id="affiliate-sponsored"><a href="${origin}/affiliate/sponsored"><h3>Sponsored referral</h3></a></div>
+                <div class="MjjYud" id="affiliate-two"><a href="${origin}/affiliate/two"><h3>Two referrals</h3></a></div>
+                <div class="MjjYud" id="affiliate-duplicates"><a href="${origin}/affiliate/duplicates"><h3>Duplicate referrals</h3></a></div>
+                <div class="MjjYud" id="affiliate-shorteners"><a href="${origin}/affiliate/shorteners"><h3>Multipurpose redirects</h3></a></div>
+                <div class="MjjYud" id="affiliate-prose"><a href="${origin}/affiliate/prose"><h3>Affiliate prose</h3></a></div>
             </main>
         `, 'Affiliate fixture'));
         return;
@@ -320,25 +321,32 @@ const server = createServer((request, response) => {
         return;
     }
     if ( request.url?.startsWith('/affiliate/') ) {
-        const link = '<a href="https://elehear.sjv.io/offer">Product</a>';
-        const disclosure =
-            'When you buy through our links, we may earn a commission.';
         let body;
-        if ( request.url === '/affiliate/disclosed' ) {
-            body = `<p>${disclosure}</p>${link}`;
-        } else if ( request.url === '/affiliate/cta' ) {
-            body = '<p>We may earn money when you click a partner link.</p>' +
-                '<a href="/ordinary-partner">Get Pricing</a>';
-        } else if ( request.url === '/affiliate/link-only' ) {
-            body = '<p>Independent article.</p>' +
-                '<a href="https://elehear.sjv.io/offer">Get Pricing</a>';
-        } else if ( request.url === '/affiliate/disclosure-only' ) {
-            body = `<p>${disclosure}</p>` +
-                '<a href="https://ordinary.example/">Source</a>' +
-                '<div style="display:none"><a href="/hidden">Get Pricing</a></div>';
+        const referrals = count => Array.from(
+            { length: count },
+            (_, i) => `<a href="https://elehear.sjv.io/offer-${i}">Offer</a>`
+        ).join('');
+        if ( request.url === '/affiliate/repeated' ) {
+            body = referrals(3);
+        } else if ( request.url === '/affiliate/sponsored' ) {
+            body = '<a rel="sponsored" href="https://ordinary.example/offer">Offer</a>';
+        } else if ( request.url === '/affiliate/two' ) {
+            body = referrals(2) +
+                '<div style="display:none">' +
+                '<a href="https://elehear.sjv.io/hidden">Hidden</a></div>' +
+                '<a style="visibility:hidden" ' +
+                'href="https://elehear.sjv.io/invisible">Invisible</a>' +
+                `<a href="https://elehear.sjv.io/${'x'.repeat(3000)}">Long</a>`;
+        } else if ( request.url === '/affiliate/duplicates' ) {
+            body = '<a href="https://elehear.sjv.io/same">One</a>'.repeat(3);
+        } else if ( request.url === '/affiliate/shorteners' ) {
+            body = Array.from(
+                { length: 3 },
+                (_, i) => `<a href="https://t.co/social-${i}">Social</a>`
+            ).join('');
         } else {
-            body = `<p>The phrase &quot;${disclosure}&quot; is common online.</p>` +
-                '<a href="https://elehear.sjv.io/offer">Get Pricing</a>';
+            body = '<p>When you buy through our links, we may earn a commission.</p>' +
+                '<a href="https://ordinary.example/">Get Pricing</a>';
         }
         response.end(page(body));
         return;
@@ -585,11 +593,12 @@ async function waitForResults(endpoint, session, timeout = 180000) {
                 bingHidden: hidden('#bing-result'),
                 bingPrefixHidden: hidden('#bing-prefix-result'),
                 bingDirectHidden: hidden('#bing-direct-result'),
-                affiliateBothHidden: hidden('#affiliate-both'),
-                affiliateCTAHidden: hidden('#affiliate-cta'),
-                affiliateLinkOnlyHidden: hidden('#affiliate-link-only'),
-                affiliateDisclosureOnlyHidden: hidden('#affiliate-disclosure-only'),
-                affiliateQuotedHidden: hidden('#affiliate-quoted'),
+                affiliateRepeatedHidden: hidden('#affiliate-repeated'),
+                affiliateSponsoredHidden: hidden('#affiliate-sponsored'),
+                affiliateTwoHidden: hidden('#affiliate-two'),
+                affiliateDuplicatesHidden: hidden('#affiliate-duplicates'),
+                affiliateShortenersHidden: hidden('#affiliate-shorteners'),
+                affiliateProseHidden: hidden('#affiliate-prose'),
                 wafDelayedHidden: hidden('#waf-delayed-result'),
                 wafStuckHidden: hidden('#waf-stuck-result'),
                 acceptedHidden: hidden('#accepted-result'),
@@ -941,11 +950,12 @@ try {
     await navigate(endpoint, session, `${origin}/search-affiliate`);
     const affiliate = await waitForResults(endpoint, session);
     if (
-        affiliate.affiliateBothHidden !== true ||
-        affiliate.affiliateCTAHidden !== true ||
-        affiliate.affiliateLinkOnlyHidden !== false ||
-        affiliate.affiliateDisclosureOnlyHidden !== false ||
-        affiliate.affiliateQuotedHidden !== false ||
+        affiliate.affiliateRepeatedHidden !== true ||
+        affiliate.affiliateSponsoredHidden !== true ||
+        affiliate.affiliateTwoHidden !== false ||
+        affiliate.affiliateDuplicatesHidden !== false ||
+        affiliate.affiliateShortenersHidden !== false ||
+        affiliate.affiliateProseHidden !== false ||
         affiliate.unresolved !== 0
     ) {
         throw new Error(`Affiliate evidence failed: ${JSON.stringify(affiliate)}`);

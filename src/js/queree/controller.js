@@ -15,7 +15,6 @@
 import {
     domainIndexData,
     listedDomainReasons,
-    listedHostnameReasons,
     loadDomainIndex,
 } from './domain-index.js';
 import {
@@ -44,6 +43,7 @@ const inspectionTimeout = 90000;
 const batchTimeoutSlack = 10000;
 const maxSimultaneousInspections = 8;
 const commerceConfidence = 50;
+const affiliateReferralThreshold = 3;
 const challengeTitle = /(?:just a moment|attention required|verify you are human|prove your humanity)/i;
 const challengeURL = /[?&](?:captcha|challenge)=/i;
 const browserPolicyErrors = new Set([
@@ -65,6 +65,7 @@ const deterministicProfile = {
         name: item.name,
         sha256: item.sha256,
         retrieved_at: item.retrieved_at,
+        excluded_sources: item.excluded_sources,
     })),
     domain_lists: commercialDomainLists.map(item => ({
         name: item.name,
@@ -89,18 +90,25 @@ const deterministicProfile = {
     })),
 };
 
-function affiliateReferralReasons(hostnames) {
+function affiliateReferralEvidence(urls) {
     const reasons = new Map();
-    for ( const hostname of hostnames ) {
-        for ( const reason of listedHostnameReasons(
-            hostname,
+    let count = 0;
+    for ( const url of urls ) {
+        const matches = listedDomainReasons(
+            url,
             affiliateReferralLists,
             'affiliate_referral'
-        ) ) {
+        );
+        if ( matches.length === 0 ) { continue; }
+        count += 1;
+        for ( const reason of matches ) {
             reasons.set(`${reason.list}:${reason.matched_hostname}`, reason);
         }
     }
-    return Array.from(reasons.values()).slice(0, 3);
+    return {
+        count,
+        referrals: Array.from(reasons.values()).slice(0, 3),
+    };
 }
 
 const inspectionTabs = new Map();
@@ -418,10 +426,6 @@ async function commerceDecision(job, navigationId, url) {
             file: '/js/queree/vendor/commerce-signals.js',
             runAt: 'document_idle',
         });
-        await browser.tabs.executeScript(job.tabId, {
-            file: '/js/queree/vendor/affiliate-disclosure.js',
-            runAt: 'document_idle',
-        });
         [ state ] = await browser.tabs.executeScript(job.tabId, {
             file: '/js/queree/commerce-probe.js',
             runAt: 'document_idle',
@@ -440,24 +444,14 @@ async function commerceDecision(job, navigationId, url) {
             links: state.sponsoredLinks,
         };
     }
-    if ( state.affiliateDisclosure !== undefined ) {
-        const referrals = affiliateReferralReasons(state.outboundHostnames);
-        if ( referrals.length !== 0 ) {
-            return {
-                kind: 'affiliate_link',
-                relation: 'disclosed_referral',
-                disclosure: state.affiliateDisclosure,
-                referrals,
-            };
-        }
-        if ( state.affiliateCommercialCTA !== undefined ) {
-            return {
-                kind: 'affiliate_link',
-                relation: 'disclosed_commercial_cta',
-                disclosure: state.affiliateDisclosure,
-                call_to_action: state.affiliateCommercialCTA,
-            };
-        }
+    const affiliate = affiliateReferralEvidence(state.outboundURLs);
+    if ( affiliate.count >= affiliateReferralThreshold ) {
+        return {
+            kind: 'affiliate_link',
+            relation: 'repeated_referral_urls',
+            count: affiliate.count,
+            referrals: affiliate.referrals,
+        };
     }
     let detections;
     try {

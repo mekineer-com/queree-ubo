@@ -12,49 +12,12 @@ import {fileURLToPath} from 'node:url';
 import {readFileSync} from 'node:fs';
 import { restrictedSourceNamespaceFromHostname } from '../../src/js/queree/restricted-namespaces.js';
 import vm from 'node:vm';
-await import('../../src/js/queree/vendor/affiliate-disclosure.js');
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const domainIndex = readFileSync(root + '/src/assets/queree/domain-index.bin');
 loadDomainIndexFromBuffer(domainIndex.buffer.slice(
     domainIndex.byteOffset,
     domainIndex.byteOffset + domainIndex.byteLength
 ));
-const affiliateDisclosure = globalThis.__quereeAffiliateDisclosure;
-assert.match(
-    affiliateDisclosure(
-        'When you buy through our links, we may earn a commission. Learn more.'
-    ),
-    /earn a commission/i
-);
-assert.match(
-    affiliateDisclosure(
-        'We may earn money when you click a partner link. Learn more.'
-    ),
-    /earn money/i
-);
-assert.match(
-    affiliateDisclosure(
-        'We may earn money from our partners when you click a link.'
-    ),
-    /earn money/i
-);
-assert.equal(
-    affiliateDisclosure('We do not use affiliate links or earn commissions.'),
-    undefined
-);
-assert.equal(
-    affiliateDisclosure(
-        'The phrase "when you buy through our links, we may earn a commission" ' +
-        'is common online.'
-    ),
-    undefined
-);
-assert.equal(
-    affiliateDisclosure('This article discusses affiliate marketing commissions.'),
-    undefined
-);
-delete globalThis.__quereeAffiliateDisclosure;
-console.log('Passed: only affirmative first-party affiliate disclosures match');
 const source=readFileSync(root + '/src/js/queree/search-results.js','utf8');
 const commerceProbe=readFileSync(root + '/src/js/queree/commerce-probe.js','utf8');
 const background=readFileSync(root + '/src/js/background.js','utf8');
@@ -812,13 +775,14 @@ console.log('Passed: upstream commerce fingerprints require concrete artifacts')
 assert.match(commerceProbe, /a\[href\]\[rel~="sponsored"\]/);
 assert.match(controller, /commerce\?\.kind === 'affiliate_link'/);
 console.log('Passed: declared sponsored links are page-level affiliate evidence');
-assert.match(controller, /relation: 'disclosed_referral'/);
-assert.match(controller, /affiliateReferralReasons\(state\.outboundHostnames\)/);
-assert.match(commerceProbe, /hostnameLimit = 256/);
-console.log('Passed: disclosed referral evidence requires a bounded hostname match');
-assert.match(controller, /relation: 'disclosed_commercial_cta'/);
-assert.match(commerceProbe, /affiliateCommercialCTA = 'get pricing'/);
-console.log('Passed: disclosed Get Pricing links are separate affiliate evidence');
+assert.match(controller, /relation: 'repeated_referral_urls'/);
+assert.match(controller, /const affiliateReferralThreshold = 3/);
+assert.match(commerceProbe, /const anchorLimit = 2048/);
+assert.match(commerceProbe, /const outboundURLLimit = 256/);
+assert.match(commerceProbe, /target\.origin === location\.origin/);
+assert.match(commerceProbe, /target\.href\.length > valueLimit/);
+assert.doesNotMatch(commerceProbe, /affiliateDisclosure|affiliateCommercialCTA/);
+console.log('Passed: repeated referral evidence is bounded and language independent');
 
 const commercialDomains = url => listedDomainReasons(
     url,
@@ -847,7 +811,15 @@ assert.equal(
 );
 assert.equal(referralDomains('personal.example').length, 0);
 assert.equal(referralDomains('sjv.io.evil.example').length, 0);
+assert.equal(referralDomains('t.co').length, 0);
+assert.equal(referralDomains('v.short.gy').length, 0);
+assert.equal(
+    domainIndexData.categories.affiliate_referral[0]
+        .excluded_sources[0].name,
+    'peterdavehello_url_shorteners'
+);
 console.log('Passed: attributed referral hostnames respect domain boundaries');
+console.log('Passed: maintained multipurpose redirects are removed before runtime');
 
 const selectionCode = controller.slice(
     controller.indexOf('function selectCommerceDetection('),

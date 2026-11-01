@@ -69,8 +69,15 @@ Blocklist:
 https://github.com/hagezi/dns-blocklists
 
 The source is licensed under GPLv3; LICENSE.txt contains the GPLv3 terms.
-Quer.ee parses the list's hostname rules and compiles them into a separate
-affiliate-evidence trie. Membership alone never excludes a page.
+Quer.ee parses the list's exact hostname rules into its shared domain index.
+
+PeterDaveHello URL Shorteners
+-----------------------------
+General-purpose URL-shortener hostname data come from:
+https://github.com/PeterDaveHello/url-shorteners
+
+The source is licensed under CC-BY-SA-4.0. Quer.ee uses it to prevent
+multipurpose redirects from counting as affiliate evidence.
 
 Commerce fingerprints
 ---------------------
