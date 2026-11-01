@@ -21,6 +21,17 @@ The result is `dist/build/uBlock0.firefox.xpi`. ZIP timestamps are not normalize
 so compare unpacked file contents rather than expecting identical XPI hashes.
 Mozilla signing adds signature files and also changes the distributed archive.
 
+## Versioning and Updates
+
+Quer.ee uses its own numeric release versions, beginning with `2.0.0`. The
+exact uBlock Origin base is recorded separately in `SOURCE-MANIFEST.txt`; do not
+reuse uBO's release number as Quer.ee's version.
+
+Firefox checks `https://quer.ee/extension/updates.json` for versions newer than
+the installed build. Publish immutable signed XPI and matching-source URLs
+before replacing that update manifest. Existing private builds without this
+update URL require one manual installation of the first signed release.
+
 ## Commerce Fingerprint Provenance
 
 The tracked `commerce-fingerprints.js` is already source input to the ordinary

@@ -36,6 +36,8 @@ verify_revision "$SOURCE_DEPS/webappanalyzer" "$WEBAPPANALYZER_COMMIT"
 
 version=$(cat "$ROOT/dist/version")
 commit=$(git -C "$ROOT" rev-parse HEAD)
+upstream_base=$(git -C "$ROOT" merge-base "$commit" upstream/master)
+upstream_label=$(git -C "$ROOT" describe --tags --always "$upstream_base")
 short_commit=$(git -C "$ROOT" rev-parse --short=9 HEAD)
 release_name="quer-ee-${version}-${short_commit}"
 release="$RELEASES/$release_name"
@@ -68,6 +70,7 @@ git -C "$SOURCE_DEPS/webappanalyzer" archive "$WEBAPPANALYZER_COMMIT" \
 
 cat > "$source_root/SOURCE-MANIFEST.txt" <<EOF
 Quer.ee commit: $commit
+uBlock Origin base: $upstream_base ($upstream_label)
 uAssets main: $UASSETS_MAIN_COMMIT
 uAssets production: $UASSETS_PROD_COMMIT
 OpenTechalyzer: $OPENTECHALYZER_COMMIT

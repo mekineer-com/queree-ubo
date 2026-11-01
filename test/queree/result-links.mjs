@@ -22,6 +22,7 @@ const source=readFileSync(root + '/src/js/queree/search-results.js','utf8');
 const commerceProbe=readFileSync(root + '/src/js/queree/commerce-probe.js','utf8');
 const background=readFileSync(root + '/src/js/background.js','utf8');
 const firefoxManifest=readFileSync(root + '/platform/firefox/manifest.json','utf8');
+const releaseVersion=readFileSync(root + '/dist/version','utf8').trim();
 const platformProbe=readFileSync(root + '/src/js/queree/platform-probe.js','utf8');
 const popupPage=readFileSync(root + '/src/popup-fenix.html','utf8');
 const privacy=readFileSync(root + '/QUEREE_PRIVACY.md','utf8');
@@ -68,7 +69,12 @@ assert.deepEqual(
     }
 );
 assert.equal(manifest.browser_specific_settings.gecko.strict_min_version, '140.0');
+assert.equal(
+    manifest.browser_specific_settings.gecko.update_url,
+    'https://quer.ee/extension/updates.json'
+);
 assert.equal(manifest.browser_specific_settings.gecko_android, undefined);
+assert.equal(releaseVersion, '2.0.0');
 assert(manifest.permissions.includes('contextualIdentities'));
 assert(manifest.permissions.includes('cookies'));
 assert.match(quereeScript, /permissions\.request\(\{\s*data_collection:/);

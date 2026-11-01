@@ -18,6 +18,7 @@
     "gecko": {
       "id": "queree@mekineer.com",
       "strict_min_version": "140.0",
+      "update_url": "https://quer.ee/extension/updates.json",
       "data_collection_permissions": {
         "required": [ "none" ],
         "optional": [
