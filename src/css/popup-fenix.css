@@ -65,6 +65,7 @@ hr {
     display: flex;
     justify-content: space-between;
     margin: var(--popup-gap-extra-thin) 0;
+    position: relative;
     }
 #switch {
     color: var(--popup-power-ink);
@@ -217,17 +218,16 @@ body.needSave #revertRules {
 
 #quereeSettings {
     align-items: center;
-    background-color: var(--popup-toolbar-surface);
-    color: inherit;
-    column-gap: var(--popup-gap-thin);
     display: flex;
     justify-content: center;
-    min-height: 2.25em;
-    text-decoration: none;
+    position: absolute;
+    right: calc(25% + var(--popup-gap-extra-thin));
+    top: var(--popup-gap-extra-thin);
+    z-index: 1;
     }
 #quereeSettings > img {
-    block-size: 1.25em;
-    inline-size: 1.25em;
+    block-size: 3em;
+    inline-size: 3em;
     }
 
 #extraTools .fa-icon {
@@ -789,7 +789,7 @@ body:not([data-more*="e"]) [data-more="e"] {
     background-color: var(--popup-toolbar-surface-hover);
     }
 :root.desktop #quereeSettings:hover {
-    background-color: var(--popup-toolbar-surface-hover);
+    filter: brightness(1.2);
     }
 :root.desktop #moreOrLess > span:hover {
     background-color: var(--surface-2);
