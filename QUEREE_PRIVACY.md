@@ -36,8 +36,9 @@ page can reuse a passed or excluded decision without another hidden visit.
 Each entry stores a URL hash, verdict and expiry day. It stores neither the
 plaintext URL nor later access times, though the fixed lifetime makes the
 approximate inspection day inferable from the expiry. Someone able to read the
-browser profile can still test guessed URLs against their hashes. The settings
-page reports the entry count and can clear only these remembered decisions.
+browser profile can still test guessed URLs against their hashes. Entries expire
+automatically after 90 days for passed pages and 180 days for excluded pages;
+incompatible policy or source-setting changes are not reused.
 
 ## Optional Shared-Index Contribution
 

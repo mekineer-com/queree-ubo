@@ -630,16 +630,6 @@ async function clearDecisionCacheAside(endpoint, session, extensionURL) {
         handle: created.handle,
     });
     await navigate(endpoint, session, `${extensionURL}/settings.html`);
-    const element = await webdriverRequest(
-        endpoint,
-        `/session/${session}/element`,
-        { using: 'css selector', value: '#quereeClearDecisionCache' }
-    );
-    await webdriverRequest(
-        endpoint,
-        `/session/${session}/element/${element['element-6066-11e4-a52e-4f735466cecf']}/click`,
-        {}
-    );
     const state = await webdriverRequest(
         endpoint,
         `/session/${session}/execute/async`,
@@ -647,8 +637,10 @@ async function clearDecisionCacheAside(endpoint, session, extensionURL) {
             script: `
                 const done = arguments[arguments.length - 1];
                 vAPI.messaging.send('queree', {
+                    what: 'clearDecisionCache',
+                }).then(() => vAPI.messaging.send('queree', {
                     what: 'getDecisionCacheState',
-                }).then(done).catch(reason => done({ error: reason.message }));
+                })).then(done).catch(reason => done({ error: reason.message }));
             `,
             args: [],
         }
