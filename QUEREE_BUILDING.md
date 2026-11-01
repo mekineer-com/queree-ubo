@@ -32,6 +32,11 @@ the installed build. Publish immutable signed XPI and matching-source URLs
 before replacing that update manifest. Existing private builds without this
 update URL require one manual installation of the first signed release.
 
+Release preparation requires an explicit policy baseline. Use
+`QUEREE_PREVIOUS_RELEASE=FIRST_RELEASE` only for the first signed release; later
+releases name the preceding tag, such as `queree-v2.0.0`. Verdict-relevant code
+or filter changes fail the release unless `decisionPolicyRevision` changed.
+
 ## Commerce Fingerprint Provenance
 
 The tracked `commerce-fingerprints.js` is already source input to the ordinary

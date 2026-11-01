@@ -14,6 +14,7 @@ RELEASES="$ROOT/dist/releases"
     echo "Refusing to release a dirty worktree" >&2
     exit 1
 }
+"$ROOT/tools/check-queree-policy-revision.sh"
 
 verify_revision() {
     directory=$1
