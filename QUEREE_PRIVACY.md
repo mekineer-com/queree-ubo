@@ -14,7 +14,7 @@ Sites can still receive the user's IP address and ordinary browser/network
 metadata. Inspection tabs may appear in Firefox's Recently Closed Tabs, and
 other installed extensions may also run in the hidden tabs.
 
-Optional history cleanup requires Firefox's `history` permission. Quer.ee checks
+History cleanup is on by default and uses Firefox's `history` permission. Quer.ee checks
 an exact URL before inspection and preserves it when prior visits exist. After
 inspection it deletes the URL only when it recorded its own visit, observed no
 ordinary visit, and exactly one new visit remains. Firefox deletion removes all

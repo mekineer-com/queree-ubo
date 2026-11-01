@@ -128,14 +128,12 @@
     "page": "dashboard.html",
     "open_in_tab": true
   },
-  "optional_permissions": [
-    "history"
-  ],
   "permissions": [
     "alarms",
     "contextualIdentities",
     "cookies",
     "dns",
+    "history",
     "menus",
     "privacy",
     "storage",

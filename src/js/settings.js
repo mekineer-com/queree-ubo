@@ -245,27 +245,15 @@ async function setupHistoryCleanup(enabled) {
     if ( enabled === true && permitted === false ) {
         changeUserSettings('quereeCleanHistory', false);
     }
-    status.textContent = permitted
-        ? 'History cleanup permission granted'
+    status.textContent = checkbox.checked
+        ? 'History cleanup is on'
         : 'History cleanup is off';
     dom.on(checkbox, 'change', async ev => {
-        let checked = ev.target.checked;
-        if ( checked ) {
-            try {
-                checked = await browser.permissions.request({
-                    permissions: [ 'history' ],
-                });
-            } catch {
-                checked = false;
-            }
-        }
+        const checked = ev.target.checked;
         ev.target.checked = checked;
         changeUserSettings('quereeCleanHistory', checked);
-        if ( checked === false ) {
-            browser.permissions.remove({ permissions: [ 'history' ] }).catch(( ) => { });
-        }
         status.textContent = checked
-            ? 'History cleanup permission granted'
+            ? 'History cleanup is on'
             : 'History cleanup is off';
     });
 }

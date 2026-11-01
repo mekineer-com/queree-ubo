@@ -124,7 +124,7 @@ const userSettingsDefault = {
     quereeIncludeGovernmentEducation: true,
     quereeIncludeProfessionalPublications: false,
     quereeIncludePublicInterestOrganizations: true,
-    quereeCleanHistory: false,
+    quereeCleanHistory: true,
     quereeSimultaneousInspections: 2,
     requestLogMaxEntries: 1000,
     showIconBadge: true,

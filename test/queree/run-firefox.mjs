@@ -612,11 +612,17 @@ async function enableHistoryCleanup(endpoint, session, extensionURL) {
         { using: 'css selector', value: '#quereeCleanHistory' }
     );
     const elementId = element['element-6066-11e4-a52e-4f735466cecf'];
-    await webdriverRequest(
+    const selected = await webdriverRequest(
         endpoint,
-        `/session/${session}/element/${elementId}/click`,
-        {}
+        `/session/${session}/element/${elementId}/selected`
     );
+    if ( selected === false ) {
+        await webdriverRequest(
+            endpoint,
+            `/session/${session}/element/${elementId}/click`,
+            {}
+        );
+    }
     const state = await webdriverRequest(
         endpoint,
         `/session/${session}/execute/async`,
@@ -635,7 +641,7 @@ async function enableHistoryCleanup(endpoint, session, extensionURL) {
         }
     );
     if ( state.error || state.permitted !== true || state.enabled !== true ) {
-        throw new Error(`Optional history permission failed: ${JSON.stringify(state)}`);
+        throw new Error(`Default history cleanup failed: ${JSON.stringify(state)}`);
     }
 }
 
@@ -678,8 +684,8 @@ async function disableHistoryCleanupAside(endpoint, session, extensionURL) {
     );
     await fetch(`${endpoint}/session/${session}/window`, { method: 'DELETE' });
     await webdriverRequest(endpoint, `/session/${session}/window`, { handle: current });
-    if ( state.error || state.permitted !== false || state.enabled !== false ) {
-        throw new Error(`History permission removal failed: ${JSON.stringify(state)}`);
+    if ( state.error || state.permitted !== true || state.enabled !== false ) {
+        throw new Error(`History cleanup disable failed: ${JSON.stringify(state)}`);
     }
 }
 
