@@ -220,7 +220,7 @@ body.needSave #revertRules {
     align-items: center;
     display: flex;
     justify-content: center;
-    left: calc(25% + var(--popup-gap-thin) + var(--popup-gap-extra-thin));
+    left: calc(var(--popup-gap-thin) + var(--popup-gap-extra-thin));
     position: absolute;
     top: calc(var(--popup-gap-thin) + var(--popup-gap-extra-thin));
     z-index: 1;
