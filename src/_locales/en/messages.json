@@ -115,6 +115,10 @@
     "message": "Open the dashboard",
     "description": "English: Click to open the dashboard"
   },
+  "popupTipQuereeSettings": {
+    "message": "Open Quer.ee settings",
+    "description": "Tooltip for the Quer.ee dashboard icon in the popup panel"
+  },
   "popupTipZapper": {
     "message": "Enter element zapper mode",
     "description": "Tooltip for the element-zapper icon in the popup panel"

@@ -23,6 +23,7 @@ const commerceProbe=readFileSync(root + '/src/js/queree/commerce-probe.js','utf8
 const background=readFileSync(root + '/src/js/background.js','utf8');
 const firefoxManifest=readFileSync(root + '/platform/firefox/manifest.json','utf8');
 const platformProbe=readFileSync(root + '/src/js/queree/platform-probe.js','utf8');
+const popupPage=readFileSync(root + '/src/popup-fenix.html','utf8');
 const privacy=readFileSync(root + '/QUEREE_PRIVACY.md','utf8');
 const dashboardPage=readFileSync(root + '/src/dashboard.html','utf8');
 const quereePage=readFileSync(root + '/src/queree.html','utf8');
@@ -74,6 +75,7 @@ assert.match(quereeScript, /permissions\.request\(\{\s*data_collection:/);
 assert.match(quereeScript, /checkbox\.disabled = state\.hasKey === false/);
 assert.match(quereePage, /id="quereeContribute" type="checkbox" disabled/);
 assert.match(dashboardPage, /data-pane="queree\.html"[^>]*>Quer\.ee</);
+assert.match(popupPage, /href="dashboard\.html#queree\.html"/);
 assert.doesNotMatch(settingsPage, /data-setting-name="queree/);
 assert.doesNotMatch(settingsScript, /queree[A-Z]/);
 assert.match(contributionScript, /permissions\.onRemoved\.addListener/);
