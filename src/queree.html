@@ -10,13 +10,25 @@
 <link rel="stylesheet" type="text/css" href="css/fa-icons.css">
 <link rel="stylesheet" type="text/css" href="css/dashboard-common.css">
 <link rel="stylesheet" type="text/css" href="css/settings.css">
+<link rel="stylesheet" type="text/css" href="css/queree.css">
 </head>
 
 <body>
+<section class="queree-intro">
+    <div class="queree-relation">uBO+Q</div>
+    <h1>Search Filter &amp; Content Blocker</h1>
+    <p>Quer.ee is an independent GPLv3 fork powered by <a href="https://github.com/gorhill/uBlock" target="_blank" rel="noopener">uBlock Origin</a>. It keeps uBO's blocking and adds local filtering for Google and Bing results.</p>
+    <p>Filtering contacts result websites in hidden disposable Firefox tabs. Those sites see your IP address, and history cleanup is best effort. Nothing is contributed to Quer.ee unless you save an invitation key and turn contribution on; contributed URLs may include results you did not click.</p>
+    <nav aria-label="Quer.ee information">
+        <a href="https://quer.ee/" target="_blank" rel="noopener">Website</a>
+        <a href="https://quer.ee/privacy/" target="_blank" rel="noopener">Privacy</a>
+        <a href="https://quer.ee/support/" target="_blank" rel="noopener">Support</a>
+    </nav>
+</section>
+
 <div class="fieldset">
     <div class="fieldset-header">Quer.ee</div>
     <div class="li"><label><span class="input checkbox"><input type="checkbox" data-setting-name="quereeEnabled" data-setting-type="bool"><svg viewBox="0 0 24 24"><path d="M1.73,12.91 8.1,19.28 22.79,4.59"/></svg></span><span>Filter Google and Bing results locally</span></label></div>
-    <div class="li synopsis">How filtering works: Quer.ee loads each search result in a hidden Firefox tab inside a disposable container. The visited site still sees your IP address, and visits may remain in Firefox history; the option below removes inspection-only visits when safe. Turn off the setting above to stop these inspections.</div>
     <div class="li"><label><span class="input checkbox"><input type="checkbox" data-setting-name="quereeIncludeCommunityContributions" data-setting-type="bool"><svg viewBox="0 0 24 24"><path d="M1.73,12.91 8.1,19.28 22.79,4.59"/></svg></span><span>Community contributions</span></label></div>
     <div class="li"><label><span class="input checkbox"><input type="checkbox" data-setting-name="quereeIncludePublicInterestOrganizations" data-setting-type="bool"><svg viewBox="0 0 24 24"><path d="M1.73,12.91 8.1,19.28 22.79,4.59"/></svg></span><span>Public-interest organizations</span></label></div>
     <div class="li"><label><span class="input checkbox"><input type="checkbox" data-setting-name="quereeIncludeGovernmentEducation" data-setting-type="bool"><svg viewBox="0 0 24 24"><path d="M1.73,12.91 8.1,19.28 22.79,4.59"/></svg></span><span>Government and education</span></label></div>

@@ -114,6 +114,7 @@
   ],
   "default_locale": "en",
   "description": "__MSG_extShortDesc__",
+  "homepage_url": "https://quer.ee/",
   "icons": {
     "16": "img/ublock.svg",
     "32": "img/ublock.svg",

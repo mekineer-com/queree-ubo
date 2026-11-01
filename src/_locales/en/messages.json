@@ -4,7 +4,7 @@
     "description": "extension name."
   },
   "extShortDesc": {
-    "message": "Finally, an efficient blocker. Easy on CPU and memory.",
+    "message": "Blocks ads and trackers, and locally filters Google and Bing results.",
     "description": "this will be in the Chrome web store: must be 132 characters or less"
   },
   "dashboardName": {
