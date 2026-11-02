@@ -70,7 +70,10 @@
                         return url;
                     }
                     const encoded = url.searchParams.get('u');
-                    if ( encoded?.startsWith('a1') === false ) { return url; }
+                    if (
+                        typeof encoded !== 'string' ||
+                        encoded.startsWith('a1') === false
+                    ) { return url; }
                     let base64 = encoded.slice(2).replace(/-/g, '+').replace(/_/g, '/');
                     base64 += '='.repeat((4 - base64.length % 4) % 4);
                     try {
@@ -124,6 +127,10 @@
                 },
                 resultURL(url) {
                     if ( /(^|\.)google\./.test(url.hostname) === false ) { return url; }
+                    if ( /^\/(?:goto|url)$/.test(url.pathname) === false ) {
+                        if ( url.hostname !== hostname ) { return url; }
+                        return;
+                    }
                     const target = url.searchParams.get('q') ||
                         url.searchParams.get('url');
                     if ( target === null ) { return; }

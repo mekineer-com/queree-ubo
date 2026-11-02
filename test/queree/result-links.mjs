@@ -100,6 +100,7 @@ const rawURLs=[
  'https://www.google.com/goto?url=CAESopaque',
  'https://www.google.com/url?url=https%3A%2F%2Fexample.net%2Fpage',
  'https://www.google.com/search?q=other',
+ 'https://sites.google.com/view/personal-page',
  'https://example.org/direct',
 ];
 const headings=rawURLs.map(href=>{
@@ -114,7 +115,7 @@ const context={
 vm.createContext(context);
 const results=vm.runInContext('(function(){'+collectCode+';return collect()})()',context);
 assert.deepEqual(Array.from(results,x=>x.url),[
- rawURLs[0], 'https://example.net/page',rawURLs[3],
+ rawURLs[0], 'https://example.net/page',rawURLs[3],rawURLs[4],
 ]);
 console.log('Passed: only links inside Google result containers are collected');
 const bingURLs=[
@@ -123,7 +124,8 @@ const bingURLs=[
     'https://store.example/birds?utm_source=bing&utm_medium=cpc',
 ];
 const bingRedirect='https://www.bing.com/ck/a?u=a1'+Buffer.from(bingURLs[0]).toString('base64url');
-const bingHeadings=[bingRedirect,bingURLs[1],bingURLs[2]].map(href=>{
+const malformedBingRedirect='https://www.bing.com/ck/a?p=missing-target';
+const bingHeadings=[bingRedirect,bingURLs[1],bingURLs[2],malformedBingRedirect].map(href=>{
     const container={};
     const anchor={href,closest:()=>container};
     return {querySelector:()=>anchor};
@@ -134,7 +136,10 @@ const bingResults=vm.runInNewContext('(function(){'+collectCode+';return collect
     location:{hostname:'www.bing.com'},processed:new WeakSet(),URL,Date,
     atob,TextDecoder,Uint8Array,
 });
-assert.deepEqual(Array.from(bingResults,x=>x.url),bingURLs);
+assert.deepEqual(Array.from(bingResults,x=>x.url),[
+    ...bingURLs,
+    malformedBingRedirect,
+]);
 assert.deepEqual(
     JSON.parse(JSON.stringify(bingResults[2].sourceReasons)),
     [ { kind:'search_advertising',engine:'bing',medium:'cpc' } ]
