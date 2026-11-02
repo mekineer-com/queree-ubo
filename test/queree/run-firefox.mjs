@@ -22,7 +22,7 @@ import { tmpdir } from 'node:os';
 const root = resolve(import.meta.dirname, '../..');
 const sourceXPI = resolve(root, 'dist/build/uBlock0.firefox.xpi');
 const geckodriver = process.env.GECKODRIVER || 'geckodriver';
-const firefoxBinary = process.env.FIREFOX_BINARY;
+const firefoxBinary = process.env.FIREFOX_BINARY || '/usr/bin/firefox-esr';
 const work = await mkdtemp(resolve(tmpdir(), 'queree-firefox-test-'));
 const extension = resolve(work, 'extension');
 const testXPI = resolve(work, 'queree-test.xpi');
