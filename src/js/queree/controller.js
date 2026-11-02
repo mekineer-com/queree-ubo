@@ -1107,7 +1107,15 @@ export async function inspectResults(
             if ( source?.platform === undefined ) {
                 const reasons = deterministicDomainReasons(item.url);
                 if ( reasons.length !== 0 ) {
-                    return { decision: record(categorizedItem, 'exclude', reasons) };
+                    const decision = record(categorizedItem, 'exclude', reasons);
+                    if ( useDecisionCache ) {
+                        if ( await decisionCache.get(item.url, cacheFingerprint) === 'exclude' ) {
+                            decision.cached = true;
+                        } else {
+                            await decisionCache.put([ decision ], cacheFingerprint);
+                        }
+                    }
+                    return { decision };
                 }
             }
             if ( useDecisionCache ) {
@@ -1144,14 +1152,14 @@ export async function inspectResults(
             }).catch(( ) => { });
         }
         results = await Promise.all(prepared.map(async entry => {
-            if ( entry.decision ) { return entry.decision; }
-            const item = entry.item;
             const staleReason = staleBatchReason();
             if ( staleReason !== undefined ) {
-                return record(item, 'unresolved', [ {
+                return record(entry.item || entry.decision, 'unresolved', [ {
                     kind: staleReason,
                 } ]);
             }
+            if ( entry.decision ) { return entry.decision; }
+            const item = entry.item;
             let pending = seen.get(item.url);
             if ( pending === undefined ) {
                 const epoch = normalizeShareableURL(item.url) === undefined

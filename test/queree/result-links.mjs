@@ -78,7 +78,7 @@ assert.equal(
     'https://quer.ee/extension/updates.json'
 );
 assert.equal(manifest.browser_specific_settings.gecko_android, undefined);
-assert.equal(releaseVersion, '2.0.0');
+assert.equal(releaseVersion, '2.1.0');
 assert(manifest.permissions.includes('contextualIdentities'));
 assert(manifest.permissions.includes('cookies'));
 assert.match(quereeScript, /permissions\.request\(\{\s*data_collection:/);
@@ -726,6 +726,64 @@ requestFinished({
 assert.equal(requestOutcome, undefined);
 assert.equal(completionScheduled, true);
 console.log('Passed: platform and browser-policy subresource failures may settle');
+
+const bundledCache = new Map();
+const bundledUploads = [];
+let bundledFingerprint = 'first-policy';
+const bundledContext = {
+    browser: { tabs: {
+        get: async () => ({ windowId: 1 }),
+        sendMessage: async () => {},
+    } },
+    recoverInspectionTabs() {},
+    settings: () => ({ enabled: true, simultaneousInspections: 2, sourceControls: {} }),
+    sourceStates: new Map(), sourceJobs: new Map(), policyGeneration: 0,
+    searchPageURL: value => value,
+    loadEngine: async () => {},
+    deterministicProfile: {},
+    decisionPolicyFingerprint: async () => bundledFingerprint,
+    sharedDecisionCompatibility: async () => ({}), sharedCompatibility: {},
+    getContributionEpoch: () => 1,
+    sourceDecision: () => undefined,
+    deterministicDomainReasons: () => [{ kind: 'commercial_domain' }],
+    decisionCache: {
+        get: async (url, fingerprint) => bundledCache.get(fingerprint + url),
+        put: async (decisions, fingerprint) => {
+            for ( const decision of decisions ) {
+                bundledCache.set(fingerprint + decision.url, decision.verdict);
+            }
+        },
+    },
+    record: (item, verdict, reasons) => ({ id: item.id, url: item.url, verdict, reasons }),
+    enqueueObservations: async decisions => { bundledUploads.push(...decisions); },
+    lookupSharedExclusions: async () => [],
+    dispatchPaused: false, dispatch() {},
+    setTimeout: () => 1, clearTimeout() {},
+    inspectionTimeout: 90000, batchTimeoutSlack: 10000,
+};
+const inspectBundled = vm.runInNewContext('(' + controller.slice(
+    controller.indexOf('export async function inspectResults(') + 'export '.length,
+    controller.indexOf('export function isInspectionTab(')
+) + ')', bundledContext);
+const bundledItem = { id: 'bundled', url: 'https://store.example/item' };
+const inspectBundledAgain = () => inspectBundled(
+    1, [bundledItem], 'https://www.google.com/search?q=tools', 'bundled-batch'
+);
+assert.equal((await inspectBundledAgain())[0].verdict, 'exclude');
+assert.equal(bundledUploads.length, 1);
+assert.equal((await inspectBundledAgain())[0].cached, true);
+assert.equal(bundledUploads.length, 1, 'Unchanged bundled exclusions must not upload repeatedly');
+bundledFingerprint = 'updated-policy';
+await inspectBundledAgain();
+assert.equal(bundledUploads.length, 2, 'Updated bundled lists must still publish corrections');
+bundledContext.decisionCache.get = async () => {
+    bundledContext.policyGeneration += 1;
+    return 'exclude';
+};
+assert.equal((await inspectBundledAgain())[0].verdict, 'unresolved');
+assert.equal(bundledUploads.length, 3);
+assert.equal(bundledUploads[2].verdict, 'unresolved', 'Stale cache lookups must not publish exclusions');
+console.log('Passed: bundled exclusions contribute once per policy without losing corrections');
 
 const sourceCode = controller.slice(
     controller.indexOf('function sourceDecision('),
