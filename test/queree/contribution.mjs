@@ -1,5 +1,6 @@
 import {
     contributionDocument,
+    contributionObservation,
     emptyState,
     enqueue,
     maxAge,
@@ -23,9 +24,6 @@ assert.equal(
     'https://example.com/Article'
 );
 for ( const url of [
-    'https://example.com/?private=1',
-    'https://example.com/#private',
-    'https://example.com/path;session=private',
     'https://user@example.com/',
     'http://127.0.0.1/',
     'http://192.168.1.1/',
@@ -35,6 +33,9 @@ for ( const url of [
     'http://intranet/',
     'http://router.local/',
     'http://router.home.arpa/',
+    'http://router.local./',
+    'https://www.routerlogin.net/',
+    'https://tplinkwifi.net/',
 ] ) {
     assert.equal(normalizeShareableURL(url), undefined, url);
 }
@@ -112,7 +113,7 @@ assert(new TextEncoder().encode(JSON.stringify({
 assert.equal(contributionDocument({ ...capture, verdict: 'exclude' }, producer('a')), undefined);
 assert.equal(contributionDocument({ ...capture, document: {
     ...capture.document, url: 'https://example.com/article?secret=1',
-} }, producer('a')), undefined);
+} }, producer('a')).url, 'https://example.com/article?secret=1');
 assert.equal(contributionDocument({ ...capture,
     original_url: 'http://example.com/article',
 }, producer('a')).url, 'https://example.com/article');
@@ -160,4 +161,20 @@ state = enqueue(emptyState(), Array.from({ length: 20 }, (_, index) => ({
 assert.equal(state.outbox.length, 20);
 assert.equal(state.discarded, 0);
 
-console.log('Passed: bounded local-only Quer.ee contribution queue');
+const excluded = contributionObservation({
+    verdict: 'exclude', original_url: 'https://example.com/page?id=1#/chapter',
+    observed_at: new Date().toISOString(),
+    reasons: [{ kind: 'advertising', rule: '||ads.example^', request_url: 'https://ads.example/pixel?token=fictional' }],
+    shared_compatibility: { advertising: `sha256:${'a'.repeat(64)}` },
+}, producer('a'));
+assert.equal(excluded.document, undefined);
+assert.equal(excluded.result.url, 'https://example.com/page?id=1#/chapter');
+assert.deepEqual(excluded.decision.reasons, [{ kind: 'advertising', rule: '||ads.example^', host: 'ads.example' }]);
+assert.equal(contributionObservation({ ...capture, cached: true }, producer('a')), undefined);
+assert.equal(contributionObservation({ ...capture, server_sourced: true }, producer('a')), undefined);
+state = enqueue(emptyState(), [
+    { ...excluded, id: 'excluded' },
+    { ...excluded, id: 'another', url: 'https://example.com/another', result: { url: 'https://example.com/another' } },
+], Date.now());
+assert.equal(nextBatch(state).payload.exclusions.length, 2);
+console.log('Passed: bounded document and exclusion contribution queue');

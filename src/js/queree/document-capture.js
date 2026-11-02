@@ -11,20 +11,8 @@
     const bodyLimit = 32768;
     const normalizeLine = text => text.replace(/[\t\f\v ]+/g, ' ').trim();
     const title = normalizeLine(document.title || '').slice(0, titleLimit);
-    let rawBody = String(document.body?.innerText || '')
+    const rawBody = String(document.body?.innerText || '')
         .replace(/\r\n?/g, '\n');
-    const protectedText = Array.from(document.querySelectorAll(
-        'form, textarea, select, [contenteditable]:not([contenteditable="false"])'
-    ), element => String(element.innerText || '').replace(/\r\n?/g, '\n'))
-        .filter(text => text.trim() !== '')
-        .sort((a, b) => b.length - a.length);
-    const removed = [];
-    for ( const text of protectedText ) {
-        if ( removed.some(previous => previous.includes(text)) ) { continue; }
-        if ( rawBody.includes(text) === false ) { return; }
-        rawBody = rawBody.replaceAll(text, '');
-        removed.push(text);
-    }
     const normalizedBody = rawBody
         .split('\n')
         .map(normalizeLine)

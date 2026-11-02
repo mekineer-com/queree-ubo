@@ -51,21 +51,21 @@ incompatible policy or source-setting changes are not reused.
 Contribution is off by default. If a user enables it, Firefox asks permission to
 transmit these data types:
 
-- **Browsing activity:** eligible result URLs inspected by Quer.ee, including
-  results the user does not click.
+- **Browsing activity:** result addresses for shared exclusion lookup and
+  inspection reports, including results the user does not click.
 - **Authentication information:** the invitation capability key used to
   authorize contribution.
 - **Technical and interaction data:** extension release, policy revision, and
   filter/profile digests needed to identify which policy produced a candidate.
-- **Website content:** the title, a bounded portion of page text, and indexing
-  directives from eligible inspected results, including results not clicked.
+- **Website content:** eligible pages' titles, bounded page text and indexing
+  directives, available search-result titles/descriptions, and exclusion reasons.
 
-Quer.ee does not intentionally transmit search terms, clicks, HTML, cookies,
-form or editable content, or ordinary browsing history through this feature.
-Only bounded original and final result URLs without queries, fragments,
-credentials, or semicolon path parameters can enter the outbox. URL paths and
-page text can contain identifying information, so users should not enable
-contribution if they do not want eligible pages shared.
+Quer.ee sends page text for eligible results and address/reason records for
+excluded results. It also asks the server about result addresses to reuse
+previous exclusions. Addresses retain parameters needed to identify the page.
+This feature does not intentionally send Google/Bing search terms, clicks,
+HTML, cookies, or ordinary browsing history. Page addresses and text can contain
+identifying information.
 
 The contribution endpoint stores eligible page data and the technical producer
 tuple for the shared index. It stores only a hash of the invitation key, with a

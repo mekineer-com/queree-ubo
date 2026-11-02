@@ -23,6 +23,8 @@ import {
 import {
     createDecisionCache,
     decisionPolicyFingerprint,
+    sharedDecisionCompatibility,
+    withoutTextDirective,
 } from './decision-cache.js';
 import {
     createInspectionCookieStore,
@@ -33,7 +35,7 @@ import {
     listedDomainReasons,
     loadDomainIndex,
 } from './domain-index.js';
-import { enqueueCandidates, getContributionEpoch } from './contribution.js';
+import { enqueueObservations, getContributionEpoch, lookupSharedExclusions } from './contribution.js';
 import {
     markInspectionTab,
     startInspectionTabRecovery,
@@ -46,6 +48,7 @@ import { approvedPlatformFromHostname } from './platforms.js';
 import cacheStorage from '../cachestorage.js';
 import commerceFingerprints from './vendor/commerce-fingerprints.js';
 import { detect } from './vendor/opentechalyzer/detect/engine.js';
+import { isLANAddress } from '../static-net-filtering.js';
 import { normalizeShareableURL } from './contribution-core.js';
 import { onBroadcast } from '../broadcast.js';
 import publicSuffixList from '../../lib/publicsuffixlist/publicsuffixlist.js';
@@ -151,6 +154,7 @@ let engineReady;
 let policyGeneration = 0;
 let profile;
 let profileFailure = '';
+let sharedCompatibility;
 
 function now() {
     return new Date().toISOString();
@@ -306,8 +310,13 @@ function record(job, verdict, reasons = []) {
     return {
         schema: 1,
         id: job.id,
-        url: job.destinationURL || job.url,
+        url: job.observedURL || job.url,
         original_url: job.url,
+        final_url: job.observedURL,
+        result_title: job.result_title,
+        result_description: job.result_description,
+        contribution_epoch: job.localConnection ? undefined : job.contributionEpoch,
+        shared_compatibility: sharedCompatibility,
         verdict,
         reasons,
         profile: profile && { id: profile.id, version: profile.version },
@@ -332,7 +341,9 @@ function cachedRecord(item, verdict) {
 async function candidateRecord(job, navigationId, url) {
     let document;
     let documentError;
-    if ( job.captureDocument === true ) {
+    if ( job.captureDocument === true && job.localConnection ) {
+        documentError = 'Local-network page not captured';
+    } else if ( job.captureDocument === true ) {
         try {
             [ document ] = await browser.tabs.executeScript(job.tabId, {
                 file: '/js/queree/document-capture.js',
@@ -356,18 +367,16 @@ async function candidateRecord(job, navigationId, url) {
     }
     if (
         tab.url.split('#', 1)[0] !== job.destinationURL ||
-        tab.url.split('#', 1)[0] !== url.split('#', 1)[0] ||
+        withoutTextDirective(tab.url) !== url ||
         (
             document !== undefined &&
-            document?.url?.split('#', 1)[0] !== url.split('#', 1)[0]
+            withoutTextDirective(document?.url || '') !== url
         )
     ) {
         return record(job, 'unresolved', [ { kind: 'stale_observation' } ]);
     }
     const result = record(job, 'candidate');
-    if ( job.contributionEpoch !== undefined ) {
-        result.contribution_epoch = job.contributionEpoch;
-    }
+    result.url = result.final_url = withoutTextDirective(tab.url);
     if ( documentError !== undefined ) { result.document_error = documentError; }
     if ( document === undefined ) { return result; }
     document.indexing_directives.complete =
@@ -699,7 +708,7 @@ async function completed(job, navigationId) {
     ) {
         return;
     }
-    const url = tab.url || job.url;
+    const url = withoutTextDirective(tab.url || job.url);
     if ( challengeTitle.test(tab.title || '') || challengeURL.test(url) ) {
         finish(job, record(job, 'unresolved', [ { kind: 'challenge_page' } ]));
         return;
@@ -877,6 +886,8 @@ function enqueue(sourceTabId, sourceWindowId, item, batchJobs) {
         const job = {
             id: item.id,
             url: item.url,
+            result_title: item.result_title,
+            result_description: item.result_description,
             sourceTabId,
             sourceWindowId,
             resolve,
@@ -1067,9 +1078,9 @@ export async function inspectResults(
     }
     const cacheFingerprint = await decisionPolicyFingerprint(
         deterministicProfile,
-        currentSettings.sourceControls,
-        profile.version
+        currentSettings.sourceControls
     );
+    sharedCompatibility = await sharedDecisionCompatibility(deterministicProfile);
     const seen = new Map();
     const batchJobs = new Set();
     const waves = Math.ceil(items.length / currentSettings.simultaneousInspections);
@@ -1080,9 +1091,10 @@ export async function inspectResults(
     let results;
     let completed = 0;
     try {
-        results = await Promise.all(items.map(async item => {
+        const prepared = await Promise.all(items.map(async rawItem => {
+            const item = { ...rawItem, contributionEpoch: getContributionEpoch() };
             if ( item.sourceReasons?.length ) {
-                return record(item, 'exclude', item.sourceReasons);
+                return { decision: record(item, 'exclude', item.sourceReasons) };
             }
             const source = sourceDecision(item.url, currentSettings.sourceControls);
             const categorizedItem = {
@@ -1090,12 +1102,12 @@ export async function inspectResults(
                 sourceCategories: source?.categories || [],
             };
             if ( source?.verdict !== undefined ) {
-                return record(categorizedItem, source.verdict, source.reasons);
+                return { decision: record(categorizedItem, source.verdict, source.reasons) };
             }
             if ( source?.platform === undefined ) {
                 const reasons = deterministicDomainReasons(item.url);
                 if ( reasons.length !== 0 ) {
-                    return record(categorizedItem, 'exclude', reasons);
+                    return { decision: record(categorizedItem, 'exclude', reasons) };
                 }
             }
             if ( useDecisionCache ) {
@@ -1104,12 +1116,39 @@ export async function inspectResults(
                     cacheFingerprint
                 );
                 if ( verdict !== undefined ) {
-                    return cachedRecord(categorizedItem, verdict);
+                    return { decision: cachedRecord(categorizedItem, verdict) };
                 }
             }
+            return { item: categorizedItem };
+        }));
+        if ( useDecisionCache ) {
+            lookupSharedExclusions(prepared.filter(entry => entry.item).map(entry => entry.item.url), sharedCompatibility).then(hits => {
+                if ( staleBatchReason() !== undefined || settings().enabled === false ) { return; }
+                const byURL = new Map(hits.map(hit => [ hit.url, hit ]));
+                const wasPaused = dispatchPaused;
+                dispatchPaused = true;
+                try {
+                    for ( const job of batchJobs ) {
+                        if ( job.finished ) { continue; }
+                        const hit = byURL.get(normalizeShareableURL(job.url));
+                        if ( hit === undefined ) { continue; }
+                        finish(job, {
+                            ...record(job, 'exclude', hit.reasons),
+                            observed_at: hit.observed_at, server_sourced: true, cached: true,
+                        });
+                    }
+                } finally {
+                    dispatchPaused = wasPaused;
+                    if ( wasPaused === false ) { dispatch(); }
+                }
+            }).catch(( ) => { });
+        }
+        results = await Promise.all(prepared.map(async entry => {
+            if ( entry.decision ) { return entry.decision; }
+            const item = entry.item;
             const staleReason = staleBatchReason();
             if ( staleReason !== undefined ) {
-                return record(categorizedItem, 'unresolved', [ {
+                return record(item, 'unresolved', [ {
                     kind: staleReason,
                 } ]);
             }
@@ -1119,10 +1158,10 @@ export async function inspectResults(
                     ? undefined
                     : getContributionEpoch();
                 pending = enqueue(sourceTabId, sourceTab.windowId, {
-                    ...categorizedItem,
+                    ...item,
                     captureDocument: options.captureDocuments === true || epoch !== undefined,
                     contributionEpoch: epoch,
-                    platform: source?.platform,
+                    platform: sourceDecision(item.url, currentSettings.sourceControls)?.platform,
                     sourceControls: currentSettings.sourceControls,
                 }, batchJobs);
                 seen.set(item.url, pending);
@@ -1130,13 +1169,14 @@ export async function inspectResults(
                     pending.then(result => decisionCache.put([ {
                         url: item.url,
                         verdict: result.verdict,
+                        observed_at: result.observed_at,
                     } ], cacheFingerprint)).catch(( ) => { });
                 }
             }
             return pending.then(result => ({ ...result, id: item.id }));
         }).map(pending => Promise.resolve(pending).then(result => {
             if ( result.cached !== true ) {
-                enqueueCandidates([ result ]).catch(( ) => { });
+                enqueueObservations([ result ]).catch(( ) => { });
             }
             completed += 1;
             browser.tabs.sendMessage(sourceTabId, {
@@ -1208,6 +1248,9 @@ export function filterInspectionRequest(fctxt, requestId) {
     if ( job === undefined ) { return; }
     if ( fctxt.isRootDocument() ) {
         job.destinationURL = fctxt.url.split('#', 1)[0];
+        if ( job.observedURL?.split('#', 1)[0] !== job.destinationURL ) {
+            job.observedURL = undefined;
+        }
         job.loaded = false;
         job.contentReadyAt = undefined;
         job.committedNavigationId = undefined;
@@ -1218,6 +1261,7 @@ export function filterInspectionRequest(fctxt, requestId) {
         job.setCookies = [];
         job.navigationId += 1;
         job.statusCode = undefined;
+        job.localConnection = false;
         resetScroll(job);
         clearTimeout(job.settleTimer);
     }
@@ -1275,13 +1319,17 @@ export function filterInspectionHeaders(
     fctxt,
     responseHeaders,
     requestHeaders,
-    statusCode
+    statusCode,
+    proxyInfo
 ) {
     const job = inspectionTabs.get(fctxt.tabId);
     if ( job === undefined ) { return; }
     let downloadable = false;
     if ( fctxt.isRootDocument() ) {
         job.statusCode = statusCode;
+        job.localConnection = (!proxyInfo || proxyInfo.type === 'direct') && fctxt.getIPAddress().toLowerCase().split(/\s+/).some(address =>
+            isLANAddress(address) || /^fe[89ab][0-9a-f]:/.test(address)
+        );
         job.rootHeaders = {};
         job.setCookies = [];
         for ( const header of responseHeaders ) {
@@ -1474,6 +1522,9 @@ browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
     }
     const job = inspectionTabs.get(tabId);
     if ( job === undefined ) { return; }
+    if ( typeof changeInfo.url === 'string' && /^https?:/.test(changeInfo.url) ) {
+        job.observedURL = withoutTextDirective(changeInfo.url);
+    }
     if ( changeInfo.status === 'loading' ) {
         job.loaded = false;
         clearTimeout(job.settleTimer);
@@ -1491,6 +1542,7 @@ browser.webNavigation.onCommitted.addListener(details => {
     const job = inspectionTabs.get(details.tabId);
     if ( job === undefined ) { return; }
     // History restoration can commit a new document without a network request.
+    job.observedURL = withoutTextDirective(details.url);
     if ( job.committedNavigationId !== undefined ) {
         job.statusCode = undefined;
         job.requests.clear();

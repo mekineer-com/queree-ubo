@@ -1,16 +1,18 @@
 /* globals browser */
 
 import {
-    contributionDocument,
+    contributionObservation,
     enqueue,
     nextBatch,
+    normalizeShareableURL,
     sanitizeState,
-    shareableDecisionURL,
+    sharedReasonKinds,
 } from './contribution-core.js';
 import { decisionPolicyRevision } from './policy.js';
 import µb from '../background.js';
 
 const endpoint = 'https://api.quer.ee/v1/discoveries';
+const lookupEndpoint = new URL('/v1/exclusions', endpoint).href;
 const storageKey = 'quereeContributionState';
 const alarmName = 'quereeContributionRetry';
 const keyPattern = /^qk_[A-Za-z0-9_-]{43}$/;
@@ -61,18 +63,18 @@ function entryId() {
     return crypto.randomUUID();
 }
 
-export async function enqueueCandidates(decisions) {
+export async function enqueueObservations(decisions) {
     if ( contributionAllowed === false ) { return; }
     const generation = permissionGeneration;
     const entries = [];
     for ( const decision of decisions ) {
         if ( decision.contribution_epoch !== generation ) { continue; }
-        if ( shareableDecisionURL(decision) === undefined ) { continue; }
+        if ( decision.cached || decision.server_sourced ) { continue; }
         const details = await producer(decision);
         if ( details === undefined ) { continue; }
-        const document = contributionDocument(decision, details);
-        if ( document === undefined ) { continue; }
-        entries.push({ id: entryId(), url: document.url, document, producer: details });
+        const observation = contributionObservation(decision, details);
+        if ( observation === undefined ) { continue; }
+        entries.push({ id: entryId(), ...observation });
     }
     if ( entries.length === 0 ) { return; }
     await mutate(state => {
@@ -83,6 +85,47 @@ export async function enqueueCandidates(decisions) {
         Object.assign(state, enqueue(state, entries));
     });
     if ( contributionAllowed ) { pump(); }
+}
+
+export async function lookupSharedExclusions(rawURLs, compatibility) {
+    if ( contributionAllowed === false ) { return []; }
+    const generation = permissionGeneration;
+    const key = await mutate(state => state.consent ? state.key : '');
+    if ( generation !== permissionGeneration || contributionAllowed === false || keyPattern.test(key) === false ) { return []; }
+    const urls = Array.from(new Set(rawURLs.map(normalizeShareableURL).filter(Boolean)));
+    const results = [];
+    for ( let offset = 0; offset < urls.length; offset += 20 ) {
+        const group = urls.slice(offset, offset + 20);
+        const payload = { schema: 1, policy_revision: decisionPolicyRevision, compatibility, urls: group };
+        if ( new TextEncoder().encode(JSON.stringify(payload)).length > 32 * 1024 ) { continue; }
+        const controller = new AbortController();
+        const timeout = setTimeout(( ) => controller.abort(), 1500);
+        try {
+            if ( contributionAllowed === false || generation !== permissionGeneration ) { return []; }
+            const response = await fetch(lookupEndpoint, {
+                method: 'POST', headers: { 'Authorization': `Bearer ${key}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload), cache: 'no-store', credentials: 'omit',
+                redirect: 'error', referrerPolicy: 'no-referrer', signal: controller.signal,
+            });
+            if ( response.ok === false ) { continue; }
+            const raw = await response.text();
+            if ( new TextEncoder().encode(raw).length > 32 * 1024 ) { continue; }
+            const body = JSON.parse(raw);
+            if ( body.schema !== 1 || Array.isArray(body.exclusions) === false || body.exclusions.length > 20 ) { continue; }
+            for ( const item of body.exclusions ) {
+                const stamp = Date.parse(item?.observed_at);
+                if (
+                    group.includes(item?.url) === false || Number.isFinite(stamp) === false ||
+                    stamp > Date.now() + 300e3 || stamp <= Date.now() - 180 * 864e5 ||
+                    Array.isArray(item.reasons) === false || item.reasons.length > 8
+                ) { continue; }
+                const reasons = item.reasons.filter(reason => sharedReasonKinds.has(reason?.kind));
+                if ( reasons.length ) { results.push({ ...item, reasons }); }
+            }
+        } catch { /* A lookup miss leaves local inspection running. */ }
+        finally { clearTimeout(timeout); }
+    }
+    return contributionAllowed && generation === permissionGeneration ? results : [];
 }
 
 async function retry(reason, retryAfter = 0) {
@@ -171,7 +214,7 @@ async function send(snapshot) {
         });
         return false;
     }
-    if ( snapshot.batch.payload.schema === 2 ) {
+    if ( snapshot.batch.payload.schema === 2 && snapshot.batch.payload.document !== undefined ) {
         if ( body?.schema !== 2 || body.status !== 'acknowledged' ) {
             await retry('invalid_response');
             return false;
@@ -186,7 +229,7 @@ async function send(snapshot) {
         });
         return true;
     }
-    if ( body?.schema !== 1 || Array.isArray(body.results) === false ) {
+    if ( body?.schema !== snapshot.batch.payload.schema || Array.isArray(body.results) === false ) {
         await retry('invalid_response');
         return false;
     }

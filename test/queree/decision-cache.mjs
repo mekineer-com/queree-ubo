@@ -9,7 +9,7 @@ assert.equal(
     canonicalPageURL(
         'HTTPS://Example.COM:443/Article?utm_source=google&id=7#details'
     ),
-    'https://example.com/Article?id=7'
+    'https://example.com/Article?id=7#details'
 );
 assert.equal(
     canonicalPageURL(
@@ -29,6 +29,14 @@ assert.equal(
 );
 assert.equal(canonicalPageURL('not a URL'), undefined);
 assert.equal(canonicalPageURL('file:///tmp/page.html'), undefined);
+assert.equal(
+    canonicalPageURL('https://example.com/guide#:~:text=chapter'),
+    'https://example.com/guide'
+);
+assert.equal(
+    canonicalPageURL('https://example.com/guide#/chapter:~:text=section'),
+    'https://example.com/guide#/chapter'
+);
 for ( const [ tracked, clean ] of [
     [
         'https://e.com/p?a=b,c:d/e&utm_source=x',
@@ -117,7 +125,7 @@ const changedAdvertisingFingerprint = await decisionPolicyFingerprint(
     sourceControls,
     'ad-profile-b'
 );
-assert.notEqual(fingerprint, changedAdvertisingFingerprint);
+assert.equal(fingerprint, changedAdvertisingFingerprint);
 assert.equal(
     await decisionPolicyFingerprint(
         { domain_lists: [ { sha256: 'a'.repeat(64) } ] },
@@ -190,4 +198,14 @@ assert.equal(
 );
 assert.equal(errors.length, 1);
 
-console.log('Passed: conservative Quer.ee decision-cache URL identity');
+const sharedStorage = new MemoryStorage();
+const sharedCache = createDecisionCache(sharedStorage, { now: () => time });
+await sharedCache.put([{
+    url:'https://example.net/#/one', verdict:'exclude',
+    observed_at:new Date(time - 170 * 864e5).toISOString(),
+}], fingerprint);
+assert.equal(await sharedCache.get('https://example.net/#/one',fingerprint),'exclude');
+assert.equal(await sharedCache.get('https://example.net/#/two',fingerprint),undefined);
+time += 11 * 864e5;
+assert.equal(await sharedCache.get('https://example.net/#/one',fingerprint),undefined);
+console.log('Passed: cache separates routes and preserves shared exclusion expiry');

@@ -34,10 +34,17 @@ function currentDay(now) {
     return Math.floor(now() / millisecondsPerDay);
 }
 
+export function withoutTextDirective(rawURL) {
+    const hash = rawURL.indexOf('#');
+    const directive = hash === -1 ? -1 : rawURL.indexOf(':~:', hash);
+    if ( directive === -1 ) { return rawURL; }
+    return rawURL.slice(0, directive === hash + 1 ? hash : directive);
+}
+
 export function canonicalPageURL(rawURL) {
     let url;
     try {
-        url = new URL(rawURL);
+        url = new URL(withoutTextDirective(rawURL));
     } catch {
         return;
     }
@@ -52,7 +59,6 @@ export function canonicalPageURL(rawURL) {
     ) {
         return;
     }
-    url.hash = '';
     if ( url.search === '' ) { return url.href; }
     const parts = url.search.slice(1).split('&');
     const kept = parts.filter(part => {
@@ -69,9 +75,10 @@ export function canonicalPageURL(rawURL) {
     if ( kept.length === parts.length ) { return url.href; }
     const base = new URL(url.href);
     base.search = '';
+    base.hash = '';
     return kept.length === 0
-        ? base.href
-        : `${base.href}?${kept.join('&')}`;
+        ? `${base.href}${url.hash}`
+        : `${base.href}?${kept.join('&')}${url.hash}`;
 }
 
 function liveEntry(value, day) {
@@ -90,16 +97,27 @@ function report(onError, reason) {
 
 export async function decisionPolicyFingerprint(
     deterministicProfile,
-    sourceControls,
-    advertisingProfileVersion
+    sourceControls
 ) {
     return sha256(JSON.stringify([
         1,
         decisionPolicyRevision,
         deterministicProfile,
         sourceControls,
-        advertisingProfileVersion,
     ]));
+}
+
+export async function sharedDecisionCompatibility(profile) {
+    const inputs = {
+        advertising: [],
+        affiliate_link: [ profile.affiliate_referral_lists?.map(({ name, sha256 }) => ({ name, sha256 })) ],
+        commercial_store: [ profile.engine, profile.fingerprints ],
+        paid_promotion: [],
+        commercial_domain: [ profile.domain_lists ],
+    };
+    return Object.fromEntries(await Promise.all(Object.entries(inputs).map(async ([kind, data]) =>
+        [ kind, `sha256:${await sha256(JSON.stringify([ decisionPolicyRevision, kind, ...data ]))}` ]
+    )));
 }
 
 async function decisionKey(rawURL, policyFingerprint) {
@@ -209,8 +227,11 @@ class DecisionCache {
                 if ( key === undefined ) { continue; }
                 const value = [
                     decision.verdict === 'candidate' ? 'p' : 'x',
-                    day + lifetime,
+                    Math.min(day, Number.isFinite(Date.parse(decision.observed_at))
+                        ? Math.floor(Date.parse(decision.observed_at) / millisecondsPerDay)
+                        : day) + lifetime,
                 ];
+                if ( value[1] <= day ) { continue; }
                 entries.set(key, value);
                 additions[key] = value;
             }

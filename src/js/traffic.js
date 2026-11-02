@@ -21,6 +21,8 @@
 
 /******************************************************************************/
 
+/* globals browser */
+
 import * as fc from  './filtering-context.js';
 import * as sfp from './static-filtering-parser.js';
 import {
@@ -495,7 +497,8 @@ function onHeadersReceived(details) {
         fctxt,
         details.responseHeaders || [],
         requestHeadersManager.lookup(details),
-        details.statusCode
+        details.statusCode,
+        details.proxyInfo
     );
     if ( quereeResult !== undefined ) { return quereeResult; }
     const isRootDoc = fctxt.itype === fctxt.MAIN_FRAME;

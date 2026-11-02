@@ -13,6 +13,7 @@ import {fileURLToPath} from 'node:url';
 import {readFileSync} from 'node:fs';
 import { restrictedSourceNamespaceFromHostname } from '../../src/js/queree/restricted-namespaces.js';
 import vm from 'node:vm';
+import { withoutTextDirective } from '../../src/js/queree/decision-cache.js';
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const domainIndex = readFileSync(root + '/src/assets/queree/domain-index.bin');
 loadDomainIndexFromBuffer(domainIndex.buffer.slice(
@@ -150,8 +151,9 @@ const rawURLs=[
  'https://example.org/direct',
 ];
 const headings=rawURLs.map(href=>{
-    const anchor={href,closest:()=>({})};
-    return {closest:()=>anchor};
+    const container={querySelector:()=>({textContent:'Search description'})};
+    const anchor={href,closest:()=>container,setAttribute(name,value){assert.equal(name,'href');this.href=value;}};
+    return {closest:()=>anchor,textContent:'Search title'};
 });
 headings.push({closest:()=>({href:'https://not-a-result.example/',closest:()=>null})});
 const context={
@@ -163,6 +165,9 @@ const results=vm.runInContext('(function(){'+collectCode+';return collect()})()'
 assert.deepEqual(Array.from(results,x=>x.url),[
  rawURLs[0], 'https://example.net/page',rawURLs[3],rawURLs[4],
 ]);
+assert.equal(results[1].anchor.href,'https://example.net/page');
+assert.equal(results[1].result_title,'Search title');
+assert.equal(results[1].result_description,'Search description');
 console.log('Passed: only links inside Google result containers are collected');
 const bingURLs=[
     'https://example.org/birding',
@@ -172,9 +177,9 @@ const bingURLs=[
 const bingRedirect='https://www.bing.com/ck/a?u=a1'+Buffer.from(bingURLs[0]).toString('base64url');
 const malformedBingRedirect='https://www.bing.com/ck/a?p=missing-target';
 const bingHeadings=[bingRedirect,bingURLs[1],bingURLs[2],malformedBingRedirect].map(href=>{
-    const container={};
-    const anchor={href,closest:()=>container};
-    return {querySelector:()=>anchor};
+    const container={querySelector:()=>({textContent:'Bing description'})};
+    const anchor={href,closest:()=>container,setAttribute(name,value){assert.equal(name,'href');this.href=value;}};
+    return {querySelector:()=>anchor,textContent:'Bing title'};
 });
 bingHeadings.push({querySelector:()=>null});
 const bingResults=vm.runInNewContext('(function(){'+collectCode+';return collect()})()',{
@@ -186,6 +191,8 @@ assert.deepEqual(Array.from(bingResults,x=>x.url),[
     ...bingURLs,
     malformedBingRedirect,
 ]);
+assert.equal(bingResults[0].anchor.href,bingURLs[0]);
+assert.equal(bingResults[0].result_description,'Bing description');
 assert.deepEqual(
     JSON.parse(JSON.stringify(bingResults[2].sourceReasons)),
     [ { kind:'search_advertising',engine:'bing',medium:'cpc' } ]
@@ -364,7 +371,7 @@ assert.match(
     /const requiredLists = \[ 'adguard-generic' \];/,
     'Quer.ee eligibility must not classify ordinary EasyList tracking blocks as advertising'
 );
-assert.match(controller, /currentSettings\.sourceControls,\s*profile\.version/);
+assert.match(controller, /decisionPolicyFingerprint\(\s*deterministicProfile,\s*currentSettings\.sourceControls\s*\)/);
 assert.match(inspector, /advertising\.contentURL = \[ snapshot \]/);
 assert.match(inspector, /snapshot = 'assets\/queree\/adguard-ads\.txt'/);
 assert.match(controller, /@@\|\|static\.ads-twitter\.com\/uwt\.js\$script/);
@@ -485,6 +492,7 @@ const captureCandidate = vm.runInNewContext('(' + controller.slice(
         get: async () => ({ url: captureTabURL }),
     } },
     record: (_job, verdict, reasons = []) => ({ verdict, reasons }),
+    withoutTextDirective,
 });
 const captureJob = {
     captureDocument: false,
@@ -565,6 +573,7 @@ const checkCompletion = vm.runInNewContext('(' + controller.slice(
 ) + ')', {
     browser,
     candidateRecord: async () => 'candidate',
+    withoutTextDirective,
     commerceDecision: async () => undefined,
     platformDecision: async () => platformResult,
     Date,
@@ -646,6 +655,7 @@ vm.runInNewContext(controller.slice(
     inspectionTabs: new Map([[1, job]]),
     cancelSource: () => {},
     observeHistoryCommit: () => {},
+    withoutTextDirective,
     resetScroll: target => { target.scrollDone = false; },
     Date,
     clearTimeout,

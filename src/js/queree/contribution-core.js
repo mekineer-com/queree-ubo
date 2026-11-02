@@ -23,28 +23,30 @@ export function emptyState() {
 }
 
 export function normalizeShareableURL(raw) {
-    if ( typeof raw !== 'string' || raw.includes('?') || raw.includes('#') ) {
+    if ( typeof raw !== 'string' ) {
         return;
     }
     let url;
     try { url = new URL(raw); } catch { return; }
     if ( /^https?:$/.test(url.protocol) === false ) { return; }
     if ( url.username || url.password ) { return; }
-    if ( url.pathname.includes(';') ) { return; }
-    const hostname = url.hostname.toLowerCase();
+    const hostname = url.hostname.toLowerCase().replace(/\.$/, '');
     if (
         hostname === 'localhost' ||
         hostname.endsWith('.localhost') ||
         hostname.endsWith('.local') ||
         hostname.endsWith('.home.arpa') ||
         hostname.endsWith('.internal') ||
+        [ 'routerlogin.net', 'routerlogin.com', 'tplinkwifi.net' ].includes(hostname.replace(/^www\./, '')) ||
         hostname.includes('.') === false ||
         /^\d+(?:\.\d+){3}$/.test(hostname) ||
         hostname.startsWith('[')
     ) {
         return;
     }
-    const normalized = url.href;
+    url.hostname = hostname;
+    const normalized = canonicalPageURL(url.href);
+    if ( normalized === undefined ) { return; }
     if ( encoder.encode(normalized).length > 2048 ) { return; }
     return normalized;
 }
@@ -90,12 +92,12 @@ function mayIndex(directives) {
     return true;
 }
 
-export function contributionDocument(decision, producer) {
+export function contributionDocument(decision, producer, metadata = {}) {
     const original = shareableDecisionURL(decision);
     const source = decision?.document;
     const url = normalizeShareableURL(source?.url);
     if (
-        original === undefined || url === undefined ||
+        (original === undefined && metadata.result === undefined) || url === undefined ||
         source?.schema !== 1 ||
         typeof source.title !== 'string' ||
         typeof source.body !== 'string' ||
@@ -118,7 +120,7 @@ export function contributionDocument(decision, producer) {
         truncated: source.truncated,
         indexing_directives: source.indexing_directives,
     };
-    const payload = { schema: 2, producer, document };
+    const payload = { schema: 2, producer, ...metadata, document };
     if ( bytes(payload) <= maxBatchBytes ) { return document; }
     const characters = Array.from(document.body);
     let low = 0;
@@ -133,6 +135,54 @@ export function contributionDocument(decision, producer) {
     document.body = characters.slice(0, low).join('');
     if ( document.body === '' || bytes(payload) > maxBatchBytes ) { return; }
     return document;
+}
+
+export const sharedReasonKinds = new Set([
+    'advertising', 'affiliate_link', 'commercial_store', 'paid_promotion', 'commercial_domain',
+]);
+
+export function contributionObservation(value, producer) {
+    if ( value.cached || value.server_sourced ) { return; }
+    const observed = Date.parse(value.observed_at);
+    if ( Number.isFinite(observed) === false ) { return; }
+    const finalURL = normalizeShareableURL(value.document?.url || value.url);
+    const resultURL = normalizeShareableURL(value.original_url) || finalURL;
+    if ( resultURL === undefined ) { return; }
+    const result = { url: resultURL };
+    const decision = {
+        verdict: value.verdict, observed_at: value.observed_at,
+        compatibility: value.shared_compatibility || {}, reasons: [],
+    };
+    if ( value.verdict === 'exclude' ) {
+        for ( const reason of value.reasons || [] ) {
+            if ( sharedReasonKinds.has(reason.kind) === false ) { continue; }
+            const clean = { kind: reason.kind };
+            for ( const name of [ 'rule', 'list' ] ) {
+                if ( typeof reason[name] === 'string' ) { clean[name] = reason[name].slice(0, 256); }
+            }
+            let host = reason.matched_hostname;
+            if ( host === undefined && reason.request_url ) {
+                try { host = new URL(reason.request_url).hostname; } catch { }
+            }
+            if ( typeof host === 'string' ) { clean.host = host.slice(0, 253); }
+            decision.reasons.push(clean);
+            if ( decision.reasons.length === 8 ) { break; }
+        }
+        if ( decision.reasons.length === 0 ) { return; }
+        if ( value.final_url && finalURL ) { decision.final_url = finalURL; }
+        return { url: finalURL || resultURL, result, decision, producer };
+    }
+    if ( value.verdict !== 'candidate' ) { return; }
+    for ( const [name, field, limit] of [
+        [ 'title', 'result_title', 512 ], [ 'description', 'result_description', 1024 ],
+    ] ) {
+        if ( typeof value[field] === 'string' && value[field] !== '' ) {
+            result[name] = Array.from(value[field]).slice(0, limit).join('');
+        }
+    }
+    const document = contributionDocument(value, producer, { result, decision });
+    if ( document === undefined ) { return; }
+    return { url: document.url, result, decision, document, producer };
 }
 
 export function sanitizeState(raw, now = Date.now()) {
@@ -176,7 +226,10 @@ export function enqueue(state, entries, now = Date.now()) {
     for ( const entry of entries ) {
         const index = existing.get(entry.url);
         if ( index !== undefined ) {
-            if ( entry.document !== undefined && state.outbox[index].document === undefined ) {
+            if (
+                Date.parse(entry.decision?.observed_at) >= (Date.parse(state.outbox[index].decision?.observed_at) || 0) ||
+                (entry.document !== undefined && state.outbox[index].document === undefined)
+            ) {
                 state.outbox[index] = { ...entry, addedAt: now };
             }
             continue;
@@ -193,13 +246,30 @@ export function nextBatch(state) {
     if ( first.document !== undefined ) {
         return {
             entries: [ first ],
-            payload: { schema: 2, producer: first.producer, document: first.document },
+            payload: {
+                schema: 2, producer: first.producer, result: first.result,
+                decision: first.decision, document: first.document,
+            },
         };
+    }
+    if ( first.decision?.verdict === 'exclude' ) {
+        const entries = [];
+        for ( const entry of state.outbox ) {
+            if ( entry.decision?.verdict !== 'exclude' || JSON.stringify(entry.producer) !== JSON.stringify(first.producer) ) { continue; }
+            const candidate = [ ...entries, entry ];
+            const exclusions = candidate.map(item => ({ result: item.result, decision: item.decision }));
+            if ( candidate.length > maxBatchEntries || bytes({ schema: 2, producer: first.producer, exclusions }) > maxBatchBytes ) { break; }
+            entries.push(entry);
+        }
+        return { entries, payload: {
+            schema: 2, producer: first.producer,
+            exclusions: entries.map(entry => ({ result: entry.result, decision: entry.decision })),
+        } };
     }
     const producerJSON = JSON.stringify(first.producer);
     const entries = [];
     for ( const entry of state.outbox ) {
-        if ( entry.document !== undefined ) { continue; }
+        if ( entry.document !== undefined || entry.decision !== undefined ) { continue; }
         if ( JSON.stringify(entry.producer) !== producerJSON ) { continue; }
         const candidate = [ ...entries, entry ];
         const payload = {
@@ -221,3 +291,4 @@ export function nextBatch(state) {
         },
     };
 }
+import { canonicalPageURL } from './decision-cache.js';

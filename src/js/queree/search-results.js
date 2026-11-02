@@ -64,6 +64,7 @@
                 headingSelector: '#b_results > li.b_algo h2',
                 panelRoot: '#b_content',
                 containerSelector: '#b_results > li.b_algo',
+                descriptionSelector: '.b_caption p',
                 stableLinkParameters: [ 'u' ],
                 isRedirectURL: url =>
                     url.hostname === 'www.bing.com' && url.pathname === '/ck/a',
@@ -119,6 +120,7 @@
                 headingSelector: 'h3',
                 panelRoot: '#search',
                 containerSelector: '.MjjYud',
+                descriptionSelector: '[data-sncf], .VwiC3b',
                 stableLinkParameters: [ 'q', 'url' ],
                 isRedirectURL: url =>
                     /(^|\.)google\./.test(url.hostname) &&
@@ -406,12 +408,22 @@
             url = adapter.resultURL(url);
             if ( url === undefined ) { continue; }
             if ( /^https?:$/.test(url.protocol) === false ) { continue; }
+            if ( url.hash.includes(':~:') ) {
+                url.hash = url.hash.split(':~:', 1)[0];
+                if ( url.hash === '#' ) { url.hash = ''; }
+            }
+            if ( adapter.isRedirectURL(new URL(anchor.href)) && url.href !== anchor.href ) {
+                anchor.setAttribute('href', url.href);
+            }
             processed.add(anchor);
+            const container = anchor.closest(adapter.containerSelector);
             out.push({
                 id: `${Date.now()}-${out.length}`,
                 url: url.href,
                 anchor,
                 heading,
+                result_title: Array.from(heading.textContent?.trim() || '').slice(0, 512).join(''),
+                result_description: Array.from(container?.querySelector(adapter.descriptionSelector)?.textContent?.trim() || '').slice(0, 1024).join(''),
                 sourceReasons: adapter.sourceReasons(url),
             });
         }
@@ -554,10 +566,12 @@
             decisions = await vAPI.messaging.send('queree', {
                 what: 'inspectResults',
                 batchId,
-                items: freshItems.map(({ id, url, sourceReasons }) => ({
+                items: freshItems.map(({ id, url, sourceReasons, result_title, result_description }) => ({
                     id,
                     url,
                     sourceReasons,
+                    result_title,
+                    result_description,
                 })),
             });
         } finally {

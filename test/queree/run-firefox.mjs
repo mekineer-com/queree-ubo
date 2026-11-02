@@ -59,6 +59,9 @@ const readinessExpected = {
 };
 const scriptletStates = [];
 const contributionRequests = [];
+const exclusionRequests = [];
+let sharedLoadingVisits = 0;
+let sharedQueuedVisits = 0;
 const upgradedSockets = new Set();
 
 function page(body, title = 'Fixture') {
@@ -66,19 +69,37 @@ function page(body, title = 'Fixture') {
 }
 
 const server = createServer((request, response) => {
+    if ( request.url === '/v1/exclusions' ) {
+        const chunks = [];
+        request.on('data', chunk => chunks.push(chunk));
+        request.on('end', () => {
+            const body = JSON.parse(Buffer.concat(chunks).toString());
+            const exclusions = body.urls.filter(url => /\/shared-(?:loading|queued)$/.test(url)).map(url => ({
+                url, observed_at: new Date(Date.now() - 170 * 864e5).toISOString(),
+                reasons: [{ kind: 'advertising' }],
+            }));
+            setTimeout(() => {
+                response.setHeader('content-type', 'application/json');
+                response.end(JSON.stringify({ schema: 1, exclusions }));
+            }, exclusions.length ? 200 : 0);
+        });
+        return;
+    }
     if ( request.url === '/v1/discoveries' ) {
         const chunks = [];
         request.on('data', chunk => chunks.push(chunk));
         request.on('end', ( ) => {
             const body = JSON.parse(Buffer.concat(chunks).toString());
-            contributionRequests.push({
+            (body.exclusions ? exclusionRequests : contributionRequests).push({
                 authorization: request.headers.authorization,
                 body,
             });
             response.setHeader('content-type', 'application/json');
             response.statusCode = 202;
             response.end(JSON.stringify(body.schema === 2
-                ? { schema: 2, status: 'acknowledged' }
+                ? body.exclusions
+                    ? { schema: 2, results: body.exclusions.map((_,index) => ({ index, status: 'acknowledged' })) }
+                    : { schema: 2, status: 'acknowledged' }
                 : {
                     schema: 1,
                     results: body.urls.map((url, index) => ({
@@ -90,6 +111,27 @@ const server = createServer((request, response) => {
         return;
     }
     response.setHeader('content-type', 'text/html; charset=utf-8');
+    if ( request.url?.startsWith('/search-shared') ) {
+        const origin = `http://localhost:${server.address().port}`;
+        response.end(page(`<main id="search">${['loading','clean','queued'].map(kind =>
+            `<div class="MjjYud"><a href="${origin}/shared-${kind}"><h3>Shared ${kind}</h3></a></div>`
+        ).join('')}</main>`));
+        return;
+    }
+    if ( request.url === '/shared-loading' ) {
+        sharedLoadingVisits++;
+        setTimeout(() => response.end(page('A page which should be cancelled during loading.')), 8000);
+        return;
+    }
+    if ( request.url === '/shared-queued' ) {
+        sharedQueuedVisits++;
+        response.end(page('A page which should be cancelled while queued.'));
+        return;
+    }
+    if ( request.url === '/shared-clean' ) {
+        response.end(page('<p>Independent local inspection of a small personal garden.</p>'));
+        return;
+    }
     if ( request.url === '/search-readiness' ) {
         const origin = `http://localhost:${server.address().port}`;
         response.end(page(`<main id="search">${Object.keys(readinessExpected)
@@ -299,7 +341,7 @@ const server = createServer((request, response) => {
         response.end(page(`
             <main id="search">
                 <div class="MjjYud" id="ad-group"><div class="MjjYud" id="ad-result"><div data-snhf><a href="${origin}/ad"><div><h3>Ad page</h3></div></a></div><div data-sncf>Ad page snippet</div></div></div>
-                <div class="MjjYud" id="clean-result"><a href="${origin}/clean"><h3>Clean page</h3></a><a href="${origin}/ad">Citation</a></div>
+                <div class="MjjYud" id="clean-result"><a href="${origin}/clean"><h3>Clean page</h3></a><div data-sncf>Clean page description</div><a href="${origin}/ad">Citation</a></div>
                 <div class="MjjYud" id="challenge-result"><a href="${origin}/challenge"><h3>Challenge page</h3></a></div>
                 <div class="MjjYud" id="method-result"><a href="${origin}/method"><h3>HEAD ad request</h3></a></div>
                 <div class="MjjYud" id="store-result"><a href="${origin}/store-global"><h3>Store global</h3></a></div>
@@ -931,6 +973,14 @@ try {
         throw new Error('Could not configure the contribution fixture endpoint');
     }
     await writeFile(contributionPath, fixtureContribution);
+    const controllerPath = resolve(extension, 'js/queree/controller.js');
+    const controllerSource = await readFile(controllerPath, 'utf8');
+    const fixtureController = controllerSource.replace(
+        'isLANAddress(address) ||',
+        "(isLANAddress(address) && address !== '127.0.0.1' && address !== '::1') ||"
+    );
+    if ( fixtureController === controllerSource ) { throw new Error('Could not allow fixture loopback capture'); }
+    await writeFile(controllerPath, fixtureController);
     const contributionCorePath = resolve(
         extension, 'js/queree/contribution-core.js'
     );
@@ -1220,7 +1270,8 @@ try {
         contribution.body.document?.url !== `${origin}/clean` ||
         typeof contribution.body.document?.body !== 'string' ||
         contribution.body.document.body === '' ||
-        Object.keys(contribution.body).sort().join(',') !== 'document,producer,schema'
+        contribution.body.result?.description !== 'Clean page description' ||
+        Object.keys(contribution.body).sort().join(',') !== 'decision,document,producer,result,schema'
     ) {
         throw new Error(`Contribution boundary failed: ${JSON.stringify(contributionRequests)}`);
     }
@@ -1247,6 +1298,19 @@ try {
     ) {
         throw new Error(`Decision-cache hit failed: ${JSON.stringify({
             cacheHit, cachePageVisits, contributions: contributionRequests.length,
+        })}`);
+    }
+    const reportsBeforeShared = exclusionRequests.length;
+    await navigate(endpoint, session, `${origin}/search-shared`);
+    const sharedResult = await waitForResults(endpoint, session);
+    if (
+        sharedResult.status !== '2 excluded, 0 unresolved' ||
+        sharedLoadingVisits > 1 || sharedQueuedVisits !== 0 ||
+        exclusionRequests.length !== reportsBeforeShared
+    ) {
+        throw new Error(`Shared exclusion cancellation failed: ${JSON.stringify({
+            sharedResult, sharedLoadingVisits, sharedQueuedVisits,
+            exclusionReports: exclusionRequests.length - reportsBeforeShared,
         })}`);
     }
     await configureAside(endpoint, session, extensionURL, {
@@ -1550,6 +1614,7 @@ try {
         trustedIsolation: trusted,
         bing,
         affiliate,
+        sharedExclusions: { result: sharedResult, sharedLoadingVisits, sharedQueuedVisits },
         concurrency: { maxActive: maxSlowActive, result: concurrency },
         streaming,
         errors,

@@ -9,15 +9,12 @@ const source = readFileSync(
     'utf8'
 );
 
-function capture({ title = '', body = '', robots = [], protectedText = [] } = {}) {
+function capture({ title = '', body = '', robots = [] } = {}) {
     return vm.runInNewContext(source, {
         document: {
             title,
             body: { innerText: body },
             querySelectorAll: selector => {
-                if ( selector.startsWith('form,') ) {
-                    return protectedText.map(innerText => ({ innerText }));
-                }
                 assert.equal(selector, 'meta[name="robots" i]');
                 return robots.map(content => ({ content }));
             },
@@ -49,14 +46,6 @@ assert.deepEqual(
     []
 );
 assert.equal(result.extraction_version, 'rendered-text-v2');
-
-assert.equal(capture({
-    body: 'Article\nPrivate form input\nMore article',
-    protectedText: [ 'Private form input' ],
-}).body, 'Article\nMore article');
-assert.equal(capture({
-    body: 'Article', protectedText: [ 'Unmatched editable text' ],
-}), undefined);
 
 const oversized = capture({ body: 'x'.repeat(40000) });
 assert.equal(oversized.body.length, 32768);
