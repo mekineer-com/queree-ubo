@@ -127,7 +127,7 @@ const userSettingsDefault = {
     quereeIncludeProfessionalPublications: false,
     quereeIncludePublicInterestOrganizations: true,
     quereeCleanHistory: true,
-    quereeSimultaneousInspections: 4,
+    quereeSimultaneousInspections: 6,
     requestLogMaxEntries: 1000,
     showIconBadge: true,
     suspendUntilListsAreLoaded: vAPI.Net.canSuspend(),

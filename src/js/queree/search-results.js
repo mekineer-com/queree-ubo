@@ -19,6 +19,7 @@
     let enabled = false;
     let settingEnabled = false;
     let generation = 0;
+    let restoreGeneration = 0;
     let running = false;
     let rescan = false;
     let excludedVisible = false;
@@ -563,7 +564,7 @@
         startProgress(freshItems.length);
         let decisions;
         try {
-            decisions = await vAPI.messaging.send('queree', {
+            const request = {
                 what: 'inspectResults',
                 batchId,
                 items: freshItems.map(({ id, url, sourceReasons, result_title, result_description }) => ({
@@ -573,7 +574,15 @@
                     result_title,
                     result_description,
                 })),
-            });
+            };
+            let sentAtRestore;
+            do {
+                sentAtRestore = restoreGeneration;
+                decisions = await vAPI.messaging.send('queree', request);
+            } while (
+                decisions === undefined && sentAtRestore !== restoreGeneration &&
+                enabled && generation === scanGeneration
+            );
         } finally {
             stopProgress();
             activeBatchId = undefined;
@@ -593,6 +602,11 @@
                 apply(item, decision, pendingSelectors);
             }
             await addExclusionSelectors(pendingSelectors);
+        } else {
+            for ( const item of freshItems ) {
+                if ( recorded.has(item.url) ) { continue; }
+                processed.delete(item.anchor);
+            }
         }
         activeItems.clear();
         updateStatus();
@@ -673,6 +687,14 @@
             stop();
         }
     }
+
+    window.addEventListener('pageshow', event => {
+        if ( event.persisted !== true || enabled === false ) { return; }
+        restoreGeneration += 1;
+        // Cached pages can retain a port whose background reply was lost.
+        vAPI.messaging.destroyPort();
+        scheduleScan();
+    });
 
     browser.runtime.onMessage.addListener(message => {
         if ( message?.what === 'quereeInspectionProgress' ) {

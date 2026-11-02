@@ -78,7 +78,7 @@ assert.equal(
     'https://quer.ee/extension/updates.json'
 );
 assert.equal(manifest.browser_specific_settings.gecko_android, undefined);
-assert.equal(releaseVersion, '2.1.0');
+assert.equal(releaseVersion, '2.1.1');
 assert(manifest.permissions.includes('contextualIdentities'));
 assert(manifest.permissions.includes('cookies'));
 assert.match(quereeScript, /permissions\.request\(\{\s*data_collection:/);
@@ -121,11 +121,18 @@ const syncSearchModeCode = source.slice(
 );
 let imageMode = false;
 const modeChanges = [];
+let restoredPage;
 const syncSearchMode = vm.runInNewContext(syncSearchModeCode + ';syncSearchMode', {
-    settingEnabled: true,
+    settingEnabled: true, enabled: true, restoreGeneration: 0,
     isGoogleImages: () => imageMode,
     start: () => modeChanges.push('start'),
     stop: () => modeChanges.push('stop'),
+    window: { addEventListener: (name, listener) => {
+        assert.equal(name, 'pageshow');
+        restoredPage = listener;
+    } },
+    vAPI: { messaging: { destroyPort: () => modeChanges.push('reconnect') } },
+    scheduleScan: () => modeChanges.push('scan'),
 });
 syncSearchMode();
 imageMode = true;
@@ -133,6 +140,10 @@ syncSearchMode();
 imageMode = false;
 syncSearchMode();
 assert.deepEqual(modeChanges, [ 'start', 'stop', 'start' ]);
+restoredPage({ persisted: false });
+assert.equal(modeChanges.length, 3, 'Ordinary page loads do not reset messaging');
+restoredPage({ persisted: true });
+assert.deepEqual(modeChanges.slice(3), [ 'reconnect', 'scan' ]);
 assert.match(
     readFileSync(root + '/src/js/queree/controller.js', 'utf8'),
     /onHistoryStateUpdated\.addListener/
@@ -327,7 +338,7 @@ assert.match(privacy, /final check is not atomic/);
 assert.match(controller, /kind: 'download_response'/);
 console.log('Passed: Firefox inspections have disposable state and guarded history');
 assert.match(controller, /const maxSimultaneousInspections = 8;/);
-assert.match(background, /quereeSimultaneousInspections: 4/);
+assert.match(background, /quereeSimultaneousInspections: 6/);
 assert.match(quereePage, /max="8"[^>]+quereeSimultaneousInspections/);
 assert.match(quereePage, /hidden, disposable Firefox tabs/);
 assert.match(quereePage, /removes inspection-only visits from history when it can distinguish them from your own browsing/);
@@ -366,6 +377,126 @@ assert.match(source, /progressDots = \(progressDots \+ 1\) % 4/);
 assert.match(controller, /what: 'quereeInspectionProgress'/);
 assert.match(controller, /decision: \{\s*id: result\.id/);
 console.log('Passed: each settled decision reports bounded batch progress');
+for ( const restoring of [ false, true ] ) {
+    const items = [
+        { id: 'done', url: 'https://personal.example/done', anchor: {} },
+        { id: 'pending', url: 'https://personal.example/pending', anchor: {} },
+    ];
+    const processed = new WeakSet();
+    const recorded = new Map();
+    const requests = [];
+    let settle;
+    const scanCode = source.slice(
+        source.indexOf('    async function scan('),
+        source.indexOf('    function stop(')
+    );
+    const scanContext = {
+        enabled: true, generation: 1, restoreGeneration: 0, running: false, rescan: false,
+        emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
+        activeBatchId: undefined, scanTimer: undefined,
+        activeItems: new Map(), recorded, processed,
+        isGoogleImages: () => false,
+        collect: () => items.filter(item => {
+            if ( processed.has(item.anchor) ) { return false; }
+            processed.add(item.anchor);
+            return true;
+        }),
+        ensurePanel() {}, startProgress() {}, stopProgress() {}, updateStatus() {},
+        addExclusionSelectors: async () => {},
+        apply() {}, clearTimeout() {}, setTimeout() {},
+        vAPI: { messaging: { send: (_channel, message) => {
+            requests.push(message);
+            return new Promise(resolve => { settle = resolve; });
+        } } },
+    };
+    const scan = vm.runInNewContext(`${scanCode}; scan`, scanContext);
+    const interrupted = scan();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    recorded.set(items[0].url, { id: 'done', verdict: 'candidate' });
+    if ( restoring ) { scanContext.restoreGeneration += 1; }
+    settle(undefined); // uBO resolves pending calls this way when a port is lost.
+    if ( restoring ) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        assert.equal(requests.length, 2);
+        assert.equal(requests[1], requests[0], 'Back reattaches the original batch');
+        settle(items.map(item => ({ id: item.id, verdict: 'candidate' })));
+        await interrupted;
+        assert.equal(recorded.size, 2);
+        continue;
+    }
+    await interrupted;
+    assert.equal(processed.has(items[0].anchor), true);
+    assert.equal(processed.has(items[1].anchor), false,
+        'Losing a reply must allow unfinished anchors to be collected again');
+    const resumed = scan();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.deepEqual(Array.from(requests[1].items, item => item.id), [ 'pending' ]);
+    settle([ { id: 'pending', verdict: 'candidate' } ]);
+    await resumed;
+    assert.equal(recorded.size, 2);
+}
+console.log('Passed: interrupted inspection retries only unfinished results');
+{
+    const sourceStates = new Map();
+    const sourceJobs = new Map();
+    const cancelled = [];
+    let started = 0;
+    let settle;
+    const lifecycle = vm.runInNewContext(
+        controller.slice(controller.indexOf('function searchPageURL('),
+            controller.indexOf('async function inspectBatch('))
+            .replace('export async function', 'async function') +
+        controller.slice(controller.indexOf('function cancelSource('),
+            controller.indexOf('function resetProfile(')) +
+        ';({ inspectResults, updateSourceLocation, cancelSource })', {
+            sourceStates, sourceJobs, maxAwaySearches: 2, policyGeneration: 0,
+            settings: () => ({ enabled: true }), recoverInspectionTabs() {},
+            browser: { tabs: { get: async id => ({ id }) } },
+            inspectBatch: () => {
+                started += 1;
+                return new Promise(resolve => { settle = resolve; });
+            },
+            cancelJobs: (jobs, kind) => cancelled.push([ ...jobs, kind ]),
+            clearTimeout() {}, URL, Date,
+        }
+    );
+    const searchURL = 'https://www.google.com/search?q=birds';
+    const first = lifecycle.inspectResults(1, [], searchURL, 'batch-1');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const original = sourceStates.get(1);
+    sourceJobs.set(1, new Set([ 'job-1' ]));
+    lifecycle.updateSourceLocation(1, 'https://personal.example/');
+    assert.notEqual(original.awayAt, undefined);
+    const reattached = lifecycle.inspectResults(1, [], searchURL, 'batch-1');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(started, 1, 'Back must not create a new batch or reset its deadline');
+    lifecycle.updateSourceLocation(1, searchURL + '&sei=navigation-token');
+    assert.equal(original.awayAt, undefined);
+    assert.equal(original.generation, 0, 'Back must not cancel existing jobs');
+    settle([ { verdict: 'unresolved', reasons: [ { kind: 'batch_timeout' } ] } ]);
+    const results = await first;
+    assert.equal(await reattached, results);
+    assert.equal(await lifecycle.inspectResults(1, [], searchURL, 'batch-1'), results,
+        'Results completed while away, including timeouts, must survive Back');
+    sourceJobs.delete(1);
+    for ( const id of [ 2, 3, 4 ] ) {
+        sourceStates.set(id, { generation: 0, pageURL: searchURL, pending: true });
+        sourceJobs.set(id, new Set([ `job-${id}` ]));
+    }
+    for ( const id of [ 1, 2, 3 ] ) {
+        lifecycle.updateSourceLocation(id, 'https://personal.example/');
+    }
+    assert.equal(cancelled.length, 0, 'Completed searches do not consume away slots');
+    lifecycle.updateSourceLocation(4, 'https://personal.example/');
+    assert.equal(sourceStates.has(2), false, 'A third pending away search evicts the oldest');
+    assert.equal(sourceStates.has(1), true, 'Completed results remain available for Back');
+    assert.deepEqual(cancelled[0], [ 'job-2', 'away_search_limit' ]);
+    lifecycle.updateSourceLocation(3, 'https://www.google.com/search?q=other');
+    assert.equal(sourceStates.has(3), false, 'A different search replaces prior work');
+    lifecycle.cancelSource(4);
+    assert.equal(sourceStates.has(4), false, 'Closing a source tab releases its batch');
+}
+console.log('Passed: bounded away searches retain results and original deadlines');
 assert.match(
     controller,
     /const requiredLists = \[ 'adguard-generic' \];/,
@@ -653,7 +784,7 @@ vm.runInNewContext(controller.slice(
 ), {
     browser,
     inspectionTabs: new Map([[1, job]]),
-    cancelSource: () => {},
+    updateSourceLocation: () => {},
     observeHistoryCommit: () => {},
     withoutTextDirective,
     resetScroll: target => { target.scrollDone = false; },
@@ -732,12 +863,13 @@ const bundledUploads = [];
 let bundledFingerprint = 'first-policy';
 const bundledContext = {
     browser: { tabs: {
-        get: async () => ({ windowId: 1 }),
+        get: async id => ({ id, windowId: 1 }),
         sendMessage: async () => {},
     } },
     recoverInspectionTabs() {},
     settings: () => ({ enabled: true, simultaneousInspections: 2, sourceControls: {} }),
     sourceStates: new Map(), sourceJobs: new Map(), policyGeneration: 0,
+    cancelSource() {},
     searchPageURL: value => value,
     loadEngine: async () => {},
     deterministicProfile: {},
@@ -761,13 +893,14 @@ const bundledContext = {
     setTimeout: () => 1, clearTimeout() {},
     inspectionTimeout: 90000, batchTimeoutSlack: 10000,
 };
-const inspectBundled = vm.runInNewContext('(' + controller.slice(
+const inspectBundled = vm.runInNewContext(controller.slice(
     controller.indexOf('export async function inspectResults(') + 'export '.length,
     controller.indexOf('export function isInspectionTab(')
-) + ')', bundledContext);
+) + ';inspectResults', bundledContext);
 const bundledItem = { id: 'bundled', url: 'https://store.example/item' };
+let bundledBatch = 0;
 const inspectBundledAgain = () => inspectBundled(
-    1, [bundledItem], 'https://www.google.com/search?q=tools', 'bundled-batch'
+    1, [bundledItem], 'https://www.google.com/search?q=tools', `bundled-batch-${++bundledBatch}`
 );
 assert.equal((await inspectBundledAgain())[0].verdict, 'exclude');
 assert.equal(bundledUploads.length, 1);
@@ -792,6 +925,35 @@ bundledContext.getContributionEpoch = () => undefined;
 bundledContext.decisionCache.get = async () => { throw new Error('Non-contributors do not need this lookup'); };
 assert.equal((await inspectBundledAgain())[0].verdict, 'exclude');
 console.log('Passed: bundled exclusions contribute once per policy without losing corrections');
+{
+    let expire;
+    const queued = [];
+    bundledContext.setTimeout = callback => { expire = callback; return 1; };
+    bundledContext.deterministicDomainReasons = () => [];
+    bundledContext.decisionCache.get = async () => undefined;
+    bundledContext.normalizeShareableURL = () => undefined;
+    bundledContext.enqueue = (_tab, _window, item, jobs) => new Promise(resolve => {
+        const job = { item, resolve };
+        queued.push(job);
+        jobs.add(job);
+    });
+    bundledContext.cancelJobs = (jobs, kind) => {
+        for ( const job of jobs ) {
+            job.resolve({ ...job.item, verdict: 'unresolved', reasons: [ { kind } ] });
+        }
+    };
+    const pending = inspectBundledAgain();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(queued.length, 1);
+    expire();
+    const result = await pending;
+    assert.equal(result[0].verdict, 'unresolved');
+    assert.equal(result[0].reasons[0].kind, 'batch_timeout');
+    assert.equal(await inspectBundled(1, [bundledItem],
+        'https://www.google.com/search?q=tools', `bundled-batch-${bundledBatch}`), result);
+    assert.equal(queued.length, 1, 'Returning to an expired search does not restart it');
+}
+console.log('Passed: whole-search timeout settles queued work and survives reconnection');
 
 const sourceCode = controller.slice(
     controller.indexOf('function sourceDecision('),

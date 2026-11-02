@@ -67,6 +67,7 @@ const inspectionTimeout = 90000;
 const batchTimeoutSlack = 10000;
 const resourceCleanupTimeout = 5000;
 const maxSimultaneousInspections = 8;
+const maxAwaySearches = 2;
 const commerceConfidence = 50;
 const affiliateReferralThreshold = 3;
 const challengeTitle = /(?:just a moment|attention required|verify you are human|prove your humanity)/i;
@@ -180,7 +181,7 @@ function settings() {
             1,
             Math.min(
                 maxSimultaneousInspections,
-                Math.floor(Number(µb.userSettings.quereeSimultaneousInspections) || 4)
+                Math.floor(Number(µb.userSettings.quereeSimultaneousInspections) || 6)
             )
         ),
     };
@@ -1041,11 +1042,29 @@ export async function inspectResults(
                 : 'private_window_unsupported',
         } ]));
     }
-    let source = sourceStates.get(sourceTabId);
-    if ( source === undefined ) {
-        source = { generation: 0, calls: 0, pageURL: searchPageURL(sourceURL) };
-        sourceStates.set(sourceTabId, source);
+    const pageURL = searchPageURL(sourceURL);
+    const previous = sourceStates.get(sourceTabId);
+    if (
+        typeof batchId === 'string' && previous?.batchId === batchId &&
+        previous.pageURL === pageURL &&
+        previous.policyGeneration === policyGeneration &&
+        previous.captureDocuments === (options.captureDocuments === true)
+    ) {
+        return previous.promise;
     }
+    cancelSource(sourceTabId, 'source_changed');
+    const source = {
+        generation: 0, pageURL, batchId, policyGeneration, pending: true,
+        captureDocuments: options.captureDocuments === true,
+    };
+    sourceStates.set(sourceTabId, source);
+    source.promise = inspectBatch(sourceTab, items, batchId, options, source, currentSettings)
+        .finally(( ) => { source.pending = false; });
+    return source.promise;
+}
+
+async function inspectBatch(sourceTab, items, batchId, options, source, currentSettings) {
+    const sourceTabId = sourceTab.id;
     const sourceGeneration = source.generation;
     const expectedPolicyGeneration = policyGeneration;
     let timedOut = false;
@@ -1057,20 +1076,15 @@ export async function inspectResults(
         }
     };
     const useDecisionCache = options.captureDocuments !== true;
-    source.calls += 1;
     try {
         await loadEngine();
     } catch {
-        source.calls -= 1;
-        if ( source.calls === 0 ) { sourceStates.delete(sourceTabId); }
         return items.map(item => record(item, 'unresolved', [
             { kind: 'profile_unavailable', detail: profileFailure },
         ]));
     }
     const staleReason = staleBatchReason();
     if ( settings().enabled === false || staleReason !== undefined ) {
-        source.calls -= 1;
-        if ( source.calls === 0 ) { sourceStates.delete(sourceTabId); }
         const kind = settings().enabled === false
             ? 'filtering_disabled'
             : staleReason;
@@ -1204,10 +1218,6 @@ export async function inspectResults(
         })));
     } finally {
         clearTimeout(batchTimer);
-    }
-    source.calls -= 1;
-    if ( source.calls === 0 && sourceJobs.has(sourceTabId) === false ) {
-        sourceStates.delete(sourceTabId);
     }
     if ( options.captureDocuments === true ) { return results; }
     return results.map(result => {
@@ -1445,24 +1455,35 @@ function cancelSource(tabId, kind = 'source_closed', detail = '') {
     if ( source !== undefined ) {
         clearTimeout(source.navigationTimer);
         source.generation += 1;
+        sourceStates.delete(tabId);
     }
     const jobs = sourceJobs.get(tabId);
     if ( jobs === undefined ) { return; }
     cancelJobs(jobs, kind, detail);
 }
 
-function changedSearchPageParts(before, after) {
-    const oldURL = new URL(before);
-    const newURL = new URL(after);
-    if ( oldURL.origin !== newURL.origin || oldURL.pathname !== newURL.pathname ) {
-        return `${oldURL.hostname}${oldURL.pathname}->` +
-            `${newURL.hostname}${newURL.pathname}`;
+function updateSourceLocation(tabId, url) {
+    const source = sourceStates.get(tabId);
+    if ( source === undefined ) { return; }
+    if ( searchPageURL(url) === source.pageURL ) {
+        source.awayAt = undefined;
+        return;
     }
-    const keys = new Set([ ...oldURL.searchParams.keys(), ...newURL.searchParams.keys() ]);
-    return Array.from(keys).filter(key =>
-        oldURL.searchParams.getAll(key).join('\n') !==
-            newURL.searchParams.getAll(key).join('\n')
-    ).sort().join(',');
+    const next = new URL(url);
+    if (
+        next.pathname === '/search' &&
+        (/(^|\.)google\./.test(next.hostname) || next.hostname === 'www.bing.com')
+    ) {
+        cancelSource(tabId, 'source_changed');
+        return;
+    }
+    source.awayAt ??= Date.now();
+    const away = Array.from(sourceStates).filter(([, state]) =>
+        state.pending && state.awayAt !== undefined
+    ).sort((a, b) => a[1].awayAt - b[1].awayAt);
+    while ( away.length > maxAwaySearches ) {
+        cancelSource(away.shift()[0], 'away_search_limit');
+    }
 }
 
 function resetProfile(kind, detail = '') {
@@ -1521,13 +1542,7 @@ browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
             } catch {
                 return;
             }
-            const nextPageURL = searchPageURL(tab.url);
-            if ( nextPageURL === source.pageURL ) { return; }
-            cancelSource(
-                tabId,
-                'source_navigated',
-                `changed:${changedSearchPageParts(source.pageURL, nextPageURL)}`
-            );
+            updateSourceLocation(tabId, tab.url);
         }, 1000);
     }
     const job = inspectionTabs.get(tabId);
@@ -1548,7 +1563,7 @@ browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
 browser.webNavigation.onCommitted.addListener(details => {
     if ( details.frameId !== 0 ) { return; }
     observeHistoryCommit(details);
-    cancelSource(details.tabId, 'source_navigated', 'document_committed');
+    updateSourceLocation(details.tabId, details.url);
     const job = inspectionTabs.get(details.tabId);
     if ( job === undefined ) { return; }
     // History restoration can commit a new document without a network request.

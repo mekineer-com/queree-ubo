@@ -28,6 +28,7 @@ const extension = resolve(work, 'extension');
 const testXPI = resolve(work, 'queree-test.xpi');
 const inspectionTimeout = 90000;
 const readinessConcurrency = 4;
+const historyNavigationOnly = process.argv.includes('--history-navigation-only');
 const batchTimeoutSlack = 10000;
 
 let slowActive = 0;
@@ -63,12 +64,35 @@ const exclusionRequests = [];
 let sharedLoadingVisits = 0;
 let sharedQueuedVisits = 0;
 const upgradedSockets = new Set();
+const navigationVisits = new Map();
 
 function page(body, title = 'Fixture') {
     return `<!doctype html><meta charset="utf-8"><title>${title}</title>${body}`;
 }
 
 const server = createServer((request, response) => {
+    if ( request.url?.startsWith('/search-history-navigation') ) {
+        const origin = `http://localhost:${server.address().port}`;
+        const suffix = request.url.includes('timeout=1') ? '?stuck=1' : '';
+        response.end(page(`<main id="search">${Array.from({ length: 9 }, (_, i) =>
+            `<div class="MjjYud" id="history-result-${i}"><a href="${origin}/history-page-${i}${suffix}"><h3>History result ${i}</h3></a></div>`
+        ).join('')}</main><a id="leave-search" href="/clean">Visit a result</a>
+        <script>
+            window.restoreEvents = [];
+            addEventListener('pageshow', event => restoreEvents.push(event.persisted));
+        </script>`, 'History navigation fixture'));
+        return;
+    }
+    if ( request.url?.startsWith('/history-page-') ) {
+        navigationVisits.set(request.url, (navigationVisits.get(request.url) || 0) + 1);
+        const respond = () => response.end(page('<p>Personal history fixture page.</p>'));
+        if ( request.url.startsWith('/history-page-0') ) { respond(); }
+        else {
+            const timer = setTimeout(respond, request.url.includes('stuck=1') ? 40000 : 1000);
+            response.on('close', () => clearTimeout(timer));
+        }
+        return;
+    }
     if ( request.url === '/v1/exclusions' ) {
         const chunks = [];
         request.on('data', chunk => chunks.push(chunk));
@@ -975,11 +999,21 @@ try {
     await writeFile(contributionPath, fixtureContribution);
     const controllerPath = resolve(extension, 'js/queree/controller.js');
     const controllerSource = await readFile(controllerPath, 'utf8');
-    const fixtureController = controllerSource.replace(
+    let fixtureController = controllerSource.replace(
         'isLANAddress(address) ||',
         "(isLANAddress(address) && address !== '127.0.0.1' && address !== '::1') ||"
     );
     if ( fixtureController === controllerSource ) { throw new Error('Could not allow fixture loopback capture'); }
+    if ( historyNavigationOnly ) {
+        // Exercise real cleanup and navigation with short local-fixture deadlines.
+        fixtureController = fixtureController
+            .replace('const observationPeriod = 20000;', 'const observationPeriod = 2000;')
+            .replace('const inspectionTimeout = 90000;', 'const inspectionTimeout = 6000;')
+            .replace('const batchTimeoutSlack = 10000;', 'const batchTimeoutSlack = 1000;')
+            .replace('const settleDelay = 3000;', 'const settleDelay = 250;')
+            .replace('const scrollInterval = 750;', 'const scrollInterval = 100;')
+            .replace('const scrollLimit = 20;', 'const scrollLimit = 3;');
+    }
     await writeFile(controllerPath, fixtureController);
     const contributionCorePath = resolve(
         extension, 'js/queree/contribution-core.js'
@@ -1096,7 +1130,10 @@ try {
     const extensionURL = `moz-extension://${uuid}`;
     await configure(endpoint, session, extensionURL, {
         userFilters: 'localhost##+js(set-constant, quereePersonalScriptlet, 1)\n',
-        settings: { autoUpdate: false },
+        settings: {
+            autoUpdate: false,
+            ...(historyNavigationOnly ? { quereeSimultaneousInspections: 2 } : {}),
+        },
         contributionKey: `qk_${'x'.repeat(43)}`,
         contributionConsent: true,
     });
@@ -1104,6 +1141,34 @@ try {
     await sleep(1000);
 
     const origin = `http://localhost:${server.address().port}`;
+    if ( historyNavigationOnly ) {
+        for ( const timeout of [ false, true ] ) {
+        navigationVisits.clear();
+        await navigate(endpoint, session, `${origin}/search-history-navigation${timeout ? '?timeout=1' : ''}`);
+        const before = await waitForValue(endpoint, session, `
+            return document.querySelector('#queree-results-control span')?.textContent || '';
+        `, value => /^[1-8] of 9 results inspected/.test(value), 45000);
+        await execute(endpoint, session, `document.querySelector('#leave-search').click()`);
+        await waitForValue(endpoint, session, 'return location.pathname', value => value === '/clean');
+        await sleep(timeout ? 35000 : 1000);
+        await webdriverRequest(endpoint, `/session/${session}/back`, {});
+        const restored = await execute(endpoint, session, 'return window.restoreEvents');
+        if ( restored?.includes(true) !== true ) {
+            throw new Error(`Search page was not restored from history cache: ${JSON.stringify(restored)}`);
+        }
+        const after = await waitForResults(endpoint, session, 60000);
+        const expectedUnresolved = timeout ? 8 : 0;
+        if ( after.unresolved !== expectedUnresolved || after.status !== `0 excluded, ${expectedUnresolved} unresolved` ) {
+            throw new Error(`Back navigation lost inspections: ${JSON.stringify(after)}`);
+        }
+        if ( Array.from(navigationVisits.values()).some(count => count !== 1) ) {
+            throw new Error('Back navigation repeated an inspection or restarted a timeout');
+        }
+        const tabs = await webdriverRequest(endpoint, `/session/${session}/window/handles`);
+        if ( tabs.length !== 1 ) { throw new Error(`Inspection tabs were not closed: ${tabs.length}`); }
+        console.log(JSON.stringify({ passed: true, timeout, before, restored, after, visits: Object.fromEntries(navigationVisits) }));
+        }
+    } else {
     scriptletStates.length = 0;
     await navigate(endpoint, session, `${origin}/search`);
     const result = await waitForResults(endpoint, session);
@@ -1627,6 +1692,7 @@ try {
         disabledHistoryCleanup: disabledHistoryState,
         disabled: true,
     }, null, 2));
+    }
 } finally {
     if ( session !== undefined ) {
         await fetch(`http://127.0.0.1:4461/session/${session}`, {
