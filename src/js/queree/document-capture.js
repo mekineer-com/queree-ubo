@@ -20,7 +20,7 @@
         .join('\n');
     const metaRobots = Array.from(document.querySelectorAll(
         'meta[name="robots" i]'
-    ), element => String(element.content || '').trim().slice(0, 512)).filter(Boolean);
+    ), element => String(element.content || '').trim()).filter(Boolean);
     return {
         schema: 1,
         url: location.href,
@@ -29,7 +29,9 @@
         extraction_version: 'rendered-text-v2',
         truncated: normalizedBody.length > bodyLimit,
         indexing_directives: {
-            meta_robots: metaRobots.slice(0, 8),
+            complete: metaRobots.length <= 8 &&
+                metaRobots.every(value => value.length <= 512),
+            meta_robots: metaRobots.slice(0, 8).map(value => value.slice(0, 512)),
             x_robots_tag: [],
         },
     };

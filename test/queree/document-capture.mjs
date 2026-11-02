@@ -39,6 +39,7 @@ assert.deepEqual(
     JSON.parse(JSON.stringify(result.indexing_directives.meta_robots)),
     [ 'noindex, follow', 'max-snippet:50' ]
 );
+assert.equal(result.indexing_directives.complete, true);
 assert.equal(result.truncated, false);
 assert.deepEqual(
     JSON.parse(JSON.stringify(result.indexing_directives.x_robots_tag)),
@@ -50,5 +51,11 @@ const oversized = capture({ body: 'x'.repeat(40000) });
 assert.equal(oversized.body.length, 32768);
 assert.equal(oversized.truncated, true);
 assert.ok(capture({ title: 't'.repeat(600) }).title.length === 512);
+assert.equal(capture({
+    robots: Array(8).fill('index, follow').concat('noindex'),
+}).indexing_directives.complete, false);
+assert.equal(capture({
+    robots: [ `${'index,'.repeat(100)}noindex` ],
+}).indexing_directives.complete, false);
 
 console.log('Passed: document capture is normalized and bounded');

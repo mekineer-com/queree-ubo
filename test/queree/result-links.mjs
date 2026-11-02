@@ -418,7 +418,7 @@ const capturedDocument = {
     body: 'Article text.',
     extraction_version: 'rendered-text-v2',
     truncated: false,
-    indexing_directives: { meta_robots: [], x_robots_tag: [] },
+    indexing_directives: { complete: true, meta_robots: [], x_robots_tag: [] },
 };
 const captureCandidate = vm.runInNewContext('(' + controller.slice(
     controller.indexOf('async function candidateRecord('),
@@ -454,6 +454,10 @@ assert.deepEqual(
     Array.from(captureResult.document.indexing_directives.x_robots_tag),
     [ 'noindex' ]
 );
+assert.equal(captureResult.document.indexing_directives.complete, true);
+captureJob.xRobotsTags = Array(9).fill('index');
+captureResult = await captureCandidate(captureJob, 1, url);
+assert.equal(captureResult.document.indexing_directives.complete, false);
 captureTabURL = 'https://other.example/article';
 captureJob.captureDocument = false;
 assert.deepEqual(

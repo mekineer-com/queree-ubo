@@ -362,6 +362,10 @@ async function candidateRecord(job, navigationId, url) {
     const result = record(job, 'candidate');
     if ( documentError !== undefined ) { result.document_error = documentError; }
     if ( document === undefined ) { return result; }
+    document.indexing_directives.complete =
+        document.indexing_directives.complete === true &&
+        job.xRobotsTags.length <= 8 &&
+        job.xRobotsTags.every(value => value.length <= 1024);
     document.indexing_directives.x_robots_tag = job.xRobotsTags
         .slice(0, 8)
         .map(value => value.slice(0, 1024));
