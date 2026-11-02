@@ -37,11 +37,11 @@ Disabling Quer.ee prevents another result batch from starting. A batch already
 accepted while Quer.ee was enabled may finish its bounded inspections and cache
 or contribute their results.
 
-Quer.ee locally remembers hashes of recently inspected page URLs so the same
+Quer.ee locally remembers page decisions using URL hashes so the same
 page can reuse a passed or excluded decision without another hidden visit.
 Each entry stores a URL hash, verdict and expiry day. It stores neither the
 plaintext URL nor later access times, though the fixed lifetime makes the
-approximate inspection day inferable from the expiry. Someone able to read the
+approximate observation day inferable from the expiry. Someone able to read the
 browser profile can still test guessed URLs against their hashes. Entries expire
 automatically after 90 days for passed pages and 180 days for excluded pages;
 incompatible policy or source-setting changes are not reused.

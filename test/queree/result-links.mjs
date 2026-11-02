@@ -778,11 +778,19 @@ await inspectBundledAgain();
 assert.equal(bundledUploads.length, 2, 'Updated bundled lists must still publish corrections');
 bundledContext.decisionCache.get = async () => {
     bundledContext.policyGeneration += 1;
-    return 'exclude';
+    return undefined;
 };
+const cacheBeforeStale = bundledCache.size;
 assert.equal((await inspectBundledAgain())[0].verdict, 'unresolved');
 assert.equal(bundledUploads.length, 3);
 assert.equal(bundledUploads[2].verdict, 'unresolved', 'Stale cache lookups must not publish exclusions');
+assert.equal(bundledCache.size, cacheBeforeStale, 'A stale batch must not suppress a future correction');
+bundledContext.decisionCache.get = async () => undefined;
+bundledContext.decisionCache.put = async () => { throw new Error('Storage unavailable'); };
+assert.equal((await inspectBundledAgain())[0].verdict, 'exclude', 'Cache failures must not stop filtering');
+bundledContext.getContributionEpoch = () => undefined;
+bundledContext.decisionCache.get = async () => { throw new Error('Non-contributors do not need this lookup'); };
+assert.equal((await inspectBundledAgain())[0].verdict, 'exclude');
 console.log('Passed: bundled exclusions contribute once per policy without losing corrections');
 
 const sourceCode = controller.slice(

@@ -2,6 +2,7 @@ import {
     canonicalPageURL,
     createDecisionCache,
     decisionPolicyFingerprint,
+    sharedDecisionCompatibility,
 } from '../../src/js/queree/decision-cache.js';
 import assert from 'node:assert/strict';
 
@@ -114,6 +115,16 @@ const fingerprint = await decisionPolicyFingerprint(
     sourceControls,
     'ad-profile-a'
 );
+const affiliateProfile = { affiliate_referral_lists: [{
+    name: 'referral-list', sha256: 'a'.repeat(64), retrieved_at: 'old',
+    excluded_sources: [{ name: 'shorteners', sha256: 'b'.repeat(64), retrieved_at: 'old' }],
+}] };
+const affiliateCompatibility = await sharedDecisionCompatibility(affiliateProfile);
+affiliateProfile.affiliate_referral_lists[0].retrieved_at = 'new';
+affiliateProfile.affiliate_referral_lists[0].excluded_sources[0].retrieved_at = 'new';
+assert.equal((await sharedDecisionCompatibility(affiliateProfile)).affiliate_link, affiliateCompatibility.affiliate_link);
+affiliateProfile.affiliate_referral_lists[0].excluded_sources[0].sha256 = 'c'.repeat(64);
+assert.notEqual((await sharedDecisionCompatibility(affiliateProfile)).affiliate_link, affiliateCompatibility.affiliate_link);
 const changedFingerprint = await decisionPolicyFingerprint(
     { domain_lists: [ { sha256: 'a'.repeat(64) } ] },
     { ...sourceControls, professional_publication: true },
