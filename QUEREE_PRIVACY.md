@@ -57,21 +57,23 @@ transmit these data types:
   authorize contribution.
 - **Technical and interaction data:** extension release, policy revision, and
   filter/profile digests needed to identify which policy produced a candidate.
+- **Website content:** the title, a bounded portion of page text, and indexing
+  directives from eligible inspected results, including results not clicked.
 
-Quer.ee does not intentionally transmit search terms, clicks, full page content,
-cookies, or ordinary browsing history through this feature. Only bounded
-original result URLs without queries, fragments, credentials, or semicolon path
-parameters can enter the outbox. A URL path can itself contain identifying
-information, so users should not enable contribution if they do not want
-eligible result URLs shared.
+Quer.ee does not intentionally transmit search terms, clicks, HTML, cookies,
+form or editable content, or ordinary browsing history through this feature.
+Only bounded original and final result URLs without queries, fragments,
+credentials, or semicolon path parameters can enter the outbox. URL paths and
+page text can contain identifying information, so users should not enable
+contribution if they do not want eligible pages shared.
 
-The contribution endpoint stores normalized candidate URLs and the technical
-producer tuple for independent admission. It stores only a hash of the invitation
-key. The server necessarily receives the contributor's IP address and standard
-request headers while handling the request; API access logging is disabled.
-Candidate and admission records currently have no automatic deletion period and
-may remain as shared-index and operator evidence until the operator removes them.
+The contribution endpoint stores eligible page data and the technical producer
+tuple for the shared index. It stores only a hash of the invitation key, with a
+private association to contributed pages. The server receives the contributor's
+IP address and standard request headers while handling the request; API access
+logging is disabled. Records currently have no automatic deletion period and may
+remain until the operator removes them.
 
-Disabling contribution stops transmission and clears unsent URLs. It cannot
-recall URLs already received by the server. Revoking any Firefox data permission
+Disabling contribution stops transmission and clears unsent entries. It cannot
+recall data already received by the server. Revoking any Firefox data permission
 also disables contribution and clears the outbox.

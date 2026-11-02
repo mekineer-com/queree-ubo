@@ -18,6 +18,7 @@ const contributionDataPermissions = [
     'browsingActivity',
     'authenticationInfo',
     'technicalAndInteraction',
+    'websiteContent',
 ];
 
 function changeUserSetting(name, value) {

@@ -77,12 +77,15 @@ const server = createServer((request, response) => {
             });
             response.setHeader('content-type', 'application/json');
             response.statusCode = 202;
-            response.end(JSON.stringify({
-                schema: 1,
-                results: body.urls.map((url, index) => ({
-                    index, status: 'acknowledged',
-                })),
-            }));
+            response.end(JSON.stringify(body.schema === 2
+                ? { schema: 2, status: 'acknowledged' }
+                : {
+                    schema: 1,
+                    results: body.urls.map((url, index) => ({
+                        index, status: 'acknowledged',
+                    })),
+                }
+            ));
         });
         return;
     }
@@ -1213,9 +1216,11 @@ try {
     if (
         contributionRequests.length !== 1 ||
         contribution.authorization !== `Bearer qk_${'x'.repeat(43)}` ||
-        contribution.body.urls.length !== 1 ||
-        contribution.body.urls[0] !== `${origin}/clean` ||
-        Object.keys(contribution.body).sort().join(',') !== 'producer,schema,urls'
+        contribution.body.schema !== 2 ||
+        contribution.body.document?.url !== `${origin}/clean` ||
+        typeof contribution.body.document?.body !== 'string' ||
+        contribution.body.document.body === '' ||
+        Object.keys(contribution.body).sort().join(',') !== 'document,producer,schema'
     ) {
         throw new Error(`Contribution boundary failed: ${JSON.stringify(contributionRequests)}`);
     }

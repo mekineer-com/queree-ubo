@@ -20,6 +20,7 @@ import {
     setInspectionHistoryEnabled,
     trackInspectionRedirect,
 } from './inspection-history.js';
+import { canContribute, enqueueCandidates } from './contribution.js';
 import {
     createDecisionCache,
     decisionPolicyFingerprint,
@@ -45,7 +46,7 @@ import { approvedPlatformFromHostname } from './platforms.js';
 import cacheStorage from '../cachestorage.js';
 import commerceFingerprints from './vendor/commerce-fingerprints.js';
 import { detect } from './vendor/opentechalyzer/detect/engine.js';
-import { enqueueCandidates } from './contribution.js';
+import { normalizeShareableURL } from './contribution-core.js';
 import { onBroadcast } from '../broadcast.js';
 import publicSuffixList from '../../lib/publicsuffixlist/publicsuffixlist.js';
 import µb from '../background.js';
@@ -1112,7 +1113,9 @@ export async function inspectResults(
             if ( pending === undefined ) {
                 pending = enqueue(sourceTabId, sourceTab.windowId, {
                     ...categorizedItem,
-                    captureDocument: options.captureDocuments === true,
+                    captureDocument: options.captureDocuments === true || (
+                        canContribute() && normalizeShareableURL(item.url) !== undefined
+                    ),
                     platform: source?.platform,
                     sourceControls: currentSettings.sourceControls,
                 }, batchJobs);
@@ -1148,7 +1151,13 @@ export async function inspectResults(
         sourceStates.delete(sourceTabId);
     }
     enqueueCandidates(results.filter(result => result.cached !== true)).catch(( ) => { });
-    return results;
+    if ( options.captureDocuments === true ) { return results; }
+    return results.map(result => {
+        const visible = { ...result };
+        delete visible.document;
+        delete visible.document_error;
+        return visible;
+    });
 }
 
 export function isInspectionTab(tabId) {

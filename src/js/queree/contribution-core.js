@@ -1,4 +1,5 @@
 const encoder = new TextEncoder();
+const decoder = new TextDecoder();
 
 export const maxEntries = 100;
 export const maxOutboxBytes = 256 * 1024;
@@ -52,6 +53,81 @@ export function shareableDecisionURL(decision) {
     return normalizeShareableURL(decision.original_url);
 }
 
+function hasNoIndex(value) {
+    return /(?:^|[\s,])(?:noindex|none)(?=$|[\s,])/i.test(value);
+}
+
+function mayIndex(directives) {
+    if (
+        directives?.complete !== true ||
+        Array.isArray(directives.meta_robots) === false ||
+        Array.isArray(directives.x_robots_tag) === false ||
+        directives.meta_robots.some(value => typeof value !== 'string') ||
+        directives.x_robots_tag.some(value => typeof value !== 'string')
+    ) { return false; }
+    if ( directives.meta_robots.some(hasNoIndex) ) { return false; }
+    const valueDirectives = new Set([
+        'max-image-preview', 'max-snippet', 'max-video-preview', 'unavailable_after',
+    ]);
+    for ( const header of directives.x_robots_tag ) {
+        let scope;
+        for ( const part of header.toLowerCase().split(',') ) {
+            let directive = part.trim();
+            const colon = directive.indexOf(':');
+            if ( colon !== -1 ) {
+                const prefix = directive.slice(0, colon).trim();
+                if ( valueDirectives.has(prefix) === false ) {
+                    scope = prefix;
+                    directive = directive.slice(colon + 1).trim();
+                }
+            }
+            if ( (scope === undefined || scope === 'queree') && hasNoIndex(directive) ) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+export function contributionDocument(decision, producer) {
+    const url = shareableDecisionURL(decision);
+    const source = decision?.document;
+    if (
+        url === undefined ||
+        source?.schema !== 1 ||
+        normalizeShareableURL(source.url) !== url ||
+        typeof source.title !== 'string' ||
+        typeof source.body !== 'string' || source.body === '' ||
+        typeof source.extraction_version !== 'string' ||
+        typeof source.truncated !== 'boolean' ||
+        mayIndex(source.indexing_directives) === false
+    ) { return; }
+    const document = {
+        schema: 1,
+        url,
+        title: decoder.decode(encoder.encode(source.title)),
+        body: decoder.decode(encoder.encode(source.body)),
+        extraction_version: source.extraction_version,
+        truncated: source.truncated,
+        indexing_directives: source.indexing_directives,
+    };
+    const payload = { schema: 2, producer, document };
+    if ( bytes(payload) <= maxBatchBytes ) { return document; }
+    const characters = Array.from(document.body);
+    let low = 0;
+    let high = characters.length;
+    document.truncated = true;
+    while ( low < high ) {
+        const middle = Math.ceil((low + high) / 2);
+        document.body = characters.slice(0, middle).join('');
+        if ( bytes(payload) <= maxBatchBytes ) { low = middle; }
+        else { high = middle - 1; }
+    }
+    document.body = characters.slice(0, low).join('');
+    if ( document.body === '' || bytes(payload) > maxBatchBytes ) { return; }
+    return document;
+}
+
 export function sanitizeState(raw, now = Date.now()) {
     const state = emptyState();
     if ( raw instanceof Object ) {
@@ -101,9 +177,16 @@ export function enqueue(state, entries, now = Date.now()) {
 export function nextBatch(state) {
     const first = state.outbox[0];
     if ( first === undefined ) { return; }
+    if ( first.document !== undefined ) {
+        return {
+            entries: [ first ],
+            payload: { schema: 2, producer: first.producer, document: first.document },
+        };
+    }
     const producerJSON = JSON.stringify(first.producer);
     const entries = [];
     for ( const entry of state.outbox ) {
+        if ( entry.document !== undefined ) { continue; }
         if ( JSON.stringify(entry.producer) !== producerJSON ) { continue; }
         const candidate = [ ...entries, entry ];
         const payload = {

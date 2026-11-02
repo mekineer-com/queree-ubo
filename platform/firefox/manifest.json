@@ -24,7 +24,8 @@
         "optional": [
           "browsingActivity",
           "authenticationInfo",
-          "technicalAndInteraction"
+          "technicalAndInteraction",
+          "websiteContent"
         ]
       }
     }

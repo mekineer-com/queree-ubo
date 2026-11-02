@@ -67,6 +67,7 @@ assert.deepEqual(
             'browsingActivity',
             'authenticationInfo',
             'technicalAndInteraction',
+            'websiteContent',
         ],
     }
 );

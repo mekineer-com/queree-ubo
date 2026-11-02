@@ -1,6 +1,7 @@
 /* globals browser */
 
 import {
+    contributionDocument,
     enqueue,
     nextBatch,
     sanitizeState,
@@ -68,7 +69,9 @@ export async function enqueueCandidates(decisions) {
         if ( url === undefined ) { continue; }
         const details = await producer(decision);
         if ( details === undefined ) { continue; }
-        entries.push({ id: entryId(), url, producer: details });
+        const document = contributionDocument(decision, details);
+        if ( document === undefined ) { continue; }
+        entries.push({ id: entryId(), url, document, producer: details });
     }
     if ( entries.length === 0 ) { return; }
     await mutate(state => {
@@ -141,6 +144,21 @@ async function send(snapshot) {
             state.retryAt = 0;
         });
         return false;
+    }
+    if ( snapshot.batch.payload.schema === 2 ) {
+        if ( body?.schema !== 2 || body.status !== 'acknowledged' ) {
+            await retry('invalid_response');
+            return false;
+        }
+        await mutate(state => {
+            state.outbox = state.outbox.filter(entry =>
+                entry.id !== snapshot.batch.entries[0].id
+            );
+            state.attempts = 0;
+            state.retryAt = 0;
+            state.lastError = '';
+        });
+        return true;
     }
     if ( body?.schema !== 1 || Array.isArray(body.results) === false ) {
         await retry('invalid_response');
@@ -263,7 +281,12 @@ const contributionDataPermissions = new Set([
     'browsingActivity',
     'authenticationInfo',
     'technicalAndInteraction',
+    'websiteContent',
 ]);
+
+export function canContribute() {
+    return contributionAllowed;
+}
 
 function hasContributionDataPermissions(permissions) {
     const granted = new Set(permissions?.data_collection || []);
@@ -324,7 +347,13 @@ browser.permissions.onRemoved.addListener(permissions => {
         generation !== permissionGeneration ||
         hasContributionDataPermissions(permissions) === false
     ) {
-        await setContributionConsent(false);
+        await mutate(state => {
+            state.consent = false;
+            state.attempts = 0;
+            state.retryAt = 0;
+            state.lastError = '';
+            vAPI.alarms.clear(alarmName);
+        });
         return;
     }
     const consent = await mutate(state => state.consent === true);

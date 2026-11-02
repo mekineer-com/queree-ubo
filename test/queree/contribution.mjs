@@ -1,4 +1,5 @@
 import {
+    contributionDocument,
     emptyState,
     enqueue,
     maxAge,
@@ -83,5 +84,50 @@ const batch = nextBatch(state);
 assert.equal(batch.entries.length, 20);
 assert(batch.entries.every(entry => entry.producer.extension_release === 'test-a'));
 assert.deepEqual(batch.payload.urls, batch.entries.map(entry => entry.url));
+
+const capture = {
+    verdict: 'candidate',
+    original_url: 'https://example.com/article',
+    document: {
+        schema: 1,
+        url: 'https://example.com/article',
+        title: 'Personal garden',
+        body: '🌱'.repeat(20000),
+        extraction_version: 'rendered-text-v2',
+        truncated: false,
+        indexing_directives: { complete: true, meta_robots: [], x_robots_tag: [] },
+    },
+};
+const document = contributionDocument(capture, producer('a'));
+assert(document.body.length > 0);
+assert.equal(document.truncated, true);
+assert(new TextEncoder().encode(JSON.stringify({
+    schema: 2, producer: producer('a'), document,
+})).length <= 32 * 1024);
+assert.equal(contributionDocument({ ...capture, verdict: 'exclude' }, producer('a')), undefined);
+assert.equal(contributionDocument({ ...capture, document: {
+    ...capture.document, url: 'https://example.com/article?secret=1',
+} }, producer('a')), undefined);
+for ( const directives of [
+    { complete: false, meta_robots: [], x_robots_tag: [] },
+    { complete: true, meta_robots: [ 'noindex, follow' ], x_robots_tag: [] },
+    { complete: true, meta_robots: [], x_robots_tag: [ 'queree: noindex' ] },
+] ) {
+    assert.equal(contributionDocument({ ...capture, document: {
+        ...capture.document, indexing_directives: directives,
+    } }, producer('a')), undefined);
+}
+assert(contributionDocument({ ...capture, document: {
+    ...capture.document,
+    indexing_directives: {
+        complete: true, meta_robots: [], x_robots_tag: [ 'googlebot: noindex' ],
+    },
+} }, producer('a')));
+state = emptyState();
+state = enqueue(state, [{
+    id: 'document', url: capture.original_url, document, producer: producer('a'),
+}], 5000);
+assert.equal(nextBatch(state).payload.schema, 2);
+assert.deepEqual(nextBatch(state).payload.document, document);
 
 console.log('Passed: bounded local-only Quer.ee contribution queue');
