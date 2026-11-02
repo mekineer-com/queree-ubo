@@ -11,8 +11,10 @@ it does not receive cookies or logins from the user's ordinary tabs or another
 inspection. After the tab closes, Quer.ee removes the owned container instead
 of reusing its cookies and container-scoped site storage.
 Sites can still receive the user's IP address and ordinary browser/network
-metadata. Inspection tabs may appear in Firefox's Recently Closed Tabs, and
-other installed extensions may also run in the hidden tabs.
+metadata. Firefox normally removes closed inspection tabs from Recently Closed
+when their containers are deleted. If a window closes during an inspection, its
+saved tabs may include an inspection tab. Other installed extensions may also
+run in the hidden tabs.
 
 History cleanup is on by default and uses Firefox's `history` permission. Quer.ee checks
 an exact URL before inspection and preserves it when prior visits exist. After
