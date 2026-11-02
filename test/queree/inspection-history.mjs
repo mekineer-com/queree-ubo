@@ -73,7 +73,7 @@ resolveFinalVisits([ { visitTime: Date.now() } ]);
 await finishing;
 assert.equal(deleteCount, 0);
 
-await run({ final: [ { visitTime: Date.now() } ] });
+await run({ final: ( ) => [ { visitTime: Date.now() } ] });
 assert.equal(deleteCount, 1);
 
 tabId += 1;
