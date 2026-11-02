@@ -15,6 +15,8 @@ metadata. Firefox normally removes closed inspection tabs from Recently Closed
 when their containers are deleted. If a window closes during an inspection, its
 saved tabs may include an inspection tab. Other installed extensions may also
 run in the hidden tabs.
+Quer.ee tags its inspection tabs using Firefox's sessions API and closes tagged
+hidden tabs that are restored after the inspection has ended.
 
 History cleanup is on by default and uses Firefox's `history` permission. Quer.ee checks
 an exact URL before inspection and preserves it when prior visits exist. After

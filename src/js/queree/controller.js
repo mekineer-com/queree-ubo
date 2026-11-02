@@ -34,6 +34,10 @@ import {
     loadDomainIndex,
 } from './domain-index.js';
 import {
+    markInspectionTab,
+    startInspectionTabRecovery,
+} from './inspection-tab-recovery.js';
+import {
     restrictedSourceNamespaceFromHostname,
     restrictedSourceNamespaces,
 } from './restricted-namespaces.js';
@@ -808,6 +812,17 @@ async function start(job) {
         job.creating = false;
         if ( job.finished ) { return; }
         inspectionTabs.set(tab.id, job);
+        try {
+            await markInspectionTab(tab.id);
+        } catch (reason) {
+            if ( job.finished ) { return; }
+            finish(job, record(job, 'unresolved', [ {
+                kind: 'inspection_tag_failed',
+                detail: reason instanceof Error ? reason.message : String(reason),
+            } ]));
+            return;
+        }
+        if ( job.finished ) { return; }
         let hiddenTabIds;
         try {
             hiddenTabIds = await browser.tabs.hide(tab.id);
@@ -999,6 +1014,7 @@ export async function inspectResults(
     batchId,
     options = {}
 ) {
+    recoverInspectionTabs();
     const currentSettings = settings();
     if ( currentSettings.enabled === false ) { return []; }
     const sourceTab = await browser.tabs.get(sourceTabId).catch(( ) => undefined);
@@ -1518,3 +1534,7 @@ onBroadcast(message => {
         refreshProfile(message);
     }
 });
+
+const recoverInspectionTabs = startInspectionTabRecovery(
+    tabId => inspectionTabs.has(tabId)
+);
