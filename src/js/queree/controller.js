@@ -1491,6 +1491,18 @@ browser.webNavigation.onCommitted.addListener(details => {
     }).catch(( ) => { });
 });
 
+browser.webNavigation.onHistoryStateUpdated.addListener(details => {
+    if ( details.frameId !== 0 ) { return; }
+    const url = new URL(details.url);
+    if (
+        url.pathname !== '/search' ||
+        [ 'www.google.com', 'www.google.com.pe' ].includes(url.hostname) === false
+    ) { return; }
+    browser.tabs.sendMessage(details.tabId, {
+        what: 'quereeSearchURLChanged',
+    }).catch(( ) => { });
+});
+
 browser.tabs.onRemoved.addListener(tabId => {
     const job = inspectionTabs.get(tabId);
     if ( job !== undefined ) {

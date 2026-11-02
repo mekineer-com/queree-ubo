@@ -94,6 +94,49 @@ assert.doesNotMatch(settingsScript, /queree[A-Z]/);
 assert.match(contributionScript, /permissions\.onRemoved\.addListener/);
 assert.match(contributionScript, /hasContributionDataPermissions/);
 console.log('Passed: optional contribution requires Firefox data consent');
+const imageModeCode = source.slice(
+    source.indexOf('    function isGoogleImages('),
+    source.indexOf('    function searchEngineAdapter(')
+);
+for ( const [ href, expected ] of [
+    [ 'https://www.google.com/search?q=pond&udm=2', true ],
+    [ 'https://www.google.com/search?q=pond&udm=imgs', true ],
+    [ 'https://www.google.com/search?q=pond&tbm=isch', true ],
+    [ 'https://www.google.com/search?q=pond&udm=14', false ],
+    [ 'https://www.google.com/search?q=pond&udm=7', false ],
+    [ 'https://www.google.com/search?q=pond&udm=18', false ],
+    [ 'https://www.google.com/search?q=pond&tbm=nws', false ],
+    [ 'https://www.bing.com/search?q=pond&udm=2', false ],
+] ) {
+    const location = new URL(href);
+    assert.equal(vm.runInNewContext(imageModeCode + ';isGoogleImages()', {
+        location, URL,
+    }), expected, href);
+}
+const syncSearchModeCode = source.slice(
+    source.indexOf('    function syncSearchMode('),
+    source.indexOf('    browser.runtime.onMessage.addListener(')
+);
+let imageMode = false;
+const modeChanges = [];
+const syncSearchMode = vm.runInNewContext(syncSearchModeCode + ';syncSearchMode', {
+    settingEnabled: true,
+    isGoogleImages: () => imageMode,
+    start: () => modeChanges.push('start'),
+    stop: () => modeChanges.push('stop'),
+});
+syncSearchMode();
+imageMode = true;
+syncSearchMode();
+imageMode = false;
+syncSearchMode();
+assert.deepEqual(modeChanges, [ 'start', 'stop', 'start' ]);
+assert.match(
+    readFileSync(root + '/src/js/queree/controller.js', 'utf8'),
+    /onHistoryStateUpdated\.addListener/
+);
+assert.match(source, /message\?\.what === 'quereeSearchURLChanged'/);
+console.log('Passed: Google Images is skipped and search modes can resume');
 const collectCode=source.slice(
     source.indexOf('    function searchEngineAdapter('),
     source.indexOf('    function apply(')
@@ -590,7 +633,10 @@ job.platform = undefined;
 job.requests.clear();
 job.scrollDone = true;
 let committed;
-browser.webNavigation = { onCommitted: { addListener: callback => { committed = callback; } } };
+browser.webNavigation = {
+    onCommitted: { addListener: callback => { committed = callback; } },
+    onHistoryStateUpdated: { addListener: () => {} },
+};
 vm.runInNewContext(controller.slice(
     controller.indexOf('browser.webNavigation.onCommitted.addListener('),
     controller.indexOf('browser.tabs.onRemoved.addListener(')

@@ -17,6 +17,7 @@
 
     let processed = new WeakSet();
     let enabled = false;
+    let settingEnabled = false;
     let generation = 0;
     let running = false;
     let rescan = false;
@@ -48,6 +49,13 @@
     const excludedSelectors = new Set();
     const exclusionStylesheets = new Map();
     const recorded = new Map();
+
+    function isGoogleImages() {
+        if ( /(^|\.)google\./.test(location.hostname) === false ) { return false; }
+        const params = new URL(location.href).searchParams;
+        return params.getAll('udm').some(value => value === '2' || value === 'imgs') ||
+            params.getAll('tbm').includes('isch');
+    }
 
     function searchEngineAdapter(hostname) {
         if ( hostname === 'www.bing.com' ) {
@@ -489,6 +497,10 @@
 
     async function scan() {
         if ( enabled === false ) { return; }
+        if ( isGoogleImages() ) {
+            stop();
+            return;
+        }
         if ( running ) {
             rescan = true;
             return;
@@ -640,6 +652,14 @@
         scan();
     }
 
+    function syncSearchMode() {
+        if ( settingEnabled && isGoogleImages() === false ) {
+            start();
+        } else {
+            stop();
+        }
+    }
+
     browser.runtime.onMessage.addListener(message => {
         if ( message?.what === 'quereeInspectionProgress' ) {
             if ( running && message.batchId === activeBatchId ) {
@@ -659,16 +679,18 @@
             return;
         }
         if ( message?.what === 'quereeSettingsChanged' ) {
-            if ( message.enabled ) {
-                start();
-            } else {
-                stop();
-            }
+            settingEnabled = message.enabled === true;
+            syncSearchMode();
+            return;
+        }
+        if ( message?.what === 'quereeSearchURLChanged' ) {
+            syncSearchMode();
         }
     });
 
     const currentSettings = await vAPI.messaging.send('queree', {
         what: 'getSettings',
     });
-    if ( currentSettings?.enabled === true ) { start(); }
+    settingEnabled = currentSettings?.enabled === true;
+    syncSearchMode();
 })());
