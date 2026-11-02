@@ -60,13 +60,34 @@ if new_parts + (0,) * (width - len(new_parts)) <= old_parts + (0,) * (width - le
 PY
 
 changed=$(git -C "$ROOT" diff --name-only "$previous"..HEAD -- \
-    assets \
+    assets/queree \
     src/assets/queree \
-    src/js \
-    src/lib \
-    src/web_accessible_resources \
-    platform/common \
-    platform/firefox \
+    src/js/queree \
+    src/js/assets.js \
+    src/js/background.js \
+    src/js/biditrie.js \
+    src/js/filtering-context.js \
+    src/js/hntrie.js \
+    src/js/regex-analyzer.js \
+    src/js/static-filtering-io.js \
+    src/js/static-filtering-parser.js \
+    src/js/static-net-filtering.js \
+    src/js/storage.js \
+    src/js/tasks.js \
+    src/js/traffic.js \
+    src/js/uri-utils.js \
+    src/js/urlskip.js \
+    src/lib/publicsuffixlist \
+    src/lib/punycode.js \
+    src/lib/regexanalyzer \
+    src/background.html \
+    src/queree-engine.html \
+    platform/firefox/manifest.json \
+    platform/firefox/vapi-background.js \
+    tools/copy-common-files.sh \
+    tools/make-assets.sh \
+    tools/make-firefox-meta.py \
+    tools/make-firefox.sh \
     tools/queree-inspect.mjs \
     tools/queree-webdriver.mjs \
     tools/queree-release-sources.lock)

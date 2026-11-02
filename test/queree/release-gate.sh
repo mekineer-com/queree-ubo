@@ -25,6 +25,25 @@ git -C "$work" add .
 git -C "$work" commit -qm documentation
 QUEREE_PREVIOUS_RELEASE=queree-v1.0.0 "$work/tools/check-queree-policy-revision.sh"
 
+printf 'settings UI\n' >"$work/src/queree.html"
+git -C "$work" add .
+git -C "$work" commit -qm ui
+QUEREE_PREVIOUS_RELEASE=queree-v1.0.0 "$work/tools/check-queree-policy-revision.sh"
+
+printf 'package transform\n' >"$work/tools/make-firefox.sh"
+git -C "$work" add .
+git -C "$work" commit -qm packaging
+if output=$(QUEREE_PREVIOUS_RELEASE=queree-v1.0.0 \
+    "$work/tools/check-queree-policy-revision.sh" 2>&1); then
+    echo "Gate accepted packaging changes without a revision bump" >&2
+    exit 1
+fi
+printf '%s\n' "$output" | grep -q 'without a decisionPolicyRevision bump'
+rm "$work/tools/make-firefox.sh"
+git -C "$work" add .
+git -C "$work" commit -qm remove-packaging-fixture
+QUEREE_PREVIOUS_RELEASE=queree-v1.0.0 "$work/tools/check-queree-policy-revision.sh"
+
 printf 'verdict logic\n' >"$work/src/js/queree/controller.js"
 git -C "$work" add .
 git -C "$work" commit -qm logic
