@@ -18,6 +18,7 @@ const tabs = new Map([
     [ 71, { id: 71, hidden: false, cookieStoreId: 'firefox-container-old' } ],
 ]);
 let nextContainer = 1;
+const getFailures = new Map([[ 'firefox-container-old', 1 ]]);
 
 const event = name => ({
     addListener: listener => listeners[name].push(listener),
@@ -37,6 +38,11 @@ globalThis.browser = {
             return identity;
         },
         get: async id => {
+            const failures = getFailures.get(id) || 0;
+            if ( failures !== 0 ) {
+                getFailures.set(id, failures - 1);
+                throw new Error('temporary API failure');
+            }
             if ( identities.has(id) === false ) { throw new Error('missing'); }
             return identities.get(id);
         },

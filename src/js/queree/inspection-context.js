@@ -85,6 +85,21 @@ async function refreshAllowedCookieStores() {
     }
 }
 
+async function ownedContextExists(cookieStoreId) {
+    try {
+        await contextualIdentities.get(cookieStoreId);
+        return true;
+    } catch {
+    }
+    try {
+        const identities = await contextualIdentities.query({});
+        return identities.some(identity =>
+            identity.cookieStoreId === cookieStoreId
+        );
+    } catch {
+    }
+}
+
 function refresh() {
     if ( supported === false ) { return refreshSerial; }
     refreshSerial = refreshSerial
@@ -100,11 +115,10 @@ async function removeOwnedContext(cookieStoreId) {
     try {
         await contextualIdentities.remove(cookieStoreId);
     } catch {
-        try {
-            await contextualIdentities.get(cookieStoreId);
+        const exists = await ownedContextExists(cookieStoreId);
+        if ( exists !== false ) {
             removingCookieStoreIds.delete(cookieStoreId);
             return false;
-        } catch {
         }
     }
     setTimeout(( ) => removingCookieStoreIds.delete(cookieStoreId), 1000);
@@ -114,10 +128,11 @@ async function removeOwnedContext(cookieStoreId) {
 }
 
 async function recoverOwnedContext(cookieStoreId) {
-    try {
-        await contextualIdentities.get(cookieStoreId);
-    } catch {
+    const exists = await ownedContextExists(cookieStoreId);
+    if ( exists === undefined ) { return false; }
+    if ( exists === false ) {
         ownedCookieStoreIds.delete(cookieStoreId);
+        await persistOwnedIds();
         return true;
     }
     const tabs = await browser.tabs.query({ cookieStoreId });
