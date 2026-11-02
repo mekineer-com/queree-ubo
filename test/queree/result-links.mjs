@@ -269,12 +269,12 @@ console.log('Passed: Firefox inspections have disposable state and guarded histo
 assert.match(controller, /const maxSimultaneousInspections = 8;/);
 assert.match(background, /quereeSimultaneousInspections: 2/);
 assert.match(quereePage, /max="8"[^>]+quereeSimultaneousInspections/);
-assert.match(quereePage, /hidden disposable Firefox tabs/);
-assert.match(quereePage, /Those sites see your IP address/);
-assert.match(quereePage, /history cleanup is best effort/);
+assert.match(quereePage, /hidden, disposable Firefox tabs/);
+assert.match(quereePage, /removes inspection-only visits from history when it can do so safely/);
 assert.match(quereePage, /Nothing is contributed to Quer\.ee unless/);
 assert.match(quereePage, /https:\/\/quer\.ee\/privacy\//);
 assert.match(quereePage, /https:\/\/quer\.ee\/support\//);
+assert.match(privacy, /user's IP address/);
 assert.match(firefoxManifest, /"homepage_url": "https:\/\/quer\.ee\/"/);
 assert.match(startup, /dashboard\.html#queree\.html/);
 assert.match(commerceProbe, /outerHTML\.slice\(0, htmlLimit\)/);
