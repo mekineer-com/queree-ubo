@@ -64,6 +64,18 @@ async function assertIsolatedNetwork() {
 
 async function prepareWorkerXPI() {
     execFileSync('unzip', [ '-q', sourceXPI, '-d', extension ]);
+    const assetsPath = resolve(extension, 'assets/assets.json');
+    const assets = JSON.parse(await readFile(assetsPath, 'utf8'));
+    const advertising = assets['adguard-generic'];
+    const snapshot = 'assets/queree/adguard-ads.txt';
+    if (
+        Array.isArray(advertising?.contentURL) === false ||
+        advertising.contentURL.includes(snapshot) === false
+    ) {
+        throw new Error('Worker XPI has no packaged advertising snapshot');
+    }
+    advertising.contentURL = [ snapshot ];
+    await writeFile(assetsPath, `${JSON.stringify(assets, null, '\t')}\n`);
     const backgroundPath = resolve(extension, 'js/background.js');
     const background = await readFile(backgroundPath, 'utf8');
     const pinned = background.replace('autoUpdate: true', 'autoUpdate: false');

@@ -90,13 +90,15 @@ function report(onError, reason) {
 
 export async function decisionPolicyFingerprint(
     deterministicProfile,
-    sourceControls
+    sourceControls,
+    advertisingProfileVersion
 ) {
     return sha256(JSON.stringify([
         1,
         decisionPolicyRevision,
         deterministicProfile,
         sourceControls,
+        advertisingProfileVersion,
     ]));
 }
 

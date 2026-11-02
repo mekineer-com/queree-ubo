@@ -103,13 +103,29 @@ const sourceControls = {
 };
 const fingerprint = await decisionPolicyFingerprint(
     { domain_lists: [ { sha256: 'a'.repeat(64) } ] },
-    sourceControls
+    sourceControls,
+    'ad-profile-a'
 );
 const changedFingerprint = await decisionPolicyFingerprint(
     { domain_lists: [ { sha256: 'a'.repeat(64) } ] },
-    { ...sourceControls, professional_publication: true }
+    { ...sourceControls, professional_publication: true },
+    'ad-profile-a'
 );
 assert.notEqual(fingerprint, changedFingerprint);
+const changedAdvertisingFingerprint = await decisionPolicyFingerprint(
+    { domain_lists: [ { sha256: 'a'.repeat(64) } ] },
+    sourceControls,
+    'ad-profile-b'
+);
+assert.notEqual(fingerprint, changedAdvertisingFingerprint);
+assert.equal(
+    await decisionPolicyFingerprint(
+        { domain_lists: [ { sha256: 'a'.repeat(64) } ] },
+        sourceControls,
+        'ad-profile-a'
+    ),
+    fingerprint
+);
 
 let time = Date.UTC(2026, 9, 31);
 const storage = new MemoryStorage();

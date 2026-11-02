@@ -311,6 +311,9 @@ assert.match(
     /const requiredLists = \[ 'adguard-generic' \];/,
     'Quer.ee eligibility must not classify ordinary EasyList tracking blocks as advertising'
 );
+assert.match(controller, /currentSettings\.sourceControls,\s*profile\.version/);
+assert.match(inspector, /advertising\.contentURL = \[ snapshot \]/);
+assert.match(inspector, /snapshot = 'assets\/queree\/adguard-ads\.txt'/);
 assert.match(controller, /@@\|\|static\.ads-twitter\.com\/uwt\.js\$script/);
 assert.match(
     controller,

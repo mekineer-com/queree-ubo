@@ -1013,10 +1013,6 @@ export async function inspectResults(
             return 'profile_updated';
         }
     };
-    const cacheFingerprint = await decisionPolicyFingerprint(
-        deterministicProfile,
-        currentSettings.sourceControls
-    );
     const useDecisionCache = options.captureDocuments !== true;
     source.calls += 1;
     try {
@@ -1037,6 +1033,11 @@ export async function inspectResults(
             : staleReason;
         return items.map(item => record(item, 'unresolved', [ { kind } ]));
     }
+    const cacheFingerprint = await decisionPolicyFingerprint(
+        deterministicProfile,
+        currentSettings.sourceControls,
+        profile.version
+    );
     const seen = new Map();
     const batchJobs = new Set();
     const waves = Math.ceil(items.length / currentSettings.simultaneousInspections);
