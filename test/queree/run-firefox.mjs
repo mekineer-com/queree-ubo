@@ -859,6 +859,12 @@ async function readInspectionState(endpoint, session, extensionURL, urls) {
                             'quereeTestScriptletRegistrations',
                             'quereeTestLastInspectionCookieStoreId',
                         ]);
+                        const hiddenMarkers = await Promise.all(
+                            (await browser.tabs.query({ hidden: true })).map(tab =>
+                                browser.sessions.getTabValue(tab.id, 'quereeInspection')
+                                    .catch(() => false)
+                            )
+                        );
                         const lastId = stored.quereeTestLastInspectionCookieStoreId;
                         let containerExists = false;
                         let cookies = [];
@@ -877,6 +883,7 @@ async function readInspectionState(endpoint, session, extensionURL, urls) {
                             visits: visits.map(items => items.length),
                             containers: containerExists ? 1 : 0,
                             owned: stored.quereeInspectionCookieStoreIds?.length || 0,
+                            inspectionTabs: hiddenMarkers.filter(value => value === true).length,
                             scriptletRegistrations:
                                 stored.quereeTestScriptletRegistrations || 0,
                             cookies: cookies.filter(cookie =>
@@ -1151,6 +1158,12 @@ try {
         await execute(endpoint, session, `document.querySelector('#leave-search').click()`);
         await waitForValue(endpoint, session, 'return location.pathname', value => value === '/clean');
         await sleep(timeout ? 35000 : 1000);
+        const whileAway = timeout
+            ? await readInspectionState(endpoint, session, extensionURL, [])
+            : undefined;
+        if ( timeout && (whileAway.inspectionTabs !== 0 || whileAway.owned !== 0) ) {
+            throw new Error(`Timeout did not clean up while away: ${JSON.stringify(whileAway)}`);
+        }
         await webdriverRequest(endpoint, `/session/${session}/back`, {});
         const restored = await execute(endpoint, session, 'return window.restoreEvents');
         if ( restored?.includes(true) !== true ) {
@@ -1164,9 +1177,11 @@ try {
         if ( Array.from(navigationVisits.values()).some(count => count !== 1) ) {
             throw new Error('Back navigation repeated an inspection or restarted a timeout');
         }
-        const tabs = await webdriverRequest(endpoint, `/session/${session}/window/handles`);
-        if ( tabs.length !== 1 ) { throw new Error(`Inspection tabs were not closed: ${tabs.length}`); }
-        console.log(JSON.stringify({ passed: true, timeout, before, restored, after, visits: Object.fromEntries(navigationVisits) }));
+        const cleanup = await readInspectionState(endpoint, session, extensionURL, []);
+        if ( cleanup.inspectionTabs !== 0 || cleanup.owned !== 0 ) {
+            throw new Error(`Inspection cleanup failed: ${JSON.stringify(cleanup)}`);
+        }
+        console.log(JSON.stringify({ passed: true, timeout, before, restored, after, whileAway, cleanup, visits: Object.fromEntries(navigationVisits) }));
         }
     } else {
     scriptletStates.length = 0;
