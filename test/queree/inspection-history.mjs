@@ -79,7 +79,7 @@ assert.equal(deleteCount, 1);
 tabId += 1;
 const sourceURL = baseURL + `${tabId}-source`;
 const targetURL = baseURL + `${tabId}-target`;
-visitResponses = [ [], [], [ { visitTime: Date.now() } ] ];
+visitResponses = [ [], [], ( ) => [ { visitTime: Date.now() } ] ];
 setInspectionHistoryEnabled(true);
 await beginInspectionHistory(tabId, sourceURL, true);
 await trackInspectionRedirect(tabId, targetURL);
