@@ -20,7 +20,6 @@ import {
     setInspectionHistoryEnabled,
     trackInspectionRedirect,
 } from './inspection-history.js';
-import { canContribute, enqueueCandidates } from './contribution.js';
 import {
     createDecisionCache,
     decisionPolicyFingerprint,
@@ -34,6 +33,7 @@ import {
     listedDomainReasons,
     loadDomainIndex,
 } from './domain-index.js';
+import { enqueueCandidates, getContributionEpoch } from './contribution.js';
 import {
     markInspectionTab,
     startInspectionTabRecovery,
@@ -365,6 +365,9 @@ async function candidateRecord(job, navigationId, url) {
         return record(job, 'unresolved', [ { kind: 'stale_observation' } ]);
     }
     const result = record(job, 'candidate');
+    if ( job.contributionEpoch !== undefined ) {
+        result.contribution_epoch = job.contributionEpoch;
+    }
     if ( documentError !== undefined ) { result.document_error = documentError; }
     if ( document === undefined ) { return result; }
     document.indexing_directives.complete =
@@ -888,6 +891,7 @@ function enqueue(sourceTabId, sourceWindowId, item, batchJobs) {
             sourceControls: item.sourceControls,
             cleanHistory: settings().cleanHistory,
             captureDocument: item.captureDocument === true,
+            contributionEpoch: item.contributionEpoch,
             sourceCategories: item.sourceCategories || [],
             platform: item.platform,
             navigationId: 0,
@@ -1111,11 +1115,13 @@ export async function inspectResults(
             }
             let pending = seen.get(item.url);
             if ( pending === undefined ) {
+                const epoch = normalizeShareableURL(item.url) === undefined
+                    ? undefined
+                    : getContributionEpoch();
                 pending = enqueue(sourceTabId, sourceTab.windowId, {
                     ...categorizedItem,
-                    captureDocument: options.captureDocuments === true || (
-                        canContribute() && normalizeShareableURL(item.url) !== undefined
-                    ),
+                    captureDocument: options.captureDocuments === true || epoch !== undefined,
+                    contributionEpoch: epoch,
                     platform: source?.platform,
                     sourceControls: currentSettings.sourceControls,
                 }, batchJobs);
@@ -1129,6 +1135,9 @@ export async function inspectResults(
             }
             return pending.then(result => ({ ...result, id: item.id }));
         }).map(pending => Promise.resolve(pending).then(result => {
+            if ( result.cached !== true ) {
+                enqueueCandidates([ result ]).catch(( ) => { });
+            }
             completed += 1;
             browser.tabs.sendMessage(sourceTabId, {
                 what: 'quereeInspectionProgress',
@@ -1150,12 +1159,12 @@ export async function inspectResults(
     if ( source.calls === 0 && sourceJobs.has(sourceTabId) === false ) {
         sourceStates.delete(sourceTabId);
     }
-    enqueueCandidates(results.filter(result => result.cached !== true)).catch(( ) => { });
     if ( options.captureDocuments === true ) { return results; }
     return results.map(result => {
         const visible = { ...result };
         delete visible.document;
         delete visible.document_error;
+        delete visible.contribution_epoch;
         return visible;
     });
 }

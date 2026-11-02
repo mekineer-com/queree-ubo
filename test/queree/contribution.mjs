@@ -28,8 +28,13 @@ for ( const url of [
     'https://example.com/path;session=private',
     'https://user@example.com/',
     'http://127.0.0.1/',
+    'http://192.168.1.1/',
+    'http://10.0.0.1/',
+    'http://[fd00::1]/',
     'http://localhost/',
     'http://intranet/',
+    'http://router.local/',
+    'http://router.home.arpa/',
 ] ) {
     assert.equal(normalizeShareableURL(url), undefined, url);
 }
@@ -108,14 +113,25 @@ assert.equal(contributionDocument({ ...capture, verdict: 'exclude' }, producer('
 assert.equal(contributionDocument({ ...capture, document: {
     ...capture.document, url: 'https://example.com/article?secret=1',
 } }, producer('a')), undefined);
+assert.equal(contributionDocument({ ...capture,
+    original_url: 'http://example.com/article',
+}, producer('a')).url, 'https://example.com/article');
 for ( const directives of [
     { complete: false, meta_robots: [], x_robots_tag: [] },
-    { complete: true, meta_robots: [ 'noindex, follow' ], x_robots_tag: [] },
-    { complete: true, meta_robots: [], x_robots_tag: [ 'queree: noindex' ] },
 ] ) {
     assert.equal(contributionDocument({ ...capture, document: {
         ...capture.document, indexing_directives: directives,
     } }, producer('a')), undefined);
+}
+for ( const directives of [
+    { complete: true, meta_robots: [ 'noindex, follow' ], x_robots_tag: [] },
+    { complete: true, meta_robots: [], x_robots_tag: [ 'queree: noindex' ] },
+] ) {
+    const noindex = contributionDocument({ ...capture, document: {
+        ...capture.document, indexing_directives: directives,
+    } }, producer('a'));
+    assert.equal(noindex.body, '');
+    assert.equal(noindex.title, '');
 }
 assert(contributionDocument({ ...capture, document: {
     ...capture.document,
@@ -129,5 +145,19 @@ state = enqueue(state, [{
 }], 5000);
 assert.equal(nextBatch(state).payload.schema, 2);
 assert.deepEqual(nextBatch(state).payload.document, document);
+state = enqueue(emptyState(), [{
+    id: 'legacy', url: capture.original_url, producer: producer('a'),
+}], 5000);
+state = enqueue(state, [{
+    id: 'fresh', url: capture.original_url, document, producer: producer('a'),
+}], 6000);
+assert.equal(state.outbox.length, 1);
+assert.equal(nextBatch(state).payload.schema, 2);
+state = enqueue(emptyState(), Array.from({ length: 20 }, (_, index) => ({
+    id: String(index), url: `https://${index}.example/`,
+    producer: producer('a'), document,
+})), 7000);
+assert.equal(state.outbox.length, 20);
+assert.equal(state.discarded, 0);
 
 console.log('Passed: bounded local-only Quer.ee contribution queue');

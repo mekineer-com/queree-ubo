@@ -2,7 +2,7 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 export const maxEntries = 100;
-export const maxOutboxBytes = 256 * 1024;
+export const maxOutboxBytes = 4 * 1024 * 1024;
 export const maxBatchEntries = 20;
 export const maxBatchBytes = 32 * 1024;
 export const maxAge = 24 * 60 * 60 * 1000;
@@ -36,6 +36,7 @@ export function normalizeShareableURL(raw) {
         hostname === 'localhost' ||
         hostname.endsWith('.localhost') ||
         hostname.endsWith('.local') ||
+        hostname.endsWith('.home.arpa') ||
         hostname.endsWith('.internal') ||
         hostname.includes('.') === false ||
         /^\d+(?:\.\d+){3}$/.test(hostname) ||
@@ -90,23 +91,29 @@ function mayIndex(directives) {
 }
 
 export function contributionDocument(decision, producer) {
-    const url = shareableDecisionURL(decision);
+    const original = shareableDecisionURL(decision);
     const source = decision?.document;
+    const url = normalizeShareableURL(source?.url);
     if (
-        url === undefined ||
+        original === undefined || url === undefined ||
         source?.schema !== 1 ||
-        normalizeShareableURL(source.url) !== url ||
         typeof source.title !== 'string' ||
-        typeof source.body !== 'string' || source.body === '' ||
+        typeof source.body !== 'string' ||
         typeof source.extraction_version !== 'string' ||
         typeof source.truncated !== 'boolean' ||
-        mayIndex(source.indexing_directives) === false
+        source.indexing_directives?.complete !== true ||
+        Array.isArray(source.indexing_directives.meta_robots) === false ||
+        Array.isArray(source.indexing_directives.x_robots_tag) === false ||
+        source.indexing_directives.meta_robots.some(value => typeof value !== 'string') ||
+        source.indexing_directives.x_robots_tag.some(value => typeof value !== 'string')
     ) { return; }
+    const indexable = mayIndex(source.indexing_directives);
+    if ( indexable && source.body === '' ) { return; }
     const document = {
         schema: 1,
         url,
-        title: decoder.decode(encoder.encode(source.title)),
-        body: decoder.decode(encoder.encode(source.body)),
+        title: indexable ? decoder.decode(encoder.encode(source.title)) : '',
+        body: indexable ? decoder.decode(encoder.encode(source.body)) : '',
         extraction_version: source.extraction_version,
         truncated: source.truncated,
         indexing_directives: source.indexing_directives,
@@ -165,10 +172,16 @@ export function sanitizeState(raw, now = Date.now()) {
 }
 
 export function enqueue(state, entries, now = Date.now()) {
-    const existing = new Set(state.outbox.map(entry => entry.url));
+    const existing = new Map(state.outbox.map((entry, index) => [ entry.url, index ]));
     for ( const entry of entries ) {
-        if ( existing.has(entry.url) ) { continue; }
-        existing.add(entry.url);
+        const index = existing.get(entry.url);
+        if ( index !== undefined ) {
+            if ( entry.document !== undefined && state.outbox[index].document === undefined ) {
+                state.outbox[index] = { ...entry, addedAt: now };
+            }
+            continue;
+        }
+        existing.set(entry.url, state.outbox.length);
         state.outbox.push({ ...entry, addedAt: now });
     }
     return sanitizeState(state, now);

@@ -63,19 +63,23 @@ function entryId() {
 
 export async function enqueueCandidates(decisions) {
     if ( contributionAllowed === false ) { return; }
+    const generation = permissionGeneration;
     const entries = [];
     for ( const decision of decisions ) {
-        const url = shareableDecisionURL(decision);
-        if ( url === undefined ) { continue; }
+        if ( decision.contribution_epoch !== generation ) { continue; }
+        if ( shareableDecisionURL(decision) === undefined ) { continue; }
         const details = await producer(decision);
         if ( details === undefined ) { continue; }
         const document = contributionDocument(decision, details);
         if ( document === undefined ) { continue; }
-        entries.push({ id: entryId(), url, document, producer: details });
+        entries.push({ id: entryId(), url: document.url, document, producer: details });
     }
     if ( entries.length === 0 ) { return; }
     await mutate(state => {
-        if ( contributionAllowed === false || state.consent === false ) { return; }
+        if (
+            generation !== permissionGeneration ||
+            contributionAllowed === false || state.consent === false
+        ) { return; }
         Object.assign(state, enqueue(state, entries));
     });
     if ( contributionAllowed ) { pump(); }
@@ -119,9 +123,31 @@ async function send(snapshot) {
             referrerPolicy: 'no-referrer',
             signal: activeRequest.signal,
         });
-        if ( response.ok ) { body = await response.json(); }
+        if ( response.ok ) {
+            body = await response.json();
+        } else if ( response.status === 400 && snapshot.batch.payload.schema === 2 ) {
+            body = await response.json().catch(( ) => undefined);
+        }
     } finally {
         clearTimeout(timeout);
+    }
+    if (
+        response.status === 400 && body?.schema === 1 &&
+        new Set([
+            'document', 'credentials', 'fragment', 'hostname', 'ip_literal',
+            'local_host', 'malformed', 'not_string', 'query', 'scheme', 'too_long',
+        ]).has(body.error)
+    ) {
+        await mutate(state => {
+            state.outbox = state.outbox.filter(entry =>
+                entry.id !== snapshot.batch.entries[0].id
+            );
+            state.discarded += 1;
+            state.attempts = 0;
+            state.retryAt = 0;
+            state.lastError = 'Some pages could not be contributed';
+        });
+        return true;
     }
     if ( response.status === 401 || response.status === 403 ) {
         await mutate(state => {
@@ -248,22 +274,19 @@ export function getContributionState() {
 }
 
 export async function setContributionConsent(consent) {
-    let generation;
+    const generation = ++permissionGeneration;
     if ( consent === false ) {
         contributionAllowed = false;
-        permissionGeneration += 1;
         activeRequest?.abort();
     } else {
-        generation = permissionGeneration;
         const permissions = await browser.permissions.getAll().catch(( ) => ({}));
-        if (
-            generation !== permissionGeneration ||
-            hasContributionDataPermissions(permissions) === false
-        ) {
+        if ( generation !== permissionGeneration ) { return getContributionState(); }
+        if ( hasContributionDataPermissions(permissions) === false ) {
             consent = false;
         }
     }
     await mutate(state => {
+        if ( generation !== permissionGeneration ) { return; }
         state.consent = consent === true;
         if ( state.consent === false ) {
             Object.assign(state, {
@@ -272,7 +295,8 @@ export async function setContributionConsent(consent) {
             vAPI.alarms.clear(alarmName);
         }
     });
-    contributionAllowed = consent === true && generation === permissionGeneration;
+    if ( generation !== permissionGeneration ) { return getContributionState(); }
+    contributionAllowed = consent === true;
     if ( contributionAllowed ) { pump(); }
     return getContributionState();
 }
@@ -284,8 +308,8 @@ const contributionDataPermissions = new Set([
     'websiteContent',
 ]);
 
-export function canContribute() {
-    return contributionAllowed;
+export function getContributionEpoch() {
+    return contributionAllowed ? permissionGeneration : undefined;
 }
 
 function hasContributionDataPermissions(permissions) {
@@ -343,12 +367,17 @@ browser.permissions.onRemoved.addListener(permissions => {
     const generation = permissionGeneration;
     await mutate(state => Object.assign(state, sanitizeState(state)));
     const permissions = await browser.permissions.getAll().catch(( ) => ({}));
-    if (
-        generation !== permissionGeneration ||
-        hasContributionDataPermissions(permissions) === false
-    ) {
+    if ( generation !== permissionGeneration ) { return; }
+    if ( hasContributionDataPermissions(permissions) === false ) {
         await mutate(state => {
+            if ( generation !== permissionGeneration ) { return; }
             state.consent = false;
+            const oldGrantsRemain = [
+                'browsingActivity', 'authenticationInfo', 'technicalAndInteraction',
+            ].every(value => permissions.data_collection?.includes(value));
+            state.outbox = oldGrantsRemain
+                ? state.outbox.filter(entry => entry.document === undefined)
+                : [];
             state.attempts = 0;
             state.retryAt = 0;
             state.lastError = '';
