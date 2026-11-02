@@ -52,6 +52,7 @@
     function searchEngineAdapter(hostname) {
         if ( hostname === 'www.bing.com' ) {
             return {
+                name: 'Bing',
                 headingSelector: '#b_results > li.b_algo h2',
                 panelRoot: '#b_content',
                 containerSelector: '#b_results > li.b_algo',
@@ -106,6 +107,7 @@
         }
         if ( /(^|\.)google\./.test(hostname) ) {
             return {
+                name: 'Google',
                 headingSelector: 'h3',
                 panelRoot: '#search',
                 containerSelector: '.MjjYud',
@@ -478,10 +480,10 @@
             emptyStored = true;
             ensurePanel();
             status.textContent = sourceStatus === 'challenge'
-                ? 'Google blocked this automated search'
+                ? `${adapter.name} blocked this automated search`
                 : sourceStatus === 'no_results'
-                    ? 'No Google results'
-                    : 'Google results could not be read';
+                    ? `No ${adapter.name} results`
+                    : `${adapter.name} results could not be read`;
         }, Math.min(delay, Math.max(0, remaining)));
     }
 

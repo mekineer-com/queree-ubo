@@ -5,6 +5,7 @@ import {
     loadDomainIndexFromBuffer,
 } from '../../src/js/queree/domain-index.js';
 import { Buffer } from 'node:buffer';
+import { approvedPlatformFromHostname } from '../../src/js/queree/platforms.js';
 import assert from 'node:assert/strict';
 import commerceFingerprints from '../../src/js/queree/vendor/commerce-fingerprints.js';
 import { detect } from '../../src/js/queree/vendor/opentechalyzer/detect/engine.js';
@@ -38,6 +39,7 @@ const scriptletFiltering=readFileSync(root + '/src/js/scriptlet-filtering.js','u
 const inspectionContext=readFileSync(root + '/src/js/queree/inspection-context.js','utf8');
 const inspectionHistory=readFileSync(root + '/src/js/queree/inspection-history.js','utf8');
 const startup=readFileSync(root + '/src/js/start.js','utf8');
+assert.equal(approvedPlatformFromHostname('www.youtube.com.'), 'youtube.com');
 for ( const [ name, value ] of Object.entries({
     quereeIncludeCommercialCorporate: false,
     quereeIncludeCommunityContributions: true,
@@ -145,6 +147,8 @@ assert.deepEqual(
     [ { kind:'search_advertising',engine:'bing',medium:'cpc' } ]
 );
 console.log('Passed: Bing adapter collects only direct organic result links');
+assert.doesNotMatch(source, /Google blocked this automated search|No Google results/);
+assert.match(source, /`No \$\{adapter\.name\} results`/);
 const emptyStatusCode=source.slice(
     source.indexOf('    function emptySourceStatus('),
     source.indexOf('    function scheduleEmptyResult(')

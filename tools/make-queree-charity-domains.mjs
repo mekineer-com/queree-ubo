@@ -9,6 +9,7 @@ import { createInterface } from 'node:readline';
 import { domainToASCII } from 'node:url';
 import { finished } from 'node:stream/promises';
 import { isNonExclusiveHost } from './queree-nonexclusive-hosts.mjs';
+import { pathToFileURL } from 'node:url';
 import publicSuffixList from '../src/lib/publicsuffixlist/publicsuffixlist.js';
 import { resolve } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -133,7 +134,10 @@ if ( extractDate === '' || domains.size === 0 ) {
     throw new Error('Charity extract did not contain usable records');
 }
 
-const data = [ {
+const existing = (await import(
+    `${pathToFileURL(outputPath).href}?updated=${Date.now()}`
+)).default.filter(item => item.name !== 'charity_commission_england_wales');
+const data = [ ...existing, {
     name: 'charity_commission_england_wales',
     source: 'https://ccewuksprdoneregsadata1.blob.core.windows.net/data/json/publicextract.charity.zip',
     license: 'OGL-3.0',

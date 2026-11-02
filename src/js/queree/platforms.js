@@ -20,6 +20,7 @@ export const approvedPlatforms = [
 ];
 
 export function approvedPlatformFromHostname(hostname) {
+    hostname = hostname.toLowerCase().replace(/\.$/, '');
     return approvedPlatforms.find(domain =>
         hostname === domain || hostname.endsWith(`.${domain}`)
     );
