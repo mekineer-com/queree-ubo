@@ -21,6 +21,8 @@
 
 /******************************************************************************/
 
+/* globals browser */
+
 import {
     domainFromHostname,
     hostnameFromURI,
@@ -125,7 +127,7 @@ const userSettingsDefault = {
     quereeIncludeProfessionalPublications: false,
     quereeIncludePublicInterestOrganizations: true,
     quereeCleanHistory: true,
-    quereeSimultaneousInspections: 2,
+    quereeSimultaneousInspections: 4,
     requestLogMaxEntries: 1000,
     showIconBadge: true,
     suspendUntilListsAreLoaded: vAPI.Net.canSuspend(),

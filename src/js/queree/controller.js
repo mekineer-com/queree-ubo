@@ -180,7 +180,7 @@ function settings() {
             1,
             Math.min(
                 maxSimultaneousInspections,
-                Math.floor(Number(µb.userSettings.quereeSimultaneousInspections) || 2)
+                Math.floor(Number(µb.userSettings.quereeSimultaneousInspections) || 4)
             )
         ),
     };

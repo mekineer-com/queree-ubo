@@ -327,7 +327,7 @@ assert.match(privacy, /final check is not atomic/);
 assert.match(controller, /kind: 'download_response'/);
 console.log('Passed: Firefox inspections have disposable state and guarded history');
 assert.match(controller, /const maxSimultaneousInspections = 8;/);
-assert.match(background, /quereeSimultaneousInspections: 2/);
+assert.match(background, /quereeSimultaneousInspections: 4/);
 assert.match(quereePage, /max="8"[^>]+quereeSimultaneousInspections/);
 assert.match(quereePage, /hidden, disposable Firefox tabs/);
 assert.match(quereePage, /removes inspection-only visits from history when it can distinguish them from your own browsing/);
