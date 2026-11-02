@@ -325,18 +325,19 @@ function cachedRecord(item, verdict) {
 }
 
 async function candidateRecord(job, navigationId, url) {
-    const result = record(job, 'candidate');
-    if ( job.captureDocument !== true ) { return result; }
     let document;
-    try {
-        [ document ] = await browser.tabs.executeScript(job.tabId, {
-            file: '/js/queree/document-capture.js',
-            runAt: 'document_idle',
-        });
-    } catch (reason) {
-        result.document_error = String(
-            reason instanceof Error ? reason.message : reason
-        ).slice(0, 256);
+    let documentError;
+    if ( job.captureDocument === true ) {
+        try {
+            [ document ] = await browser.tabs.executeScript(job.tabId, {
+                file: '/js/queree/document-capture.js',
+                runAt: 'document_idle',
+            });
+        } catch (reason) {
+            documentError = String(
+                reason instanceof Error ? reason.message : reason
+            ).slice(0, 256);
+        }
     }
     if (
         job.finished || job.navigationId !== navigationId ||
@@ -350,11 +351,16 @@ async function candidateRecord(job, navigationId, url) {
     }
     if (
         tab.url.split('#', 1)[0] !== job.destinationURL ||
+        tab.url.split('#', 1)[0] !== url.split('#', 1)[0] ||
         (
             document !== undefined &&
             document?.url?.split('#', 1)[0] !== url.split('#', 1)[0]
         )
-    ) { return; }
+    ) {
+        return record(job, 'unresolved', [ { kind: 'stale_observation' } ]);
+    }
+    const result = record(job, 'candidate');
+    if ( documentError !== undefined ) { result.document_error = documentError; }
     if ( document === undefined ) { return result; }
     document.indexing_directives.x_robots_tag = job.xRobotsTags
         .slice(0, 8)
@@ -543,8 +549,9 @@ async function commerceDecision(job, navigationId, url) {
     }
     if (
         job.finished || job.navigationId !== navigationId ||
-        job.loaded !== true || state?.url !== url
+        job.loaded !== true
     ) { return; }
+    if ( state?.url !== url ) { return { kind: 'stale_observation' }; }
     if ( state.sponsoredLinks.length !== 0 ) {
         return {
             kind: 'affiliate_link',

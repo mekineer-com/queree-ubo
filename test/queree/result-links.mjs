@@ -431,7 +431,7 @@ const captureCandidate = vm.runInNewContext('(' + controller.slice(
         },
         get: async () => ({ url: captureTabURL }),
     } },
-    record: () => ({ verdict: 'candidate' }),
+    record: (_job, verdict, reasons = []) => ({ verdict, reasons }),
 });
 const captureJob = {
     captureDocument: false,
@@ -455,8 +455,36 @@ assert.deepEqual(
     [ 'noindex' ]
 );
 captureTabURL = 'https://other.example/article';
-assert.equal(await captureCandidate(captureJob, 1, url), undefined);
+captureJob.captureDocument = false;
+assert.deepEqual(
+    JSON.parse(JSON.stringify(await captureCandidate(captureJob, 1, url))),
+    {
+        verdict: 'unresolved',
+        reasons: [ { kind: 'stale_observation' } ],
+    }
+);
 console.log('Passed: worker capture is opt-in and bound to the inspected document');
+
+const staleCommerceDecision = vm.runInNewContext('(' + controller.slice(
+    controller.indexOf('async function commerceDecision('),
+    controller.indexOf('function selectCommerceDetection(')
+) + ')', {
+    browser: { tabs: { executeScript: async (_tabId, details) =>
+        details.file.endsWith('commerce-probe.js')
+            ? [ { url: 'https://other.example/article' } ]
+            : []
+    } },
+});
+assert.deepEqual(
+    JSON.parse(JSON.stringify(await staleCommerceDecision({
+        finished: false,
+        loaded: true,
+        navigationId: 1,
+        tabId: 1,
+    }, 1, url))),
+    { kind: 'stale_observation' }
+);
+console.log('Passed: stale commerce probes cannot become clean candidates');
 
 let tabURL = url;
 let verdict;
