@@ -1005,6 +1005,14 @@ export async function inspectResults(
     }
     const sourceGeneration = source.generation;
     const expectedPolicyGeneration = policyGeneration;
+    let timedOut = false;
+    const staleBatchReason = ( ) => {
+        if ( timedOut ) { return 'batch_timeout'; }
+        if ( source.generation !== sourceGeneration ) { return 'source_changed'; }
+        if ( policyGeneration !== expectedPolicyGeneration ) {
+            return 'profile_updated';
+        }
+    };
     const cacheFingerprint = await decisionPolicyFingerprint(
         deterministicProfile,
         currentSettings.sourceControls
@@ -1020,22 +1028,20 @@ export async function inspectResults(
             { kind: 'profile_unavailable', detail: profileFailure },
         ]));
     }
-    if (
-        settings().enabled === false ||
-        source.generation !== sourceGeneration ||
-        policyGeneration !== expectedPolicyGeneration
-    ) {
+    const staleReason = staleBatchReason();
+    if ( settings().enabled === false || staleReason !== undefined ) {
         source.calls -= 1;
         if ( source.calls === 0 ) { sourceStates.delete(sourceTabId); }
         const kind = settings().enabled === false
             ? 'filtering_disabled'
-            : 'source_changed';
+            : staleReason;
         return items.map(item => record(item, 'unresolved', [ { kind } ]));
     }
     const seen = new Map();
     const batchJobs = new Set();
     const waves = Math.ceil(items.length / currentSettings.simultaneousInspections);
     const batchTimer = setTimeout(( ) => {
+        timedOut = true;
         cancelJobs(batchJobs, 'batch_timeout');
     }, waves * inspectionTimeout + batchTimeoutSlack);
     let results;
@@ -1067,6 +1073,12 @@ export async function inspectResults(
                 if ( verdict !== undefined ) {
                     return cachedRecord(categorizedItem, verdict);
                 }
+            }
+            const staleReason = staleBatchReason();
+            if ( staleReason !== undefined ) {
+                return record(categorizedItem, 'unresolved', [ {
+                    kind: staleReason,
+                } ]);
             }
             let pending = seen.get(item.url);
             if ( pending === undefined ) {
@@ -1362,10 +1374,6 @@ function resetProfile(kind, detail = '') {
     profileFailure = '';
 }
 
-function disable() {
-    resetProfile('filtering_disabled');
-}
-
 async function notifyEnabledChanged(enabled) {
     const tabs = await browser.tabs.query({});
     for ( const tab of tabs ) {
@@ -1483,7 +1491,6 @@ browser.storage.onChanged.addListener((changes, area) => {
     if ( area !== 'local' ) { return; }
     if ( changes.quereeEnabled !== undefined ) {
         const enabled = changes.quereeEnabled.newValue !== false;
-        if ( enabled === false ) { disable(); }
         notifyEnabledChanged(enabled);
     }
     if ( changes.quereeSimultaneousInspections !== undefined ) {

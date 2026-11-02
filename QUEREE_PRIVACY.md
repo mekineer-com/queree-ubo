@@ -28,8 +28,10 @@ Quer.ee closes each inspection tab after a bounded check. It cancels advertising
 requests recognized by its inspection filter and attachment responses, but it
 cannot guarantee that a page will not create another side effect. Failed or
 uncertain cleanup preserves history. Unconfirmed tab closure makes the result
-unresolved; failed container removal retains the owned ID for bounded retry. The
-master Quer.ee setting disables hidden inspection.
+unresolved; failed container removal retains the owned ID for bounded retry.
+Disabling Quer.ee prevents another result batch from starting. A batch already
+accepted while Quer.ee was enabled may finish its bounded inspections and cache
+or contribute their results.
 
 Quer.ee locally remembers hashes of recently inspected page URLs so the same
 page can reuse a passed or excluded decision without another hidden visit.

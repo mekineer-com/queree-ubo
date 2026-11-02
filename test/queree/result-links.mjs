@@ -283,6 +283,20 @@ assert.match(commerceProbe, /const page = globalThis\.wrappedJSObject/);
 assert.doesNotMatch(controller, /scriptletsInjector|queree-.*marker/);
 console.log('Passed: inspection concurrency and commerce payloads are bounded');
 assert.match(controller, /cancelJobs\(batchJobs, 'batch_timeout'\)/);
+const inspectionBatch = controller.slice(
+    controller.indexOf('export async function inspectResults('),
+    controller.indexOf('export function isInspectionTab(')
+);
+assert.match(inspectionBatch, /timedOut = true;\s*cancelJobs\(batchJobs, 'batch_timeout'\)/);
+assert.match(inspectionBatch, /source\.generation !== sourceGeneration/);
+assert.match(inspectionBatch, /policyGeneration !== expectedPolicyGeneration/);
+assert.ok(
+    inspectionBatch.indexOf('const staleReason = staleBatchReason();',
+        inspectionBatch.indexOf('decisionCache.get(')) <
+    inspectionBatch.indexOf('pending = enqueue('),
+    'Stale batches must be rejected after cache lookup and before tab creation'
+);
+assert.doesNotMatch(controller, /resetProfile\('filtering_disabled'/);
 console.log('Passed: tab setup and the whole batch have completion deadlines');
 assert.match(
     source,
