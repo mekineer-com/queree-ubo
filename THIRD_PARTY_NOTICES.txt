@@ -61,6 +61,21 @@ invalid, shared-provider and known-commercial hosts, and compiles the remaining
 hostnames. Filing websites are self-reported, not proof of domain ownership.
 Only EIN/domain associations are retained; officer and address fields are not.
 
+National Center for Charitable Statistics, Urban Institute
+---------------------------------------------------------
+Larger-charity website declarations are extracted from the prepared Form 990
+and 990-EZ header tables in NCCS IRS 990 Efile Data, Jesse Lecy, 2026, v3.1:
+https://urbaninstitute.github.io/nccs/catalogs/catalog-efile-v3_1.html
+
+These cleaned NCCS data are licensed under Open Data Commons Attribution
+License v1.0 (ODC-BY): https://opendatacommons.org/licenses/by/1-0/
+Dataset terms: https://urbaninstitute.github.io/nccs/terms/
+
+Quer.ee combines recent declarations with 990-N, selects the latest tax period
+and filing timestamp, checks current IRS charity status, removes invalid,
+shared and known-commercial hosts, and compiles a hostname index. Only
+EIN/domain associations are retained. The underlying IRS data are public domain.
+
 Wikidata
 --------
 Public-company, museum, and botanical-garden website data are derived from

@@ -78,7 +78,7 @@ assert.equal(
     'https://quer.ee/extension/updates.json'
 );
 assert.equal(manifest.browser_specific_settings.gecko_android, undefined);
-assert.equal(releaseVersion, '2.1.3');
+assert.equal(releaseVersion, '2.1.4');
 assert(manifest.permissions.includes('contextualIdentities'));
 assert(manifest.permissions.includes('cookies'));
 assert.match(quereeScript, /permissions\.request\(\{\s*data_collection:/);
@@ -1096,10 +1096,19 @@ assert.equal(australianCharity.reasons[0].list, 'acnc_australia');
 const usCharity = decideSource('https://hullscoveschoolhouse.org/about', defaultSources);
 assert.equal(usCharity.verdict, undefined);
 assert.deepEqual(Array.from(usCharity.categories), [ 'public_interest_organization' ]);
-assert.equal(usCharity.reasons[0].list, 'irs_990n');
+assert.equal(usCharity.reasons[0].list, 'irs_charities');
 assert.equal(decideSource('https://hullscoveschoolhouse.org/about', {
     ...defaultSources, public_interest_organization: false,
 }).verdict, 'exclude');
+for ( const host of [
+    'eff.org', 'python.org', 'wikimediafoundation.org', 'khanacademy.org',
+    'consumerreports.org', 'mayoclinic.org', 'clevelandclinic.org',
+] ) {
+    const result = decideSource(`https://${host}/about`, defaultSources);
+    assert.equal(result.verdict, undefined, host);
+    assert.equal(result.categories[0], 'public_interest_organization', host);
+    assert(result.reasons.some(reason => reason.list === 'irs_charities'), host);
+}
 const museum = decideSource(
     'https://www.desertmuseum.org/about/',
     defaultSources

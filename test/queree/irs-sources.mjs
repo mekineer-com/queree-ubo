@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { isNonExclusiveHost } from '../../tools/queree-nonexclusive-hosts.mjs';
@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 const work = mkdtempSync(join(tmpdir(), 'queree-irs-sources-'));
 const output = join(work, 'sources.mjs');
 const input = join(work, '990n.zip');
+const returnHeader = 'ORG_EIN,TAX_YEAR,TAX_PERIOD_END_DATE,RETURN_TIME_STAMP,F9_00_ORG_WEBSITE,F9_00_RETURN_FINAL_X\n';
 const rows = [];
 const charity = (ein, website, options = {}) => {
     rows.push([
@@ -25,7 +26,7 @@ const makeZip = () => execFileSync('python3', [ '-c',
     input, JSON.stringify(rows),
 ]);
 const generate = () => execFileSync(process.execPath, [
-    'tools/make-queree-irs-domains.mjs', input, work, '2023', output,
+    'tools/make-queree-irs-domains.mjs', input, work, '2026', output,
 ], { stdio: 'pipe' });
 
 try {
@@ -38,7 +39,10 @@ try {
         'mychurch.weebly.com', 'history.wordpress.com', 'pta.givebacks.com',
         'docs.google.com.example.org',
     ] ) { assert.equal(isNonExclusiveHost(host), false, host); }
-    writeFileSync(output, 'export default [{"name":"preserved_source","domains":["example.net"]}];\n');
+    writeFileSync(output, 'export default [{"name":"preserved_source","domains":["example.net"]},{"name":"irs_990n","domains":["obsolete.example.org"]}];\n');
+    for ( const year of [ 2023, 2024, 2025 ] ) {
+        writeFileSync(join(work, `nccs-header-${year}.csv`), returnHeader);
+    }
     const header = 'EIN,NAME,SUBSECTION,STATUS\n';
     writeFileSync(join(work, 'eo1.csv'), header +
         charity('000000001', 'https://www.good.example.org/about') +
@@ -66,7 +70,8 @@ try {
     const text = readFileSync(output, 'utf8');
     const sources = JSON.parse(text.split('export default ')[1].trim().slice(0, -1));
     assert.deepEqual(sources[0], { name: 'preserved_source', domains: [ 'example.net' ] });
-    const irs = sources.find(source => source.name === 'irs_990n');
+    assert.equal(sources.length, 2, 'Combined source must replace the old 990-N source');
+    const irs = sources.find(source => source.name === 'irs_charities');
     assert.deepEqual(irs.domains, [ 'good.example.org', 'org.github.io', 'puerto-rico.example.org' ]);
     assert.deepEqual(irs.items_by_domain['good.example.org'], [ '000000001', '000000015' ]);
     assert.equal(irs.status_sources.length, 4);
@@ -77,15 +82,52 @@ try {
     assert.deepEqual(irs.excluded, { invalid: 4, platform: 1, nonexclusive_host: 1, known_commercial: 1 });
     assert.doesNotMatch(text, /PRIVATE OFFICER/);
 
+    appendFileSync(join(work, 'eo4.csv'), '000000018,Full filer,03,01\n000000019,Full filer,03,01\n000000020,Full filer,03,01\n');
+    const fullRows = [
+        [ '000000001', '2025', '2026-06-30', '2026-09-01T10:00:00Z', 'https://new.example.org', '' ],
+        [ '000000012', '2025', '2025-12-31', '2026-01-01T10:00:00Z', '', '' ],
+        [ '000000013', '2025', '2025-12-31', '2026-01-01T10:00:00Z', 'https://final.example.org', 'X' ],
+        [ '000000018', '2024', '2024-12-31', '2025-05-01T20:00:00-07:00', 'https://later.example.org', '' ],
+        [ '000000018', '2024', '2024-12-31', '2025-05-02T02:30:00Z', 'https://earlier.example.org', '' ],
+        [ '000000018', '2023', '2023-12-31', '2026-05-02T10:00:00Z', 'https://old-period.example.org', '' ],
+        [ '000000019', '2023', '2023-12-31', '2024-05-01T10:00:00Z', 'https://old-website.example.org', '' ],
+        [ '000000019', '2024', '2024-12-31', '2025-05-01T10:00:00Z', '', '' ],
+        [ '000000020', '2024', '2024-12-31', '2025-05-01T10:00:00Z', 'https://tie-one.example.org', '' ],
+        [ '000000020', '2024', '2024-12-31', '2025-05-01T10:00:00Z', 'https://tie-two.example.org', '' ],
+        [ '000000002', '2024', '2024-12-31', '2025-05-01T10:00:00Z', 'https://full-only.example.org', '' ],
+        [ '000000003', '2024', '2024-12-31', '2025-05-01T10:00:00Z', 'https://before-final.example.org', '' ],
+        [ '000000014', '2024', '2024-12-31', '2025-05-01T10:00:00Z', 'https://before-blank.example.org', '' ],
+    ];
+    writeFileSync(join(work, 'nccs-header-2024.csv'), returnHeader +
+        fullRows.map(row => row.join(',')).join('\n') + '\n');
+    generate();
+    const combinedText = readFileSync(output, 'utf8');
+    const combined = JSON.parse(combinedText.split('export default ')[1].trim().slice(0, -1))
+        .find(source => source.name === 'irs_charities');
+    assert.deepEqual(combined.domains, [
+        'full-only.example.org', 'good.example.org', 'later.example.org', 'new.example.org',
+    ]);
+    assert.equal(combined.counts.ambiguous_ties, 1);
+    assert.equal(combined.counts.blank_latest_with_prior_website, 4);
+    assert.equal(combined.return_sources.length, 3);
+    assert.equal(combined.snapshot_year, 2026);
+    assert.equal(combined.minimum_tax_year, 2023);
+    assert.match(combined.license, /ODC-By-1.0/);
+
+    unlinkSync(join(work, 'nccs-header-2025.csv'));
+    assert.throws(generate, /Missing required return table/);
+    assert.equal(readFileSync(output, 'utf8'), combinedText);
+    writeFileSync(join(work, 'nccs-header-2025.csv'), returnHeader);
+
     rows.push(rows[0]);
     makeZip();
     assert.throws(generate, /duplicate EINs/);
-    assert.equal(readFileSync(output, 'utf8'), text, 'Failed extraction must not overwrite sources');
+    assert.equal(readFileSync(output, 'utf8'), combinedText, 'Failed extraction must not overwrite sources');
     rows.pop();
     writeFileSync(join(work, 'eo4.csv'), 'WRONG_SCHEMA\n');
     assert.throws(generate, /lacks required columns/);
-    assert.equal(readFileSync(output, 'utf8'), text);
-    console.log('Passed: IRS imports join all regions, protect shared hosts and preserve previous sources on failure');
+    assert.equal(readFileSync(output, 'utf8'), combinedText);
+    console.log('Passed: IRS imports join all regions, merge forms chronologically and preserve sources on failure');
 } finally {
     rmSync(work, { recursive: true, force: true });
 }

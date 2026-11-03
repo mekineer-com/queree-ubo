@@ -17,10 +17,19 @@ import { spawn } from 'node:child_process';
 
 const [ zipArgument, bmfArgument, yearArgument, outputArgument ] = process.argv.slice(2);
 if ( !zipArgument || !bmfArgument || !/^20\d{2}$/.test(yearArgument || '') ) {
-    throw new Error('Usage: tools/make-queree-irs-domains.mjs 990n.zip bmf-directory minimum-tax-year [output.js]');
+    throw new Error('Usage: tools/make-queree-irs-domains.mjs 990n.zip input-directory snapshot-year [output.js]');
 }
 const zipPath = resolve(zipArgument);
 const bmfPath = resolve(bmfArgument);
+const minimumYear = Number(yearArgument) - 3;
+const returnInputs = Array.from({ length: 3 }, (_, offset) =>
+    `nccs-header-${minimumYear + offset}.csv`
+);
+for ( const name of returnInputs ) {
+    if ( existsSync(resolve(bmfPath, name)) === false ) {
+        throw new Error(`Missing required return table: ${name}; output unchanged`);
+    }
+}
 const outputPath = resolve(outputArgument || 'src/js/queree/vendor/public-interest-domains.js');
 const pslText = readFileSync(
     'dist/build/uAssets/main/thirdparties/publicsuffix.org/list/effective_tld_names.dat',
@@ -60,7 +69,8 @@ const domains = new Map();
 const excluded = { invalid: 0, platform: 0, nonexclusive_host: 0, known_commercial: 0 };
 const extract = spawn('python3', [
     fileURLToPath(new URL('./queree-irs-websites.py', import.meta.url)),
-    zipPath, bmfPath, yearArgument,
+    zipPath, bmfPath, String(minimumYear),
+    ...returnInputs.map(name => resolve(bmfPath, name)),
 ], { stdio: [ 'ignore', 'pipe', 'inherit' ] });
 const extractExited = new Promise((resolveStatus, reject) => {
     extract.once('error', reject);
@@ -106,19 +116,37 @@ for ( let region = 1; region <= 4; region++ ) {
     });
 }
 const sortedDomains = Array.from(domains.keys()).sort();
+const returnSources = [];
+for ( const name of returnInputs ) {
+    const year = /^nccs-header-(20\d{2})\.csv$/.exec(name)[1];
+    const headers = resolve(bmfPath, name.replace(/\.csv$/, '.headers'));
+    returnSources.push({
+        source: `https://nccs-efile.s3.us-east-1.amazonaws.com/public/efile_v3_1/F9-P00-T00-HEADER-${year}.CSV`,
+        sha256: await sha256(resolve(bmfPath, name)),
+        last_modified: existsSync(headers)
+            ? readFileSync(headers, 'utf8').match(/^last-modified:\s*(.+)$/im)?.[1].trim()
+            : undefined,
+    });
+}
 const existing = existsSync(outputPath)
     ? (await import(pathToFileURL(outputPath).href)).default
     : [];
-const data = [ ...existing.filter(source => source.name !== 'irs_990n'), {
-    name: 'irs_990n',
+const data = [ ...existing.filter(source =>
+    [ 'irs_990n', 'irs_charities' ].includes(source.name) === false
+), {
+    name: 'irs_charities',
     source: 'https://apps.irs.gov/pub/epostcard/data-download-epostcard.zip',
-    license: 'Public domain (US federal government data)',
+    license: 'ODC-By-1.0 (NCCS extract); public domain (IRS source data)',
+    attribution: 'NCCS IRS 990 Efile Data, Jesse Lecy, Urban Institute, 2026, v3.1',
+    license_url: 'https://opendatacommons.org/licenses/by/1-0/',
     sha256: await sha256(zipPath),
     status_sources: statusSources,
+    return_sources: returnSources,
     public_suffix_sha256: createHash('sha256').update(pslText).digest('hex'),
     retrieved_at: new Date().toISOString(),
-    minimum_tax_year: Number(yearArgument),
-    rule: 'latest 990-N; nonterminated; current BMF subsection=03/status=01; exclusive noncommercial website host',
+    snapshot_year: Number(yearArgument),
+    minimum_tax_year: minimumYear,
+    rule: 'latest 990-N/990/990-EZ by period and filing time; nonterminated; current BMF subsection=03/status=01; exclusive noncommercial website host',
     counts,
     excluded,
     domains: sortedDomains,

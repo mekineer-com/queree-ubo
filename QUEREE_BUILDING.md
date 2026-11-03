@@ -72,19 +72,26 @@ node tools/make-queree-domain-index.mjs
 The build is deterministic. `THIRD_PARTY_NOTICES.txt` records each dataset's
 source, license, attribution, and the transformations Quer.ee applies.
 
-The IRS charity source is regenerated offline from the official 990-N ZIP and
-all four current BMF files (`eo1.csv` through `eo4.csv`) in one directory:
+The IRS charity source merges the official 990-N ZIP with NCCS's prepared
+990/990-EZ header tables. Keep the four current BMF files (`eo1.csv` through
+`eo4.csv`) and all three recent `nccs-header-YYYY.csv` tables in one input
+directory. For a 2026 snapshot, the required years are 2023, 2024 and 2025.
+Download `F9-P00-T00-HEADER-YYYY.CSV` from the
+[NCCS e-file v3.1 catalog](https://urbaninstitute.github.io/nccs/catalogs/catalog-efile-v3_1.html)
+and save each as `nccs-header-YYYY.csv`:
 
 ```sh
-node tools/make-queree-irs-domains.mjs /path/to/990n.zip /path/to/bmf 2023
+node tools/make-queree-irs-domains.mjs /path/to/990n.zip /path/to/inputs 2026
 node tools/make-queree-domain-index.mjs
 ```
 
-Use the snapshot year minus three as the minimum tax year (2023 for 2026).
-Keep the matching `eo1.headers` through `eo4.headers` from `curl --dump-header`
-to record each IRS Last-Modified date. Input hashes are always recorded.
-The importer preserves other charity sources and refuses duplicate EINs rather
-than guessing which filing is current. It requires Python's standard library,
+The year argument is the snapshot year, not the minimum tax year. Missing
+annual tables fail rather than silently reverting to older declarations.
+Keep matching `eoN.headers` and `nccs-header-YYYY.headers` from
+`curl --dump-header` to record source dates; input hashes are always recorded.
+The latest tax period wins, then the UTC filing timestamp. A newer blank or
+final return does not revive an older website. Other charity sources are
+preserved. The importer requires Python's standard library,
 not a browser or an additional runtime matcher. Regenerate the server taxonomy
 from the committed extension source afterward, following the server README.
 

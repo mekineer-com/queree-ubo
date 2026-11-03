@@ -1,6 +1,8 @@
 """Stream current IRS charity website declarations; emit no personal fields."""
 
 import csv
+from collections import namedtuple
+from datetime import date, datetime, timezone
 import io
 import json
 from pathlib import Path
@@ -9,11 +11,16 @@ import sys
 import zipfile
 
 
-postcards, directory, minimum_year = sys.argv[1:]
+postcards, directory, minimum_year, *returns = sys.argv[1:]
 minimum_year = int(minimum_year)
+if not returns:
+    raise ValueError('Full-return header tables are required; refusing a 990-N-only replacement')
+csv.field_size_limit(16 * 1024 * 1024)
 active = set()
 counts = {"bmf_rows": 0, "postcard_rows": 0, "not_current_charity": 0,
-          "stale": 0, "terminated": 0, "missing_website": 0}
+          "stale": 0, "terminated": 0, "missing_website": 0,
+          "full_return_rows": 0, "ambiguous_ties": 0,
+          "blank_latest_with_prior_website": 0}
 for region in range(1, 5):
     with (Path(directory) / f"eo{region}.csv").open(
         encoding="utf-8-sig", newline=""
@@ -28,6 +35,68 @@ for region in range(1, 5):
 counts["current_charities"] = len(active)
 if not active:
     raise ValueError("No current charities in BMF inputs")
+
+Declaration = namedtuple('Declaration', 'period submitted website final had_website')
+latest = {}
+
+
+def qualifies(ein, year):
+    if re.fullmatch(r'[0-9]{9}', ein) is None or re.fullmatch(r'[0-9]{4}', year) is None:
+        raise ValueError('Malformed IRS identity/year')
+    if ein not in active:
+        counts['not_current_charity'] += 1
+        return False
+    if int(year) < minimum_year:
+        counts['stale'] += 1
+        return False
+    return True
+
+
+def emit(ein, record):
+    if not record.website and record.had_website:
+        counts['blank_latest_with_prior_website'] += 1
+    if record.final:
+        counts['terminated'] += 1
+    elif not record.website:
+        counts['missing_website'] += 1
+    else:
+        print(json.dumps([ein, record.website]))
+
+
+required = {'ORG_EIN', 'TAX_YEAR', 'TAX_PERIOD_END_DATE', 'RETURN_TIME_STAMP',
+            'F9_00_ORG_WEBSITE', 'F9_00_RETURN_FINAL_X'}
+for path in returns:
+    with open(path, encoding='utf-8-sig', newline='') as source:
+        rows = csv.DictReader(source)
+        if not required.issubset(rows.fieldnames or []):
+            raise ValueError('Full-return table lacks required columns')
+        for row in rows:
+            counts['full_return_rows'] += 1
+            ein, year = row['ORG_EIN'], row['TAX_YEAR']
+            if not qualifies(ein, year):
+                continue
+            stamp = datetime.fromisoformat(row['RETURN_TIME_STAMP'])
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            website = row['F9_00_ORG_WEBSITE'].strip()
+            record = Declaration(date.fromisoformat(row['TAX_PERIOD_END_DATE']),
+                                 stamp.timestamp(), website,
+                                 row['F9_00_RETURN_FINAL_X'] == 'X', bool(website))
+            previous = latest.get(ein)
+            if previous is None:
+                latest[ein] = record
+                continue
+            had_website = record.had_website or previous.had_website
+            if record[:2] > previous[:2]:
+                latest[ein] = record._replace(had_website=had_website)
+            elif record[:2] == previous[:2] and record[2:4] != previous[2:4]:
+                # Equally dated contradictory declarations have no known order.
+                counts['ambiguous_ties'] += 1
+                latest[ein] = previous._replace(website='', had_website=had_website,
+                                               final=record.final or previous.final)
+            else:
+                latest[ein] = previous._replace(had_website=had_website)
+counts['full_return_charities'] = len(latest)
 
 # IRS publishes the most recent e-Postcard per EIN. Refuse changed input shape
 # rather than silently resurrect an older website or a terminated organization.
@@ -47,14 +116,19 @@ with zipfile.ZipFile(postcards) as archive:
                 raise ValueError("990-N input contains duplicate EINs")
             seen.add(ein)
             counts["postcard_rows"] += 1
-            if ein not in active:
-                counts["not_current_charity"] += 1
-            elif int(year) < minimum_year:
-                counts["stale"] += 1
-            elif row[4] != "F":
-                counts["terminated"] += 1
-            elif not row[7].strip():
-                counts["missing_website"] += 1
-            else:
-                print(json.dumps([ein, row[7]]))
+            if not qualifies(ein, year):
+                continue
+            website = row[7].strip()
+            record = Declaration(datetime.strptime(row[6], '%m-%d-%Y').date(),
+                                 0, website, row[4] != 'F', bool(website))
+            full = latest.pop(ein, None)
+            if full is not None:
+                chosen = full if full[:2] >= record[:2] else record
+                record = chosen._replace(had_website=full.had_website or record.had_website)
+                counts['cross_form_charities'] = counts.get('cross_form_charities', 0) + 1
+            emit(ein, record)
+del seen, active
+while latest:
+    ein, record = latest.popitem()
+    emit(ein, record)
 print(json.dumps(counts))
