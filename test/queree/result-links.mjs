@@ -78,7 +78,7 @@ assert.equal(
     'https://quer.ee/extension/updates.json'
 );
 assert.equal(manifest.browser_specific_settings.gecko_android, undefined);
-assert.equal(releaseVersion, '2.1.1');
+assert.equal(releaseVersion, '2.1.2');
 assert(manifest.permissions.includes('contextualIdentities'));
 assert(manifest.permissions.includes('cookies'));
 assert.match(quereeScript, /permissions\.request\(\{\s*data_collection:/);
@@ -1046,6 +1046,24 @@ const corporateEnabled = decideSource(
     { ...defaultSources, commercial_corporate: true }
 );
 assert.equal(corporateEnabled.verdict, undefined);
+const ycCompany = decideSource('https://www.skyvern.com/blog/article', defaultSources);
+assert.equal(ycCompany.verdict, 'exclude');
+assert.equal(ycCompany.reasons[0].list, 'yc_companies');
+assert.deepEqual(Array.from(ycCompany.categories), [ 'commercial_corporate' ]);
+assert.equal(decideSource('https://www.skyvern.com/blog/article', {
+    ...defaultSources, commercial_corporate: true,
+}).verdict, undefined);
+for ( const url of [
+    'https://watsi.org/',
+    'https://writer.substack.com/article',
+    'https://news.ycombinator.com/item?id=1',
+    'https://github.com/person/project',
+    'https://gitlab.com/person/project',
+    'https://beacons.ai/person',
+    'https://skyvern.com.example.org/review',
+] ) {
+    assert.notEqual(decideSource(url, defaultSources)?.categories[0], 'commercial_corporate', url);
+}
 const corporateCharityOverlap = decideSource(
     'https://www.morganstanley.com/example',
     defaultSources
