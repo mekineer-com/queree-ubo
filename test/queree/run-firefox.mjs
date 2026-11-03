@@ -29,6 +29,7 @@ const testXPI = resolve(work, 'queree-test.xpi');
 const inspectionTimeout = 90000;
 const readinessConcurrency = 4;
 const historyNavigationOnly = process.argv.includes('--history-navigation-only');
+const startupNoFilters = process.argv.includes('--startup-no-filters');
 const companyFilterOnly = process.argv.includes('--company-filter-only');
 const companyHosts = [ 'scrapeunblocker.com', 'friendlycaptcha.com', 'scrape.do', 'browserless.io', 'eff.org' ];
 let companyPageVisits = 0;
@@ -990,6 +991,13 @@ let driver;
 let session;
 try {
     execFileSync('unzip', [ '-q', sourceXPI, '-d', extension ]);
+    if ( startupNoFilters ) {
+        const startupPath = resolve(extension, 'js/start.js');
+        const startup = await readFile(startupPath, 'utf8');
+        await writeFile(startupPath,
+            'await browser.storage.local.set({ quereeEnabled: false, selectedFilterLists: [] });\n' + startup
+        );
+    }
     const manifestPath = resolve(extension, 'manifest.json');
     const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
     manifest.content_scripts.at(-1).matches.push('http://127.0.0.1/*');
@@ -1152,6 +1160,42 @@ try {
     console.error('Firefox fixture: extension installed');
     const uuid = await extensionUUID(created.capabilities['moz:profile']);
     const extensionURL = `moz-extension://${uuid}`;
+    if ( startupNoFilters ) {
+        await navigate(endpoint, session, `${extensionURL}/queree.html`);
+        const readState = () => webdriverRequest(endpoint, `/session/${session}/execute/async`, {
+            script: `
+                const done = arguments[arguments.length - 1];
+                (async () => {
+                    const ready = await vAPI.messaging.send('default', { what: 'readyToFilter' });
+                    if ( ready !== true ) { return { ready }; }
+                    const settings = await vAPI.messaging.send('queree', { what: 'getSettings' });
+                    const lists = await vAPI.messaging.send('dashboard', { what: 'getLists' });
+                    return { ready, enabled: settings.enabled,
+                        lists: Object.keys(lists.current).filter(key => lists.current[key].off !== true),
+                        networkFilters: lists.netFilterCount, cosmeticFilters: lists.cosmeticFilterCount };
+                })().then(done).catch(reason => done({ error: reason.message }));
+            `,
+            args: [],
+        });
+        let initial;
+        for ( let attempt = 0; attempt < 60; attempt++ ) {
+            initial = await readState();
+            if ( initial.ready || initial.error ) { break; }
+            await sleep(1000);
+        }
+        const verify = state => {
+            if ( state.ready !== true || state.enabled !== false || state.lists.length !== 0 ||
+                state.networkFilters !== 0 || state.cosmeticFilters !== 0 ) {
+                throw new Error(`Empty startup settings were not applied: ${JSON.stringify(state)}`);
+            }
+        };
+        verify(initial);
+        console.error(`Firefox fixture: empty startup ready ${JSON.stringify(initial)}`);
+        await sleep(60000);
+        const final = await readState();
+        verify(final);
+        console.log(JSON.stringify({ passed: true, startupNoFilters: { initial, final, observedSeconds: 60 } }));
+    } else {
     await configure(endpoint, session, extensionURL, {
         userFilters: 'localhost##+js(set-constant, quereePersonalScriptlet, 1)\n',
         settings: {
@@ -1752,6 +1796,7 @@ try {
         disabledHistoryCleanup: disabledHistoryState,
         disabled: true,
     }, null, 2));
+    }
     }
 } finally {
     if ( session !== undefined ) {
