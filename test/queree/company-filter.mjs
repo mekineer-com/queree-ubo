@@ -1,6 +1,6 @@
 import { companyDomainReason, companyFilterData, createCompanyMatcher, loadCompanyFilter } from '../../src/js/queree/company-filter.js';
 import { domainIndexData, listedDomainReasons, loadDomainIndexFromBuffer } from '../../src/js/queree/domain-index.js';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { BloomFilter } from '../../src/lib/bloomfilter/bloomfilter.js';
 import { approvedPlatformFromHostname } from '../../src/js/queree/platforms.js';
 import assert from 'node:assert/strict';
@@ -23,7 +23,14 @@ try {
         JSON.stringify([host, 'computer software'])
     ).join('\n') + '\n', encoding: 'utf8' });
     assert.deepEqual(output.trim().split('\n'), accepted);
-    assert.equal(JSON.parse(readFileSync(join(work, 'counts.json'))).counts.invalid, rejected.length);
+    const counts = JSON.parse(readFileSync(join(work, 'counts.json')));
+    assert.equal(counts.counts.invalid, rejected.length);
+    assert.equal(counts.public_suffix_sha256, companyFilterData.public_suffix_sha256);
+    counts.public_suffix_sha256 = '0'.repeat(64);
+    writeFileSync(join(work, 'counts.json'), JSON.stringify(counts));
+    assert.throws(() => execFileSync(process.execPath, [
+        'tools/make-queree-pdl-filter.mjs', 'unused-domains', 'unused-source', join(work, 'counts.json'),
+    ], { cwd: root, stdio: 'pipe' }), /public-suffix rules changed/);
 } finally {
     rmSync(work, { recursive: true, force: true });
 }

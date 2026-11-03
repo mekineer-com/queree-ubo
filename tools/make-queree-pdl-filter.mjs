@@ -15,11 +15,14 @@ const [ domainsFile, rawFile, screenFile, outputDirectory = '.' ] = process.argv
 if ( !domainsFile || !rawFile || !screenFile ) {
     throw new Error('Usage: make-queree-pdl-filter.mjs domains.txt raw.csv.gz screen-counts.json [output-directory]');
 }
-const screen = JSON.parse(readFileSync(screenFile, 'utf8'));
-if ( screen.domain_index_sha256 !== domainIndexData.sha256 || screen.boundary_profile !== companyBoundaryProfile ) {
-    throw new Error('Taxonomy or hostname rules changed since PDL screening; screen the input again');
-}
 const hash = value => createHash('sha256').update(value).digest('hex');
+const rawPSL = readFileSync('dist/build/uAssets/main/thirdparties/publicsuffix.org/list/effective_tld_names.dat', 'utf8');
+const psl = companySuffixText(rawPSL, domainToASCII);
+const screen = JSON.parse(readFileSync(screenFile, 'utf8'));
+if ( screen.domain_index_sha256 !== domainIndexData.sha256 ||
+    screen.boundary_profile !== companyBoundaryProfile || screen.public_suffix_sha256 !== hash(psl) ) {
+    throw new Error('Taxonomy or public-suffix rules changed since PDL screening; screen the input again');
+}
 const lines = () => createInterface({ input: createReadStream(domainsFile), crlfDelay: Infinity });
 let count = 0, previous = '';
 const digest = createHash('sha256');
@@ -36,8 +39,6 @@ const sourceDigest = createHash('sha256');
 for await ( const chunk of createReadStream(rawFile) ) { sourceDigest.update(chunk); }
 const filter = BloomFilter.withTargetError(count, 0.001);
 for await ( const host of lines() ) { filter.add(host); }
-const rawPSL = readFileSync('dist/build/uAssets/main/thirdparties/publicsuffix.org/list/effective_tld_names.dat', 'utf8');
-const psl = companySuffixText(rawPSL, domainToASCII);
 const boundary = createCompanyBoundary(psl);
 const bits = Buffer.from(filter.buckets.buffer, filter.buckets.byteOffset, filter.buckets.byteLength);
 const metadata = {

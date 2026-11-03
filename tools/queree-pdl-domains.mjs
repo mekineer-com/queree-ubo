@@ -1,7 +1,8 @@
-import { companyBoundaryProfile, createCompanyBoundary } from '../src/js/queree/company-boundaries.js';
+import { companyBoundaryProfile, companySuffixText, createCompanyBoundary } from '../src/js/queree/company-boundaries.js';
 import { domainIndexData, listedDomainReasons, loadDomainIndexFromBuffer } from '../src/js/queree/domain-index.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { approvedPlatformFromHostname } from '../src/js/queree/platforms.js';
+import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { domainToASCII } from 'node:url';
 import { isIP } from 'node:net';
@@ -15,7 +16,8 @@ const output = process.argv[2];
 if ( !output ) { throw new Error('Usage: queree-pdl-domains.mjs counts.json < website-industry.jsonl'); }
 const binary = readFileSync('src/assets/queree/domain-index.bin');
 loadDomainIndexFromBuffer(binary.buffer.slice(binary.byteOffset, binary.byteOffset + binary.length));
-const resolveBoundary = createCompanyBoundary(readFileSync('dist/build/uAssets/main/thirdparties/publicsuffix.org/list/effective_tld_names.dat', 'utf8'), domainToASCII);
+const suffixText = companySuffixText(readFileSync('dist/build/uAssets/main/thirdparties/publicsuffix.org/list/effective_tld_names.dat', 'utf8'), domainToASCII);
+const resolveBoundary = createCompanyBoundary(suffixText);
 const omittedSectors = [
     'non-profit organization management', 'philanthropy', 'religious institutions',
     'civic & social organization', 'museums and institutions', 'libraries',
@@ -58,5 +60,6 @@ for await ( const line of createInterface({ input: process.stdin, crlfDelay: Inf
 }
 writeFileSync(output, JSON.stringify({
     domain_index_sha256: domainIndexData.sha256, boundary_profile: companyBoundaryProfile,
+    public_suffix_sha256: createHash('sha256').update(suffixText).digest('hex'),
     omitted_sectors: omittedSectors, counts, rows,
 }, null, 2) + '\n');

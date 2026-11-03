@@ -1112,7 +1112,7 @@ try {
 
     const port = 4461;
     const endpoint = `http://127.0.0.1:${port}`;
-    driver = spawn(geckodriver, [ '--port', String(port) ], { stdio: 'ignore' });
+    driver = spawn(geckodriver, [ '--port', String(port) ], { stdio: ['ignore', 'inherit', 'inherit'] });
     for ( let attempt = 0; attempt < 100; attempt++ ) {
         try {
             await webdriverRequest(endpoint, '/status');
@@ -1140,6 +1140,7 @@ try {
         } },
     });
     session = created.sessionId;
+    console.error('Firefox fixture: browser started');
     await webdriverRequest(endpoint, `/session/${session}/timeouts`, {
         pageLoad: 30000,
         script: 120000,
@@ -1148,6 +1149,7 @@ try {
         path: testXPI,
         temporary: true,
     });
+    console.error('Firefox fixture: extension installed');
     const uuid = await extensionUUID(created.capabilities['moz:profile']);
     const extensionURL = `moz-extension://${uuid}`;
     await configure(endpoint, session, extensionURL, {
@@ -1160,6 +1162,7 @@ try {
         contributionConsent: true,
     });
     await enableHistoryCleanup(endpoint, session, extensionURL);
+    console.error('Firefox fixture: configured');
     await sleep(1000);
 
     const origin = `http://localhost:${server.address().port}`;
