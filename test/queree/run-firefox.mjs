@@ -29,7 +29,11 @@ const testXPI = resolve(work, 'queree-test.xpi');
 const inspectionTimeout = 90000;
 const readinessConcurrency = 4;
 const historyNavigationOnly = process.argv.includes('--history-navigation-only');
-const startupNoFilters = process.argv.includes('--startup-no-filters');
+const startupOnly = process.argv.includes('--startup-only');
+const startupSettings = {
+    ...(startupOnly ? { quereeEnabled: false } : {}),
+    ...JSON.parse(process.env.QUEREE_TEST_STARTUP_SETTINGS || '{}'),
+};
 const companyFilterOnly = process.argv.includes('--company-filter-only');
 const companyHosts = [ 'scrapeunblocker.com', 'friendlycaptcha.com', 'scrape.do', 'browserless.io', 'eff.org' ];
 let companyPageVisits = 0;
@@ -989,13 +993,14 @@ await new Promise((resolve, reject) => {
 
 let driver;
 let session;
+console.error('Firefox fixture: work directory', work);
 try {
     execFileSync('unzip', [ '-q', sourceXPI, '-d', extension ]);
-    if ( startupNoFilters ) {
+    if ( startupOnly || process.env.QUEREE_TEST_STARTUP_SETTINGS !== undefined ) {
         const startupPath = resolve(extension, 'js/start.js');
         const startup = await readFile(startupPath, 'utf8');
         await writeFile(startupPath,
-            'await browser.storage.local.set({ quereeEnabled: false, selectedFilterLists: [] });\n' + startup
+            `await browser.storage.local.set(${JSON.stringify(startupSettings)});\n` + startup
         );
     }
     const manifestPath = resolve(extension, 'manifest.json');
@@ -1160,7 +1165,7 @@ try {
     console.error('Firefox fixture: extension installed');
     const uuid = await extensionUUID(created.capabilities['moz:profile']);
     const extensionURL = `moz-extension://${uuid}`;
-    if ( startupNoFilters ) {
+    if ( startupOnly ) {
         await navigate(endpoint, session, `${extensionURL}/queree.html`);
         const readState = () => webdriverRequest(endpoint, `/session/${session}/execute/async`, {
             script: `
@@ -1184,17 +1189,24 @@ try {
             await sleep(1000);
         }
         const verify = state => {
-            if ( state.ready !== true || state.enabled !== false || state.lists.length !== 0 ||
-                state.networkFilters !== 0 || state.cosmeticFilters !== 0 ) {
-                throw new Error(`Empty startup settings were not applied: ${JSON.stringify(state)}`);
+            if ( state.ready !== true || state.enabled !== startupSettings.quereeEnabled ) {
+                throw new Error(`Startup settings were not applied: ${JSON.stringify(state)}`);
+            }
+            const expectedLists = startupSettings.selectedFilterLists;
+            if ( expectedLists !== undefined &&
+                JSON.stringify(state.lists.slice().sort()) !== JSON.stringify(expectedLists.slice().sort()) ) {
+                throw new Error(`Startup filter selection differs: ${JSON.stringify(state)}`);
+            }
+            if ( expectedLists?.length === 0 && (state.networkFilters !== 0 || state.cosmeticFilters !== 0) ) {
+                throw new Error(`Disabled filters were loaded: ${JSON.stringify(state)}`);
             }
         };
         verify(initial);
-        console.error(`Firefox fixture: empty startup ready ${JSON.stringify(initial)}`);
+        console.error(`Firefox fixture: startup ready ${JSON.stringify(initial)}`);
         await sleep(60000);
         const final = await readState();
         verify(final);
-        console.log(JSON.stringify({ passed: true, startupNoFilters: { initial, final, observedSeconds: 60 } }));
+        console.log(JSON.stringify({ passed: true, startup: { initial, final, observedSeconds: 60 } }));
     } else {
     await configure(endpoint, session, extensionURL, {
         userFilters: 'localhost##+js(set-constant, quereePersonalScriptlet, 1)\n',

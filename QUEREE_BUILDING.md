@@ -21,6 +21,17 @@ The result is `dist/build/uBlock0.firefox.xpi`. ZIP timestamps are not normalize
 so compare unpacked file contents rather than expecting identical XPI hashes.
 Mozilla signing adds signature files and also changes the distributed archive.
 
+## Isolated Firefox Checks
+
+`test/queree/run-firefox.mjs` accepts `QUEREE_TEST_XPI` for retained-package
+comparisons and `QUEREE_TEST_STARTUP_SETTINGS` as a JSON object of stored settings
+applied before startup in its disposable copy. `--startup-only` checks startup
+and observes it for a minute; `--company-filter-only` checks company controls.
+On RAM-capped hosts, URLhaus cold compilation can dominate the startup peak.
+Omit it only from the test profile's `selectedFilterLists` when testing unrelated
+features; retain `adguard-generic` for Quer.ee eligibility checks. These overrides
+do not change the built XPI or the user's profile.
+
 ## Versioning and Updates
 
 Quer.ee uses its own numeric release versions, beginning with `2.0.0`. The
