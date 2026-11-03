@@ -6,6 +6,7 @@ import { dirname, resolve } from 'node:path';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { approvedPlatforms } from '../src/js/queree/platforms.js';
+import companyFilterData from '../src/js/queree/vendor/pdl-bloom-data.js';
 import corporate from '../src/js/queree/vendor/corporate-domains.js';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -21,6 +22,12 @@ if ( execFileSync('git', [ 'status', '--porcelain' ], { encoding: 'utf8' }).trim
 const sourceCommit = execFileSync('git', [ 'rev-parse', 'HEAD' ], {
     encoding: 'utf8',
 }).trim();
+const companyBits = readFileSync('src/assets/queree/pdl-bloom.bin');
+const publicSuffixText = readFileSync('src/assets/queree/pdl-public-suffix-list.dat', 'utf8');
+if ( createHash('sha256').update(companyBits).digest('hex') !== companyFilterData.sha256 ||
+    createHash('sha256').update(publicSuffixText).digest('hex') !== companyFilterData.public_suffix_sha256 ) {
+    throw new Error('Company filter artifacts differ from metadata');
+}
 const precedence = [
     'community_contribution',
     'government_education',
@@ -64,10 +71,11 @@ for ( const category of precedence ) {
 }
 rows.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
 const logicalDigest = createHash('sha256');
-logicalDigest.update(JSON.stringify({ schema: 1, precedence, sources }));
+logicalDigest.update(JSON.stringify({ schema: 2, precedence, sources }));
 for ( const row of rows ) {
     logicalDigest.update(`\n${row[0]}\0${row[1]}`);
 }
+logicalDigest.update(JSON.stringify(companyFilterData));
 const revision = `sha256:${logicalDigest.digest('hex')}`;
 
 mkdirSync(dirname(output), { recursive: true });
@@ -90,11 +98,13 @@ database.exec(`
 const insertMetadata = database.prepare(
     'INSERT INTO metadata(key, value) VALUES (?, ?)'
 );
-insertMetadata.run('schema', '1');
+insertMetadata.run('schema', '2');
 insertMetadata.run('revision', revision);
 insertMetadata.run('source_commit', sourceCommit);
 insertMetadata.run('precedence', JSON.stringify(precedence));
 insertMetadata.run('sources', JSON.stringify(sources));
+insertMetadata.run('company_filter', JSON.stringify(companyFilterData));
+insertMetadata.run('public_suffix_list', publicSuffixText);
 const insertDomain = database.prepare(
     'INSERT INTO source_domain(category, domain) VALUES (?, ?)'
 );
@@ -110,7 +120,7 @@ database.close();
 
 const artifact = readFileSync(output);
 const manifest = {
-    schema: 1,
+    schema: 2,
     revision,
     source_commit: sourceCommit,
     sha256: createHash('sha256').update(artifact).digest('hex'),
@@ -118,6 +128,8 @@ const manifest = {
     row_count: rows.length,
     precedence,
     sources,
+    company_filter: companyFilterData,
 };
+writeFileSync(`${output}.pdl-bloom`, companyBits);
 writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 console.log(`Wrote ${rows.length} domains to ${output}`);

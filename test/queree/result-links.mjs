@@ -78,7 +78,7 @@ assert.equal(
     'https://quer.ee/extension/updates.json'
 );
 assert.equal(manifest.browser_specific_settings.gecko_android, undefined);
-assert.equal(releaseVersion, '2.1.4');
+assert.equal(releaseVersion, '2.1.5');
 assert(manifest.permissions.includes('contextualIdentities'));
 assert(manifest.permissions.includes('cookies'));
 assert.match(quereeScript, /permissions\.request\(\{\s*data_collection:/);
@@ -971,6 +971,7 @@ const decideSource = vm.runInNewContext(
         institutionalDomainLists: domainIndexData.categories.professional_publication,
         listedDomainReasons,
         publicInterestDomainLists: domainIndexData.categories.public_interest_organization,
+        companyDomainReason: () => undefined,
         publicSuffixList: {
             getDomain: hostname => hostname.split('.').slice(-2).join('.'),
         },

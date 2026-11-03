@@ -1,4 +1,4 @@
-const nonExclusiveHosts = new Set([
+export const nonExclusiveHosts = new Set([
     'acnc.gov.au',
     'apps.apple.com',
     'aol.com',
@@ -67,8 +67,10 @@ const nonExclusiveHosts = new Set([
     'zeffy.com',
 ]);
 
+export const nonExclusiveHostSuffixes = [ 'google.com', 'instagram.com' ];
+
 export function isNonExclusiveHost(domain) {
     // These service namespaces are shared, unlike tenant-specific builder hosts.
     return nonExclusiveHosts.has(domain) ||
-        domain.endsWith('.google.com') || domain.endsWith('.instagram.com');
+        nonExclusiveHostSuffixes.some(suffix => domain.endsWith(`.${suffix}`));
 }

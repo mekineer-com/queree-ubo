@@ -9,7 +9,7 @@ import corporate from '../src/js/queree/vendor/corporate-domains.js';
 import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { isIP } from 'node:net';
-import { isNonExclusiveHost } from './queree-nonexclusive-hosts.mjs';
+import { isNonExclusiveHost } from '../src/js/queree/nonexclusive-hosts.js';
 import process from 'node:process';
 import publicSuffixList from '../src/lib/publicsuffixlist/publicsuffixlist.js';
 import { resolve } from 'node:path';

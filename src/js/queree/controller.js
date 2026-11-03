@@ -20,6 +20,7 @@ import {
     setInspectionHistoryEnabled,
     trackInspectionRedirect,
 } from './inspection-history.js';
+import { companyDomainReason, companyFilterData, loadCompanyFilter } from './company-filter.js';
 import {
     createDecisionCache,
     decisionPolicyFingerprint,
@@ -101,7 +102,9 @@ const deterministicProfile = {
         name: item.name,
         sha256: item.sha256,
     })),
-    corporate_lists: corporateDomainLists.map(item => ({
+    corporate_lists: [ ...corporateDomainLists, {
+        name: companyFilterData.name, sha256: companyFilterData.revision,
+    } ].map(item => ({
         name: item.name,
         sha256: item.sha256,
         retrieved_at: item.retrieved_at,
@@ -264,6 +267,7 @@ async function loadEngine() {
     const promise = (async ( ) => {
         profileFailure = '';
         await loadDomainIndex();
+        await loadCompanyFilter();
         if ( µb.readyToFilter !== true ) {
             await new Promise(resolve => {
                 const timer = setInterval(( ) => {
@@ -986,7 +990,16 @@ function sourceDecision(rawURL, controls) {
         publicInterestDomainLists,
         'source_category'
     );
-    if ( publicInterestMatches.length === 0 ) { return; }
+    if ( publicInterestMatches.length === 0 ) {
+        const reason = companyDomainReason(rawURL);
+        if ( !reason ) { return; }
+        const category = 'commercial_corporate';
+        return {
+            categories: [ category ],
+            reasons: [ { ...reason, category } ],
+            verdict: controls[category] ? undefined : 'exclude',
+        };
+    }
     const category = 'public_interest_organization';
     return {
         categories: [ category ],

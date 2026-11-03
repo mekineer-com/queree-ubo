@@ -1,7 +1,7 @@
 import { appendFileSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { isNonExclusiveHost } from '../../tools/queree-nonexclusive-hosts.mjs';
+import { isNonExclusiveHost } from '../../src/js/queree/nonexclusive-hosts.js';
 import { join } from 'node:path';
 import process from 'node:process';
 import { tmpdir } from 'node:os';

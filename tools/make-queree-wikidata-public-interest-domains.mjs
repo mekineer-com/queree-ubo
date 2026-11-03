@@ -7,7 +7,7 @@ import { domainToASCII, pathToFileURL } from 'node:url';
 import { approvedPlatformFromHostname } from '../src/js/queree/platforms.js';
 import { createHash } from 'node:crypto';
 import { finished } from 'node:stream/promises';
-import { isNonExclusiveHost } from './queree-nonexclusive-hosts.mjs';
+import { isNonExclusiveHost } from '../src/js/queree/nonexclusive-hosts.js';
 import publicSuffixList from '../src/lib/publicsuffixlist/publicsuffixlist.js';
 import { resolve } from 'node:path';
 

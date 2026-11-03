@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { domainToASCII } from 'node:url';
 import { finished } from 'node:stream/promises';
-import { isNonExclusiveHost } from './queree-nonexclusive-hosts.mjs';
+import { isNonExclusiveHost } from '../src/js/queree/nonexclusive-hosts.js';
 import { pathToFileURL } from 'node:url';
 import publicSuffixList from '../src/lib/publicsuffixlist/publicsuffixlist.js';
 import { resolve } from 'node:path';
