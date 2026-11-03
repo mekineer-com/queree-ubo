@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "lint": "eslint --no-warn-ignored --ignore-pattern \"**/lib/\" --ignore-pattern \"**/npm/\" -- \"./src/js/*.js\" \"./src/js/**/*.js\" \"./**/*.json\" \"./platform/**/*.js\"",
-    "test": "node test/queree/contribution.mjs && node test/queree/contribution-runtime.mjs && node test/queree/corporate-sources.mjs && node test/queree/decision-cache.mjs && node test/queree/document-capture.mjs && node test/queree/affiliate-referral-source.mjs && node test/queree/inspection-context.mjs && node test/queree/inspection-history.mjs && node test/queree/inspection-tab-recovery.mjs && node test/queree/result-links.mjs && sh test/queree/release-gate.sh"
+    "test": "node test/queree/contribution.mjs && node test/queree/contribution-runtime.mjs && node test/queree/corporate-sources.mjs && node test/queree/irs-sources.mjs && node test/queree/decision-cache.mjs && node test/queree/document-capture.mjs && node test/queree/affiliate-referral-source.mjs && node test/queree/inspection-context.mjs && node test/queree/inspection-history.mjs && node test/queree/inspection-tab-recovery.mjs && node test/queree/result-links.mjs && sh test/queree/release-gate.sh"
   },
   "repository": {
     "type": "git",

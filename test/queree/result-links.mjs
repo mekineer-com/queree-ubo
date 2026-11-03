@@ -78,7 +78,7 @@ assert.equal(
     'https://quer.ee/extension/updates.json'
 );
 assert.equal(manifest.browser_specific_settings.gecko_android, undefined);
-assert.equal(releaseVersion, '2.1.2');
+assert.equal(releaseVersion, '2.1.3');
 assert(manifest.permissions.includes('contextualIdentities'));
 assert(manifest.permissions.includes('cookies'));
 assert.match(quereeScript, /permissions\.request\(\{\s*data_collection:/);
@@ -1093,6 +1093,13 @@ assert.deepEqual(
     [ 'public_interest_organization' ]
 );
 assert.equal(australianCharity.reasons[0].list, 'acnc_australia');
+const usCharity = decideSource('https://hullscoveschoolhouse.org/about', defaultSources);
+assert.equal(usCharity.verdict, undefined);
+assert.deepEqual(Array.from(usCharity.categories), [ 'public_interest_organization' ]);
+assert.equal(usCharity.reasons[0].list, 'irs_990n');
+assert.equal(decideSource('https://hullscoveschoolhouse.org/about', {
+    ...defaultSources, public_interest_organization: false,
+}).verdict, 'exclude');
 const museum = decideSource(
     'https://www.desertmuseum.org/about/',
     defaultSources

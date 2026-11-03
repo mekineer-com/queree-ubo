@@ -1,0 +1,131 @@
+#!/usr/bin/env node
+
+import { createReadStream, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { domainToASCII, fileURLToPath, pathToFileURL } from 'node:url';
+import HNTrieContainer from '../src/js/hntrie.js';
+import { approvedPlatformFromHostname } from '../src/js/queree/platforms.js';
+import commercial from '../src/js/queree/vendor/commercial-domains.js';
+import corporate from '../src/js/queree/vendor/corporate-domains.js';
+import { createHash } from 'node:crypto';
+import { createInterface } from 'node:readline';
+import { isIP } from 'node:net';
+import { isNonExclusiveHost } from './queree-nonexclusive-hosts.mjs';
+import process from 'node:process';
+import publicSuffixList from '../src/lib/publicsuffixlist/publicsuffixlist.js';
+import { resolve } from 'node:path';
+import { spawn } from 'node:child_process';
+
+const [ zipArgument, bmfArgument, yearArgument, outputArgument ] = process.argv.slice(2);
+if ( !zipArgument || !bmfArgument || !/^20\d{2}$/.test(yearArgument || '') ) {
+    throw new Error('Usage: tools/make-queree-irs-domains.mjs 990n.zip bmf-directory minimum-tax-year [output.js]');
+}
+const zipPath = resolve(zipArgument);
+const bmfPath = resolve(bmfArgument);
+const outputPath = resolve(outputArgument || 'src/js/queree/vendor/public-interest-domains.js');
+const pslText = readFileSync(
+    'dist/build/uAssets/main/thirdparties/publicsuffix.org/list/effective_tld_names.dat',
+    'utf8'
+);
+publicSuffixList.parse(pslText, domainToASCII);
+
+async function sha256(path) {
+    const hash = createHash('sha256');
+    for await ( const chunk of createReadStream(path) ) { hash.update(chunk); }
+    return hash.digest('hex');
+}
+
+function hostname(raw) {
+    const value = raw.trim();
+    let url;
+    try {
+        url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(value) ? value : `https://${value}`);
+    } catch { return; }
+    if ( ![ 'http:', 'https:' ].includes(url.protocol) || url.username || url.password ) { return; }
+    const host = domainToASCII(url.hostname.toLowerCase().replace(/\.$/, ''))
+        .replace(/^www\./, '');
+    if ( isIP(host) || publicSuffixList.getDomain(host) === '' ) { return; }
+    if ( publicSuffixList.suffixInPSL(publicSuffixList.getPublicSuffix(host)) === false ) { return; }
+    if ( host.split('.').some(label =>
+        /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label) === false
+    ) ) { return; }
+    return host;
+}
+
+// Offline generation uses uBO's existing trie, not a second runtime matcher.
+const knownCommercial = new HNTrieContainer();
+const commercialRoot = knownCommercial.createTrieFromIterable(
+    [ ...commercial, ...corporate ].flatMap(source => source.domains)
+);
+const domains = new Map();
+const excluded = { invalid: 0, platform: 0, nonexclusive_host: 0, known_commercial: 0 };
+const extract = spawn('python3', [
+    fileURLToPath(new URL('./queree-irs-websites.py', import.meta.url)),
+    zipPath, bmfPath, yearArgument,
+], { stdio: [ 'ignore', 'pipe', 'inherit' ] });
+const extractExited = new Promise((resolveStatus, reject) => {
+    extract.once('error', reject);
+    extract.once('close', resolveStatus);
+});
+const lines = createInterface({ input: extract.stdout, crlfDelay: Infinity });
+let counts;
+for await ( const line of lines ) {
+    const row = JSON.parse(line);
+    if ( Array.isArray(row) === false ) { counts = row; continue; }
+    const [ ein, website ] = row;
+    const domain = hostname(website);
+    if ( domain === undefined ) { excluded.invalid += 1; continue; }
+    if ( approvedPlatformFromHostname(domain) !== undefined ) {
+        excluded.platform += 1;
+        continue;
+    }
+    if ( isNonExclusiveHost(domain) ) {
+        excluded.nonexclusive_host += 1;
+        continue;
+    }
+    knownCommercial.setNeedle(domain);
+    if ( knownCommercial.matches(commercialRoot) !== -1 ) {
+        excluded.known_commercial += 1;
+        continue;
+    }
+    if ( domains.has(domain) === false ) { domains.set(domain, new Set()); }
+    domains.get(domain).add(ein);
+}
+if ( await extractExited !== 0 || counts === undefined || domains.size === 0 ) {
+    throw new Error('IRS extraction failed or contained no usable domains; output unchanged');
+}
+
+const statusSources = [];
+for ( let region = 1; region <= 4; region++ ) {
+    const headers = resolve(bmfPath, `eo${region}.headers`);
+    statusSources.push({
+        source: `https://www.irs.gov/pub/irs-soi/eo${region}.csv`,
+        sha256: await sha256(resolve(bmfPath, `eo${region}.csv`)),
+        last_modified: existsSync(headers)
+            ? readFileSync(headers, 'utf8').match(/^last-modified:\s*(.+)$/im)?.[1].trim()
+            : undefined,
+    });
+}
+const sortedDomains = Array.from(domains.keys()).sort();
+const existing = existsSync(outputPath)
+    ? (await import(pathToFileURL(outputPath).href)).default
+    : [];
+const data = [ ...existing.filter(source => source.name !== 'irs_990n'), {
+    name: 'irs_990n',
+    source: 'https://apps.irs.gov/pub/epostcard/data-download-epostcard.zip',
+    license: 'Public domain (US federal government data)',
+    sha256: await sha256(zipPath),
+    status_sources: statusSources,
+    public_suffix_sha256: createHash('sha256').update(pslText).digest('hex'),
+    retrieved_at: new Date().toISOString(),
+    minimum_tax_year: Number(yearArgument),
+    rule: 'latest 990-N; nonterminated; current BMF subsection=03/status=01; exclusive noncommercial website host',
+    counts,
+    excluded,
+    domains: sortedDomains,
+    items_by_domain: Object.fromEntries(sortedDomains.map(domain => [
+        domain, Array.from(domains.get(domain)).sort(),
+    ])),
+} ];
+writeFileSync(outputPath, '/* Generated from official charity-register website fields. */\n\n' +
+    `export default ${JSON.stringify(data)};\n`);
+console.log(`Wrote ${domains.size} IRS public-interest domains to ${outputPath}: ${JSON.stringify(excluded)}`);

@@ -48,6 +48,19 @@ https://creativecommons.org/licenses/by/3.0/au/
 Quer.ee normalizes the website fields, removes platforms and nonexclusive
 hosts, and compiles the remaining domains into a hostname trie.
 
+United States Internal Revenue Service
+--------------------------------------
+Small-charity website declarations come from the IRS Form 990-N bulk download:
+https://apps.irs.gov/pub/epostcard/data-download-epostcard.zip
+Current charity status comes from all four regional EO BMF extracts:
+https://www.irs.gov/charities-non-profits/exempt-organizations-business-master-file-extract-eo-bmf
+
+These are US federal government public data. Quer.ee selects recent,
+nonterminated declarations with current subsection 03/status 01, removes
+invalid, shared-provider and known-commercial hosts, and compiles the remaining
+hostnames. Filing websites are self-reported, not proof of domain ownership.
+Only EIN/domain associations are retained; officer and address fields are not.
+
 Wikidata
 --------
 Public-company, museum, and botanical-garden website data are derived from

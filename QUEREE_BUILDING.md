@@ -72,6 +72,22 @@ node tools/make-queree-domain-index.mjs
 The build is deterministic. `THIRD_PARTY_NOTICES.txt` records each dataset's
 source, license, attribution, and the transformations Quer.ee applies.
 
+The IRS charity source is regenerated offline from the official 990-N ZIP and
+all four current BMF files (`eo1.csv` through `eo4.csv`) in one directory:
+
+```sh
+node tools/make-queree-irs-domains.mjs /path/to/990n.zip /path/to/bmf 2023
+node tools/make-queree-domain-index.mjs
+```
+
+Use the snapshot year minus three as the minimum tax year (2023 for 2026).
+Keep the matching `eo1.headers` through `eo4.headers` from `curl --dump-header`
+to record each IRS Last-Modified date. Input hashes are always recorded.
+The importer preserves other charity sources and refuses duplicate EINs rather
+than guessing which filing is current. It requires Python's standard library,
+not a browser or an additional runtime matcher. Regenerate the server taxonomy
+from the committed extension source afterward, following the server README.
+
 ## Licensing
 
 The extension is GPLv3; see `LICENSE.txt`. Dataset and derived-code attribution
