@@ -1,6 +1,6 @@
+import { companyBoundaryProfile, createCompanyBoundary } from './company-boundaries.js';
 import { BloomFilter } from '../../lib/bloomfilter/bloomfilter.js';
 import companyFilterData from './vendor/pdl-bloom-data.js';
-import { createPublicSuffixList } from '../../lib/publicsuffixlist/publicsuffixlist.js';
 
 let matcher;
 const digest = async bytes => Array.from(new Uint8Array(
@@ -9,22 +9,18 @@ const digest = async bytes => Array.from(new Uint8Array(
 
 export function createCompanyMatcher(data, buffer, suffixText) {
     if ( data.schema !== 1 || data.algorithm !== 'davies-fnv1a64-edh-v1' ||
+        data.boundary_profile !== companyBoundaryProfile ||
         data.byte_order !== 'little' || buffer.byteLength !== data.byte_length ||
         data.bit_count !== buffer.byteLength * 8 || buffer.byteLength % 4 !== 0 ) {
         throw new Error('Unsupported Quer.ee company filter');
     }
     const filter = new BloomFilter(new Uint32Array(buffer), data.hash_count);
-    const suffixes = createPublicSuffixList();
-    suffixes.parse(suffixText, value => value);
-    // A literal suffixInPSL check misses roots represented by wildcard rules.
-    const knownRoots = new Set(suffixText.split('\n').filter(line =>
-        line && !line.startsWith('//')
-    ).map(rule => rule.slice(rule.lastIndexOf('.') + 1)));
+    const resolveBoundary = createCompanyBoundary(suffixText);
     const guardedHosts = new Set(data.guards.hosts);
     return rawHostname => {
-        const hostname = rawHostname.toLowerCase().replace(/\.$/, '').replace(/^www\./, '');
-        const domain = suffixes.getDomain(hostname);
-        if ( !domain || !knownRoots.has(hostname.slice(hostname.lastIndexOf('.') + 1)) ) { return; }
+        const boundary = resolveBoundary(rawHostname);
+        if ( !boundary ) { return; }
+        const { hostname, domain } = boundary;
         let candidate = hostname;
         for (;;) {
             if ( guardedHosts.has(candidate) || data.guards.suffixes.some(suffix =>

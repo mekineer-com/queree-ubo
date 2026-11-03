@@ -121,6 +121,9 @@ Keep the cleaned file and counts to avoid repeatedly scanning the raw dataset.
 The builder rejects a different exact-taxonomy revision and verifies every
 domain after insertion. It never retains the full domain set in memory. The
 pinned PSL parser has a small factory export; uBO's default singleton is unchanged.
+The shared company-boundary helper makes wildcard bases explicit and strips
+`www.` only outside the registrable/private tenant boundary. Both the cleaner
+and runtime use it; the manifest pins this matching profile as well as the rules.
 After committing the extension, regenerate the server taxonomy and its
 `.pdl-bloom` sidecar together. Do not update either under running workers.
 

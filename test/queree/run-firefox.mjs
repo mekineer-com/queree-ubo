@@ -29,6 +29,9 @@ const testXPI = resolve(work, 'queree-test.xpi');
 const inspectionTimeout = 90000;
 const readinessConcurrency = 4;
 const historyNavigationOnly = process.argv.includes('--history-navigation-only');
+const companyFilterOnly = process.argv.includes('--company-filter-only');
+const companyHosts = [ 'scrapeunblocker.com', 'friendlycaptcha.com', 'scrape.do', 'browserless.io', 'eff.org' ];
+let companyPageVisits = 0;
 const batchTimeoutSlack = 10000;
 
 let slowActive = 0;
@@ -71,6 +74,17 @@ function page(body, title = 'Fixture') {
 }
 
 const server = createServer((request, response) => {
+    if ( request.url === '/search-company' ) {
+        response.end(page(`<main id="search">${companyHosts.map((host, i) =>
+            `<div class="MjjYud" id="company-result-${i}"><a href="http://${host}:${server.address().port}/company-target"><h3>Company source ${i}</h3></a></div>`
+        ).join('')}</main>`, 'Company source fixture'));
+        return;
+    }
+    if ( request.url === '/company-target' ) {
+        companyPageVisits += 1;
+        response.end(page('<p>Personal fixture content with no ads or commerce.</p>'));
+        return;
+    }
     if ( request.url?.startsWith('/search-history-navigation') ) {
         const origin = `http://localhost:${server.address().port}`;
         const suffix = request.url.includes('timeout=1') ? '?stuck=1' : '';
@@ -1120,6 +1134,7 @@ try {
                     'browser.startup.page': 0,
                     'datareporting.healthreport.uploadEnabled': false,
                     'extensions.webextOptionalPermissionPrompts': false,
+                    ...(companyFilterOnly ? { 'network.dns.localDomains': companyHosts.join(',') } : {}),
                 },
             },
         } },
@@ -1148,7 +1163,34 @@ try {
     await sleep(1000);
 
     const origin = `http://localhost:${server.address().port}`;
-    if ( historyNavigationOnly ) {
+    if ( companyFilterOnly ) {
+        await configureAside(endpoint, session, extensionURL, {
+            settings: { quereeIncludePublicInterestOrganizations: false, quereeIncludeCommercialCorporate: false },
+        });
+        await navigate(endpoint, session, `${origin}/search-company`);
+        const excluded = await waitForResults(endpoint, session, 120000);
+        const hiddenCount = () => execute(endpoint, session, `
+            return Array.from(document.querySelectorAll('[id^="company-result-"]'))
+                .filter(node => getComputedStyle(node).display === 'none').length;
+        `);
+        if ( await hiddenCount() !== companyHosts.length || companyPageVisits !== 0 || excluded.unresolved !== 0 ) {
+            throw new Error(`Company source did not exclude upfront: ${JSON.stringify({ excluded, companyPageVisits })}`);
+        }
+        await navigate(endpoint, session, `${origin}/clean`);
+        await configureAside(endpoint, session, extensionURL, {
+            settings: { quereeIncludeCommercialCorporate: true },
+        });
+        await navigate(endpoint, session, `${origin}/search-company`);
+        const included = await waitForResults(endpoint, session, 120000);
+        if ( await hiddenCount() !== 1 || companyPageVisits !== 4 || included.unresolved !== 0 ) {
+            throw new Error(`Company checkbox did not allow local inspections: ${JSON.stringify({ included, companyPageVisits })}`);
+        }
+        const cleanup = await readInspectionState(endpoint, session, extensionURL, []);
+        if ( cleanup.inspectionTabs !== 0 || cleanup.owned !== 0 ) {
+            throw new Error(`Company fixture left inspection tabs: ${JSON.stringify(cleanup)}`);
+        }
+        console.log(JSON.stringify({ passed: true, companyFilter: { excluded, included, companyPageVisits, cleanup } }));
+    } else if ( historyNavigationOnly ) {
         for ( const timeout of [ false, true ] ) {
         navigationVisits.clear();
         await navigate(endpoint, session, `${origin}/search-history-navigation${timeout ? '?timeout=1' : ''}`);
