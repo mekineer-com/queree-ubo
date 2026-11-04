@@ -7,9 +7,8 @@ import { domainToASCII, pathToFileURL } from 'node:url';
 import { approvedPlatformFromHostname } from '../src/js/queree/platforms.js';
 import { createHash } from 'node:crypto';
 import { finished } from 'node:stream/promises';
-import { isIP } from 'node:net';
 import { isNonExclusiveHost } from '../src/js/queree/nonexclusive-hosts.js';
-import publicSuffixList from '../src/lib/publicsuffixlist/publicsuffixlist.js';
+import { ownershipHostnameKind } from './queree-ownership-sources.mjs';
 import { resolve } from 'node:path';
 
 const args = process.argv.slice(2);
@@ -32,7 +31,6 @@ const pslPath = resolve(
 );
 const input = readFileSync(inputPath);
 const pslText = readFileSync(pslPath, 'utf8');
-publicSuffixList.parse(pslText, domainToASCII);
 
 function hostname(raw) {
     let url;
@@ -45,7 +43,7 @@ function hostname(raw) {
     if ( url.username || url.password ) { return; }
     const value = domainToASCII(url.hostname.toLowerCase().replace(/\.$/, ''))
         .replace(/^www\./, '');
-    if ( value === '' || isIP(value) || publicSuffixList.getDomain(value) === '' ) { return; }
+    if ( ownershipHostnameKind(value) === undefined ) { return; }
     return value;
 }
 

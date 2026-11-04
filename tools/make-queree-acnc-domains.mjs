@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { finished } from 'node:stream/promises';
 import { isNonExclusiveHost } from '../src/js/queree/nonexclusive-hosts.js';
-import publicSuffixList from '../src/lib/publicsuffixlist/publicsuffixlist.js';
+import { ownershipHostnameKind } from './queree-ownership-sources.mjs';
 import { resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 
@@ -29,7 +29,6 @@ const pslPath = resolve(
     'effective_tld_names.dat'
 );
 const pslText = readFileSync(pslPath, 'utf8');
-publicSuffixList.parse(pslText, domainToASCII);
 
 async function sha256(path) {
     const hash = createHash('sha256');
@@ -53,9 +52,9 @@ function normalizeWebsite(raw) {
     }
     if ( url.protocol !== 'http:' && url.protocol !== 'https:' ) { return; }
     if ( url.username || url.password ) { return; }
-    const hostname = domainToASCII(url.hostname.toLowerCase().replace(/\.$/, ''));
-    if ( hostname === '' || publicSuffixList.getDomain(hostname) === '' ) { return; }
-    return hostname.replace(/^www\./, '');
+    const hostname = domainToASCII(url.hostname.toLowerCase().replace(/\.$/, '')).replace(/^www\./, '');
+    if ( ownershipHostnameKind(hostname) === undefined ) { return; }
+    return hostname;
 }
 
 const extract = spawn('python3', [ '-c', [

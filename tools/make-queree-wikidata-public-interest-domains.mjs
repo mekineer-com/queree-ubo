@@ -8,7 +8,7 @@ import { approvedPlatformFromHostname } from '../src/js/queree/platforms.js';
 import { createHash } from 'node:crypto';
 import { finished } from 'node:stream/promises';
 import { isNonExclusiveHost } from '../src/js/queree/nonexclusive-hosts.js';
-import publicSuffixList from '../src/lib/publicsuffixlist/publicsuffixlist.js';
+import { ownershipHostnameKind } from './queree-ownership-sources.mjs';
 import { resolve } from 'node:path';
 
 const [ inputArgument, outputArgument ] = process.argv.slice(2);
@@ -29,7 +29,6 @@ const pslPath = resolve(
 );
 const input = readFileSync(inputPath);
 const pslText = readFileSync(pslPath, 'utf8');
-publicSuffixList.parse(pslText, domainToASCII);
 
 const classes = new Set([ 'Q33506', 'Q167346' ]); // Museum, botanical garden.
 function hostname(raw) {
@@ -41,9 +40,9 @@ function hostname(raw) {
     }
     if ( url.protocol !== 'http:' && url.protocol !== 'https:' ) { return; }
     if ( url.username || url.password ) { return; }
-    const value = domainToASCII(url.hostname.toLowerCase().replace(/\.$/, ''));
-    if ( value === '' || publicSuffixList.getDomain(value) === '' ) { return; }
-    return value.replace(/^www\./, '');
+    const value = domainToASCII(url.hostname.toLowerCase().replace(/\.$/, '')).replace(/^www\./, '');
+    if ( ownershipHostnameKind(value) === undefined ) { return; }
+    return value;
 }
 
 const query = [

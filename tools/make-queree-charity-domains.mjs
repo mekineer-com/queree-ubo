@@ -9,8 +9,8 @@ import { createInterface } from 'node:readline';
 import { domainToASCII } from 'node:url';
 import { finished } from 'node:stream/promises';
 import { isNonExclusiveHost } from '../src/js/queree/nonexclusive-hosts.js';
+import { ownershipHostnameKind } from './queree-ownership-sources.mjs';
 import { pathToFileURL } from 'node:url';
-import publicSuffixList from '../src/lib/publicsuffixlist/publicsuffixlist.js';
 import { resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 
@@ -30,7 +30,6 @@ const pslPath = resolve(
     'effective_tld_names.dat'
 );
 const pslText = readFileSync(pslPath, 'utf8');
-publicSuffixList.parse(pslText, domainToASCII);
 
 async function sha256(path) {
     const hash = createHash('sha256');
@@ -54,18 +53,18 @@ function normalizeWebsite(raw) {
     }
     if ( url.protocol !== 'http:' && url.protocol !== 'https:' ) { return; }
     if ( url.username || url.password ) { return; }
-    const hostname = domainToASCII(url.hostname.toLowerCase().replace(/\.$/, ''));
-    if ( hostname === '' || publicSuffixList.getDomain(hostname) === '' ) { return; }
-    return hostname.replace(/^www\./, '');
+    const hostname = domainToASCII(url.hostname.toLowerCase().replace(/\.$/, '')).replace(/^www\./, '');
+    if ( ownershipHostnameKind(hostname) === undefined ) { return; }
+    return hostname;
 }
 
 function normalizeEmailDomain(raw) {
     const email = raw.trim().toLowerCase();
     const at = email.lastIndexOf('@');
     if ( at <= 0 ) { return; }
-    const hostname = domainToASCII(email.slice(at + 1).replace(/\.$/, ''));
-    if ( hostname === '' || publicSuffixList.getDomain(hostname) === '' ) { return; }
-    return hostname.replace(/^www\./, '');
+    const hostname = domainToASCII(email.slice(at + 1).replace(/\.$/, '')).replace(/^www\./, '');
+    if ( ownershipHostnameKind(hostname) === undefined ) { return; }
+    return hostname;
 }
 
 const unzip = spawn('unzip', [ '-p', zipPath ], { stdio: [ 'ignore', 'pipe', 'inherit' ] });

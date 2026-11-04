@@ -53,17 +53,31 @@ try {
     assert.equal(yc.excluded.nonexclusive_host, 6);
     assert.equal(yc.license, 'No license declared');
 
-    writeFileSync(input, JSON.stringify({ results: { bindings: [ {
-        item: { value: 'http://www.wikidata.org/entity/Q123' },
-        website: { value: 'https://www.example.org' },
-    } ] } }));
+    const binding = (id, url) => ({
+        item: { value: `http://www.wikidata.org/entity/Q${id}` },
+        class: { value: 'http://www.wikidata.org/entity/Q33506' },
+        website: { value: url },
+    });
+    writeFileSync(input, JSON.stringify({ results: { bindings: [
+        binding(123, 'https://www.example.org'),
+        binding(124, 'https://ruhr-uni-bochum.de/'),
+        binding(125, 'https://www.ruhr-uni-bochum.de/'),
+        binding(126, 'https://www.fr/'),
+    ] } }));
     generate();
     sources = read();
     assert.equal(sources.length, 3);
     assert.deepEqual(sources.find(source => source.name === 'yc_companies'), yc,
         'Updating Wikidata must preserve the YC source');
     assert.deepEqual(sources.find(source => source.name === 'wikidata_public_companies').domains,
-        [ 'example.org' ]);
+        [ 'example.org', 'ruhr-uni-bochum.de' ]);
+    execFileSync(process.execPath, [
+        'tools/make-queree-wikidata-public-interest-domains.mjs', input, output,
+    ]);
+    const museums = read().find(source => source.name === 'wikidata_museums_botanical_gardens');
+    assert.deepEqual(museums.domains, [ 'example.org', 'ruhr-uni-bochum.de' ]);
+    assert.deepEqual(museums.items_by_domain['ruhr-uni-bochum.de'], [ 'Q124', 'Q125' ]);
+    assert.equal(museums.excluded.invalid, 1);
     console.log('Passed: company imports preserve sources, omit nonprofits and protect shared hosts');
 
     execFileSync(process.execPath, [

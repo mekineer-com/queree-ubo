@@ -8,8 +8,8 @@ import commercial from '../src/js/queree/vendor/commercial-domains.js';
 import corporate from '../src/js/queree/vendor/corporate-domains.js';
 import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
-import { isIP } from 'node:net';
 import { isNonExclusiveHost } from '../src/js/queree/nonexclusive-hosts.js';
+import { ownershipHostnameKind } from './queree-ownership-sources.mjs';
 import process from 'node:process';
 import publicSuffixList from '../src/lib/publicsuffixlist/publicsuffixlist.js';
 import { resolve } from 'node:path';
@@ -52,7 +52,7 @@ function hostname(raw) {
     if ( ![ 'http:', 'https:' ].includes(url.protocol) || url.username || url.password ) { return; }
     const host = domainToASCII(url.hostname.toLowerCase().replace(/\.$/, ''))
         .replace(/^www\./, '');
-    if ( isIP(host) || publicSuffixList.getDomain(host) === '' ) { return; }
+    if ( ownershipHostnameKind(host) === undefined ) { return; }
     if ( publicSuffixList.suffixInPSL(publicSuffixList.getPublicSuffix(host)) === false ) { return; }
     if ( host.split('.').some(label =>
         /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label) === false
