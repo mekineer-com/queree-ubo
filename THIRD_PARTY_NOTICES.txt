@@ -99,6 +99,23 @@ https://github.com/hagezi/dns-blocklists
 The source is licensed under GPLv3; LICENSE.txt contains the GPLv3 terms.
 Quer.ee parses the list's exact hostname rules into its shared domain index.
 
+HaGeZi Pop-Up Ads
+----------------
+The unchanged Adblock source is included as assets/queree/popupads.txt:
+https://github.com/hagezi/dns-blocklists
+Pinned input: adblock/popupads.txt at commit
+eb7db8ed27237af2f3c0cb79c9c735e3e076dbad.
+It is licensed under GPLv3; LICENSE.txt contains the GPLv3 terms.
+Quer.ee loads it through uBO's native asset and filtering machinery.
+
+EasyList Spanish
+----------------
+The unchanged test fixture comes from:
+https://easylist-downloads.adblockplus.org/easylistspanish.txt
+It retains its source header and license link. EasyList's dual GPLv3/CC-BY-SA
+licensing is documented at https://easylist.to/pages/licence.html.
+The runtime subscription uses uBO's existing EasyList Spanish asset.
+
 HaGeZi NSFW
 ------------
 Adult-content hostnames come from HaGeZi's NSFW domain list:

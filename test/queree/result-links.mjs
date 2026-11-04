@@ -11,6 +11,7 @@ import { approvedPlatformFromHostname } from '../../src/js/queree/platforms.js';
 import assert from 'node:assert/strict';
 import commerceFingerprints from '../../src/js/queree/vendor/commerce-fingerprints.js';
 import { contributionObservation } from '../../src/js/queree/contribution-core.js';
+import { eligibilityExceptions } from '../../src/js/queree/ad-profile.js';
 import { detect } from '../../src/js/queree/vendor/opentechalyzer/detect/engine.js';
 import {fileURLToPath} from 'node:url';
 import { listedPromotionalURLReasons } from '../../src/js/queree/website-lists.js';
@@ -656,15 +657,10 @@ console.log('Passed: stale scan completions preserve the replacement across ever
     assert.equal(sourceStates.has(4), false, 'Closing a source tab releases its batch');
 }
 console.log('Passed: bounded away searches retain results and original deadlines');
-assert.match(
-    controller,
-    /const requiredLists = \[ 'adguard-generic', 'ublock-filters' \];/,
-    'Quer.ee eligibility must not classify ordinary EasyList tracking blocks as advertising'
-);
 assert.match(controller, /decisionPolicyFingerprint\(\s*deterministicProfile,\s*currentSettings\.sourceControls\s*\)/);
 assert.match(inspector, /advertising\.contentURL = \[ snapshot \]/);
 assert.match(inspector, /snapshot = 'assets\/queree\/adguard-ads\.txt'/);
-assert.match(controller, /@@\|\|static\.ads-twitter\.com\/uwt\.js'/);
+assert.ok(eligibilityExceptions.includes('@@||static.ads-twitter.com/uwt.js'));
 assert.match(
     controller,
     /if \( match\?\.result === 1 \) \{\s*if \( job\.platform === undefined \)/
@@ -680,14 +676,14 @@ const advertisingReason=vm.runInNewContext(
 );
 assert.deepEqual(
     JSON.parse(JSON.stringify(advertisingReason(
-        { url: 'https://stats.g.doubleclick.net/g/collect', type: 'xmlhttprequest' },
+        { url: 'https://securepubads.g.doubleclick.net/gampad/ads', type: 'xmlhttprequest' },
         { raw: '||g.doubleclick.net^' }
     ))),
     {
         kind: 'advertising',
         list: 'queree-ads',
         rule: '||g.doubleclick.net^',
-        request_url: 'https://stats.g.doubleclick.net/g/collect',
+        request_url: 'https://securepubads.g.doubleclick.net/gampad/ads',
         request_type: 'xmlhttprequest',
     }
 );

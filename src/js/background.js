@@ -225,6 +225,7 @@ const µBlock = {  // jshint ignore:line
     pslAssetKey: 'public_suffix_list.dat',
 
     selectedFilterLists: [],
+    quereeFilterLists: new Set(),
     availableFilterLists: {},
     badLists: new Map(),
 

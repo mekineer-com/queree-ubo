@@ -36,6 +36,7 @@ import {
     listedSourceDomainReasons,
     loadDomainIndex,
 } from './domain-index.js';
+import { eligibilityExceptions, popupAdsAsset, popupAdsAssetKey, requiredLists } from './ad-profile.js';
 import { enqueueObservations, getContributionEpoch, lookupSharedExclusions } from './contribution.js';
 import { listedPromotionalURLReasons, urlPatternMatcher } from './website-lists.js';
 import {
@@ -47,6 +48,7 @@ import {
     restrictedSourceNamespaces,
 } from './restricted-namespaces.js';
 import { approvedPlatformFromHostname } from './platforms.js';
+import assets from '../assets.js';
 import cacheStorage from '../cachestorage.js';
 import commerceFingerprints from './vendor/commerce-fingerprints.js';
 import { detect } from './vendor/opentechalyzer/detect/engine.js';
@@ -57,15 +59,6 @@ import { promotionSources } from './vendor/website-lists.js';
 import publicSuffixList from '../../lib/publicsuffixlist/publicsuffixlist.js';
 import µb from '../background.js';
 
-const requiredLists = [ 'adguard-generic', 'ublock-filters' ];
-const eligibilityExceptions = [
-    '@@||google-analytics.com^',
-    '@@||static.ads-twitter.com/uwt.js',
-    '@@||twnmm.com/js/*/adobe_audience_manager$script',
-    '@@||secure.quantserve.com^$object',
-    '@@||googletagmanager.com^',
-    '||googletagmanager.com^$script,domain=foxnews.com,important,badfilter',
-];
 const profileId = 'queree-ads';
 const settleDelay = 3000;
 const scrollInterval = 750;
@@ -285,6 +278,10 @@ async function loadEngine() {
                 }, 25);
             });
         }
+        await assets.registerAssetSource(popupAdsAssetKey, popupAdsAsset);
+        // Selfie startup can skip this native bad-list and metadata initialization.
+        await µb.getAvailableLists();
+        for ( const key of requiredLists ) { µb.quereeFilterLists.add(key); }
         const frame = await waitForPolicyEngine();
         const lists = await Promise.all(requiredLists.map(key =>
             µb.getCompiledFilterList(key)
@@ -1558,8 +1555,10 @@ async function notifyEnabledChanged(enabled) {
 
 async function refreshProfile(message) {
     if ( engineReady === undefined ) { return; }
+    const generation = policyGeneration;
+    const ready = engineReady;
     try {
-        await engineReady;
+        await ready;
         const lists = await Promise.all(requiredLists.map(key =>
             µb.getCompiledFilterList(key)
         ));
@@ -1567,6 +1566,7 @@ async function refreshProfile(message) {
         if ( profile?.version === version ) { return; }
     } catch {
     }
+    if ( generation !== policyGeneration || ready !== engineReady ) { return; }
     resetProfile(
         'profile_updated',
         JSON.stringify(message.listKeys || [])

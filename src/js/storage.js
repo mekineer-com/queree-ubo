@@ -1591,14 +1591,18 @@ onBroadcast(msg => {
 /******************************************************************************/
 
 µb.assetObserver = function(topic, details) {
+    const quereeProfileAsset = this.quereeFilterLists.has(details.assetKey);
+    const inUse = this.selectedFilterLists.includes(details.assetKey) ||
+        (this.userSettings.quereeEnabled === true && quereeProfileAsset);
     // Do not update filter list if not in use.
     // Also, ignore really bad lists, i.e. those which should not even be
     // fetched from a remote server.
     if ( topic === 'before-asset-updated' ) {
         if ( details.type === 'filters' ) {
             if (
-                Object.hasOwn(this.availableFilterLists, details.assetKey) === false ||
-                this.selectedFilterLists.indexOf(details.assetKey) === -1 ||
+                (Object.hasOwn(this.availableFilterLists, details.assetKey) === false &&
+                    quereeProfileAsset === false) ||
+                inUse === false ||
                 this.badLists.get(details.assetKey)
             ) {
                 return;
@@ -1612,9 +1616,9 @@ onBroadcast(msg => {
         // Skip selfie-related content.
         if ( details.assetKey.startsWith('selfie/') ) { return; }
         const cached = typeof details.content === 'string' && details.content !== '';
-        if ( Object.hasOwn(this.availableFilterLists, details.assetKey) ) {
+        if ( Object.hasOwn(this.availableFilterLists, details.assetKey) || quereeProfileAsset ) {
             if ( cached ) {
-                if ( this.selectedFilterLists.indexOf(details.assetKey) !== -1 ) {
+                if ( this.selectedFilterLists.indexOf(details.assetKey) !== -1 || quereeProfileAsset ) {
                     this.extractFilterListMetadata(
                         details.assetKey,
                         details.content
