@@ -78,6 +78,28 @@ try {
     assert.deepEqual(museums.domains, [ 'example.org', 'ruhr-uni-bochum.de' ]);
     assert.deepEqual(museums.items_by_domain['ruhr-uni-bochum.de'], [ 'Q124', 'Q125' ]);
     assert.equal(museums.excluded.invalid, 1);
+    const charityJSON = join(work, 'charities.json');
+    const charityZIP = join(work, 'charities.zip');
+    const charity = host => ({
+        date_of_extract: '2026-11-04',
+        charity_registration_status: 'Registered',
+        charity_contact_email: `contact@${host}`,
+        charity_contact_web: `https://${host}/`,
+    });
+    for ( const last of Object.keys(charity('ruhr-uni-bochum.de')) ) {
+        const record = charity('ruhr-uni-bochum.de');
+        const value = record[last];
+        delete record[last];
+        record[last] = value;
+        writeFileSync(charityJSON, JSON.stringify([
+            record, { ...charity('museum.example.org'), unrelated: 'control' },
+        ]));
+        rmSync(charityZIP, { force: true });
+        execFileSync('zip', [ '-qj', charityZIP, charityJSON ]);
+        execFileSync(process.execPath, [ 'tools/make-queree-charity-domains.mjs', charityZIP, output ]);
+        const charities = read().find(source => source.name === 'charity_commission_england_wales');
+        assert.deepEqual(charities.domains, [ 'museum.example.org', 'ruhr-uni-bochum.de' ], last);
+    }
     console.log('Passed: company imports preserve sources, omit nonprofits and protect shared hosts');
 
     execFileSync(process.execPath, [

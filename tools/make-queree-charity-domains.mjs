@@ -72,7 +72,7 @@ const unzipExited = new Promise(resolveStatus => unzip.on('exit', resolveStatus)
 const jq = spawn('jq', [
     '--stream',
     '-r',
-    'select((.[0] | length) == 2) | ' +
+    'select(length == 2 and (.[0] | length) == 2) | ' +
     'select(.[0][1] == "date_of_extract" or ' +
     '.[0][1] == "charity_registration_status" or ' +
     '.[0][1] == "charity_contact_email" or ' +
