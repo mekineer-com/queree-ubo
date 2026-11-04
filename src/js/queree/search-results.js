@@ -544,10 +544,7 @@
             }
         }
         await addExclusionSelectors(pendingSelectors);
-        if ( enabled === false || generation !== scanGeneration ) {
-            running = false;
-            return;
-        }
+        if ( enabled === false || generation !== scanGeneration ) { return; }
         if ( freshItems.length === 0 ) {
             updateStatus();
             running = false;
@@ -584,14 +581,12 @@
                 enabled && generation === scanGeneration
             );
         } finally {
-            stopProgress();
-            activeBatchId = undefined;
+            if ( generation === scanGeneration ) {
+                stopProgress();
+                activeBatchId = undefined;
+            }
         }
-        if ( enabled === false || generation !== scanGeneration ) {
-            activeItems.clear();
-            running = false;
-            return;
-        }
+        if ( enabled === false || generation !== scanGeneration ) { return; }
         if ( Array.isArray(decisions) ) {
             pendingSelectors.length = 0;
             const byId = new Map(decisions.map(decision => [ decision.id, decision ]));
@@ -608,6 +603,7 @@
                 processed.delete(item.anchor);
             }
         }
+        if ( enabled === false || generation !== scanGeneration ) { return; }
         activeItems.clear();
         updateStatus();
         running = false;

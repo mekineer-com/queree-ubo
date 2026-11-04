@@ -74,6 +74,12 @@ async function trackURL(record, rawURL) {
 
 export async function beginInspectionHistory(tabId, url, enabled) {
     if ( enabled !== true || cleanupEnabled === false ) { return; }
+    const record = {
+        startedAt: Date.now(),
+        pending: new Set(),
+        urls: new Map(),
+    };
+    records.set(tabId, record);
     let permitted = false;
     try {
         permitted = await bounded(
@@ -81,13 +87,11 @@ export async function beginInspectionHistory(tabId, url, enabled) {
         );
     } catch {
     }
-    if ( permitted === false ) { return; }
-    const record = {
-        startedAt: Date.now(),
-        pending: new Set(),
-        urls: new Map(),
-    };
-    records.set(tabId, record);
+    if ( records.get(tabId) !== record ) { return; }
+    if ( permitted !== true || cleanupEnabled === false ) {
+        records.delete(tabId);
+        return;
+    }
     await trackURL(record, url);
 }
 

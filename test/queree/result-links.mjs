@@ -508,6 +508,95 @@ for ( const restoring of [ false, true ] ) {
     assert.equal(recorded.size, 2);
 }
 console.log('Passed: interrupted inspection retries only unfinished results');
+for ( const phase of [ 'preparation', 'reply', 'presentation' ] ) {
+    const items = [ { id: 'first', url: 'https://personal.example/first', anchor: {} } ];
+    const replies = [];
+    let releaseStylesheet;
+    let stylesheetCalls = 0;
+    let progressRunning = false;
+    let onMessage;
+    let progressUpdates = 0;
+    const scanContext = {
+        enabled: true, generation: 1, restoreGeneration: 0, running: false, rescan: false,
+        emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
+        activeBatchId: undefined, scanTimer: undefined, summaryTimer: undefined,
+        panel: undefined, status: undefined, style: undefined, toggle: undefined,
+        observer: undefined, excludedVisible: false, hidingUnavailable: false,
+        activeItems: new Map(), recorded: new Map(), processed: new WeakSet(),
+        excludedSelectors: new Set(), exclusionStylesheets: new Map(),
+        isGoogleImages: () => false,
+        collect: () => items.filter(item => {
+            if ( scanContext.processed.has(item.anchor) ) { return false; }
+            scanContext.processed.add(item.anchor);
+            return true;
+        }),
+        ensurePanel() {}, updateStatus() {}, apply() {}, changeStylesheets() {},
+        startProgress: () => { progressRunning = true; },
+        stopProgress: () => { progressRunning = false; },
+        updateProgress: () => { progressUpdates += 1; },
+        addExclusionSelectors: async () => {
+            stylesheetCalls += 1;
+            if (
+                (phase === 'preparation' && stylesheetCalls === 1) ||
+                (phase === 'presentation' && stylesheetCalls === 2)
+            ) {
+                await new Promise(resolve => { releaseStylesheet = resolve; });
+            }
+        },
+        clearTimeout() {}, setTimeout() {}, Date,
+        document: { documentElement: {}, querySelectorAll: () => [] },
+        MutationObserver: class { observe() {} disconnect() {} },
+        browser: { runtime: { onMessage: { addListener: listener => { onMessage = listener; } } } },
+        vAPI: { messaging: { send: (_channel, request) => new Promise(resolve => {
+            replies.push({ request, resolve });
+        }) } },
+    };
+    const lifecycle = vm.runInNewContext(
+        source.slice(source.indexOf('    async function scan('),
+            source.indexOf('    function syncSearchMode(')) +
+        source.slice(source.indexOf('    browser.runtime.onMessage.addListener('),
+            source.indexOf('    const currentSettings = await')) +
+        ';({ scan, stop, start })', scanContext
+    );
+    const previousScan = lifecycle.scan();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    if ( phase === 'presentation' ) {
+        replies[0].resolve([ { id: 'first', verdict: 'candidate' } ]);
+        await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    lifecycle.stop();
+    lifecycle.start();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const current = replies.at(-1);
+    const currentBatchId = scanContext.activeBatchId;
+    if ( phase === 'reply' ) {
+        replies[0].resolve([ { id: 'first', verdict: 'unresolved' } ]);
+    } else {
+        releaseStylesheet();
+    }
+    await previousScan;
+    assert.equal(scanContext.running, true, `${phase}: replacement still owns the scan`);
+    assert.equal(scanContext.activeBatchId, currentBatchId, `${phase}: replacement keeps its batch ID`);
+    assert.equal(scanContext.activeItems.size, 1, `${phase}: replacement keeps its active items`);
+    assert.equal(progressRunning, true, `${phase}: replacement progress still runs`);
+    onMessage({
+        what: 'quereeInspectionProgress', batchId: currentBatchId, completed: 1, total: 1,
+        decision: { id: 'first', verdict: 'candidate' },
+    });
+    assert.equal(progressUpdates, 1, `${phase}: replacement accepts progress messages`);
+    assert.equal(scanContext.recorded.get(items[0].url).verdict, 'candidate');
+    items.push({ id: 'second', url: 'https://personal.example/second', anchor: {} });
+    const sent = replies.length;
+    await lifecycle.scan();
+    assert.equal(replies.length, sent, `${phase}: a mutation defers instead of replacing live work`);
+    assert.equal(scanContext.rescan, true);
+    current.resolve([ { id: 'first', verdict: 'candidate' } ]);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(scanContext.running, false);
+    assert.equal(scanContext.activeItems.size, 0);
+    assert.equal(progressRunning, false);
+}
+console.log('Passed: stale scan completions preserve the replacement across every stylesheet/message await');
 {
     const sourceStates = new Map();
     const sourceJobs = new Map();
@@ -952,6 +1041,44 @@ assert.equal(job.navigationId, 3, 'Every committed document must advance the gen
 assert.equal(verdict, undefined, 'A probe from before a cached restoration must not pass');
 console.log('Passed: current-document identity, successful response, and full observation window');
 
+for ( const probe of [ 'scroll', 'readiness' ] ) {
+    for ( const interruption of [ 'navigation', 'loading', 'finished', 'none' ] ) {
+        let reject;
+        let outcome;
+        const target = {
+            tabId: 1, finished: false, loaded: true, navigationId: 1,
+            committedNavigationId: 1, statusCode: 200, destinationURL: url,
+        };
+        const check = vm.runInNewContext('(' + controller.slice(
+            controller.indexOf(probe === 'scroll' ? 'async function advanceScroll(' : 'async function completed('),
+            controller.indexOf(probe === 'scroll' ? 'async function commerceDecision(' : 'async function start(')
+        ) + ')', {
+            browser: { tabs: {
+                get: async () => ({ url, status: 'complete' }),
+                executeScript: () => new Promise((_resolve, no) => { reject = no; }),
+            } },
+            adultDomainLists: [], listedDomainReasons: () => [], withoutTextDirective,
+            challengeTitle: /never-matches/, challengeURL: /never-matches/,
+            record: (_job, verdict, reasons) => ({ verdict, reasons }),
+            finish: (job, result) => { job.finished = true; outcome = result; },
+        });
+        const pending = check(target, 1);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        if ( interruption === 'navigation' ) { target.navigationId += 1; }
+        if ( interruption === 'loading' ) { target.loaded = false; }
+        if ( interruption === 'finished' ) { target.finished = true; }
+        reject(new Error('Document unloaded'));
+        await pending;
+        if ( interruption === 'none' ) {
+            assert.equal(outcome.verdict, 'unresolved');
+            assert.equal(outcome.reasons[0].kind, `${probe}_unavailable`);
+        } else {
+            assert.equal(outcome, undefined, `${probe}: ${interruption} invalidates the rejected probe`);
+        }
+    }
+}
+console.log('Passed: stale script rejections cannot finish a replacement document; current failures remain unresolved');
+
 let requestOutcome;
 let completionScheduled = false;
 const requestJob = { requests: new Set() };
@@ -1129,12 +1256,19 @@ console.log('Passed: preflight and redirect exclusion share both website-list in
 let redirectMode;
 let redirectDecision;
 const redirectTabs = new Map();
+const redirectTimers = new Map();
+let nextRedirectTimer = 0;
 const redirectHooks = vm.runInNewContext(
+    controller.slice(controller.indexOf('function scheduleCompletion('), controller.indexOf('function resetScroll(')) +
     controller.slice(controller.indexOf('function record('), controller.indexOf('function cachedRecord(')) +
     controller.slice(controller.indexOf('export function filterInspectionRequest('),
-        controller.indexOf('export function inspectionRequestFinished(')).replace(/^export /gm, '') +
-    ';({ filterInspectionRequest, filterInspectionHeaders })', {
-        inspectionTabs: redirectTabs, clearTimeout, Date,
+        controller.indexOf('function cancelJobs(')).replace(/^export /gm, '') +
+    ';({ filterInspectionRequest, filterInspectionHeaders, scheduleCompletion, inspectionRequestFinished })', {
+        inspectionTabs: redirectTabs, Date, settleDelay: 3000,
+        setTimeout: callback => { redirectTimers.set(++nextRedirectTimer, callback); return nextRedirectTimer; },
+        clearTimeout: id => redirectTimers.delete(id),
+        completed: () => { redirectDecision = 'completed'; },
+        browserPolicyErrors: new Set(),
         adultDomainLists: [ { name: 'hagezi_nsfw' } ],
         listedDomainReasons: (_url, _lists, kind) => redirectMode === 'adult'
             ? [ { kind, list: 'hagezi_nsfw', matched_hostname: 'store.example' } ]
@@ -1210,6 +1344,43 @@ for ( const mode of [ 'adult', 'domain', 'category', 'request-ad', 'header-ad', 
     }
 }
 console.log('Passed: blocked redirect destinations survive request/header exclusions and contribution');
+
+{
+    redirectMode = 'socket';
+    const job = {
+        id: 1, url: redirectSource, observedURL: redirectSource,
+        requests: new Set(), requestHosts: new Set(), navigationId: 1,
+        loaded: true, finished: false,
+    };
+    redirectTabs.set(1, job);
+    const request = { tabId: 1, url: 'wss://personal.example/live', type: 'websocket', isRootDocument: () => false };
+    redirectHooks.scheduleCompletion(job);
+    const timer = job.settleTimer;
+    assert.equal(redirectHooks.filterInspectionRequest(request, 'socket').cancel, false);
+    redirectHooks.inspectionRequestFinished({ tabId: 1, requestId: 'socket', type: 'websocket', statusCode: 101 });
+    assert.equal(job.requests.size, 0);
+    assert.equal(redirectTimers.has(timer), true, 'A late socket preserves the document completion timer');
+    const complete = redirectTimers.get(timer);
+    redirectTimers.delete(timer);
+    complete();
+    assert.equal(redirectDecision, 'completed');
+    redirectHooks.scheduleCompletion(job);
+    const pendingTimer = job.settleTimer;
+    redirectHooks.filterInspectionRequest({ ...request, type: 'xmlhttprequest' }, 'fetch');
+    assert.equal(redirectTimers.has(pendingTimer), false, 'Ordinary requests still cancel completion while pending');
+    assert.equal(job.requests.has('fetch'), true);
+    redirectHooks.inspectionRequestFinished({ tabId: 1, requestId: 'fetch', type: 'xmlhttprequest', statusCode: 200 });
+    assert.equal(redirectTimers.has(job.settleTimer), true, 'Finishing an ordinary request reschedules completion');
+    redirectMode = 'request-ad';
+    redirectDecision = undefined;
+    assert.equal(redirectHooks.filterInspectionRequest(request, 'ad-socket').cancel, true);
+    assert.equal(redirectDecision.verdict, 'exclude', 'WebSocket advertising is still checked');
+    job.platform = 'reddit.com';
+    redirectDecision = undefined;
+    assert.equal(redirectHooks.filterInspectionRequest(request, 'platform-ad-socket').cancel, true);
+    assert.equal(redirectDecision, undefined, 'Platform advertising is blocked without excluding the contribution');
+}
+console.log('Passed: late WebSockets preserve completion, ordinary request tracking and platform/ad policy');
 
 const decideSource = vm.runInNewContext(
     sourceCode + ';sourceDecision',

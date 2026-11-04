@@ -4,11 +4,13 @@ let deleteCount = 0;
 let permission = true;
 let permissionRemoved;
 let visitResponses = [];
+let visitReads = 0;
 
 globalThis.browser = {
     history: {
         deleteUrl: async ( ) => { deleteCount += 1; },
         getVisits: async ( ) => {
+            visitReads += 1;
             const response = visitResponses.shift();
             return typeof response === 'function' ? response() : response;
         },
@@ -21,6 +23,7 @@ globalThis.browser = {
 
 const {
     beginInspectionHistory,
+    discardInspectionHistory,
     finishInspectionHistory,
     observeHistoryCommit,
     setInspectionHistoryEnabled,
@@ -87,3 +90,31 @@ observeHistoryCommit({ tabId, frameId: 0, url: targetURL });
 await finishInspectionHistory(tabId);
 assert.equal(deleteCount, 2);
 console.log('Passed: guarded history cleanup deletes only its single known visit');
+
+for ( const interruption of [ 'finish', 'discard', 'disable', 'denied', 'rejected' ] ) {
+    tabId += 1;
+    setInspectionHistoryEnabled(true);
+    let resolvePermission, rejectPermission;
+    globalThis.browser.permissions.contains = () => new Promise((resolve, reject) => {
+        resolvePermission = resolve;
+        rejectPermission = reject;
+    });
+    const readsBefore = visitReads;
+    const beginning = beginInspectionHistory(tabId, baseURL + tabId, true);
+    if ( interruption === 'finish' ) { await finishInspectionHistory(tabId); }
+    if ( interruption === 'discard' ) { discardInspectionHistory(tabId); }
+    if ( interruption === 'disable' ) { setInspectionHistoryEnabled(false); }
+    if ( interruption === 'rejected' ) {
+        rejectPermission(new Error('Permission check failed'));
+    } else {
+        resolvePermission(interruption !== 'denied');
+    }
+    await beginning;
+    assert.equal(visitReads, readsBefore, `${interruption}: no late history lookup`);
+    assert.equal(trackInspectionRedirect(tabId, baseURL + `${tabId}-late`), undefined,
+        `${interruption}: no history owner survives the interrupted initialization`);
+}
+globalThis.browser.permissions.contains = async () => permission;
+await run({ final: () => [ { visitTime: Date.now() } ] });
+assert.equal(deleteCount, 3, 'A subsequent live inspection still cleans its own visit');
+console.log('Passed: delayed history permission cannot resurrect a finished or discarded owner');

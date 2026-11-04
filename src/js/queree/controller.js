@@ -539,7 +539,10 @@ async function advanceScroll(job, navigationId) {
             runAt: 'document_idle',
         });
     } catch {
-        if ( job.finished ) { return; }
+        if (
+            job.finished || job.navigationId !== navigationId ||
+            job.loaded !== true
+        ) { return; }
         finish(job, record(job, 'unresolved', [ { kind: 'scroll_unavailable' } ]));
         return;
     }
@@ -752,6 +755,10 @@ async function completed(job, navigationId) {
             runAt: 'document_start',
         });
     } catch {
+        if (
+            job.finished || job.navigationId !== navigationId ||
+            job.loaded !== true
+        ) { return; }
         finish(job, record(job, 'unresolved', [ { kind: 'readiness_unavailable' } ]));
         return;
     }
@@ -1321,16 +1328,17 @@ export function filterInspectionRequest(fctxt, requestId) {
         job.statusCode = undefined;
         job.localConnection = false;
         resetScroll(job);
-        clearTimeout(job.settleTimer);
     }
     // A persistent socket is not an unfinished document request.
-    if ( fctxt.type !== 'websocket' ) { job.requests.add(requestId); }
+    if ( fctxt.type !== 'websocket' ) {
+        job.requests.add(requestId);
+        clearTimeout(job.settleTimer);
+    }
     try {
         job.requestHosts.add(new URL(fctxt.url).hostname);
     } catch {
     }
     job.lastNetworkActivity = Date.now();
-    clearTimeout(job.settleTimer);
     if ( fctxt.isRootDocument() ) {
         const adultReasons = listedDomainReasons(fctxt.url, adultDomainLists, 'adult_domain');
         if ( adultReasons.length !== 0 ) {
