@@ -763,7 +763,10 @@ async function assetCacheWrite(assetKey, content, options = {}) {
     cacheDict[assetKey] = entry;
 
     try {
-        await cacheStorage.set({ [`cache/${assetKey}`]: content });
+        const stored = await cacheStorage.set({ [`cache/${assetKey}`]: content });
+        if ( options.requirePersistence === true && stored !== true ) {
+            throw new Error(`Asset cache write failed: ${assetKey}`);
+        }
     } catch (reason) {
         // Keep the old resource eligible for the native full-download fallback.
         if ( previousEntry === undefined ) {
@@ -1062,6 +1065,7 @@ async function getRemote(assetKey, options = {}) {
             await assetCacheWrite(assetKey, result.content, {
                 url: contentURL,
                 resourceTime: result.resourceTime || 0,
+                requirePersistence: true,
             });
 
             if ( assetDetails.content === 'filters' ) {
@@ -1331,6 +1335,7 @@ async function diffUpdater() {
                 ]);
                 pendingTasks.push(assetCacheWrite(data.assetKey, data.text, {
                     resourceTime: metadata.lastModified || 0,
+                    requirePersistence: true,
                 }).then(async () => {
                     metadata.diffUpdated = true;
                     await assetCacheSetDetails(data.assetKey, metadata);

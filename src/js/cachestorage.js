@@ -144,7 +144,9 @@ const cacheStorage = (( ) => {
 
         async set(rawbin) {
             const keys = Object.keys(rawbin);
-            if ( keys.length === 0 ) { return; }
+            if ( keys.length === 0 ) { return true; }
+            // Raw-source writers check this; ordinary derived caches stay best-effort.
+            let stored = true;
             ubolog('cacheStorage.set:', keys.join());
             for ( const key of keys ) {
                 pendingWrite.set(key, rawbin[key]);
@@ -156,16 +158,23 @@ const cacheStorage = (( ) => {
                     promises.push(compress(serializedbin, key, rawbin[key]));
                 }
                 await Promise.all(promises);
-                await Promise.all([
+                const results = await Promise.allSettled([
                     cacheAPIs[fastCache].set(rawbin, serializedbin),
                     extensionStorage.set(serializedbin),
                 ]);
+                for ( const result of results ) {
+                    if ( result.status === 'fulfilled' ) { continue; }
+                    stored = false;
+                    ubolog(result.reason);
+                }
             } catch(reason) {
+                stored = false;
                 ubolog(reason);
             }
             for ( const key of keys ) {
                 pendingWrite.delete(key);
             }
+            return stored;
         },
 
         remove(...args) {

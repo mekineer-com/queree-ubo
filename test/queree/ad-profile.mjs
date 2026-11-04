@@ -422,6 +422,18 @@ for ( const stage of [ 'ready', 'compile', 'hash', 'identity' ] ) {
 console.log('Passed: profile refresh keeps identical inputs and rejects stale generation/engine races');
 
 const assetSource = read('src/js/assets.js');
+const nativeCacheSet = between(read('src/js/cachestorage.js'),
+    '        async set(rawbin) {', '        remove(...args) {');
+function cacheWriter(primary, auxiliary = async () => {}) {
+    return runInNewContext(`({${nativeCacheSet}}).set`, {
+        pendingWrite: new Map(),
+        compress: async (bin, key, data) => { bin[key] = data; },
+        cacheAPIs: { auxiliary: { set: auxiliary } },
+        fastCache: 'auxiliary',
+        extensionStorage: { set: primary },
+        ubolog() {},
+    });
+}
 const updaterCode = [
     between(assetSource, 'async function assetCacheRead(', 'async function assetCacheWrite('),
     between(assetSource, 'async function assetCacheWrite(', 'async function assetCacheGetDetails('),
@@ -553,11 +565,13 @@ function updaterFixture({ differential = true, failWrite = false, keys = [ 'spa-
             return ublock.assetObserver(topic, details);
         },
     };
+    // Real wrapper: raw cache entries rely on primary storage, not the auxiliary.
+    context.cacheStorage.set = cacheWriter(context.cacheStorage.set);
     const functions = runInNewContext(
         between(storage, 'µb.getCompiledFilterList =', 'µb.extractFilterListMetadata =') +
         between(storage, 'µb.removeCompiledFilterList =', 'µb.removeFilterList =') +
         storage.slice(storage.indexOf('µb.assetObserver =')) + refreshCode + updaterCode +
-        ';({ getUpdateCandidates })', context
+        ';({ getUpdateCandidates, assetCacheWrite })', context
     );
     async function finish() {
         await context.updaterPromise;
@@ -639,6 +653,33 @@ for ( const mode of [ 'diff', 'broken', 'worker-error', 'diff-reject', 'full', '
     assert.deepEqual(events, after, `${mode}: no cache work remains after batch completion`);
 }
 console.log('Passed: native differential/full batches drain raw writes, failures, worker stops and stop/restart races');
+
+{
+    const fixture = updaterFixture({ failWrite: true });
+    fixture.releaseWrite.resolve();
+    assert.equal(await fixture.context.cacheStorage.set({ 'cache/derived': 'data' }), false);
+    await fixture.functions.assetCacheWrite('compiled/derived', 'data');
+    assert.equal(fixture.completions.length, 0, 'Derived best-effort writes do not become update batches');
+    const releasePrimary = deferred();
+    const primaryStarted = deferred();
+    let finished = false;
+    const write = cacheWriter(async () => {
+        primaryStarted.resolve();
+        await releasePrimary.promise;
+    }, async () => { throw new Error('auxiliary storage failure'); });
+    const pending = write({ 'cache/feed': 'new' }).then(result => {
+        finished = true;
+        return result;
+    });
+    await primaryStarted.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(finished, false, 'An auxiliary failure cannot finish before the primary write');
+    releasePrimary.resolve();
+    assert.equal(await pending, false);
+    const fail = async () => { throw new Error('backend storage failure'); };
+    assert.equal(await cacheWriter(fail, fail)({ 'cache/feed': 'new' }), false);
+}
+console.log('Passed: actual cache wrapper reports backend failures without changing derived best-effort writes');
 
 {
     const keys = [ 'spa-0', popupAdsAssetKey ];
