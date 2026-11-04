@@ -83,7 +83,6 @@ export async function beginInspectionHistory(tabId, url, enabled) {
     }
     if ( permitted === false ) { return; }
     const record = {
-        tabId,
         startedAt: Date.now(),
         pending: new Set(),
         urls: new Map(),

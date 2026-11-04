@@ -168,7 +168,7 @@ async function send(snapshot) {
         });
         if ( response.ok ) {
             body = await response.json();
-        } else if ( response.status === 400 && snapshot.batch.payload.schema === 2 ) {
+        } else if ( response.status === 400 ) {
             body = await response.json().catch(( ) => undefined);
         }
     } finally {
@@ -214,7 +214,7 @@ async function send(snapshot) {
         });
         return false;
     }
-    if ( snapshot.batch.payload.schema === 2 && snapshot.batch.payload.document !== undefined ) {
+    if ( snapshot.batch.payload.document !== undefined ) {
         if ( body?.schema !== 2 || body.status !== 'acknowledged' ) {
             await retry('invalid_response');
             return false;
@@ -229,7 +229,7 @@ async function send(snapshot) {
         });
         return true;
     }
-    if ( body?.schema !== snapshot.batch.payload.schema || Array.isArray(body.results) === false ) {
+    if ( body?.schema !== 2 || Array.isArray(body.results) === false ) {
         await retry('invalid_response');
         return false;
     }
@@ -415,12 +415,7 @@ browser.permissions.onRemoved.addListener(permissions => {
         await mutate(state => {
             if ( generation !== permissionGeneration ) { return; }
             state.consent = false;
-            const oldGrantsRemain = [
-                'browsingActivity', 'authenticationInfo', 'technicalAndInteraction',
-            ].every(value => permissions.data_collection?.includes(value));
-            state.outbox = oldGrantsRemain
-                ? state.outbox.filter(entry => entry.document === undefined)
-                : [];
+            state.outbox = [];
             state.attempts = 0;
             state.retryAt = 0;
             state.lastError = '';

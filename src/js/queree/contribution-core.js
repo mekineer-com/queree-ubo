@@ -203,11 +203,27 @@ export function sanitizeState(raw, now = Date.now()) {
         if ( Array.isArray(raw.outbox) ) {
             state.outbox = raw.outbox.filter(entry =>
                 entry instanceof Object &&
-                typeof entry.id === 'string' &&
-                typeof entry.url === 'string' &&
+                typeof entry.id === 'string' && entry.id !== '' &&
+                typeof entry.url === 'string' && entry.url !== '' &&
                 Number.isFinite(entry.addedAt) &&
                 entry.addedAt > now - maxAge &&
-                entry.producer instanceof Object
+                [ 'extension_release', 'policy_revision', 'ad_profile_digest',
+                    'deterministic_manifest_digest' ].every(name =>
+                        typeof entry.producer?.[name] === 'string' && entry.producer[name] !== ''
+                    ) &&
+                typeof entry.result?.url === 'string' && entry.result.url !== '' &&
+                typeof entry.decision?.observed_at === 'string' &&
+                Number.isFinite(Date.parse(entry.decision.observed_at)) &&
+                (
+                    (entry.decision.verdict === 'candidate' &&
+                        entry.document?.schema === 1 && entry.document.url === entry.url &&
+                        typeof entry.document.title === 'string' &&
+                        typeof entry.document.body === 'string') ||
+                    (entry.decision.verdict === 'exclude' && entry.document === undefined &&
+                        Array.isArray(entry.decision.reasons) &&
+                        entry.decision.reasons.length > 0 && entry.decision.reasons.length <= 8 &&
+                        entry.decision.reasons.every(reason => sharedReasonKinds.has(reason?.kind)))
+                )
             );
         }
     }
@@ -233,9 +249,7 @@ export function enqueue(state, entries, now = Date.now()) {
         const index = existing.get(entry.url);
         if ( index !== undefined ) {
             if (
-                Date.parse(entry.decision?.observed_at) >= (Date.parse(state.outbox[index].decision?.observed_at) || 0) ||
-                (entry.document !== undefined && state.outbox[index].document === undefined &&
-                    state.outbox[index].decision === undefined)
+                Date.parse(entry.decision.observed_at) >= Date.parse(state.outbox[index].decision.observed_at)
             ) {
                 state.outbox[index] = { ...entry, addedAt: now };
             }
@@ -259,43 +273,17 @@ export function nextBatch(state) {
             },
         };
     }
-    if ( first.decision?.verdict === 'exclude' ) {
-        const entries = [];
-        for ( const entry of state.outbox ) {
-            if ( entry.decision?.verdict !== 'exclude' || JSON.stringify(entry.producer) !== JSON.stringify(first.producer) ) { continue; }
-            const candidate = [ ...entries, entry ];
-            const exclusions = candidate.map(item => ({ result: item.result, decision: item.decision }));
-            if ( candidate.length > maxBatchEntries || bytes({ schema: 2, producer: first.producer, exclusions }) > maxBatchBytes ) { break; }
-            entries.push(entry);
-        }
-        return { entries, payload: {
-            schema: 2, producer: first.producer,
-            exclusions: entries.map(entry => ({ result: entry.result, decision: entry.decision })),
-        } };
-    }
-    const producerJSON = JSON.stringify(first.producer);
     const entries = [];
     for ( const entry of state.outbox ) {
-        if ( entry.document !== undefined || entry.decision !== undefined ) { continue; }
-        if ( JSON.stringify(entry.producer) !== producerJSON ) { continue; }
+        if ( entry.decision.verdict !== 'exclude' || JSON.stringify(entry.producer) !== JSON.stringify(first.producer) ) { continue; }
         const candidate = [ ...entries, entry ];
-        const payload = {
-            schema: 1,
-            producer: first.producer,
-            urls: candidate.map(item => item.url),
-        };
-        if ( candidate.length > maxBatchEntries || bytes(payload) > maxBatchBytes ) {
-            break;
-        }
+        const exclusions = candidate.map(item => ({ result: item.result, decision: item.decision }));
+        if ( candidate.length > maxBatchEntries || bytes({ schema: 2, producer: first.producer, exclusions }) > maxBatchBytes ) { break; }
         entries.push(entry);
     }
-    return {
-        entries,
-        payload: {
-            schema: 1,
-            producer: first.producer,
-            urls: entries.map(entry => entry.url),
-        },
-    };
+    return { entries, payload: {
+        schema: 2, producer: first.producer,
+        exclusions: entries.map(entry => ({ result: entry.result, decision: entry.decision })),
+    } };
 }
 import { adultSourceProfile, canonicalPageURL } from './decision-cache.js';

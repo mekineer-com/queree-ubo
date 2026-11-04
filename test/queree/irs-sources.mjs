@@ -39,7 +39,7 @@ try {
         'mychurch.weebly.com', 'history.wordpress.com', 'pta.givebacks.com',
         'docs.google.com.example.org',
     ] ) { assert.equal(isNonExclusiveHost(host), false, host); }
-    writeFileSync(output, 'export default [{"name":"preserved_source","domains":["example.net"]},{"name":"irs_990n","domains":["obsolete.example.org"]}];\n');
+    writeFileSync(output, 'export default [{"name":"preserved_source","domains":["example.net"]},{"name":"irs_charities","domains":["obsolete.example.org"]}];\n');
     for ( const year of [ 2023, 2024, 2025 ] ) {
         writeFileSync(join(work, `nccs-header-${year}.csv`), returnHeader);
     }
@@ -70,7 +70,7 @@ try {
     const text = readFileSync(output, 'utf8');
     const sources = JSON.parse(text.split('export default ')[1].trim().slice(0, -1));
     assert.deepEqual(sources[0], { name: 'preserved_source', domains: [ 'example.net' ] });
-    assert.equal(sources.length, 2, 'Combined source must replace the old 990-N source');
+    assert.equal(sources.length, 2, 'Refresh must replace the current IRS source');
     const irs = sources.find(source => source.name === 'irs_charities');
     assert.deepEqual(irs.domains, [ 'good.example.org', 'org.github.io', 'puerto-rico.example.org' ]);
     assert.deepEqual(irs.items_by_domain['good.example.org'], [ '000000001', '000000015' ]);

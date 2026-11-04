@@ -132,7 +132,7 @@ const existing = existsSync(outputPath)
     ? (await import(pathToFileURL(outputPath).href)).default
     : [];
 const data = [ ...existing.filter(source =>
-    [ 'irs_990n', 'irs_charities' ].includes(source.name) === false
+    source.name !== 'irs_charities'
 ), {
     name: 'irs_charities',
     source: 'https://apps.irs.gov/pub/epostcard/data-download-epostcard.zip',

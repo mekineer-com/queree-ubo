@@ -9,7 +9,6 @@
 /* globals browser */
 
 const storageKey = 'quereeInspectionCookieStoreIds';
-const legacyStorageKey = 'quereeInspectionCookieStoreId';
 const listeners = new Set();
 const activeCookieStoreIds = new Set();
 const ownedCookieStoreIds = new Set();
@@ -169,21 +168,13 @@ function scheduleCleanupRetry() {
 
 const ready = (async ( ) => {
     if ( supported === false ) { return; }
-    const stored = await browser.storage.local.get([
-        storageKey,
-        legacyStorageKey,
-    ]);
+    const stored = await browser.storage.local.get([ storageKey ]);
     const ids = Array.isArray(stored?.[storageKey])
         ? stored[storageKey]
         : [];
-    if ( typeof stored?.[legacyStorageKey] === 'string' ) {
-        ids.push(stored[legacyStorageKey]);
-    }
     for ( const id of ids ) {
         if ( typeof id === 'string' ) { ownedCookieStoreIds.add(id); }
     }
-    await browser.storage.local.remove(legacyStorageKey);
-    await persistOwnedIds();
     await refresh();
     for ( const id of Array.from(ownedCookieStoreIds) ) {
         bounded(recoverOwnedContext(id), false).then(removed => {

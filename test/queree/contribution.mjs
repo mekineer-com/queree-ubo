@@ -4,6 +4,8 @@ import {
     emptyState,
     enqueue,
     maxAge,
+    maxBatchBytes,
+    maxBatchEntries,
     maxEntries,
     nextBatch,
     normalizeShareableURL,
@@ -17,6 +19,16 @@ const producer = suffix => ({
     policy_revision: 'test-policy',
     ad_profile_digest: `sha256:${'a'.repeat(64)}`,
     deterministic_manifest_digest: `sha256:${'b'.repeat(64)}`,
+});
+
+const exclusionEntry = (id, url, suffix = 'a', observedAt = 1000) => ({
+    id,
+    ...contributionObservation({
+        verdict: 'exclude', original_url: url,
+        observed_at: new Date(observedAt).toISOString(),
+        reasons: [ { kind: 'advertising', rule: '||ads.example^' } ],
+        shared_compatibility: { advertising: `sha256:${'a'.repeat(64)}` },
+    }, producer(suffix)),
 });
 
 assert.equal(
@@ -59,11 +71,11 @@ let state = emptyState();
 state.consent = true;
 state.key = `qk_${'x'.repeat(43)}`;
 state = enqueue(state, [
-    { id: 'old', url: 'https://old.example/', producer: producer('a') },
+    exclusionEntry('old', 'https://old.example/', 'a', 2000),
 ], 1000);
 state = enqueue(state, [
-    { id: 'duplicate', url: 'https://old.example/', producer: producer('b') },
-    { id: 'new', url: 'https://new.example/', producer: producer('b') },
+    exclusionEntry('duplicate', 'https://old.example/', 'b', 1000),
+    exclusionEntry('new', 'https://new.example/', 'b', 2000),
 ], 2000);
 assert.deepEqual(state.outbox.map(entry => entry.id), [ 'old', 'new' ]);
 assert.equal(state.outbox[0].producer.extension_release, 'test-a');
@@ -72,28 +84,32 @@ state = sanitizeState(state, 1000 + maxAge + 1);
 assert.deepEqual(state.outbox.map(entry => entry.id), [ 'new' ]);
 
 state = emptyState();
-state = enqueue(state, Array.from({ length: maxEntries + 5 }, (_, index) => ({
-    id: String(index),
-    url: `https://${index}.example/`,
-    producer: producer('a'),
-})), 3000);
+state = enqueue(state, Array.from({ length: maxEntries + 5 }, (_, index) =>
+    exclusionEntry(String(index), `https://${index}.example/`)
+), 3000);
 assert.equal(state.outbox.length, maxEntries);
 assert.equal(state.discarded, 5);
 
 state = emptyState();
-state = enqueue(state, Array.from({ length: 25 }, (_, index) => ({
-    id: String(index),
-    url: `https://${index}.example/`,
-    producer: producer(index === 1 ? 'b' : 'a'),
-})), 4000);
+state = enqueue(state, Array.from({ length: 25 }, (_, index) =>
+    exclusionEntry(String(index), `https://${index}.example/`, index === 1 ? 'b' : 'a')
+), 4000);
 const batch = nextBatch(state);
 assert.equal(batch.entries.length, 20);
 assert(batch.entries.every(entry => entry.producer.extension_release === 'test-a'));
-assert.deepEqual(batch.payload.urls, batch.entries.map(entry => entry.url));
+assert.equal(batch.payload.schema, 2);
+assert.deepEqual(batch.payload.exclusions.map(entry => entry.result.url), batch.entries.map(entry => entry.url));
+state = enqueue(emptyState(), Array.from({ length: maxBatchEntries }, (_, index) =>
+    exclusionEntry(String(index), `https://${index}.example/${'x'.repeat(1800)}`)
+), 4000);
+const byteBoundBatch = nextBatch(state);
+assert(byteBoundBatch.entries.length > 0 && byteBoundBatch.entries.length < maxBatchEntries);
+assert(new TextEncoder().encode(JSON.stringify(byteBoundBatch.payload)).length <= maxBatchBytes);
 
 const capture = {
     verdict: 'candidate',
     original_url: 'https://example.com/article',
+    observed_at: new Date(5000).toISOString(),
     document: {
         schema: 1,
         url: 'https://example.com/article',
@@ -141,23 +157,18 @@ assert(contributionDocument({ ...capture, document: {
     },
 } }, producer('a')));
 state = emptyState();
+const captured = contributionObservation(capture, producer('a'));
 state = enqueue(state, [{
-    id: 'document', url: capture.original_url, document, producer: producer('a'),
+    id: 'document', ...captured,
 }], 5000);
 assert.equal(nextBatch(state).payload.schema, 2);
-assert.deepEqual(nextBatch(state).payload.document, document);
-state = enqueue(emptyState(), [{
-    id: 'legacy', url: capture.original_url, producer: producer('a'),
-}], 5000);
-state = enqueue(state, [{
-    id: 'fresh', url: capture.original_url, document, producer: producer('a'),
-}], 6000);
-assert.equal(state.outbox.length, 1);
-assert.equal(nextBatch(state).payload.schema, 2);
-state = enqueue(emptyState(), Array.from({ length: 20 }, (_, index) => ({
-    id: String(index), url: `https://${index}.example/`,
-    producer: producer('a'), document,
-})), 7000);
+assert.deepEqual(nextBatch(state).payload.document, captured.document);
+state = enqueue(emptyState(), Array.from({ length: 20 }, (_, index) => {
+    const url = `https://${index}.example/`;
+    return { id: String(index), ...contributionObservation({
+        ...capture, original_url: url, document: { ...capture.document, url },
+    }, producer('a')) };
+}), 7000);
 assert.equal(state.outbox.length, 20);
 assert.equal(state.discarded, 0);
 
@@ -215,8 +226,12 @@ const newerExclusion = {
     decision: { ...excluded.decision, observed_at: new Date(observationTime).toISOString() },
 };
 const olderPass = {
-    ...newerExclusion, id: 'older-pass', document,
-    decision: { verdict: 'candidate', observed_at: new Date(observationTime - 1).toISOString() },
+    id: 'older-pass',
+    ...contributionObservation({
+        ...capture, original_url: newerExclusion.url,
+        document: { ...capture.document, url: newerExclusion.url },
+        observed_at: new Date(observationTime - 1).toISOString(),
+    }, producer('a')),
 };
 state = enqueue(emptyState(), [ newerExclusion ], observationTime);
 state = enqueue(state, [ olderPass ], observationTime + 1000);
@@ -240,4 +255,34 @@ state = enqueue(state, [ newerPass ], observationTime + 4000);
 assert.equal(state.outbox[0].id, 'newer-pass');
 state = enqueue(state, [ newerExclusion ], observationTime + 5000);
 assert.equal(state.outbox[0].id, 'newer-pass', 'Older exclusions cannot replace newer captures either');
+
+const persisted = { ...captured, id: 'captured', addedAt: observationTime };
+const persistedExclusion = { ...adult, id: 'adult', addedAt: observationTime };
+const malformed = [
+    null, {},
+    { id: 'retired', url: captured.url, producer: producer('a'), addedAt: observationTime },
+    { ...persisted, id: '' },
+    { ...persistedExclusion, url: '' },
+    { ...persisted, producer: {} },
+    { ...persisted, result: undefined },
+    { ...persisted, decision: undefined },
+    { ...persisted, decision: { ...persisted.decision, observed_at: 'invalid' } },
+    { ...persisted, document: undefined },
+    { ...persisted, document: { ...persisted.document, schema: 2 } },
+    { ...persistedExclusion, document: captured.document },
+    { ...persistedExclusion, decision: { ...adult.decision, verdict: 'unresolved' } },
+    { ...persistedExclusion, decision: { ...adult.decision, reasons: [] } },
+    { ...persistedExclusion, decision: { ...adult.decision, reasons: [ null ] } },
+];
+state = sanitizeState({
+    consent: true, key: `qk_${'x'.repeat(43)}`,
+    outbox: [ ...malformed, persisted, persistedExclusion ],
+}, observationTime);
+assert.deepEqual(state.outbox, [ persisted, persistedExclusion ],
+    'Loading discards unsupported shapes without changing current queued source evidence');
+assert.equal(state.consent, true);
+assert.equal(state.key, `qk_${'x'.repeat(43)}`);
+assert.equal(nextBatch(state).entries.length, 1, 'Documents still upload individually');
+state.outbox.reverse();
+assert.equal(nextBatch(state).payload.exclusions.length, 1, 'Exclusion batches skip captured documents');
 console.log('Passed: bounded document and exclusion contribution queue');

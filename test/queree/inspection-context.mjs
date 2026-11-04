@@ -12,7 +12,7 @@ const listeners = {
     updated: [],
 };
 const storage = {
-    quereeInspectionCookieStoreId: 'firefox-container-old',
+    quereeInspectionCookieStoreIds: [ 'firefox-container-old' ],
 };
 const tabs = new Map([
     [ 71, { id: 71, hidden: false, cookieStoreId: 'firefox-container-old' } ],
@@ -92,7 +92,7 @@ const {
 const freshId = await createInspectionCookieStore();
 assert.equal(tabs.has(71), false);
 assert.equal(identities.has('firefox-container-old'), false);
-assert.equal(storage.quereeInspectionCookieStoreId, undefined);
+assert.equal(storage.quereeInspectionCookieStoreIds.includes('firefox-container-old'), false);
 assert.equal(ordinaryCookieStoreIds().includes('firefox-container-old'), false);
 assert.equal(ordinaryCookieStoreIds().includes(freshId), false);
 assert.equal(await removeInspectionCookieStore(freshId), true);

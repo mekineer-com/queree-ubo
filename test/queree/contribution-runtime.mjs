@@ -1,8 +1,8 @@
+import { adultSourceProfile, canonicalPageURL } from '../../src/js/queree/decision-cache.js';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-import { adultSourceProfile, canonicalPageURL } from '../../src/js/queree/decision-cache.js';
 const root = fileURLToPath(new URL('../..', import.meta.url));
 let stored = JSON.stringify({ schema: 1, consent: false, key: 'qk_' + 'a'.repeat(43), outbox: [] });
 let releaseDigest, signalDigest;
@@ -13,6 +13,8 @@ const lookupRequests = [];
 const sharedStamp = new Date(Date.now() - 170 * 864e5).toISOString();
 let sharedKind = 'advertising';
 let nextId = 0;
+let uploadStatus = 202;
+let retryAlarm;
 const ctx = {
     URL, TextEncoder, TextDecoder, AbortController, setTimeout, clearTimeout, canonicalPageURL, adultSourceProfile,
     decisionPolicyRevision: 'policy-3',
@@ -36,18 +38,23 @@ const ctx = {
             get: async key => { ctx._read = JSON.stringify({ [key]: JSON.parse(stored) }); return vm.runInContext('JSON.parse(_read)', ctx); },
             set: async value => { stored = JSON.stringify(value.quereeContributionState); },
         },
-        alarms: { create() {}, clear() {}, onAlarm: { addListener() {} } },
+        alarms: { create() {}, clear() {}, onAlarm: { addListener(listener) { retryAlarm = listener; } } },
     },
     µb: { isReadyPromise: new Promise(() => {}) },
     fetch: async (_url, options) => {
         const payload = JSON.parse(options.body);
         if ( _url.endsWith('/exclusions') ) {
+            assert.equal(payload.schema, 1);
             lookupRequests.push(payload);
             return { ok: true, text: async () => JSON.stringify({ schema: 1, exclusions: [{
                 url: payload.urls[0], observed_at: sharedStamp, reasons: [{ kind: sharedKind }],
             }] }) };
         }
+        assert.equal(payload.schema, 2);
         sent.push(payload);
+        if ( uploadStatus !== 202 ) {
+            return { ok: false, status: uploadStatus, headers: { get: () => '60' } };
+        }
         if ( payload.exclusions ) {
             return { ok: true, status: 202, json: async () => ({ schema: 2, results: payload.exclusions.map((_,index)=>({ index, status:'acknowledged' })) }) };
         }
@@ -140,19 +147,48 @@ for ( const reused of [ { cached: true }, { server_sourced: true } ] ) {
 }
 assert.equal(sent.length, 4, 'Reused adult evidence must not be uploaded as a new observation');
 console.log('Passed: adult URL-only upload, compatibility, shared lookup and no re-upload.');
+
+const retryDecision = structuredClone(decision);
+retryDecision.original_url = retryDecision.document.url = 'https://example.net/retry';
+uploadStatus = 503;
+ctx._input = JSON.stringify([retryDecision, adultDecision]);
+await ctx.api.enqueueObservations(vm.runInContext('JSON.parse(_input)', ctx));
+for (let i=0; i<100 && JSON.parse(stored).lastError !== 'temporary'; i++) await new Promise(resolve => setTimeout(resolve, 1));
+const waiting = JSON.parse(stored);
+assert.equal(waiting.outbox.length, 2);
+assert.equal(waiting.attempts, 1);
+assert(waiting.retryAt > Date.now());
+ctx.decisionPolicyRevision = 'policy-next-source-data';
+uploadStatus = 202;
+stored = JSON.stringify({ ...waiting, retryAt: 0 });
+retryAlarm({ name: 'quereeContributionRetry' });
+for (let i=0; i<100 && JSON.parse(stored).outbox.length; i++) await new Promise(resolve => setTimeout(resolve, 1));
+assert.equal(JSON.parse(stored).outbox.length, 0);
+assert.equal(sent.length, 7);
+assert.deepEqual(sent[4], sent[5], 'Retry preserves the queued capture and its original producer');
+assert.deepEqual(sent[6].producer, waiting.outbox[1].producer);
+assert.deepEqual(sent[6].exclusions[0].decision, waiting.outbox[1].decision);
+assert.equal(sent[5].producer.policy_revision, 'policy-3');
+assert.equal(JSON.parse(stored).consent, true);
+assert.equal(JSON.parse(stored).key, 'qk_' + 'a'.repeat(43));
+console.log('Passed: transient failures and source-policy changes preserve queued captures and exclusions.');
+
 await ctx.api.setContributionConsent(false);
 assert.equal((await ctx.api.lookupSharedExclusions(['https://example.net/other'], {})).length, 0);
 assert.equal(lookupRequests.length, 2);
 console.log('Passed: shared lookup preserves observation time and requires opt-in.');
 
-let oldStored = JSON.stringify({
+let restartStored = JSON.stringify({
     schema: 1, consent: true, key: 'qk_' + 'a'.repeat(43),
     outbox: [
-        { id: 'legacy', url: 'https://example.net/legacy', producer: {}, addedAt: Date.now() },
-        { id: 'page', url: decision.original_url, document: decision.document, producer: {}, addedAt: Date.now() },
+        { id: 'page', url: sent[0].document.url, producer: sent[0].producer,
+            result: sent[0].result, decision: sent[0].decision,
+            document: sent[0].document, addedAt: Date.now() },
+        { id: 'exclusion', url: adultDecision.final_url, producer: sent[3].producer,
+            ...sent[3].exclusions[0], addedAt: Date.now() },
     ],
 });
-const old = {
+const restarted = {
     ...ctx,
     browser: { permissions: {
         getAll: async () => ({ data_collection: [
@@ -164,16 +200,18 @@ const old = {
     vAPI: {
         ...ctx.vAPI,
         storage: {
-            get: async key => { old._read = JSON.stringify({ [key]: JSON.parse(oldStored) }); return vm.runInContext('JSON.parse(_read)', old); },
-            set: async value => { oldStored = JSON.stringify(value.quereeContributionState); },
+            get: async key => { restarted._read = JSON.stringify({ [key]: JSON.parse(restartStored) }); return vm.runInContext('JSON.parse(_read)', restarted); },
+            set: async value => { restartStored = JSON.stringify(value.quereeContributionState); },
         },
     },
     µb: { isReadyPromise: Promise.resolve() },
 };
-vm.createContext(old);
-vm.runInContext(coreSource, old);
-vm.runInContext(source.slice(source.indexOf('const endpoint =')).replace(/^export /gm, ''), old);
-for (let i=0; i<100 && JSON.parse(oldStored).consent; i++) await new Promise(resolve => setTimeout(resolve, 1));
-assert.equal(JSON.parse(oldStored).consent, false);
-assert.deepEqual(JSON.parse(oldStored).outbox.map(item => item.id), ['legacy']);
-console.log('Passed: restart permission handling: withdrawn text permission removes text and retains URL-only work.');
+vm.createContext(restarted);
+vm.runInContext(coreSource, restarted);
+vm.runInContext(source.slice(source.indexOf('const endpoint =')).replace(/^export /gm, ''), restarted);
+for (let i=0; i<100 && JSON.parse(restartStored).consent; i++) await new Promise(resolve => setTimeout(resolve, 1));
+assert.equal(JSON.parse(restartStored).consent, false);
+assert.deepEqual(JSON.parse(restartStored).outbox, []);
+assert.equal(JSON.parse(restartStored).key, 'qk_' + 'a'.repeat(43));
+assert.equal(sent.length, 7);
+console.log('Passed: restart permission handling clears all queued reports when a required permission is missing.');

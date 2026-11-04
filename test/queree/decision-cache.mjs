@@ -5,8 +5,8 @@ import {
     decisionPolicyFingerprint,
     sharedDecisionCompatibility,
 } from '../../src/js/queree/decision-cache.js';
-import assert from 'node:assert/strict';
 import adultSources from '../../src/js/queree/vendor/adult-domains.js';
+import assert from 'node:assert/strict';
 import { loadAdultSources } from '../../tools/queree-adult-sources.mjs';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -389,34 +389,18 @@ for ( const verdict of [ 'candidate', 'exclude' ] ) {
 }
 
 for ( const verdict of [ 'candidate', 'exclude' ] ) {
-    const legacyStorage = new MemoryStorage();
-    const url = `https://legacy-${verdict}.example/`;
+    const storage = new MemoryStorage();
+    const url = `https://unsupported-${verdict}.example/`;
     const lifetime = verdict === 'candidate' ? 90 : 180;
-    const opposite = verdict === 'candidate' ? 'exclude' : 'candidate';
-    const seedCache = createDecisionCache(legacyStorage, { now: () => freshnessTime });
+    const seedCache = createDecisionCache(storage, { now: () => freshnessTime });
     await seedCache.put([ { url, verdict } ], fingerprint);
-    const key = Array.from(legacyStorage.data.keys())[0];
-    const legacyValue = [ verdict === 'candidate' ? 'p' : 'x', day + lifetime ];
-    legacyStorage.data.set(key, legacyValue);
-    const legacyCache = createDecisionCache(legacyStorage, { now: () => freshnessTime });
-    assert.deepEqual(await legacyCache.getObservation(url, fingerprint), {
-        verdict, observed_at: new Date(day * 864e5).toISOString(),
-    });
-    assert.deepEqual(legacyStorage.data.get(key), legacyValue, 'Legacy reads preserve stored entries');
-    const writes = legacyStorage.setCalls;
-    await legacyCache.put([ {
-        url, verdict: opposite, observed_at: new Date((day - 1) * 864e5).toISOString(),
-    } ], fingerprint);
-    assert.deepEqual(legacyStorage.data.get(key), legacyValue,
-        'Legacy precedence accounts for each verdict TTL rather than comparing expiration');
-    assert.equal(legacyStorage.setCalls, writes);
-    await legacyCache.put([ { url, verdict: opposite,
-        observed_at: new Date(freshnessTime).toISOString(),
-    } ], fingerprint);
-    assert.equal(await legacyCache.get(url, fingerprint), opposite);
-    assert.equal(legacyStorage.data.get(key)[2], freshnessTime);
+    const key = Array.from(storage.data.keys())[0];
+    storage.data.set(key, [ verdict === 'candidate' ? 'p' : 'x', day + lifetime ]);
+    const cache = createDecisionCache(storage, { now: () => freshnessTime });
+    assert.equal(await cache.getObservation(url, fingerprint), undefined);
+    assert.equal(storage.data.has(key), false, 'Entries without observation timestamps are discarded');
 }
-console.log('Passed: precise observation ordering, metadata lookup and legacy cache retention');
+console.log('Passed: precise observation ordering and current cache shape');
 
 const controller = readFileSync(new URL('../../src/js/queree/controller.js', import.meta.url), 'utf8');
 const prepareStart = controller.indexOf('items.map(async rawItem => {', controller.indexOf('const prepared ='));

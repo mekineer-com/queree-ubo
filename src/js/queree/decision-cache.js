@@ -83,16 +83,11 @@ export function canonicalPageURL(rawURL) {
 
 function liveEntry(value, day) {
     return Array.isArray(value) &&
+        value.length === 3 &&
         [ 'p', 'x' ].includes(value[0]) &&
         Number.isInteger(value[1]) &&
-        value[1] > day;
-}
-
-function observationTime(value) {
-    if ( Number.isFinite(value[2]) ) { return value[2]; }
-    // Legacy entries retain only the observation day through their verdict's TTL.
-    const lifetime = value[0] === 'p' ? lifetimeDays.candidate : lifetimeDays.exclude;
-    return (value[1] - lifetime) * millisecondsPerDay;
+        value[1] > day &&
+        Number.isFinite(value[2]);
 }
 
 function report(onError, reason) {
@@ -236,7 +231,7 @@ class DecisionCache {
                 }
                 return {
                     verdict: value[0] === 'p' ? 'candidate' : 'exclude',
-                    observed_at: new Date(observationTime(value)).toISOString(),
+                    observed_at: new Date(value[2]).toISOString(),
                 };
             });
             this.serial = run.catch(( ) => { });
@@ -266,7 +261,7 @@ class DecisionCache {
                 ];
                 if ( value[1] <= day ) { continue; }
                 const previous = entries.get(key);
-                if ( previous !== undefined && observed < observationTime(previous) ) { continue; }
+                if ( previous !== undefined && observed < previous[2] ) { continue; }
                 entries.set(key, value);
                 additions[key] = value;
             }
