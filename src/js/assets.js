@@ -764,8 +764,14 @@ async function assetCacheWrite(assetKey, content, options = {}) {
 
     try {
         const stored = await cacheStorage.set({ [`cache/${assetKey}`]: content });
-        if ( options.requirePersistence === true && stored !== true ) {
-            throw new Error(`Asset cache write failed: ${assetKey}`);
+        if ( stored !== true ) {
+            if ( options.requirePersistence === true ) {
+                throw new Error(`Asset cache write failed: ${assetKey}`);
+            }
+            // Best-effort caches may miss, but must not serve an older compiled value.
+            delete cacheDict[assetKey];
+            saveAssetCacheRegistry(3);
+            return { assetKey, content };
         }
     } catch (reason) {
         // Keep the old resource eligible for the native full-download fallback.

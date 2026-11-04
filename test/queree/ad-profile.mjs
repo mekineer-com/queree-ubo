@@ -485,6 +485,8 @@ function updaterFixture({ differential = true, failWrite = false, keys = [ 'spa-
         scheduleAssetUpdater() {},
     };
     const context = {
+        Blob,
+        Object,
         µb: ublock,
         assets: {
             fetchFilterList: async key => { fetches.push(key); return { content: 'NEW' }; },
@@ -571,7 +573,7 @@ function updaterFixture({ differential = true, failWrite = false, keys = [ 'spa-
         between(storage, 'µb.getCompiledFilterList =', 'µb.extractFilterListMetadata =') +
         between(storage, 'µb.removeCompiledFilterList =', 'µb.removeFilterList =') +
         storage.slice(storage.indexOf('µb.assetObserver =')) + refreshCode + updaterCode +
-        ';({ getUpdateCandidates, assetCacheWrite })', context
+        ';({ getUpdateCandidates, assetCacheRead, assetCacheWrite })', context
     );
     async function finish() {
         await context.updaterPromise;
@@ -680,6 +682,22 @@ console.log('Passed: native differential/full batches drain raw writes, failures
     assert.equal(await cacheWriter(fail, fail)({ 'cache/feed': 'new' }), false);
 }
 console.log('Passed: actual cache wrapper reports backend failures without changing derived best-effort writes');
+
+{
+    const fixture = updaterFixture({ failWrite: true });
+    fixture.contents.set('cache/derived', 'NEW');
+    fixture.contents.set('cache/compiled/derived', '1\nOLD');
+    fixture.cacheRegistry.derived = { writeTime: 1, readTime: 1, resourceTime: 1 };
+    fixture.cacheRegistry['compiled/derived'] = { writeTime: 1, readTime: 1, resourceTime: 1 };
+    fixture.releaseWrite.resolve();
+    await fixture.functions.assetCacheWrite('compiled/derived', '1\nNEW');
+    fixture.context.io.fromCache = async key => (await fixture.functions.assetCacheRead(key)).content;
+    fixture.context.io.get = key => fixture.functions.assetCacheRead(key);
+    fixture.context.io.toCache = () => {};
+    const result = await fixture.context.µb.getCompiledFilterList('derived');
+    assert.equal(result.content, '1\nNEW', 'A failed optional cache must not return obsolete compiled rules');
+}
+console.log('Passed: failed derived cache writes fall back to compiling the saved source');
 
 {
     const keys = [ 'spa-0', popupAdsAssetKey ];
