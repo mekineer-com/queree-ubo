@@ -24,6 +24,33 @@ loadDomainIndexFromBuffer(domainIndex.buffer.slice(
     domainIndex.byteOffset,
     domainIndex.byteOffset + domainIndex.byteLength
 ));
+const adultLists = domainIndexData.categories.adult_domain;
+for ( const host of [
+    'xhamstersexvideo.com.123freedownload.com',
+    'sub.xhamstersexvideo.com.123freedownload.com',
+    'i.4cdn.org',
+] ) {
+    assert.equal(
+        listedDomainReasons(`https://${host}/`, adultLists, 'adult_domain')[0].kind,
+        'adult_domain',
+        host
+    );
+}
+for ( const host of [
+    'xhamstersexvideo.com.123freedownload.com.evil.test',
+    'safe.4cdn.org',
+    'scarleteen.com',
+    'plannedparenthood.org',
+    'reddit.com',
+    'wordpress.com',
+] ) {
+    assert.equal(
+        listedDomainReasons(`https://${host}/`, adultLists, 'adult_domain').length,
+        0,
+        host
+    );
+}
+console.log('Passed: adult domains retain root, descendant, lookalike and tenant boundaries');
 assert.equal(storefrontSources[0].domains.length, 29);
 assert.equal(promotionSources[0].rules.length, 3);
 for ( const domain of storefrontSources[0].domains ) {
