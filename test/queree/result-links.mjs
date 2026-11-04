@@ -9,6 +9,7 @@ import { Buffer } from 'node:buffer';
 import { approvedPlatformFromHostname } from '../../src/js/queree/platforms.js';
 import assert from 'node:assert/strict';
 import commerceFingerprints from '../../src/js/queree/vendor/commerce-fingerprints.js';
+import { contributionObservation } from '../../src/js/queree/contribution-core.js';
 import { detect } from '../../src/js/queree/vendor/opentechalyzer/detect/engine.js';
 import {fileURLToPath} from 'node:url';
 import {readFileSync} from 'node:fs';
@@ -122,7 +123,7 @@ assert.equal(
     'https://quer.ee/extension/updates.json'
 );
 assert.equal(manifest.browser_specific_settings.gecko_android, undefined);
-assert.equal(releaseVersion, '2.1.8');
+assert.equal(releaseVersion, '2.1.9');
 assert(manifest.permissions.includes('contextualIdentities'));
 assert(manifest.permissions.includes('cookies'));
 assert.match(quereeScript, /permissions\.request\(\{\s*data_collection:/);
@@ -1091,6 +1092,77 @@ assert.ok(determineExclusions('https://slashdot.org/content/sponsor/').some(reas
 assert.match(controller, /const reasons = deterministicExclusionReasons\(item\.url\)/);
 assert.match(controller, /const reasons = deterministicExclusionReasons\(fctxt\.url\)/);
 console.log('Passed: preflight and redirect exclusion share both website-list inputs');
+
+let redirectMode;
+let redirectDecision;
+const redirectTabs = new Map();
+const redirectHooks = vm.runInNewContext(
+    controller.slice(controller.indexOf('function record('), controller.indexOf('function cachedRecord(')) +
+    controller.slice(controller.indexOf('export function filterInspectionRequest('),
+        controller.indexOf('export function inspectionRequestFinished(')).replace(/^export /gm, '') +
+    ';({ filterInspectionRequest, filterInspectionHeaders })', {
+        inspectionTabs: redirectTabs, clearTimeout, Date,
+        resetScroll: () => {},
+        now: () => new Date().toISOString(),
+        profile: undefined, deterministicProfile: {}, sharedCompatibility: {},
+        sourceDecision: () => redirectMode === 'category'
+            ? { verdict: 'exclude', reasons: [ { kind: 'source_category' } ] }
+            : undefined,
+        deterministicExclusionReasons: () => redirectMode === 'domain'
+            ? [ { kind: 'commercial_domain', matched_hostname: 'store.example' } ] : [],
+        policyCommand: request => ({
+            result: (
+                (redirectMode === 'request-ad' && request.what === 'matchRequest') ||
+                (redirectMode === 'header-ad' && request.what === 'matchHeaders')
+            ) ? 1 : 0,
+        }),
+        contextDetails: () => ({}),
+        advertisingReason: fctxt => ({ kind: 'advertising', request_url: fctxt.url }),
+        isLANAddress: () => false,
+        finish: (_job, decision) => { redirectDecision = decision; },
+    }
+);
+const redirectSource = 'https://shortcut.example/article';
+const blockedTarget = 'https://store.example/product';
+for ( const mode of [ 'domain', 'category', 'request-ad', 'header-ad', 'subresource-ad', 'original-route' ] ) {
+    redirectMode = mode === 'original-route' ? 'domain' : mode;
+    redirectDecision = undefined;
+    const original = mode === 'original-route' ? `${redirectSource}#/chapter` : redirectSource;
+    const expected = mode === 'original-route' ? original : blockedTarget;
+    const job = {
+        id: 1, url: original, observedURL: 'https://personal.example/old-article',
+        requests: new Set(), requestHosts: new Set(), navigationId: 1,
+    };
+    redirectTabs.set(1, job);
+    const fctxt = {
+        tabId: 1, type: 'main_frame',
+        url: mode === 'original-route' ? redirectSource : blockedTarget,
+        isRootDocument: () => true, getIPAddress: () => '203.0.113.10',
+    };
+    redirectHooks.filterInspectionRequest(fctxt, 'root');
+    if ( mode === 'header-ad' ) {
+        redirectHooks.filterInspectionHeaders(fctxt, [], [], 200);
+    }
+    if ( mode === 'subresource-ad' ) {
+        assert.equal(redirectDecision, undefined);
+        job.observedURL = blockedTarget;
+        redirectMode = 'request-ad';
+        redirectHooks.filterInspectionRequest({
+            ...fctxt, url: 'https://advertiser.example/pixel', type: 'image',
+            isRootDocument: () => false,
+        }, 'subresource');
+    }
+    assert.equal(redirectDecision.url, expected, mode);
+    assert.equal(redirectDecision.final_url, expected, mode);
+    assert.equal(redirectDecision.original_url, original, mode);
+    if ( mode === 'category' ) { continue; }
+    const uploaded = contributionObservation(redirectDecision, { policy_revision: 'test' });
+    assert.equal(uploaded.result.url, original, mode);
+    assert.equal(uploaded.decision.final_url, expected, mode);
+    assert.equal(uploaded.document, undefined, 'Blocked destinations contribute no page text');
+}
+console.log('Passed: blocked redirect destinations survive request/header exclusions and contribution');
+
 const decideSource = vm.runInNewContext(
     sourceCode + ';sourceDecision',
     {

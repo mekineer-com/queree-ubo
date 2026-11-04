@@ -337,6 +337,12 @@ function record(job, verdict, reasons = []) {
     };
 }
 
+function exclusionRecord(job, reasons) {
+    const url = job.observedURL || (job.destinationURL === job.url.split('#', 1)[0]
+        ? job.url : job.destinationURL);
+    return { ...record(job, 'exclude', reasons), url: url || job.url, final_url: url };
+}
+
 function cachedRecord(item, verdict) {
     return {
         schema: 1,
@@ -1310,18 +1316,14 @@ export function filterInspectionRequest(fctxt, requestId) {
         const source = sourceDecision(fctxt.url, job.sourceControls);
         job.sourceCategories = source?.categories || [];
         if ( source?.verdict !== undefined ) {
-            finish(job, record(
-                job,
-                source.verdict,
-                source.reasons
-            ));
+            finish(job, exclusionRecord(job, source.reasons));
             return { cancel: true };
         }
         job.platform = source?.platform;
         if ( job.platform === undefined ) {
             const reasons = deterministicExclusionReasons(fctxt.url);
             if ( reasons.length !== 0 ) {
-                finish(job, record(job, 'exclude', reasons));
+                finish(job, exclusionRecord(job, reasons));
                 return { cancel: true };
             }
         }
@@ -1341,7 +1343,7 @@ export function filterInspectionRequest(fctxt, requestId) {
     }
     if ( match?.result === 1 ) {
         if ( job.platform === undefined ) {
-            finish(job, record(job, 'exclude', [ advertisingReason(fctxt, match) ]));
+            finish(job, exclusionRecord(job, [ advertisingReason(fctxt, match) ]));
         }
         return { cancel: true };
     }
@@ -1409,7 +1411,7 @@ export function filterInspectionHeaders(
     }
     if ( match?.result === 1 ) {
         if ( job.platform === undefined ) {
-            finish(job, record(job, 'exclude', [ advertisingReason(fctxt, match) ]));
+            finish(job, exclusionRecord(job, [ advertisingReason(fctxt, match) ]));
         }
         return { cancel: true };
     }
