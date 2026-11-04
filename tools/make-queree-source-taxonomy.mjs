@@ -11,6 +11,7 @@ import corporate from '../src/js/queree/vendor/corporate-domains.js';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import institutional from '../src/js/queree/vendor/institutional-domains.js';
+import { loadAdultSources } from './queree-adult-sources.mjs';
 import publicInterest from '../src/js/queree/vendor/public-interest-domains.js';
 import { restrictedSourceNamespaces } from '../src/js/queree/restricted-namespaces.js';
 
@@ -25,11 +26,12 @@ const sourceCommit = execFileSync('git', [ 'rev-parse', 'HEAD' ], {
 const precedence = [
     'community_contribution',
     'government_education',
-    'professional_publication',
     'commercial_corporate',
+    'professional_publication',
     'public_interest_organization',
 ];
 const groups = {
+    adult_domain: loadAdultSources(),
     community_contribution: [ {
         name: 'approved_platforms',
         domains: approvedPlatforms,
@@ -48,9 +50,10 @@ const groups = {
 const rows = [];
 const sources = {};
 
-for ( const category of precedence ) {
+// Adult eligibility is exported alongside, never inside ownership precedence.
+for ( const [ category, categorySources ] of Object.entries(groups) ) {
     const seen = new Set();
-    sources[category] = groups[category].map(source => {
+    sources[category] = categorySources.map(source => {
         for ( const domain of source.domains ) {
             const normalized = domain.toLowerCase().replace(/\.$/, '');
             if ( seen.has(normalized) ) { continue; }

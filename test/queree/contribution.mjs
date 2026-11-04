@@ -170,6 +170,37 @@ const excluded = contributionObservation({
 assert.equal(excluded.document, undefined);
 assert.equal(excluded.result.url, 'https://example.com/page?id=1#/chapter');
 assert.deepEqual(excluded.decision.reasons, [{ kind: 'advertising', rule: '||ads.example^', host: 'ads.example' }]);
+const adult = contributionObservation({
+    verdict: 'exclude', original_url: 'https://clean.example/article',
+    url: 'https://listed.example/current?id=7', final_url: 'https://listed.example/current?id=7',
+    observed_at: new Date().toISOString(),
+    result_title: 'Must not send', result_description: 'Must not send',
+    document: { url: 'https://old.example/previous', title: 'Must not send', body: 'Must not send' },
+    reasons: [ { kind: 'adult_domain', list: 'hagezi_nsfw', matched_hostname: 'listed.example' } ],
+    shared_compatibility: { adult_domain: `sha256:${'c'.repeat(64)}` },
+    deterministic_profile: { adult_lists: [ {
+        name: 'hagezi_nsfw', sha256: 'f3f3d79ec8c0ee23572469930a8113b86451abe97140f9d531f04ed366f419d6',
+        retrieved_at: 'Must not send',
+    } ], engine: 'Must not send' },
+}, producer('a'));
+assert.equal(adult.url, 'https://listed.example/current?id=7');
+assert.deepEqual(adult.result, { url: 'https://clean.example/article' });
+assert.equal(adult.decision.final_url, adult.url);
+assert.deepEqual(adult.decision.reasons, [ {
+    kind: 'adult_domain', list: 'hagezi_nsfw', host: 'listed.example',
+} ]);
+assert.equal(adult.decision.compatibility.adult_domain, `sha256:${'c'.repeat(64)}`);
+assert.deepEqual(adult.decision.sender_profile, { adult_lists: [ {
+    name: 'hagezi_nsfw', sha256: 'f3f3d79ec8c0ee23572469930a8113b86451abe97140f9d531f04ed366f419d6',
+} ] });
+assert.equal(adult.document, undefined);
+assert.equal(JSON.stringify(adult).includes('Must not send'), false);
+assert.equal(contributionObservation({ ...adult, cached: true }, producer('a')), undefined);
+assert.equal(contributionObservation({ ...adult, server_sourced: true }, producer('a')), undefined);
+const adultBatch = nextBatch(enqueue(emptyState(), [ { ...adult, id: 'adult' } ], Date.now()));
+assert.equal(adultBatch.payload.schema, 2);
+assert.equal(adultBatch.payload.exclusions[0].decision.reasons[0].kind, 'adult_domain');
+assert.equal(adultBatch.payload.exclusions[0].document, undefined);
 assert.equal(contributionObservation({ ...capture, cached: true }, producer('a')), undefined);
 assert.equal(contributionObservation({ ...capture, server_sourced: true }, producer('a')), undefined);
 state = enqueue(emptyState(), [

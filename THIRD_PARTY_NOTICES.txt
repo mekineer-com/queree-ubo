@@ -99,6 +99,19 @@ https://github.com/hagezi/dns-blocklists
 The source is licensed under GPLv3; LICENSE.txt contains the GPLv3 terms.
 Quer.ee parses the list's exact hostname rules into its shared domain index.
 
+HaGeZi NSFW
+------------
+Adult-content hostnames come from HaGeZi's NSFW domain list:
+https://github.com/hagezi/dns-blocklists
+Pinned input: wildcard/nsfw-onlydomains.txt at commit
+81bbd1b9009893d65358146b23282647634c26be.
+
+The source is licensed under GPLv3; LICENSE.txt contains the GPLv3 terms.
+The unchanged raw input is included under assets/queree/adult-lists/.
+Quer.ee preserves listed hostname and tenant boundaries and compiles these
+domains into its existing hostname trie and server source taxonomy. This is an
+adult-eligibility rule, not an ownership category or a navigation blocklist.
+
 PeterDaveHello URL Shorteners
 -----------------------------
 General-purpose URL-shortener hostname data come from:

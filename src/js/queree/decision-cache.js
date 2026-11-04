@@ -114,6 +114,15 @@ export async function decisionPolicyFingerprint(
     ]));
 }
 
+export function adultSourceProfile(profile = {}) {
+    const adult_lists = (profile.adult_lists || []).map(({ name, sha256 }) => ({ name, sha256 }));
+    adult_lists.sort((a, b) => {
+        if ( a.name !== b.name ) { return a.name < b.name ? -1 : 1; }
+        return a.sha256 === b.sha256 ? 0 : a.sha256 < b.sha256 ? -1 : 1;
+    });
+    return { adult_lists };
+}
+
 export async function sharedDecisionCompatibility(profile) {
     const inputs = {
         advertising: [ profile.url_pattern_matcher, profile.promotion_lists ],
@@ -125,9 +134,11 @@ export async function sharedDecisionCompatibility(profile) {
         paid_promotion: [],
         commercial_domain: [ profile.domain_lists ],
     };
-    return Object.fromEntries(await Promise.all(Object.entries(inputs).map(async ([kind, data]) =>
+    const compatibility = Object.fromEntries(await Promise.all(Object.entries(inputs).map(async ([kind, data]) =>
         [ kind, `sha256:${await sha256(JSON.stringify([ decisionPolicyRevision, kind, ...data ]))}` ]
     )));
+    compatibility.adult_domain = `sha256:${await sha256(JSON.stringify(adultSourceProfile(profile)))}`;
+    return compatibility;
 }
 
 async function decisionKey(rawURL, policyFingerprint) {

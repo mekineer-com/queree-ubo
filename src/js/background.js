@@ -124,7 +124,7 @@ const userSettingsDefault = {
     quereeIncludeCommercialCorporate: false,
     quereeIncludeCommunityContributions: true,
     quereeIncludeGovernmentEducation: true,
-    quereeIncludeProfessionalPublications: false,
+    quereeIncludeProfessionalPublications: true,
     quereeIncludePublicInterestOrganizations: true,
     quereeCleanHistory: true,
     quereeSimultaneousInspections: 6,

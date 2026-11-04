@@ -90,7 +90,7 @@ for ( const [ name, value ] of Object.entries({
     quereeIncludeCommercialCorporate: false,
     quereeIncludeCommunityContributions: true,
     quereeIncludeGovernmentEducation: true,
-    quereeIncludeProfessionalPublications: false,
+    quereeIncludeProfessionalPublications: true,
     quereeIncludePublicInterestOrganizations: true,
 }) ) {
     assert.match(background, new RegExp(`${name}: ${value}`));
@@ -123,7 +123,7 @@ assert.equal(
     'https://quer.ee/extension/updates.json'
 );
 assert.equal(manifest.browser_specific_settings.gecko_android, undefined);
-assert.equal(releaseVersion, '2.1.9');
+assert.equal(releaseVersion, '2.2.0');
 assert(manifest.permissions.includes('contextualIdentities'));
 assert(manifest.permissions.includes('cookies'));
 assert.match(quereeScript, /permissions\.request\(\{\s*data_collection:/);
@@ -1186,9 +1186,32 @@ const defaultSources = {
     commercial_corporate: false,
     community_contribution: true,
     government_education: true,
-    professional_publication: false,
+    professional_publication: true,
     public_interest_organization: true,
 };
+const overlapCorporate = [ {} ];
+const overlapPublications = [ {} ];
+const decideOverlapSource = vm.runInNewContext(
+    sourceCode + ';sourceDecision',
+    {
+        URL,
+        approvedPlatformFromHostname: () => undefined,
+        corporateDomainLists: overlapCorporate,
+        institutionalDomainLists: overlapPublications,
+        listedSourceDomainReasons: (_url, lists) =>
+            lists === overlapCorporate || lists === overlapPublications
+                ? [ { matched_hostname: 'overlap.example', list: 'fixture' } ]
+                : [],
+        publicInterestDomainLists: [],
+        publicSuffixList: { getDomain: hostname => hostname },
+        restrictedSourceNamespaceFromHostname: () => undefined,
+    }
+);
+assert.deepEqual(
+    Array.from(decideOverlapSource('https://overlap.example/', defaultSources).categories),
+    [ 'commercial_corporate' ],
+    'Corporate ownership must take precedence over a publication label'
+);
 assert.equal(decideSource('https://www.bing.com/search?q=test',defaultSources),undefined);
 assert.equal(decideSource('https://www.google.com/search?q=test',defaultSources),undefined);
 console.log('Passed: charity records cannot classify shared search engines');

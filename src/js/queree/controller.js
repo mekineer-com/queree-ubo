@@ -88,6 +88,7 @@ const browserPolicyErrors = new Set([
     'NS_ERROR_EMAILTRACKING_URI',
 ]);
 const commercialDomainLists = domainIndexData.categories.commercial_domain;
+const adultDomainLists = domainIndexData.categories.adult_domain;
 const affiliateReferralLists = domainIndexData.categories.affiliate_referral;
 const corporateDomainLists = domainIndexData.categories.commercial_corporate;
 const institutionalDomainLists = domainIndexData.categories.professional_publication;
@@ -109,6 +110,7 @@ const deterministicProfile = {
         name: item.name,
         sha256: item.sha256,
     })),
+    adult_lists: adultDomainLists.map(({ name, sha256 }) => ({ name, sha256 })),
     url_pattern_matcher: urlPatternMatcher,
     promotion_lists: promotionSources.map(({ name, sha256 }) => ({ name, sha256 })),
     corporate_lists: corporateDomainLists.map(item => ({
@@ -727,6 +729,11 @@ async function completed(job, navigationId) {
         return;
     }
     const url = withoutTextDirective(tab.url || job.url);
+    const adultReasons = listedDomainReasons(url, adultDomainLists, 'adult_domain');
+    if ( adultReasons.length !== 0 ) {
+        finish(job, { ...record(job, 'exclude', adultReasons), url, final_url: url });
+        return;
+    }
     if ( challengeTitle.test(tab.title || '') || challengeURL.test(url) ) {
         finish(job, record(job, 'unresolved', [ { kind: 'challenge_page' } ]));
         return;
@@ -969,19 +976,6 @@ function sourceDecision(rawURL, controls) {
             verdict: controls[category] ? undefined : 'exclude',
         };
     }
-    const matches = listedSourceDomainReasons(
-        rawURL,
-        institutionalDomainLists,
-        'source_category'
-    );
-    if ( matches.length !== 0 ) {
-        const category = 'professional_publication';
-        return {
-            categories: [ category ],
-            reasons: matches.map(reason => ({ ...reason, category })),
-            verdict: controls[category] ? undefined : 'exclude',
-        };
-    }
     const corporateMatches = listedSourceDomainReasons(
         rawURL,
         corporateDomainLists,
@@ -992,6 +986,19 @@ function sourceDecision(rawURL, controls) {
         return {
             categories: [ category ],
             reasons: corporateMatches.map(reason => ({ ...reason, category })),
+            verdict: controls[category] ? undefined : 'exclude',
+        };
+    }
+    const matches = listedSourceDomainReasons(
+        rawURL,
+        institutionalDomainLists,
+        'source_category'
+    );
+    if ( matches.length !== 0 ) {
+        const category = 'professional_publication';
+        return {
+            categories: [ category ],
+            reasons: matches.map(reason => ({ ...reason, category })),
             verdict: controls[category] ? undefined : 'exclude',
         };
     }
@@ -1120,6 +1127,18 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
     try {
         const prepared = await Promise.all(items.map(async rawItem => {
             const item = { ...rawItem, contributionEpoch: getContributionEpoch() };
+            const adultReasons = listedDomainReasons(item.url, adultDomainLists, 'adult_domain');
+            if ( adultReasons.length !== 0 ) {
+                const decision = record(item, 'exclude', adultReasons);
+                const observation = useDecisionCache
+                    ? await decisionCache.getObservation(item.url, cacheFingerprint)
+                    : undefined;
+                if ( observation?.verdict === 'exclude' ) {
+                    decision.cached = true;
+                    decision.observed_at = observation.observed_at;
+                }
+                return { decision, cacheDecision: useDecisionCache };
+            }
             if ( item.sourceReasons?.length ) {
                 return { decision: record(item, 'exclude', item.sourceReasons) };
             }
@@ -1313,6 +1332,11 @@ export function filterInspectionRequest(fctxt, requestId) {
     job.lastNetworkActivity = Date.now();
     clearTimeout(job.settleTimer);
     if ( fctxt.isRootDocument() ) {
+        const adultReasons = listedDomainReasons(fctxt.url, adultDomainLists, 'adult_domain');
+        if ( adultReasons.length !== 0 ) {
+            finish(job, exclusionRecord(job, adultReasons));
+            return { cancel: true };
+        }
         const source = sourceDecision(fctxt.url, job.sourceControls);
         job.sourceCategories = source?.categories || [];
         if ( source?.verdict !== undefined ) {
@@ -1583,6 +1607,11 @@ browser.webNavigation.onCommitted.addListener(details => {
     if ( job === undefined ) { return; }
     // History restoration can commit a new document without a network request.
     job.observedURL = withoutTextDirective(details.url);
+    const adultReasons = listedDomainReasons(job.observedURL, adultDomainLists, 'adult_domain');
+    if ( adultReasons.length !== 0 ) {
+        finish(job, exclusionRecord(job, adultReasons));
+        return;
+    }
     if ( job.committedNavigationId !== undefined ) {
         job.statusCode = undefined;
         job.requests.clear();

@@ -1,10 +1,13 @@
 import {
+    adultSourceProfile,
     canonicalPageURL,
     createDecisionCache,
     decisionPolicyFingerprint,
     sharedDecisionCompatibility,
 } from '../../src/js/queree/decision-cache.js';
 import assert from 'node:assert/strict';
+import adultSources from '../../src/js/queree/vendor/adult-domains.js';
+import { loadAdultSources } from '../../tools/queree-adult-sources.mjs';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
@@ -112,6 +115,49 @@ const sourceControls = {
     professional_publication: false,
     public_interest_organization: true,
 };
+const [ adultSource ] = loadAdultSources();
+assert.equal(adultSource.name, 'hagezi_nsfw');
+assert.equal(adultSource.domains.length, 92021);
+assert.equal(Object.hasOwn(adultSources[0], 'domains'), false,
+    'Vendor metadata must not ship a second runtime domain array');
+const adultProfile = { adult_lists: [ {
+    name: adultSource.name, sha256: adultSource.sha256,
+} ] };
+const adultCompatibility = await sharedDecisionCompatibility(adultProfile);
+assert.equal(adultCompatibility.adult_domain,
+    'sha256:3fa29ac936ec5fe3b4ed99b5c036ed16be94306b25e335c7b1c056c380a4324a',
+    'Adult compatibility is canonical source-only JSON, with no global policy revision');
+assert.equal((await sharedDecisionCompatibility({
+    ...adultProfile, engine: 'unrelated change', promotion_lists: [ { sha256: 'd'.repeat(64) } ],
+})).adult_domain, adultCompatibility.adult_domain);
+assert.deepEqual(adultSourceProfile({ adult_lists: [
+    { name: 'z-source', sha256: 'b'.repeat(64), retrieved_at: 'ignored' },
+    { name: 'a-source', sha256: 'c'.repeat(64) },
+    { name: 'a-source', sha256: 'a'.repeat(64) },
+] }), { adult_lists: [
+    { name: 'a-source', sha256: 'a'.repeat(64) },
+    { name: 'a-source', sha256: 'c'.repeat(64) },
+    { name: 'z-source', sha256: 'b'.repeat(64) },
+] });
+const adultFingerprint = await decisionPolicyFingerprint(adultProfile, sourceControls);
+adultProfile.adult_lists[0].retrieved_at = 'ignored';
+assert.equal((await sharedDecisionCompatibility(adultProfile)).adult_domain,
+    adultCompatibility.adult_domain);
+adultProfile.adult_lists[0].sha256 = 'c'.repeat(64);
+assert.notEqual((await sharedDecisionCompatibility(adultProfile)).adult_domain,
+    adultCompatibility.adult_domain);
+assert.notEqual(await decisionPolicyFingerprint(adultProfile, sourceControls), adultFingerprint);
+assert.equal((await sharedDecisionCompatibility(adultProfile)).commercial_domain,
+    adultCompatibility.commercial_domain, 'Adult updates must not invalidate other shared reasons');
+const taxonomyTool = readFileSync(new URL('../../tools/make-queree-source-taxonomy.mjs', import.meta.url), 'utf8');
+const precedence = vm.runInNewContext(taxonomyTool.match(/const precedence = (\[[\s\S]*?\]);/)[1]);
+assert.deepEqual(Array.from(precedence), [
+    'community_contribution', 'government_education', 'commercial_corporate',
+    'professional_publication', 'public_interest_organization',
+]);
+assert.match(taxonomyTool, /adult_domain: loadAdultSources\(\)/);
+assert.match(taxonomyTool, /Object\.entries\(groups\)/,
+    'Adult rows must export without becoming an ownership-precedence entry');
 const fingerprint = await decisionPolicyFingerprint(
     { domain_lists: [ { sha256: 'a'.repeat(64) } ] },
     sourceControls,
@@ -265,6 +311,34 @@ assert.equal(await sharedCache.getObservation('https://example.net/#/one', finge
 assert.equal(await sharedCache.get('https://example.net/#/one',fingerprint),undefined);
 console.log('Passed: cache separates routes and preserves shared exclusion expiry');
 
+const adultStorage = new MemoryStorage();
+const adultCache = createDecisionCache(adultStorage, { now: () => time });
+const adultURL = 'https://listed.example/page?id=1#/part';
+const adultStamp = new Date(time - 170 * 864e5).toISOString();
+const adultReasons = [ {
+    kind: 'adult_domain', list: adultSource.name, matched_hostname: 'listed.example',
+    request_url: adultURL, title: 'Must not persist',
+} ];
+await adultCache.put([ {
+    url: adultURL, verdict: 'exclude', reasons: adultReasons, observed_at: adultStamp,
+} ], adultFingerprint);
+assert.deepEqual(await adultCache.getObservation(adultURL, adultFingerprint), {
+    verdict: 'exclude', observed_at: adultStamp,
+});
+assert.equal(JSON.stringify(Array.from(adultStorage.data)).includes(adultURL), false);
+assert.equal(JSON.stringify(Array.from(adultStorage.data)).includes('listed.example'), false,
+    'Hashed local cache keys must not be paired with plaintext adult hostnames');
+assert.equal(Array.from(adultStorage.data.values())[0].length, 3);
+assert.equal(JSON.stringify(Array.from(adultStorage.data)).includes('Must not persist'), false);
+assert.equal(await adultCache.get(adultURL, await decisionPolicyFingerprint(adultProfile, sourceControls)), undefined,
+    'Removing or changing adult input must invalidate its cached exclusion');
+assert.equal(await adultCache.get('https://sibling.example/page', adultFingerprint), undefined);
+assert.equal(await adultCache.get(`${adultURL}/other`, adultFingerprint), undefined);
+time += 11 * 864e5;
+assert.equal(await adultCache.get(adultURL, adultFingerprint), undefined,
+    'Adult evidence expires from its original observation time');
+console.log('Passed: verified pinned adult input, canonical source-only compatibility, verdict-only cache and original expiry');
+
 const freshnessTime = Date.UTC(2026, 10, 4, 12, 0, 0, 123);
 const day = Math.floor(freshnessTime / 864e5);
 for ( const verdict of [ 'candidate', 'exclude' ] ) {
@@ -345,6 +419,60 @@ for ( const verdict of [ 'candidate', 'exclude' ] ) {
 console.log('Passed: precise observation ordering, metadata lookup and legacy cache retention');
 
 const controller = readFileSync(new URL('../../src/js/queree/controller.js', import.meta.url), 'utf8');
+const prepareStart = controller.indexOf('items.map(async rawItem => {', controller.indexOf('const prepared ='));
+const prepareEnd = controller.indexOf('\n        }));', prepareStart);
+assert(prepareStart !== -1 && prepareEnd > prepareStart);
+const prepareSource = controller.slice(prepareStart + 'items.map('.length, prepareEnd + '\n        }'.length);
+for ( const previousVerdict of [ undefined, 'candidate', 'exclude' ] ) {
+    const preparationCache = createDecisionCache(new MemoryStorage(), { now: () => freshnessTime });
+    const observed_at = new Date(freshnessTime - 864e5).toISOString();
+    if ( previousVerdict !== undefined ) {
+        await preparationCache.put([ {
+            url: adultURL, verdict: previousVerdict, observed_at,
+        } ], adultFingerprint);
+    }
+    const context = {
+        getContributionEpoch: () => undefined,
+        adultDomainLists: [ { name: 'hagezi_nsfw' } ],
+        listedDomainReasons: (_url, _lists, kind) => [ {
+            kind, list: 'hagezi_nsfw', matched_hostname: 'listed.example',
+        } ],
+        record: (item, verdict, reasons) => ({
+            url: item.url, verdict, reasons, observed_at: new Date(freshnessTime).toISOString(),
+        }),
+        useDecisionCache: true, decisionCache: preparationCache, cacheFingerprint: adultFingerprint,
+        sourceDecision: () => { throw new Error('Adult decision reached ownership/platform handling'); },
+    };
+    const prepare = vm.runInNewContext(`(${prepareSource})`, context);
+    const entry = await prepare({ url: adultURL, sourceReasons: [ { kind: 'source_category' } ] });
+    assert.equal(entry.decision.verdict, 'exclude', 'A cached pass must not bypass the current adult input');
+    assert.equal(entry.decision.reasons[0].kind, 'adult_domain', 'Adult eligibility precedes supplied source reasons');
+    assert.equal(entry.cacheDecision, true, 'Fresh adult decisions cache even with contribution disabled');
+    assert.equal(entry.decision.cached === true, previousVerdict === 'exclude');
+    assert.equal(entry.decision.observed_at, previousVerdict === 'exclude'
+        ? observed_at : new Date(freshnessTime).toISOString());
+}
+
+const redirectCache = createDecisionCache(new MemoryStorage(), { now: () => freshnessTime });
+const writeStart = controller.indexOf('pending.then(result => decisionCache.put(');
+const writeEnd = controller.indexOf(').catch(', writeStart);
+assert(writeStart !== -1 && writeEnd > writeStart);
+const writeCompleted = vm.runInNewContext(`(${controller.slice(writeStart + 'pending.then('.length, writeEnd)})`, {
+    decisionCache: redirectCache, cacheFingerprint: adultFingerprint,
+    item: { url: 'https://clean.example/original' },
+});
+await writeCompleted({
+    url: adultURL, verdict: 'exclude', reasons: adultReasons,
+    observed_at: new Date(freshnessTime).toISOString(),
+});
+assert.equal(await redirectCache.get(adultURL, adultFingerprint), undefined);
+assert.equal(await redirectCache.get('https://clean.example/original', adultFingerprint), 'exclude',
+    'Redirect exclusions reuse the existing exact-result cache key');
+assert.deepEqual(await redirectCache.getObservation('https://clean.example/original', adultFingerprint), {
+    verdict: 'exclude', observed_at: new Date(freshnessTime).toISOString(),
+});
+console.log('Passed: actual adult preparation bypasses cached passes/source controls and retains verdict-only result-alias caching');
+
 const lookupStart = controller.indexOf('lookupSharedExclusions(prepared.filter(');
 const callbackStart = controller.indexOf('.then(', lookupStart) + '.then('.length;
 const callbackEnd = controller.indexOf(').catch(( ) => { });', callbackStart);

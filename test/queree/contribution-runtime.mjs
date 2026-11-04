@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-import { canonicalPageURL } from '../../src/js/queree/decision-cache.js';
+import { adultSourceProfile, canonicalPageURL } from '../../src/js/queree/decision-cache.js';
 const root = fileURLToPath(new URL('../..', import.meta.url));
 let stored = JSON.stringify({ schema: 1, consent: false, key: 'qk_' + 'a'.repeat(43), outbox: [] });
 let releaseDigest, signalDigest;
@@ -11,9 +11,10 @@ const digestStarted = new Promise(resolve => { signalDigest = resolve; });
 const sent = [];
 const lookupRequests = [];
 const sharedStamp = new Date(Date.now() - 170 * 864e5).toISOString();
+let sharedKind = 'advertising';
 let nextId = 0;
 const ctx = {
-    URL, TextEncoder, TextDecoder, AbortController, setTimeout, clearTimeout, canonicalPageURL,
+    URL, TextEncoder, TextDecoder, AbortController, setTimeout, clearTimeout, canonicalPageURL, adultSourceProfile,
     decisionPolicyRevision: 'policy-3',
     crypto: {
         randomUUID: () => `temporary-id-${++nextId}`,
@@ -43,7 +44,7 @@ const ctx = {
         if ( _url.endsWith('/exclusions') ) {
             lookupRequests.push(payload);
             return { ok: true, text: async () => JSON.stringify({ schema: 1, exclusions: [{
-                url: payload.urls[0], observed_at: sharedStamp, reasons: [{ kind: 'advertising' }],
+                url: payload.urls[0], observed_at: sharedStamp, reasons: [{ kind: sharedKind }],
             }] }) };
         }
         sent.push(payload);
@@ -107,9 +108,41 @@ const hits = await ctx.api.lookupSharedExclusions(['https://example.net/shared?i
 assert.equal(hits.length, 1);
 assert.equal(hits[0].observed_at, sharedStamp);
 assert.equal(lookupRequests[0].urls[0], 'https://example.net/shared?id=4#/part');
+const adultDecision = {
+    ...decision, verdict: 'exclude', original_url: 'https://example.net/clean',
+    url: 'https://listed.example/current?id=3', final_url: 'https://listed.example/current?id=3',
+    reasons: [ { kind: 'adult_domain', list: 'hagezi_nsfw', matched_hostname: 'listed.example' } ],
+    shared_compatibility: { adult_domain: `sha256:${'b'.repeat(64)}` },
+    deterministic_profile: { adult_lists: [ {
+        name: 'hagezi_nsfw', sha256: 'f3f3d79ec8c0ee23572469930a8113b86451abe97140f9d531f04ed366f419d6',
+    } ] },
+    result_title: 'Must not send', result_description: 'Must not send',
+};
+ctx._input = JSON.stringify([adultDecision]);
+await ctx.api.enqueueObservations(vm.runInContext('JSON.parse(_input)', ctx));
+for (let i=0; i<100 && sent.length<4; i++) await new Promise(resolve => setTimeout(resolve, 1));
+assert.equal(sent.length, 4);
+assert.equal(sent[3].exclusions[0].decision.final_url, adultDecision.final_url);
+assert.equal(sent[3].exclusions[0].decision.reasons[0].kind, 'adult_domain');
+assert.equal(sent[3].exclusions[0].decision.compatibility.adult_domain, `sha256:${'b'.repeat(64)}`);
+assert.deepEqual(sent[3].exclusions[0].decision.sender_profile, adultDecision.deterministic_profile);
+assert.equal(JSON.stringify(sent[3]).includes('Must not send'), false);
+assert.equal(JSON.stringify(sent[3]).includes('Private test text'), false);
+sharedKind = 'adult_domain';
+const adultHits = await ctx.api.lookupSharedExclusions([adultDecision.url], adultDecision.shared_compatibility);
+assert.equal(adultHits.length, 1);
+assert.equal(adultHits[0].observed_at, sharedStamp);
+assert.equal(adultHits[0].reasons[0].kind, 'adult_domain');
+assert.equal(lookupRequests[1].compatibility.adult_domain, `sha256:${'b'.repeat(64)}`);
+for ( const reused of [ { cached: true }, { server_sourced: true } ] ) {
+    ctx._input = JSON.stringify([ { ...adultDecision, ...reused, observed_at: sharedStamp } ]);
+    await ctx.api.enqueueObservations(vm.runInContext('JSON.parse(_input)', ctx));
+}
+assert.equal(sent.length, 4, 'Reused adult evidence must not be uploaded as a new observation');
+console.log('Passed: adult URL-only upload, compatibility, shared lookup and no re-upload.');
 await ctx.api.setContributionConsent(false);
 assert.equal((await ctx.api.lookupSharedExclusions(['https://example.net/other'], {})).length, 0);
-assert.equal(lookupRequests.length, 1);
+assert.equal(lookupRequests.length, 2);
 console.log('Passed: shared lookup preserves observation time and requires opt-in.');
 
 let oldStored = JSON.stringify({

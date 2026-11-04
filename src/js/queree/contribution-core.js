@@ -139,13 +139,16 @@ export function contributionDocument(decision, producer, metadata = {}) {
 
 export const sharedReasonKinds = new Set([
     'advertising', 'affiliate_link', 'commercial_store', 'paid_promotion', 'commercial_domain',
+    'adult_domain',
 ]);
 
 export function contributionObservation(value, producer) {
     if ( value.cached || value.server_sourced ) { return; }
     const observed = Date.parse(value.observed_at);
     if ( Number.isFinite(observed) === false ) { return; }
-    const finalURL = normalizeShareableURL(value.document?.url || value.url);
+    const finalURL = normalizeShareableURL(value.verdict === 'exclude'
+        ? value.final_url || value.url
+        : value.document?.url || value.url);
     const resultURL = normalizeShareableURL(value.original_url) || finalURL;
     if ( resultURL === undefined ) { return; }
     const result = { url: resultURL };
@@ -169,6 +172,9 @@ export function contributionObservation(value, producer) {
             if ( decision.reasons.length === 8 ) { break; }
         }
         if ( decision.reasons.length === 0 ) { return; }
+        if ( decision.reasons.some(reason => reason.kind === 'adult_domain') ) {
+            decision.sender_profile = adultSourceProfile(value.deterministic_profile);
+        }
         if ( value.final_url && finalURL ) { decision.final_url = finalURL; }
         return { url: finalURL || resultURL, result, decision, producer };
     }
@@ -292,4 +298,4 @@ export function nextBatch(state) {
         },
     };
 }
-import { canonicalPageURL } from './decision-cache.js';
+import { adultSourceProfile, canonicalPageURL } from './decision-cache.js';
