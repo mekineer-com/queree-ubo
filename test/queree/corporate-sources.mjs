@@ -1,8 +1,17 @@
+import {
+    domainIndexData,
+    listedSourceDomainReasons,
+    loadDomainIndexFromBuffer,
+} from '../../src/js/queree/domain-index.js';
+import { isNonExclusiveHost, nonExclusiveHostSuffixes, nonExclusiveHosts } from '../../src/js/queree/nonexclusive-hosts.js';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import HNTrieContainer from '../../src/js/hntrie.js';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import process from 'node:process';
+import { runInNewContext } from 'node:vm';
 import { tmpdir } from 'node:os';
 
 const work = mkdtempSync(join(tmpdir(), 'queree-corporate-sources-'));
@@ -67,3 +76,146 @@ try {
 } finally {
     rmSync(work, { recursive: true, force: true });
 }
+
+const readSource = path => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
+const generator = readSource('tools/make-queree-domain-index.mjs');
+const fixtureContainer = new HNTrieContainer();
+const indexSource = runInNewContext(
+    generator.match(/^function indexSource\([\s\S]*?^\}/m)[0] + ';indexSource',
+    { container: fixtureContainer, isNonExclusiveHost }
+);
+const ownership = [
+    'commercial_corporate', 'professional_publication', 'public_interest_organization',
+];
+const fixtureCategories = {};
+for ( const category of ownership ) {
+    fixtureCategories[category] = [ indexSource({
+        name: category,
+        domains: [
+            'squarespace.com', 'listed.squarespace.com', 'ordinary.example',
+            'google.com', 'sites.google.com', 'listed.google.com', 'reddit.com',
+        ],
+    }, category) ];
+    assert.deepEqual(Array.from(fixtureCategories[category][0].nonexclusive_domains), [
+        'google.com', 'listed.google.com', 'sites.google.com', 'squarespace.com',
+    ]);
+}
+const nonprofit = indexSource({
+    name: 'nonprofit', domains: [ 'charity.squarespace.com', 'charity.ordinary.example' ],
+}, 'public_interest_organization');
+const blanketLists = [ 'commercial_domain', 'affiliate_referral' ].map(category =>
+    indexSource({ name: category, domains: [ 'squarespace.com', 'listed.squarespace.com' ] }, category)
+);
+for ( const list of blanketLists ) {
+    assert.equal(list.nonexclusive_domains, undefined, 'Blanket filterlist semantics must not change');
+}
+
+const selfie = fixtureContainer.toSelfie();
+const fixtureData = { byte_length: selfie.buf32.byteLength, checksum: selfie.checksum };
+const fixtureIndex = runInNewContext(
+    readSource('src/js/queree/domain-index.js')
+        .replace(/^import .*;\n/gm, '')
+        .replace(/^export \{ domainIndexData \};\n?/m, '')
+        .replace(/^export /gm, '') +
+        ';({ listedDomainReasons, listedSourceDomainReasons, loadDomainIndexFromBuffer })',
+    { HNTrieContainer, domainIndexData: fixtureData, isNonExclusiveHost, URL, Uint32Array }
+);
+fixtureIndex.loadDomainIndexFromBuffer(selfie.buf32.buffer.slice(
+    selfie.buf32.byteOffset, selfie.buf32.byteOffset + selfie.buf32.byteLength
+));
+for ( const category of ownership ) {
+    const lists = fixtureCategories[category];
+    const reasons = host => fixtureIndex.listedSourceDomainReasons(`https://${host}/`, lists);
+    for ( const [ host, matched ] of [
+        [ 'squarespace.com', 'squarespace.com' ],
+        [ 'www.squarespace.com', 'squarespace.com' ],
+        [ 'SQUARESPACE.COM.', 'squarespace.com' ],
+        [ 'listed.squarespace.com', 'listed.squarespace.com' ],
+        [ 'www.listed.squarespace.com', 'listed.squarespace.com' ],
+        [ 'child.listed.squarespace.com', 'listed.squarespace.com' ],
+        [ 'news.ordinary.example', 'ordinary.example' ],
+        [ 'sites.google.com', 'sites.google.com' ],
+        [ 'www.sites.google.com', 'sites.google.com' ],
+        [ 'listed.google.com', 'listed.google.com' ],
+        [ 'www.listed.google.com', 'listed.google.com' ],
+        [ 'unknown.reddit.com', 'reddit.com' ],
+    ] ) {
+        assert.equal(reasons(host)[0]?.matched_hostname, matched, `${category}: ${host}`);
+        assert.equal(reasons(host).length, 1, 'Do not duplicate root/www evidence');
+    }
+    for ( const host of [
+        'fictional-person.squarespace.com', 'www.fictional-person.squarespace.com',
+        'www.www.squarespace.com', 'squarespace.com.evil.test',
+        'unknown.sites.google.com', 'child.listed.google.com',
+    ] ) {
+        assert.equal(reasons(host).length, 0, `${category}: ${host}`);
+    }
+    for ( const url of [ 'not a URL', 'ftp://squarespace.com/', 'file:///squarespace.com' ] ) {
+        assert.equal(fixtureIndex.listedSourceDomainReasons(url, lists).length, 0, url);
+    }
+    assert.equal(fixtureIndex.listedSourceDomainReasons('https://squarespace.com/', lists, 'custom')[0].kind,
+        'custom');
+    assert.equal(fixtureIndex.listedDomainReasons('https://listed.squarespace.com/', lists)[0].matched_hostname,
+        'listed.squarespace.com', 'Removing the parent must retain same-source tenant evidence');
+}
+const corporateLists = fixtureCategories.commercial_corporate;
+assert.equal(fixtureIndex.listedSourceDomainReasons('https://charity.squarespace.com/', corporateLists).length, 0);
+assert.equal(fixtureIndex.listedSourceDomainReasons('https://charity.squarespace.com/', [ nonprofit ])[0].matched_hostname,
+    'charity.squarespace.com', 'A hosting company must not override the tenant nonprofit');
+assert.equal(fixtureIndex.listedSourceDomainReasons('https://charity.ordinary.example/', corporateLists)[0].matched_hostname,
+    'ordinary.example', 'Ordinary corporate ownership must still precede nonprofit evidence');
+for ( const list of blanketLists ) {
+    assert.equal(fixtureIndex.listedDomainReasons('https://fictional-person.squarespace.com/', [ list ])[0].matched_hostname,
+        'squarespace.com');
+}
+console.log('Passed: synthetic ownership indexes retain same-source tenants and exact services without blanket exemptions');
+
+const binary = readFileSync(new URL('../../src/assets/queree/domain-index.bin', import.meta.url));
+loadDomainIndexFromBuffer(binary.buffer.slice(binary.byteOffset, binary.byteOffset + binary.byteLength));
+const bundledCorporate = domainIndexData.categories.commercial_corporate;
+assert.equal(listedSourceDomainReasons('https://fictional-person.squarespace.com/', bundledCorporate).length, 0);
+for ( const host of [ 'squarespace.com', 'www.squarespace.com' ] ) {
+    assert.ok(listedSourceDomainReasons(`https://${host}/`, bundledCorporate)
+        .some(reason => reason.matched_hostname === 'squarespace.com'), host);
+}
+assert.ok(listedSourceDomainReasons('https://news.microsoft.com/', bundledCorporate)
+    .some(reason => reason.matched_hostname === 'microsoft.com'));
+for ( const category of ownership ) {
+    for ( const list of domainIndexData.categories[category] ) {
+        for ( const domain of list.nonexclusive_domains || [] ) {
+            for ( const host of [ domain, `www.${domain}` ] ) {
+                assert.ok(listedSourceDomainReasons(`https://${host}/`, [ list ])
+                    .some(reason => reason.matched_hostname === domain), host);
+            }
+        }
+    }
+}
+console.log('Passed: bundled Squarespace ownership boundary, vendor roots and ordinary corporate inheritance');
+
+const taxonomyGenerator = readSource('tools/make-queree-source-taxonomy.mjs');
+const metadataCode = taxonomyGenerator.match(/^const sourceBoundaries = \{[\s\S]*?^\};/m)[0];
+const boundaries = JSON.parse(JSON.stringify(runInNewContext(metadataCode + ';sourceBoundaries', {
+    nonExclusiveHosts, nonExclusiveHostSuffixes,
+})));
+assert.deepEqual(boundaries, {
+    nonexclusive_hosts: Array.from(nonExclusiveHosts).sort(),
+    nonexclusive_host_suffixes: [ ...nonExclusiveHostSuffixes ].sort(),
+});
+const digestCode = taxonomyGenerator.slice(
+    taxonomyGenerator.indexOf("const logicalDigest = createHash('sha256');"),
+    taxonomyGenerator.indexOf('\nmkdirSync(dirname(output)')
+);
+const revision = sourceBoundaries => runInNewContext(digestCode + ';revision', {
+    createHash, precedence: ownership, sources: {}, rows: [ [ ownership[0], 'squarespace.com' ] ],
+    sourceBoundaries,
+});
+const currentRevision = revision(boundaries);
+for ( const key of Object.keys(boundaries) ) {
+    assert.notEqual(currentRevision, revision({ ...boundaries, [key]: [ ...boundaries[key], 'added.example' ] }),
+        `${key} changes must force server reclassification`);
+}
+assert.match(taxonomyGenerator, /insertMetadata\.run\('schema', '1'\)/);
+assert.match(taxonomyGenerator, /insertMetadata\.run\('source_boundaries', JSON\.stringify\(sourceBoundaries\)\)/);
+assert.match(taxonomyGenerator.slice(taxonomyGenerator.indexOf('const manifest = {')),
+    /source_boundaries: sourceBoundaries/);
+console.log('Passed: schema-1 taxonomy shares existing guards and boundary changes alter its revision');

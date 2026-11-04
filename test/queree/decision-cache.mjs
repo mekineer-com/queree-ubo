@@ -5,6 +5,8 @@ import {
     sharedDecisionCompatibility,
 } from '../../src/js/queree/decision-cache.js';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 
 assert.equal(
     canonicalPageURL(
@@ -236,6 +238,11 @@ assert.equal(
     undefined
 );
 assert.equal(flakyStorage.data.size, 1);
+await coldCache.put([ {
+    url: 'https://recovery-write.example/', verdict: 'exclude',
+} ], fingerprint);
+assert.equal(await coldCache.get('https://recovery-write.example/', fingerprint), 'exclude',
+    'A failed serialized read must not poison subsequent writes');
 assert.equal(
     await coldCache.get('https://resilient.example/', fingerprint),
     'candidate'
@@ -250,6 +257,166 @@ await sharedCache.put([{
 }], fingerprint);
 assert.equal(await sharedCache.get('https://example.net/#/one',fingerprint),'exclude');
 assert.equal(await sharedCache.get('https://example.net/#/two',fingerprint),undefined);
+assert.deepEqual(await sharedCache.getObservation('https://example.net/#/one', fingerprint), {
+    verdict: 'exclude', observed_at: new Date(time - 170 * 864e5).toISOString(),
+}, 'Metadata retains the original server observation age');
 time += 11 * 864e5;
+assert.equal(await sharedCache.getObservation('https://example.net/#/one', fingerprint), undefined);
 assert.equal(await sharedCache.get('https://example.net/#/one',fingerprint),undefined);
 console.log('Passed: cache separates routes and preserves shared exclusion expiry');
+
+const freshnessTime = Date.UTC(2026, 10, 4, 12, 0, 0, 123);
+const day = Math.floor(freshnessTime / 864e5);
+for ( const verdict of [ 'candidate', 'exclude' ] ) {
+    const freshnessStorage = new MemoryStorage();
+    let freshnessCache = createDecisionCache(freshnessStorage, { now: () => freshnessTime });
+    const url = `https://${verdict}.example/page`;
+    const opposite = verdict === 'candidate' ? 'exclude' : 'candidate';
+    const localWrite = freshnessCache.put([ { url, verdict } ], fingerprint);
+    assert.deepEqual(await freshnessCache.getObservation(url, fingerprint), {
+        verdict, observed_at: new Date(freshnessTime).toISOString(),
+    }, 'Metadata lookup waits for pending completed-inspection writes');
+    await localWrite;
+    const [ key, value ] = Array.from(freshnessStorage.data)[0];
+    assert.match(key, /^quereeDecision\/1\/[a-f0-9]{64}\/[a-f0-9]{64}$/);
+    assert.deepEqual(value, [ verdict === 'candidate' ? 'p' : 'x',
+        day + (verdict === 'candidate' ? 90 : 180), freshnessTime ]);
+    freshnessCache = createDecisionCache(freshnessStorage, { now: () => freshnessTime });
+    const writes = freshnessStorage.setCalls;
+    await freshnessCache.put([ {
+        url, verdict: opposite, observed_at: new Date(freshnessTime - 1).toISOString(),
+    } ], fingerprint);
+    assert.equal(await freshnessCache.get(url, fingerprint), verdict,
+        'Reloaded cache rejects same-day observations even one millisecond older');
+    assert.equal(freshnessStorage.setCalls, writes, 'Rejected stale observations do not write storage');
+    if ( verdict === 'candidate' ) {
+        await freshnessCache.put([ {
+            url, verdict: 'exclude', observed_at: new Date(freshnessTime - 170 * 864e5).toISOString(),
+        } ], fingerprint);
+        assert.equal(await freshnessCache.get(url, fingerprint), 'candidate',
+            'A late shared exclusion must not overwrite a completed local pass');
+    }
+    const newerStamp = new Date(freshnessTime + 1).toISOString();
+    const newerWrite = freshnessCache.put([ {
+        url, verdict: opposite, observed_at: newerStamp,
+    } ], fingerprint);
+    const staleWrite = freshnessCache.put([ {
+        url, verdict, observed_at: new Date(freshnessTime).toISOString(),
+    } ], fingerprint);
+    await newerWrite;
+    await staleWrite;
+    assert.deepEqual(await freshnessCache.getObservation(url, fingerprint), {
+        verdict: opposite, observed_at: newerStamp,
+    }, 'Serialized writes compare observation time, not differing verdict expiration dates');
+    await freshnessCache.put([ { url, verdict, observed_at: newerStamp } ], fingerprint);
+    assert.equal(await freshnessCache.get(url, fingerprint), verdict,
+        'Equal-time writes retain the existing last-write behavior');
+    assert.equal(await freshnessCache.getObservation(`${url}/missing`, fingerprint), undefined);
+}
+
+for ( const verdict of [ 'candidate', 'exclude' ] ) {
+    const legacyStorage = new MemoryStorage();
+    const url = `https://legacy-${verdict}.example/`;
+    const lifetime = verdict === 'candidate' ? 90 : 180;
+    const opposite = verdict === 'candidate' ? 'exclude' : 'candidate';
+    const seedCache = createDecisionCache(legacyStorage, { now: () => freshnessTime });
+    await seedCache.put([ { url, verdict } ], fingerprint);
+    const key = Array.from(legacyStorage.data.keys())[0];
+    const legacyValue = [ verdict === 'candidate' ? 'p' : 'x', day + lifetime ];
+    legacyStorage.data.set(key, legacyValue);
+    const legacyCache = createDecisionCache(legacyStorage, { now: () => freshnessTime });
+    assert.deepEqual(await legacyCache.getObservation(url, fingerprint), {
+        verdict, observed_at: new Date(day * 864e5).toISOString(),
+    });
+    assert.deepEqual(legacyStorage.data.get(key), legacyValue, 'Legacy reads preserve stored entries');
+    const writes = legacyStorage.setCalls;
+    await legacyCache.put([ {
+        url, verdict: opposite, observed_at: new Date((day - 1) * 864e5).toISOString(),
+    } ], fingerprint);
+    assert.deepEqual(legacyStorage.data.get(key), legacyValue,
+        'Legacy precedence accounts for each verdict TTL rather than comparing expiration');
+    assert.equal(legacyStorage.setCalls, writes);
+    await legacyCache.put([ { url, verdict: opposite,
+        observed_at: new Date(freshnessTime).toISOString(),
+    } ], fingerprint);
+    assert.equal(await legacyCache.get(url, fingerprint), opposite);
+    assert.equal(legacyStorage.data.get(key)[2], freshnessTime);
+}
+console.log('Passed: precise observation ordering, metadata lookup and legacy cache retention');
+
+const controller = readFileSync(new URL('../../src/js/queree/controller.js', import.meta.url), 'utf8');
+const lookupStart = controller.indexOf('lookupSharedExclusions(prepared.filter(');
+const callbackStart = controller.indexOf('.then(', lookupStart) + '.then('.length;
+const callbackEnd = controller.indexOf(').catch(( ) => { });', callbackStart);
+assert(lookupStart !== -1 && callbackStart > lookupStart && callbackEnd > callbackStart);
+const sharedReplySource = controller.slice(callbackStart, callbackEnd);
+for ( const scenario of [ 'completed', 'pending-write', 'no-cache', 'finished', 'stale', 'disabled', 'write-during-lookup' ] ) {
+    const replyCache = createDecisionCache(new MemoryStorage(), { now: () => freshnessTime });
+    const url = 'https://simultaneous.example/page';
+    const searchA = { id: 'search-a', url, finished: false };
+    const searchB = { id: 'search-b', url, finished: false };
+    assert.equal(await replyCache.get(searchA.url, fingerprint), undefined);
+    assert.equal(await replyCache.get(searchB.url, fingerprint), undefined);
+    const local = { url, verdict: 'candidate', observed_at: new Date(freshnessTime).toISOString() };
+    let localWrite = [ 'no-cache', 'write-during-lookup' ].includes(scenario)
+        ? Promise.resolve()
+        : replyCache.put([ local ], fingerprint);
+    searchA.finished = scenario !== 'write-during-lookup';
+    if ( scenario !== 'pending-write' ) { await localWrite; }
+    const finished = [];
+    let enabled = true;
+    let stale;
+    let dispatches = 0;
+    const context = {
+        batchJobs: new Set([ searchB ]),
+        cacheFingerprint: fingerprint,
+        normalizeShareableURL: canonicalPageURL,
+        staleBatchReason: () => stale,
+        settings: () => ({ enabled }),
+        decisionCache: { getObservation: async (...args) => {
+            const reading = replyCache.getObservation(...args);
+            if ( scenario === 'write-during-lookup' ) {
+                searchA.finished = true;
+                localWrite = replyCache.put([ local ], fingerprint);
+            }
+            const observation = await reading;
+            assert.equal(context.dispatchPaused, false, 'Dispatch must not stay paused during cache lookup');
+            if ( scenario === 'finished' ) { searchB.finished = true; }
+            if ( scenario === 'stale' ) { stale = 'source_changed'; }
+            if ( scenario === 'disabled' ) { enabled = false; }
+            return observation;
+        } },
+        record: (job, verdict, reasons) => ({ id: job.id, url: job.url, verdict, reasons }),
+        finish: (job, result) => {
+            assert.equal(context.dispatchPaused, true);
+            assert.equal(job.finished, false, 'A completed local job must not be finished again');
+            job.finished = true;
+            finished.push(result);
+        },
+        dispatchPaused: false,
+        dispatch: () => { dispatches += 1; },
+    };
+    const sharedReply = vm.runInNewContext(`(${sharedReplySource})`, context);
+    const hit = { url, observed_at: new Date(freshnessTime - 1).toISOString(),
+        reasons: [ { kind: 'advertising' } ],
+    };
+    await sharedReply([ hit ]);
+    await localWrite;
+    if ( [ 'finished', 'stale', 'disabled' ].includes(scenario) ) {
+        assert.equal(finished.length, 0, `Shared reply must recheck ${scenario} after awaiting metadata`);
+        assert.equal(dispatches, 0);
+    } else {
+        assert.equal(finished.length, 1);
+        const result = finished[0];
+        const newer = scenario !== 'no-cache';
+        assert.equal(result.verdict, newer ? 'candidate' : 'exclude',
+            'Search B must reuse search A\'s fresher pass instead of hiding the page');
+        assert.equal(result.observed_at, newer ? local.observed_at : hit.observed_at);
+        assert.equal(result.cached, true, 'Reused decisions must bypass contribution uploads');
+        assert.equal(result.server_sourced, newer === false);
+        assert.equal(result.reasons.length, newer ? 0 : hit.reasons.length);
+        assert.equal(dispatches, 1);
+    }
+    assert.equal(context.dispatchPaused, false);
+}
+console.log('Passed: actual shared-reply callback preserves cross-search freshness and rechecks async races');

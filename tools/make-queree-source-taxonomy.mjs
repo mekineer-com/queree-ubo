@@ -4,6 +4,7 @@
 
 import { dirname, resolve } from 'node:path';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { nonExclusiveHostSuffixes, nonExclusiveHosts } from '../src/js/queree/nonexclusive-hosts.js';
 import { DatabaseSync } from 'node:sqlite';
 import { approvedPlatforms } from '../src/js/queree/platforms.js';
 import corporate from '../src/js/queree/vendor/corporate-domains.js';
@@ -63,8 +64,12 @@ for ( const category of precedence ) {
     });
 }
 rows.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
+const sourceBoundaries = {
+    nonexclusive_hosts: Array.from(nonExclusiveHosts).sort(),
+    nonexclusive_host_suffixes: [ ...nonExclusiveHostSuffixes ].sort(),
+};
 const logicalDigest = createHash('sha256');
-logicalDigest.update(JSON.stringify({ schema: 1, precedence, sources }));
+logicalDigest.update(JSON.stringify({ schema: 1, precedence, sources, source_boundaries: sourceBoundaries }));
 for ( const row of rows ) {
     logicalDigest.update(`\n${row[0]}\0${row[1]}`);
 }
@@ -95,6 +100,7 @@ insertMetadata.run('revision', revision);
 insertMetadata.run('source_commit', sourceCommit);
 insertMetadata.run('precedence', JSON.stringify(precedence));
 insertMetadata.run('sources', JSON.stringify(sources));
+insertMetadata.run('source_boundaries', JSON.stringify(sourceBoundaries));
 const insertDomain = database.prepare(
     'INSERT INTO source_domain(category, domain) VALUES (?, ?)'
 );
@@ -118,6 +124,7 @@ const manifest = {
     row_count: rows.length,
     precedence,
     sources,
+    source_boundaries: sourceBoundaries,
 };
 writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 console.log(`Wrote ${rows.length} domains to ${output}`);

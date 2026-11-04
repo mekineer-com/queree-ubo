@@ -228,7 +228,8 @@ export function enqueue(state, entries, now = Date.now()) {
         if ( index !== undefined ) {
             if (
                 Date.parse(entry.decision?.observed_at) >= (Date.parse(state.outbox[index].decision?.observed_at) || 0) ||
-                (entry.document !== undefined && state.outbox[index].document === undefined)
+                (entry.document !== undefined && state.outbox[index].document === undefined &&
+                    state.outbox[index].decision === undefined)
             ) {
                 state.outbox[index] = { ...entry, addedAt: now };
             }

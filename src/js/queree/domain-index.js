@@ -1,5 +1,6 @@
 import HNTrieContainer from '../hntrie.js';
 import domainIndexData from './vendor/domain-index-data.js';
+import { isNonExclusiveHost } from './nonexclusive-hosts.js';
 
 const container = new HNTrieContainer();
 let loaded = false;
@@ -34,6 +35,32 @@ export function listedDomainReasons(rawURL, lists, kind) {
     }
     if ( url.protocol !== 'http:' && url.protocol !== 'https:' ) { return []; }
     return listedHostnameReasons(url.hostname, lists, kind);
+}
+
+export function listedSourceDomainReasons(rawURL, lists, kind = 'source_category') {
+    const inherited = listedDomainReasons(rawURL, lists, kind);
+    let url;
+    try {
+        url = new URL(rawURL);
+    } catch {
+        return [];
+    }
+    if ( url.protocol !== 'http:' && url.protocol !== 'https:' ) { return []; }
+    const target = url.hostname.toLowerCase().replace(/\.$/, '');
+    const reasons = inherited.filter(reason =>
+        isNonExclusiveHost(reason.matched_hostname) === false ||
+        target === reason.matched_hostname || target === `www.${reason.matched_hostname}`
+    );
+    for ( const list of lists ) {
+        const matched = list.nonexclusive_domains?.find(domain =>
+            target === domain || target === `www.${domain}`
+        );
+        if ( matched === undefined || reasons.some(reason => reason.list === list.name) ) {
+            continue;
+        }
+        reasons.push({ kind, list: list.name, matched_hostname: matched });
+    }
+    return reasons;
 }
 
 export function listedHostnameReasons(rawHostname, lists, kind) {

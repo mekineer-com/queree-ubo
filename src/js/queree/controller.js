@@ -33,9 +33,11 @@ import {
 import {
     domainIndexData,
     listedDomainReasons,
+    listedSourceDomainReasons,
     loadDomainIndex,
 } from './domain-index.js';
 import { enqueueObservations, getContributionEpoch, lookupSharedExclusions } from './contribution.js';
+import { listedPromotionalURLReasons, urlPatternMatcher } from './website-lists.js';
 import {
     markInspectionTab,
     startInspectionTabRecovery,
@@ -44,8 +46,6 @@ import {
     restrictedSourceNamespaceFromHostname,
     restrictedSourceNamespaces,
 } from './restricted-namespaces.js';
-import { listedPromotionalURLReasons, urlPatternMatcher } from './website-lists.js';
-import { promotionSources } from './vendor/website-lists.js';
 import { approvedPlatformFromHostname } from './platforms.js';
 import cacheStorage from '../cachestorage.js';
 import commerceFingerprints from './vendor/commerce-fingerprints.js';
@@ -53,6 +53,7 @@ import { detect } from './vendor/opentechalyzer/detect/engine.js';
 import { isLANAddress } from '../static-net-filtering.js';
 import { normalizeShareableURL } from './contribution-core.js';
 import { onBroadcast } from '../broadcast.js';
+import { promotionSources } from './vendor/website-lists.js';
 import publicSuffixList from '../../lib/publicsuffixlist/publicsuffixlist.js';
 import µb from '../background.js';
 
@@ -376,6 +377,10 @@ async function candidateRecord(job, navigationId, url) {
         return;
     }
     if (
+        job.finished || job.navigationId !== navigationId ||
+        job.loaded !== true
+    ) { return; }
+    if (
         tab.url.split('#', 1)[0] !== job.destinationURL ||
         withoutTextDirective(tab.url) !== url ||
         (
@@ -411,12 +416,9 @@ function detachFromSource(job) {
 
 function releaseSlot(job, pending = Promise.resolve()) {
     if ( job.started === false ) { return; }
-    if ( job.slotReleased ) {
-        Promise.resolve(pending).catch(( ) => { });
-        return;
-    }
-    job.slotReleased = true;
     Promise.resolve(pending).catch(( ) => { }).finally(( ) => {
+        if ( job.slotReleased || inspectionTabs.has(job.tabId) ) { return; }
+        job.slotReleased = true;
         activeJobs -= 1;
         if ( dispatchPaused === false ) { dispatch(); }
     });
@@ -441,7 +443,8 @@ async function cleanupJobResources(job) {
         }
     }
     if ( tabId !== undefined ) {
-        inspectionTabs.delete(tabId);
+        // Late tab creation still owns capacity until that tab really closes.
+        inspectionTabs.set(tabId, job);
         let tabClosed = true;
         try {
             await browser.tabs.remove(tabId);
@@ -460,16 +463,11 @@ async function cleanupJobResources(job) {
             }
             return false;
         }
-        const cleanup = finishInspectionHistory(tabId).finally(( ) => {
-            if ( cookieStoreId !== undefined ) {
-                removeInspectionCookieStore(cookieStoreId).catch(( ) => { });
-            }
-        });
-        cleanup.catch(( ) => { });
-        return true;
+        inspectionTabs.delete(tabId);
+        finishInspectionHistory(tabId).catch(( ) => { });
     }
     if ( cookieStoreId !== undefined ) {
-        removeInspectionCookieStore(cookieStoreId).catch(( ) => { });
+        return removeInspectionCookieStore(cookieStoreId);
     }
     return true;
 }
@@ -477,6 +475,7 @@ async function cleanupJobResources(job) {
 function finalizeJobResources(job) {
     const cleanup = cleanupJobResources(job);
     cleanup.catch(( ) => { });
+    if ( job.started ) { releaseSlot(job, cleanup); }
     return new Promise(resolve => {
         const timer = setTimeout(( ) => resolve(false), resourceCleanupTimeout);
         cleanup.then(value => {
@@ -503,7 +502,6 @@ function finish(job, result) {
         'unresolved',
         [ { kind: 'inspection_cleanup_failed' } ]
     ));
-    if ( job.started ) { releaseSlot(job, finalized); }
     finalized.then(job.resolve);
     if ( job.started === false && dispatchPaused === false ) { dispatch(); }
 }
@@ -814,7 +812,6 @@ async function completed(job, navigationId) {
 
 async function start(job) {
     job.started = true;
-    job.creating = true;
     activeJobs += 1;
     job.timeout = setTimeout(( ) => {
         finish(job, record(job, 'unresolved', [ { kind: 'incomplete_load' } ]));
@@ -832,7 +829,6 @@ async function start(job) {
         });
         const tab = await job.tabPromise;
         job.tabId = tab.id;
-        job.creating = false;
         if ( job.finished ) { return; }
         inspectionTabs.set(tab.id, job);
         try {
@@ -868,7 +864,6 @@ async function start(job) {
         if ( job.finished ) { return; }
         await browser.tabs.update(tab.id, { url: job.url });
     } catch (reason) {
-        job.creating = false;
         if ( job.finished ) {
             releaseSlot(job);
             return;
@@ -964,7 +959,7 @@ function sourceDecision(rawURL, controls) {
             verdict: controls[category] ? undefined : 'exclude',
         };
     }
-    const matches = listedDomainReasons(
+    const matches = listedSourceDomainReasons(
         rawURL,
         institutionalDomainLists,
         'source_category'
@@ -977,7 +972,7 @@ function sourceDecision(rawURL, controls) {
             verdict: controls[category] ? undefined : 'exclude',
         };
     }
-    const corporateMatches = listedDomainReasons(
+    const corporateMatches = listedSourceDomainReasons(
         rawURL,
         corporateDomainLists,
         'source_category'
@@ -990,7 +985,7 @@ function sourceDecision(rawURL, controls) {
             verdict: controls[category] ? undefined : 'exclude',
         };
     }
-    const publicInterestMatches = listedDomainReasons(
+    const publicInterestMatches = listedSourceDomainReasons(
         rawURL,
         publicInterestDomainLists,
         'source_category'
@@ -1149,24 +1144,30 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
             return { item: categorizedItem };
         }));
         if ( useDecisionCache ) {
-            lookupSharedExclusions(prepared.filter(entry => entry.item).map(entry => entry.item.url), sharedCompatibility).then(hits => {
+            lookupSharedExclusions(prepared.filter(entry => entry.item).map(entry => entry.item.url), sharedCompatibility).then(async hits => {
                 if ( staleBatchReason() !== undefined || settings().enabled === false ) { return; }
                 const byURL = new Map(hits.map(hit => [ hit.url, hit ]));
-                const wasPaused = dispatchPaused;
-                dispatchPaused = true;
-                try {
-                    for ( const job of batchJobs ) {
-                        if ( job.finished ) { continue; }
-                        const hit = byURL.get(normalizeShareableURL(job.url));
-                        if ( hit === undefined ) { continue; }
+                for ( const job of batchJobs ) {
+                    if ( job.finished ) { continue; }
+                    const hit = byURL.get(normalizeShareableURL(job.url));
+                    if ( hit === undefined ) { continue; }
+                    const cached = await decisionCache.getObservation(job.url, cacheFingerprint);
+                    if ( staleBatchReason() !== undefined || settings().enabled === false ) { return; }
+                    if ( job.finished ) { continue; }
+                    const newer = cached !== undefined &&
+                        Date.parse(cached.observed_at) > Date.parse(hit.observed_at);
+                    const wasPaused = dispatchPaused;
+                    dispatchPaused = true;
+                    try {
                         finish(job, {
-                            ...record(job, 'exclude', hit.reasons),
-                            observed_at: hit.observed_at, server_sourced: true, cached: true,
+                            ...record(job, newer ? cached.verdict : 'exclude', newer ? [] : hit.reasons),
+                            observed_at: newer ? cached.observed_at : hit.observed_at,
+                            server_sourced: newer === false, cached: true,
                         });
+                    } finally {
+                        dispatchPaused = wasPaused;
+                        if ( wasPaused === false ) { dispatch(); }
                     }
-                } finally {
-                    dispatchPaused = wasPaused;
-                    if ( wasPaused === false ) { dispatch(); }
                 }
             }).catch(( ) => { });
         }
@@ -1609,7 +1610,9 @@ browser.webNavigation.onHistoryStateUpdated.addListener(details => {
 browser.tabs.onRemoved.addListener(tabId => {
     const job = inspectionTabs.get(tabId);
     if ( job !== undefined ) {
+        inspectionTabs.delete(tabId);
         finish(job, record(job, 'unresolved', [ { kind: 'inspection_closed' } ]));
+        releaseSlot(job);
     }
     cancelSource(tabId);
 });
@@ -1651,5 +1654,5 @@ onBroadcast(message => {
 });
 
 const recoverInspectionTabs = startInspectionTabRecovery(
-    tabId => inspectionTabs.has(tabId)
+    tabId => inspectionTabs.get(tabId)?.finished === false
 );

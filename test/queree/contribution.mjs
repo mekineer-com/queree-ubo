@@ -177,4 +177,36 @@ state = enqueue(emptyState(), [
     { ...excluded, id: 'another', url: 'https://example.com/another', result: { url: 'https://example.com/another' } },
 ], Date.now());
 assert.equal(nextBatch(state).payload.exclusions.length, 2);
+
+const observationTime = Date.UTC(2026, 10, 4, 12);
+const newerExclusion = {
+    ...excluded, id: 'newer-exclusion',
+    decision: { ...excluded.decision, observed_at: new Date(observationTime).toISOString() },
+};
+const olderPass = {
+    ...newerExclusion, id: 'older-pass', document,
+    decision: { verdict: 'candidate', observed_at: new Date(observationTime - 1).toISOString() },
+};
+state = enqueue(emptyState(), [ newerExclusion ], observationTime);
+state = enqueue(state, [ olderPass ], observationTime + 1000);
+assert.equal(state.outbox[0].id, 'newer-exclusion',
+    'An older captured pass must not replace a newer queued exclusion');
+assert.equal(state.outbox[0].addedAt, observationTime);
+assert.equal(nextBatch(state).payload.exclusions[0].decision.verdict, 'exclude');
+const equalPass = {
+    ...olderPass, id: 'equal-pass',
+    decision: { ...olderPass.decision, observed_at: newerExclusion.decision.observed_at },
+};
+state = enqueue(state, [ equalPass ], observationTime + 2000);
+assert.equal(state.outbox[0].id, 'equal-pass', 'Equal timestamps still replace the queued entry');
+state = enqueue(state, [ newerExclusion ], observationTime + 3000);
+assert.equal(state.outbox[0].id, 'newer-exclusion', 'Equal-time exclusions can replace captures too');
+const newerPass = {
+    ...olderPass, id: 'newer-pass',
+    decision: { ...olderPass.decision, observed_at: new Date(observationTime + 1).toISOString() },
+};
+state = enqueue(state, [ newerPass ], observationTime + 4000);
+assert.equal(state.outbox[0].id, 'newer-pass');
+state = enqueue(state, [ newerExclusion ], observationTime + 5000);
+assert.equal(state.outbox[0].id, 'newer-pass', 'Older exclusions cannot replace newer captures either');
 console.log('Passed: bounded document and exclusion contribution queue');

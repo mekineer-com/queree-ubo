@@ -9,6 +9,7 @@ import commercial from '../src/js/queree/vendor/commercial-domains.js';
 import corporate from '../src/js/queree/vendor/corporate-domains.js';
 import { createHash } from 'node:crypto';
 import institutional from '../src/js/queree/vendor/institutional-domains.js';
+import { isNonExclusiveHost } from '../src/js/queree/nonexclusive-hosts.js';
 import publicInterest from '../src/js/queree/vendor/public-interest-domains.js';
 import { storefrontSources } from '../src/js/queree/vendor/website-lists.js';
 
@@ -24,22 +25,40 @@ const groups = {
 const container = new HNTrieContainer();
 const categories = {};
 
+function indexSource(source, category) {
+    const ownership = [
+        'commercial_corporate', 'professional_publication', 'public_interest_organization',
+    ].includes(category);
+    const nonexclusiveDomains = [];
+    const inheritedDomains = [];
+    for ( const domain of source.domains ) {
+        if ( ownership && isNonExclusiveHost(domain) ) {
+            nonexclusiveDomains.push(domain);
+        } else {
+            inheritedDomains.push(domain);
+        }
+    }
+    const root = container.createTrieFromIterable(inheritedDomains);
+    const { domains, items_by_domain, ...metadata } = source;
+    void domains;
+    void items_by_domain;
+    // Shared parents must not erase independently listed tenants in this trie.
+    return ownership
+        ? { ...metadata, root, nonexclusive_domains: nonexclusiveDomains.sort() }
+        : { ...metadata, root };
+}
+
 for ( const [ category, sources ] of Object.entries(groups) ) {
-    categories[category] = sources.map(source => {
-        const root = container.createTrieFromIterable(source.domains);
-        const { domains, items_by_domain, ...metadata } = source;
-        void domains;
-        void items_by_domain;
-        return { ...metadata, root };
-    });
+    categories[category] = sources.map(source => indexSource(source, category));
 }
 
 for ( const [ category, sources ] of Object.entries(groups) ) {
     for ( let i = 0; i < sources.length; i++ ) {
-        const root = categories[category][i].root;
+        const indexed = categories[category][i];
         for ( const domain of sources[i].domains ) {
+            if ( indexed.nonexclusive_domains?.includes(domain) ) { continue; }
             container.setNeedle(domain);
-            if ( container.matches(root) === -1 ) {
+            if ( container.matches(indexed.root) === -1 ) {
                 throw new Error(`Domain index lost ${domain} from ${sources[i].name}`);
             }
         }

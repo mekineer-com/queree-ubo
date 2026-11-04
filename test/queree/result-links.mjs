@@ -2,6 +2,7 @@ import {
     domainIndexData,
     listedDomainReasons,
     listedHostnameReasons,
+    listedSourceDomainReasons,
     loadDomainIndexFromBuffer,
 } from '../../src/js/queree/domain-index.js';
 import { Buffer } from 'node:buffer';
@@ -121,7 +122,7 @@ assert.equal(
     'https://quer.ee/extension/updates.json'
 );
 assert.equal(manifest.browser_specific_settings.gecko_android, undefined);
-assert.equal(releaseVersion, '2.1.7');
+assert.equal(releaseVersion, '2.1.8');
 assert(manifest.permissions.includes('contextualIdentities'));
 assert(manifest.permissions.includes('cookies'));
 assert.match(quereeScript, /permissions\.request\(\{\s*data_collection:/);
@@ -576,59 +577,118 @@ assert.deepEqual(
     }
 );
 console.log('Passed: advertising evidence retains the matched request URL and type');
-const probe = context => vm.runInNewContext(platformProbe, context);
-const cleanYouTube = probe({
-    location: {
-        hostname: 'www.youtube.com', pathname: '/watch',
-        href: 'https://www.youtube.com/watch?v=clean',
-    },
+const probe = context => vm.runInNewContext(platformProbe, { URL, ...context });
+const playerScript = (videoId, commercial = false, extra = {}) => ({
+    textContent: 'var ytInitialPlayerResponse = ' + JSON.stringify({
+        videoDetails: { videoId },
+        ...(commercial ? {
+            paidContentOverlay: { paidContentOverlayRenderer: {} },
+        } : {}),
+        ...extra,
+    }) + ';',
+});
+const probeYouTube = (path, scripts, missingMetadata = '') => probe({
+    location: new URL(path, 'https://www.youtube.com'),
     document: {
-        querySelector: selector => selector.includes('VideoObject') ||
-            selector.includes('author') ? {} : null,
-        scripts: [ { textContent: '{}' } ],
+        querySelector: selector => missingMetadata &&
+            selector.includes(missingMetadata) ? null : {},
+        scripts,
     },
 });
+const cleanYouTube = probeYouTube('/watch?v=clean', [
+    playerScript('clean'),
+    playerScript('other', true),
+    { textContent: 'var ytInitialData = ' + JSON.stringify({
+        videoId: 'other',
+        paidContentOverlay: { paidContentOverlayRenderer: {} },
+    }) + ';' },
+]);
 assert.equal(cleanYouTube.recognized, true);
 assert.equal(cleanYouTube.commercialDisclosure, undefined);
-const paidYouTube = probe({
-    location: {
-        hostname: 'www.youtube.com', pathname: '/watch',
-        href: 'https://www.youtube.com/watch?v=paid',
-    },
-    document: {
-        querySelector: () => ({}),
-        scripts: [ { textContent:
-            '{"paidContentOverlay":{"paidContentOverlayRenderer":{}}}' } ],
-    },
-});
-assert.equal(paidYouTube.commercialDisclosure, 'youtube_paid_content');
-const redditPost = commercial => ({
-    matches: () => commercial,
-    querySelector: () => commercial ? {} : null,
-});
-for ( const commercial of [ false, true ] ) {
-    const result = probe({
-        location: {
-            hostname: 'www.reddit.com', pathname: '/r/test/comments/abc123/post/',
-            href: 'https://www.reddit.com/r/test/comments/abc123/post/',
+const nestedRecommendation = probeYouTube('/watch?v=clean', [
+    playerScript('clean', false, {
+        recommendations: {
+            videoId: 'other',
+            paidContentOverlay: { paidContentOverlayRenderer: {} },
         },
-        document: { querySelector: () => redditPost(commercial) },
-    });
-    assert.equal(result.recognized, true);
-    assert.equal(
-        result.commercialDisclosure,
-        commercial ? 'reddit_commercial_communication' : undefined
-    );
+    }),
+]);
+assert.equal(nestedRecommendation.recognized, true);
+assert.equal(nestedRecommendation.commercialDisclosure, undefined);
+const paidYouTube = probeYouTube('/watch?v=paid', [
+    playerScript('other'), playerScript('paid', true),
+]);
+assert.equal(paidYouTube.recognized, true);
+assert.equal(paidYouTube.commercialDisclosure, 'youtube_paid_content');
+for ( const commercial of [ false, true ] ) {
+    const shorts = probeYouTube('/shorts/short-id', [
+        playerScript('other', !commercial), playerScript('short-id', commercial),
+    ]);
+    assert.equal(shorts.recognized, true);
+    assert.equal(shorts.commercialDisclosure,
+        commercial ? 'youtube_paid_content' : undefined);
 }
-const redditChallenge = probe({
-    location: {
-        hostname: 'www.reddit.com', pathname: '/r/test/comments/abc123/post/',
-        href: 'https://www.reddit.com/r/test/comments/abc123/post/',
-    },
+for ( const [ path, scripts, missingMetadata ] of [
+    [ '/watch?v=clean', [ playerScript('other', true) ] ],
+    [ '/watch?v=clean', [ playerScript(undefined, true) ] ],
+    [ '/watch?v=clean', [] ],
+    [ '/watch?v=clean', [ { textContent: 'var ytInitialPlayerResponse = {broken};' } ] ],
+    [ '/watch?v=clean', [ playerScript('clean') ], 'VideoObject' ],
+    [ '/watch?v=clean', [ playerScript('clean') ], 'author' ],
+    [ '/watch', [ playerScript('clean') ] ],
+    [ '/watchlater?v=clean', [ playerScript('clean') ] ],
+    [ '/shorts/', [ playerScript('clean') ] ],
+    [ '/shorts/clean', [ playerScript('other') ] ],
+] ) {
+    const result = probeYouTube(path, scripts, missingMetadata);
+    assert.equal(result.recognized, false, path);
+    assert.equal(result.commercialDisclosure, undefined, path);
+}
+const redditPost = (id, commercial = '', attribute = 'post-id') => ({
+    getAttribute: name => name === attribute ? id : null,
+    matches: () => commercial === 'self',
+    querySelector: () => commercial === 'descendant' ? {} : null,
+});
+const probeReddit = (posts, challenge = false,
+    path = '/r/test/comments/abc123/post/') => probe({
+    location: new URL(path, 'https://www.reddit.com'),
     document: {
-        querySelector: selector => selector.includes('form input') ? {} : null,
+        querySelectorAll: () => posts,
+        querySelector: selector => {
+            if ( selector === 'shreddit-post[post-id],article[data-post-id]' ) {
+                return posts[0] || null;
+            }
+            return challenge && selector.includes('form input') ? {} : null;
+        },
     },
 });
+for ( const attribute of [ 'post-id', 'data-post-id' ] ) {
+    for ( const id of [ 'abc123', 't3_abc123' ] ) {
+        for ( const commercial of [ '', 'self', 'descendant' ] ) {
+            const result = probeReddit([
+                redditPost('t3_other', commercial ? '' : 'self', attribute),
+                redditPost(id, commercial, attribute),
+            ]);
+            assert.equal(result.recognized, true);
+            assert.equal(result.commercialDisclosure,
+                commercial ? 'reddit_commercial_communication' : undefined);
+        }
+    }
+}
+for ( const posts of [
+    [], [ redditPost('t3_other') ], [ redditPost('t3_other', 'self') ],
+    [ redditPost('') ],
+] ) {
+    const result = probeReddit(posts);
+    assert.equal(result.recognized, false);
+    assert.equal(result.pending, false);
+    assert.equal(result.commercialDisclosure, undefined);
+}
+assert.equal(probeReddit([ redditPost('t3_abc123') ], false,
+    '/r/test/comments/ABC123/post/').recognized, true);
+assert.equal(probeReddit([ redditPost('t3_abc123') ], false,
+    '/r/test/').recognized, false);
+const redditChallenge = probeReddit([], true);
 assert.equal(redditChallenge.recognized, false);
 assert.equal(redditChallenge.pending, true);
 console.log('Passed: platform probe isolates official contributor disclosures');
@@ -646,6 +706,7 @@ console.log('Passed: result URLs and volatile Google/Bing navigation tokens norm
 const url = 'https://example.net/article';
 let captureTabURL = url;
 let captureCalls = 0;
+let duringTabLookup = () => {};
 const capturedDocument = {
     url,
     title: 'Personal article',
@@ -663,7 +724,10 @@ const captureCandidate = vm.runInNewContext('(' + controller.slice(
             captureCalls += 1;
             return [ structuredClone(capturedDocument) ];
         },
-        get: async () => ({ url: captureTabURL }),
+        get: async () => {
+            duringTabLookup();
+            return { url: captureTabURL };
+        },
     } },
     record: (_job, verdict, reasons = []) => ({ verdict, reasons }),
     withoutTextDirective,
@@ -703,6 +767,18 @@ assert.deepEqual(
     }
 );
 console.log('Passed: worker capture is opt-in and bound to the inspected document');
+
+captureTabURL = url;
+for ( const invalidate of [
+    job => { job.navigationId += 1; job.loaded = false; },
+    job => { job.finished = true; },
+] ) {
+    const job = { ...captureJob, finished: false, loaded: true, navigationId: 1 };
+    duringTabLookup = () => invalidate(job);
+    assert.equal(await captureCandidate(job, 1, url), undefined,
+        'A same-address reload or completion during tab lookup invalidates old evidence');
+}
+duringTabLookup = () => {};
 
 const staleCommerceDecision = vm.runInNewContext('(' + controller.slice(
     controller.indexOf('async function commerceDecision('),
@@ -1004,7 +1080,7 @@ const sourceCode = controller.slice(
 );
 const determineExclusions = vm.runInNewContext(
     sourceCode + ';deterministicExclusionReasons', {
-        URL, listedDomainReasons, listedPromotionalURLReasons,
+        URL, listedDomainReasons, listedSourceDomainReasons, listedPromotionalURLReasons,
         commercialDomainLists: domainIndexData.categories.commercial_domain,
     }
 );
@@ -1026,6 +1102,7 @@ const decideSource = vm.runInNewContext(
         corporateDomainLists: domainIndexData.categories.commercial_corporate,
         institutionalDomainLists: domainIndexData.categories.professional_publication,
         listedDomainReasons,
+        listedSourceDomainReasons,
         publicInterestDomainLists: domainIndexData.categories.public_interest_organization,
         publicSuffixList: {
             getDomain: hostname => hostname.split('.').slice(-2).join('.'),

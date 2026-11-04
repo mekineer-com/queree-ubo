@@ -88,6 +88,13 @@ function liveEntry(value, day) {
         value[1] > day;
 }
 
+function observationTime(value) {
+    if ( Number.isFinite(value[2]) ) { return value[2]; }
+    // Legacy entries retain only the observation day through their verdict's TTL.
+    const lifetime = value[0] === 'p' ? lifetimeDays.candidate : lifetimeDays.exclude;
+    return (value[1] - lifetime) * millisecondsPerDay;
+}
+
 function report(onError, reason) {
     try {
         onError(reason);
@@ -200,25 +207,36 @@ class DecisionCache {
     }
 
     async get(rawURL, policyFingerprint) {
+        return (await this.getObservation(rawURL, policyFingerprint))?.verdict;
+    }
+
+    async getObservation(rawURL, policyFingerprint) {
         try {
-            await this.serial;
             const key = await decisionKey(rawURL, policyFingerprint);
             if ( key === undefined ) { return; }
-            const entries = await this.load();
-            const value = entries.get(key);
-            if ( value === undefined ) { return; }
-            if ( value[1] <= currentDay(this.now) ) {
-                entries.delete(key);
-                await this.storage.remove(key);
-                return;
-            }
-            return value[0] === 'p' ? 'candidate' : 'exclude';
+            const run = this.serial.then(async ( ) => {
+                const entries = await this.load();
+                const value = entries.get(key);
+                if ( value === undefined ) { return; }
+                if ( value[1] <= currentDay(this.now) ) {
+                    entries.delete(key);
+                    await this.storage.remove(key);
+                    return;
+                }
+                return {
+                    verdict: value[0] === 'p' ? 'candidate' : 'exclude',
+                    observed_at: new Date(observationTime(value)).toISOString(),
+                };
+            });
+            this.serial = run.catch(( ) => { });
+            return await run;
         } catch (reason) {
             report(this.onError, reason);
         }
     }
 
     async put(decisions, policyFingerprint) {
+        const writtenAt = this.now();
         const run = this.serial.then(async ( ) => {
             const entries = await this.load();
             const day = currentDay(this.now);
@@ -228,13 +246,16 @@ class DecisionCache {
                 if ( lifetime === undefined ) { continue; }
                 const key = await decisionKey(decision.url, policyFingerprint);
                 if ( key === undefined ) { continue; }
+                const parsed = Date.parse(decision.observed_at);
+                const observed = Number.isFinite(parsed) ? parsed : writtenAt;
                 const value = [
                     decision.verdict === 'candidate' ? 'p' : 'x',
-                    Math.min(day, Number.isFinite(Date.parse(decision.observed_at))
-                        ? Math.floor(Date.parse(decision.observed_at) / millisecondsPerDay)
-                        : day) + lifetime,
+                    Math.min(day, Math.floor(observed / millisecondsPerDay)) + lifetime,
+                    observed,
                 ];
                 if ( value[1] <= day ) { continue; }
+                const previous = entries.get(key);
+                if ( previous !== undefined && observed < observationTime(previous) ) { continue; }
                 entries.set(key, value);
                 additions[key] = value;
             }
