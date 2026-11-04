@@ -167,3 +167,23 @@ await drain();
 assert.equal(verdict.verdict, 'candidate', 'History cleanup remains best effort');
 assert.equal(vm.runInContext('activeJobs', lifecycle), 0);
 console.log('Passed: cleanup failures and late tab creation retain capacity until actual closure');
+
+let createContext;
+lifecycle.createInspectionCookieStore = () => new Promise(resolve => { createContext = resolve; });
+lifecycle.inspectionTimeout = 5;
+vm.runInContext(controller.slice(controller.indexOf('async function start('),
+    controller.indexOf('function dispatch(')), lifecycle);
+vm.runInContext('activeJobs = 0', lifecycle);
+const stalledContext = newJob({ started: false, resolve: value => { verdict = value; } });
+delete stalledContext.cookieStoreId;
+const started = lifecycle.start(stalledContext);
+await new Promise(resolve => setTimeout(resolve, 30));
+assert.equal(verdict.verdict, 'unresolved');
+assert.equal(vm.runInContext('activeJobs', lifecycle), 0,
+    'Stalled pre-tab context creation must not permanently consume tab capacity');
+createContext('firefox-container-late');
+await started;
+await drain();
+assert.equal(stalledContext.tabPromise, undefined, 'A late context cannot create a tab for a finished job');
+assert.equal(vm.runInContext('activeJobs', lifecycle), 0);
+console.log('Passed: stalled pre-tab context creation settles without blocking later inspections');

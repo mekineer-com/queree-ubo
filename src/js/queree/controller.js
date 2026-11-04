@@ -477,7 +477,11 @@ function finalizeJobResources(job) {
     cleanup.catch(( ) => { });
     if ( job.started ) { releaseSlot(job, cleanup); }
     return new Promise(resolve => {
-        const timer = setTimeout(( ) => resolve(false), resourceCleanupTimeout);
+        const timer = setTimeout(( ) => {
+            // A finished job cannot create a tab after a delayed context resolves.
+            if ( job.tabPromise === undefined ) { releaseSlot(job); }
+            resolve(false);
+        }, resourceCleanupTimeout);
         cleanup.then(value => {
             clearTimeout(timer);
             resolve(value);
