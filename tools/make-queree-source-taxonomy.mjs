@@ -5,6 +5,7 @@
 import { dirname, resolve } from 'node:path';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { nonExclusiveHostSuffixes, nonExclusiveHosts } from '../src/js/queree/nonexclusive-hosts.js';
+import { ownershipCategories, ownershipHostnameKind } from './queree-ownership-sources.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { approvedPlatforms } from '../src/js/queree/platforms.js';
 import corporate from '../src/js/queree/vendor/corporate-domains.js';
@@ -49,6 +50,7 @@ const groups = {
 };
 const rows = [];
 const sources = {};
+const exactHosts = new Set(nonExclusiveHosts);
 
 // Adult eligibility is exported alongside, never inside ownership precedence.
 for ( const [ category, categorySources ] of Object.entries(groups) ) {
@@ -56,6 +58,13 @@ for ( const [ category, categorySources ] of Object.entries(groups) ) {
     sources[category] = categorySources.map(source => {
         for ( const domain of source.domains ) {
             const normalized = domain.toLowerCase().replace(/\.$/, '');
+            if ( ownershipCategories.has(category) ) {
+                const kind = ownershipHostnameKind(normalized);
+                if ( kind === undefined ) {
+                    throw new Error(`Invalid ownership domain ${domain} from ${source.name}`);
+                }
+                if ( kind === 'exact' ) { exactHosts.add(normalized); }
+            }
             if ( seen.has(normalized) ) { continue; }
             seen.add(normalized);
             rows.push([ category, normalized ]);
@@ -68,7 +77,7 @@ for ( const [ category, categorySources ] of Object.entries(groups) ) {
 }
 rows.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
 const sourceBoundaries = {
-    nonexclusive_hosts: Array.from(nonExclusiveHosts).sort(),
+    nonexclusive_hosts: Array.from(exactHosts).sort(),
     nonexclusive_host_suffixes: [ ...nonExclusiveHostSuffixes ].sort(),
 };
 const logicalDigest = createHash('sha256');

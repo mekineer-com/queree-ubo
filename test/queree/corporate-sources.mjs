@@ -5,6 +5,7 @@ import {
 } from '../../src/js/queree/domain-index.js';
 import { isNonExclusiveHost, nonExclusiveHostSuffixes, nonExclusiveHosts } from '../../src/js/queree/nonexclusive-hosts.js';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { ownershipCategories, ownershipHostnameKind } from '../../tools/queree-ownership-sources.mjs';
 import HNTrieContainer from '../../src/js/hntrie.js';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -82,7 +83,7 @@ const generator = readSource('tools/make-queree-domain-index.mjs');
 const fixtureContainer = new HNTrieContainer();
 const indexSource = runInNewContext(
     generator.match(/^function indexSource\([\s\S]*?^\}/m)[0] + ';indexSource',
-    { container: fixtureContainer, isNonExclusiveHost }
+    { container: fixtureContainer, ownershipCategories, ownershipHostnameKind }
 );
 const ownership = [
     'commercial_corporate', 'professional_publication', 'public_interest_organization',
@@ -94,10 +95,11 @@ for ( const category of ownership ) {
         domains: [
             'squarespace.com', 'listed.squarespace.com', 'ordinary.example',
             'google.com', 'sites.google.com', 'listed.google.com', 'reddit.com',
+            'ruhr-uni-bochum.de',
         ],
     }, category) ];
     assert.deepEqual(Array.from(fixtureCategories[category][0].nonexclusive_domains), [
-        'google.com', 'listed.google.com', 'sites.google.com', 'squarespace.com',
+        'google.com', 'listed.google.com', 'ruhr-uni-bochum.de', 'sites.google.com', 'squarespace.com',
     ]);
 }
 const nonprofit = indexSource({
@@ -139,6 +141,8 @@ for ( const category of ownership ) {
         [ 'listed.google.com', 'listed.google.com' ],
         [ 'www.listed.google.com', 'listed.google.com' ],
         [ 'unknown.reddit.com', 'reddit.com' ],
+        [ 'ruhr-uni-bochum.de', 'ruhr-uni-bochum.de' ],
+        [ 'www.ruhr-uni-bochum.de', 'ruhr-uni-bochum.de' ],
     ] ) {
         assert.equal(reasons(host)[0]?.matched_hostname, matched, `${category}: ${host}`);
         assert.equal(reasons(host).length, 1, 'Do not duplicate root/www evidence');
@@ -147,6 +151,7 @@ for ( const category of ownership ) {
         'fictional-person.squarespace.com', 'www.fictional-person.squarespace.com',
         'www.www.squarespace.com', 'squarespace.com.evil.test',
         'unknown.sites.google.com', 'child.listed.google.com',
+        'independent.ruhr-uni-bochum.de',
     ] ) {
         assert.equal(reasons(host).length, 0, `${category}: ${host}`);
     }
@@ -170,6 +175,13 @@ for ( const list of blanketLists ) {
 }
 console.log('Passed: synthetic ownership indexes retain same-source tenants and exact services without blanket exemptions');
 
+for ( const category of ownership ) {
+    for ( const domain of [ 'fr', 'gov.uk', 'gob.mx', 'ba.gov.br', 'http', '0.0.0.1' ] ) {
+        assert.throws(( ) => indexSource({ name: 'invalid', domains: [ domain ] }, category),
+            /Invalid ownership domain/, `${category}: ${domain}`);
+    }
+}
+
 const binary = readFileSync(new URL('../../src/assets/queree/domain-index.bin', import.meta.url));
 loadDomainIndexFromBuffer(binary.buffer.slice(binary.byteOffset, binary.byteOffset + binary.byteLength));
 const bundledCorporate = domainIndexData.categories.commercial_corporate;
@@ -180,6 +192,13 @@ for ( const host of [ 'squarespace.com', 'www.squarespace.com' ] ) {
 }
 assert.ok(listedSourceDomainReasons('https://news.microsoft.com/', bundledCorporate)
     .some(reason => reason.matched_hostname === 'microsoft.com'));
+for ( const host of [ 'fictional-person.fr', 'ordinary.gob.mx', 'ordinary.ba.gov.br' ] ) {
+    assert.equal(listedSourceDomainReasons(`https://${host}/`, bundledCorporate).length, 0, host);
+}
+const bundledPublicInterest = domainIndexData.categories.public_interest_organization;
+assert.ok(listedSourceDomainReasons('https://ruhr-uni-bochum.de/', bundledPublicInterest)
+    .some(reason => reason.matched_hostname === 'ruhr-uni-bochum.de'));
+assert.equal(listedSourceDomainReasons('https://independent.ruhr-uni-bochum.de/', bundledPublicInterest).length, 0);
 for ( const category of ownership ) {
     for ( const list of domainIndexData.categories[category] ) {
         for ( const domain of list.nonexclusive_domains || [] ) {
@@ -194,13 +213,26 @@ console.log('Passed: bundled Squarespace ownership boundary, vendor roots and or
 
 const taxonomyGenerator = readSource('tools/make-queree-source-taxonomy.mjs');
 const metadataCode = taxonomyGenerator.match(/^const sourceBoundaries = \{[\s\S]*?^\};/m)[0];
-const boundaries = JSON.parse(JSON.stringify(runInNewContext(metadataCode + ';sourceBoundaries', {
-    nonExclusiveHosts, nonExclusiveHostSuffixes,
+const exportCode = taxonomyGenerator.slice(
+    taxonomyGenerator.indexOf('// Adult eligibility is exported'),
+    taxonomyGenerator.indexOf('\nrows.sort(')
+);
+const boundaries = JSON.parse(JSON.stringify(runInNewContext(exportCode + metadataCode + ';sourceBoundaries', {
+    groups: {
+        public_interest_organization: [ { name: 'university', domains: [ 'ruhr-uni-bochum.de' ] } ],
+        government_education: [ { name: 'namespaces', domains: [ 'gov.uk' ] } ],
+    },
+    rows: [], sources: {}, exactHosts: new Set(nonExclusiveHosts),
+    nonExclusiveHostSuffixes, ownershipCategories, ownershipHostnameKind,
 })));
 assert.deepEqual(boundaries, {
-    nonexclusive_hosts: Array.from(nonExclusiveHosts).sort(),
+    nonexclusive_hosts: [ ...nonExclusiveHosts, 'ruhr-uni-bochum.de' ].sort(),
     nonexclusive_host_suffixes: [ ...nonExclusiveHostSuffixes ].sort(),
 });
+assert.throws(( ) => runInNewContext(exportCode, {
+    groups: { commercial_corporate: [ { name: 'invalid', domains: [ 'fr' ] } ] },
+    rows: [], sources: {}, exactHosts: new Set(), ownershipCategories, ownershipHostnameKind,
+}), /Invalid ownership domain/);
 const digestCode = taxonomyGenerator.slice(
     taxonomyGenerator.indexOf("const logicalDigest = createHash('sha256');"),
     taxonomyGenerator.indexOf('\nmkdirSync(dirname(output)')

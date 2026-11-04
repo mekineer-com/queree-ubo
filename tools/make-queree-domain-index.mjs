@@ -3,13 +3,13 @@
 /* globals Buffer */
 
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { ownershipCategories, ownershipHostnameKind } from './queree-ownership-sources.mjs';
 import HNTrieContainer from '../src/js/hntrie.js';
 import affiliateReferral from '../src/js/queree/vendor/affiliate-referral-domains.js';
 import commercial from '../src/js/queree/vendor/commercial-domains.js';
 import corporate from '../src/js/queree/vendor/corporate-domains.js';
 import { createHash } from 'node:crypto';
 import institutional from '../src/js/queree/vendor/institutional-domains.js';
-import { isNonExclusiveHost } from '../src/js/queree/nonexclusive-hosts.js';
 import { loadAdultSources } from './queree-adult-sources.mjs';
 import publicInterest from '../src/js/queree/vendor/public-interest-domains.js';
 import { storefrontSources } from '../src/js/queree/vendor/website-lists.js';
@@ -28,13 +28,15 @@ const container = new HNTrieContainer();
 const categories = {};
 
 function indexSource(source, category) {
-    const ownership = [
-        'commercial_corporate', 'professional_publication', 'public_interest_organization',
-    ].includes(category);
+    const ownership = ownershipCategories.has(category);
     const nonexclusiveDomains = [];
     const inheritedDomains = [];
     for ( const domain of source.domains ) {
-        if ( ownership && isNonExclusiveHost(domain) ) {
+        const kind = ownership ? ownershipHostnameKind(domain) : 'inherited';
+        if ( kind === undefined ) {
+            throw new Error(`Invalid ownership domain ${domain} from ${source.name}`);
+        }
+        if ( kind === 'exact' ) {
             nonexclusiveDomains.push(domain);
         } else {
             inheritedDomains.push(domain);
