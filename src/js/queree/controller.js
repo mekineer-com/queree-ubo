@@ -44,6 +44,8 @@ import {
     restrictedSourceNamespaceFromHostname,
     restrictedSourceNamespaces,
 } from './restricted-namespaces.js';
+import { listedPromotionalURLReasons, urlPatternMatcher } from './website-lists.js';
+import { promotionSources } from './vendor/website-lists.js';
 import { approvedPlatformFromHostname } from './platforms.js';
 import cacheStorage from '../cachestorage.js';
 import commerceFingerprints from './vendor/commerce-fingerprints.js';
@@ -54,9 +56,14 @@ import { onBroadcast } from '../broadcast.js';
 import publicSuffixList from '../../lib/publicsuffixlist/publicsuffixlist.js';
 import µb from '../background.js';
 
-const requiredLists = [ 'adguard-generic' ];
+const requiredLists = [ 'adguard-generic', 'ublock-filters' ];
 const eligibilityExceptions = [
-    '@@||static.ads-twitter.com/uwt.js$script',
+    '@@||google-analytics.com^',
+    '@@||static.ads-twitter.com/uwt.js',
+    '@@||twnmm.com/js/*/adobe_audience_manager$script',
+    '@@||secure.quantserve.com^$object',
+    '@@||googletagmanager.com^',
+    '||googletagmanager.com^$script,domain=foxnews.com,important,badfilter',
 ];
 const profileId = 'queree-ads';
 const settleDelay = 3000;
@@ -101,6 +108,8 @@ const deterministicProfile = {
         name: item.name,
         sha256: item.sha256,
     })),
+    url_pattern_matcher: urlPatternMatcher,
+    promotion_lists: promotionSources.map(({ name, sha256 }) => ({ name, sha256 })),
     corporate_lists: corporateDomainLists.map(item => ({
         name: item.name,
         sha256: item.sha256,
@@ -996,12 +1005,11 @@ function sourceDecision(rawURL, controls) {
 }
 
 // Hunk-port of single_domain_search/research/website_categories.mjs.
-function deterministicDomainReasons(rawURL) {
-    return listedDomainReasons(
-        rawURL,
-        commercialDomainLists,
-        'commercial_domain'
-    );
+function deterministicExclusionReasons(rawURL) {
+    return [
+        ...listedDomainReasons(rawURL, commercialDomainLists, 'commercial_domain'),
+        ...listedPromotionalURLReasons(rawURL),
+    ];
 }
 
 function searchPageURL(rawURL) {
@@ -1119,7 +1127,7 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
                 return { decision: record(categorizedItem, source.verdict, source.reasons) };
             }
             if ( source?.platform === undefined ) {
-                const reasons = deterministicDomainReasons(item.url);
+                const reasons = deterministicExclusionReasons(item.url);
                 if ( reasons.length !== 0 ) {
                     const decision = record(categorizedItem, 'exclude', reasons);
                     const cacheDecision = useDecisionCache && item.contributionEpoch !== undefined;
@@ -1306,7 +1314,7 @@ export function filterInspectionRequest(fctxt, requestId) {
         }
         job.platform = source?.platform;
         if ( job.platform === undefined ) {
-            const reasons = deterministicDomainReasons(fctxt.url);
+            const reasons = deterministicExclusionReasons(fctxt.url);
             if ( reasons.length !== 0 ) {
                 finish(job, record(job, 'exclude', reasons));
                 return { cancel: true };

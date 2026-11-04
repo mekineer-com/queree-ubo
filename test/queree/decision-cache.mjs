@@ -125,6 +125,23 @@ affiliateProfile.affiliate_referral_lists[0].excluded_sources[0].retrieved_at = 
 assert.equal((await sharedDecisionCompatibility(affiliateProfile)).affiliate_link, affiliateCompatibility.affiliate_link);
 affiliateProfile.affiliate_referral_lists[0].excluded_sources[0].sha256 = 'c'.repeat(64);
 assert.notEqual((await sharedDecisionCompatibility(affiliateProfile)).affiliate_link, affiliateCompatibility.affiliate_link);
+const promotionProfile = {
+    url_pattern_matcher: '@ublacklist/match-pattern@2.0.0',
+    promotion_lists: [ { name: 'advertorials', sha256: 'a'.repeat(64) } ],
+};
+const promotionCompatibility = await sharedDecisionCompatibility(promotionProfile);
+const promotionFingerprint = await decisionPolicyFingerprint(promotionProfile, sourceControls);
+promotionProfile.promotion_lists[0].sha256 = 'b'.repeat(64);
+const changedPromotionCompatibility = await sharedDecisionCompatibility(promotionProfile);
+assert.notEqual(changedPromotionCompatibility.advertising,
+    promotionCompatibility.advertising);
+assert.notEqual(await decisionPolicyFingerprint(promotionProfile, sourceControls), promotionFingerprint);
+assert.equal((await sharedDecisionCompatibility(promotionProfile)).commercial_domain,
+    promotionCompatibility.commercial_domain, 'Promotion updates must not change domain-source compatibility');
+promotionProfile.url_pattern_matcher = '@ublacklist/match-pattern@next';
+assert.notEqual((await sharedDecisionCompatibility(promotionProfile)).advertising,
+    changedPromotionCompatibility.advertising);
+console.log('Passed: URL-list and matcher updates invalidate the correct decision fingerprints');
 const changedFingerprint = await decisionPolicyFingerprint(
     { domain_lists: [ { sha256: 'a'.repeat(64) } ] },
     { ...sourceControls, professional_publication: true },

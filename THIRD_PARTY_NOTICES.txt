@@ -118,3 +118,24 @@ Quer.ee's generated commerce fingerprints use these preferred sources:
 
 Their exact source snapshots and license files are included in the
 corresponding Quer.ee source archive.
+
+Super SEO Spam Suppressor
+-------------------------
+Quer.ee uses the upstream Fake stores domain category and Advertorials URL
+category, not the combined blocklist or its AI-authorship restrictions:
+https://github.com/NotaInutilis/Super-SEO-Spam-Suppressor
+
+These selected sources use the upstream custom permissive license, version 1,
+October 2013. Its complete, unchanged text and the raw selected source files
+are included under assets/queree/website-lists/. Fake-store domains are compiled
+into the existing hostname index; advertorial paths preserve upstream uBlacklist
+match-pattern scope. Source membership is attributed evidence, not an independent
+finding that every destination is fraudulent or every article was paid for.
+
+uBlacklist match-pattern
+------------------------
+The unchanged @ublacklist/match-pattern 2.0.0 code by iorate matches the native
+URL patterns: https://github.com/iorate/ublacklist
+It is licensed under MIT. The complete notice is included alongside the code
+under js/queree/vendor/ublacklist/LICENSE in the XPI, and under
+src/js/queree/vendor/ublacklist/LICENSE in the source archive.

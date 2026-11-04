@@ -21,6 +21,13 @@ The result is `dist/build/uBlock0.firefox.xpi`. ZIP timestamps are not normalize
 so compare unpacked file contents rather than expecting identical XPI hashes.
 Mozilla signing adds signature files and also changes the distributed archive.
 
+Quer.ee's selected website-list sources and their license/provenance are kept
+under `assets/queree/website-lists/`. Regenerate their data with
+`node tools/make-queree-website-lists.mjs`, then rebuild the shared hostname
+index with `node tools/make-queree-domain-index.mjs`. This preserves the selected
+upstream scopes, not the full Super SEO aggregate. URL-pattern matching uses the
+unchanged vendored uBlacklist library.
+
 ## Isolated Firefox Checks
 
 `test/queree/run-firefox.mjs` accepts `QUEREE_TEST_XPI` for retained-package

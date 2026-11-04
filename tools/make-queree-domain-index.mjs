@@ -10,12 +10,13 @@ import corporate from '../src/js/queree/vendor/corporate-domains.js';
 import { createHash } from 'node:crypto';
 import institutional from '../src/js/queree/vendor/institutional-domains.js';
 import publicInterest from '../src/js/queree/vendor/public-interest-domains.js';
+import { storefrontSources } from '../src/js/queree/vendor/website-lists.js';
 
 const outputBinary = 'src/assets/queree/domain-index.bin';
 const outputManifest = 'src/js/queree/vendor/domain-index-data.js';
 const groups = {
     affiliate_referral: affiliateReferral,
-    commercial_domain: commercial,
+    commercial_domain: [ ...commercial, ...storefrontSources ],
     commercial_corporate: corporate,
     professional_publication: institutional,
     public_interest_organization: publicInterest,

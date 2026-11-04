@@ -1,0 +1,91 @@
+{
+  "repository": "https://github.com/NotaInutilis/Super-SEO-Spam-Suppressor",
+  "license": "DO WHAT THE FUCK YOU WANT TO BUT IT'S NOT MY FAULT PUBLIC LICENSE, Version 1, October 2013",
+  "license_file": {
+    "file": "LICENSE",
+    "path": "LICENSE",
+    "commit": "b03c7bd556786e2d01e54e62bba1959530a26e8a",
+    "source": "https://raw.githubusercontent.com/NotaInutilis/Super-SEO-Spam-Suppressor/b03c7bd556786e2d01e54e62bba1959530a26e8a/LICENSE",
+    "bytes": 668,
+    "git_blob_sha": "e76917a9bc4958b323c81cbba950561ec861ed99",
+    "sha256": "acc4f6ca36c2a1286a8ba5dbdc921e1473e18c76aae1e160a712f88f9f7d1bfb"
+  },
+  "snapshot_sha256": "SHA-256 of the unmodified raw files concatenated in manifest order for each source.",
+  "storefrontSources": [
+    {
+      "name": "super_seo_fake_stores",
+      "source": "https://github.com/NotaInutilis/Super-SEO-Spam-Suppressor/tree/b03c7bd556786e2d01e54e62bba1959530a26e8a/sources/domains/Scams/Fake%20stores",
+      "files": [
+        {
+          "file": "fake-stores/English.txt",
+          "path": "sources/domains/Scams/Fake stores/English.txt",
+          "commit": "b03c7bd556786e2d01e54e62bba1959530a26e8a",
+          "source": "https://raw.githubusercontent.com/NotaInutilis/Super-SEO-Spam-Suppressor/b03c7bd556786e2d01e54e62bba1959530a26e8a/sources/domains/Scams/Fake%20stores/English.txt",
+          "bytes": 15,
+          "git_blob_sha": "aba4dbbce9c187e1f8f28087b6a73622a5bf79cd",
+          "sha256": "edfd88f3c8771a80e289a1ed14e0e50e137af5089a10fb61f00fa1007a64a27b"
+        },
+        {
+          "file": "fake-stores/Fake stores.txt",
+          "path": "sources/domains/Scams/Fake stores/Fake stores.txt",
+          "commit": "b03c7bd556786e2d01e54e62bba1959530a26e8a",
+          "source": "https://raw.githubusercontent.com/NotaInutilis/Super-SEO-Spam-Suppressor/b03c7bd556786e2d01e54e62bba1959530a26e8a/sources/domains/Scams/Fake%20stores/Fake%20stores.txt",
+          "bytes": 144,
+          "git_blob_sha": "89c5e23f9b55fa535057674b6a078db95314b95e",
+          "sha256": "659c76ef7a173a9a14ed843e516f7d68555b3d52ebfe428111c9ffabbf7653fd"
+        },
+        {
+          "file": "fake-stores/French.txt",
+          "path": "sources/domains/Scams/Fake stores/French.txt",
+          "commit": "b03c7bd556786e2d01e54e62bba1959530a26e8a",
+          "source": "https://raw.githubusercontent.com/NotaInutilis/Super-SEO-Spam-Suppressor/b03c7bd556786e2d01e54e62bba1959530a26e8a/sources/domains/Scams/Fake%20stores/French.txt",
+          "bytes": 343,
+          "git_blob_sha": "8aca390eb0ccf9ed479c0805ccded74c936e5be3",
+          "sha256": "289b18f19881df0c299ad62849e31b5cb9f808e4447ac30ef8019d800298e150"
+        }
+      ]
+    }
+  ],
+  "promotionSources": [
+    {
+      "name": "super_seo_advertorials",
+      "source": "https://raw.githubusercontent.com/NotaInutilis/Super-SEO-Spam-Suppressor/3a35ac36fe2c0095122a2feed8708de797bad600/sources/urls/Slop/Advertorials.txt",
+      "files": [
+        {
+          "file": "advertorials.txt",
+          "path": "sources/urls/Slop/Advertorials.txt",
+          "commit": "3a35ac36fe2c0095122a2feed8708de797bad600",
+          "source": "https://raw.githubusercontent.com/NotaInutilis/Super-SEO-Spam-Suppressor/3a35ac36fe2c0095122a2feed8708de797bad600/sources/urls/Slop/Advertorials.txt",
+          "bytes": 106,
+          "git_blob_sha": "1f3ff67133a4d4b4cda10a853e6871e823db69f8",
+          "sha256": "44f71d62988603ecda65c59290950abbe4d179d6918aff4804e76cd1a31496b1"
+        }
+      ],
+      "provenance_note": "Retained raw input pinned to the approved last source change; not independently re-fetched at the newer fake-store snapshot."
+    }
+  ],
+  "pattern_format": {
+    "source": "https://raw.githubusercontent.com/NotaInutilis/Super-SEO-Spam-Suppressor/b03c7bd556786e2d01e54e62bba1959530a26e8a/scripts/ublacklist.py",
+    "adaptation": "Remove blank/comment text as upstream scripts/update.sh does, then '*://*.' + rawDomainAndPath + '/*'; preserve paths exactly."
+  },
+  "matcher": {
+    "package": "@ublacklist/match-pattern",
+    "version": "2.0.0",
+    "license": "MIT",
+    "source": "https://registry.npmjs.org/@ublacklist/match-pattern/-/match-pattern-2.0.0.tgz",
+    "integrity": "sha512-iR5GAS1V0g3lC06Y6jWDVA6pe6j1V88TfY8sD3oXTvfk8JurBh7o90jHWANax7VthXmcnFO2QKad6yJb8c5HCQ==",
+    "verification": "Retained tarball checked against recorded registry integrity; JS and LICENSE compared byte-for-byte with tarball entries.",
+    "files": [
+      {
+        "file": "../../../src/js/queree/vendor/ublacklist/match-pattern.js",
+        "sha256": "00228f8f971835234726c9a994726507b15adb9de550bfeccbc746d792302fda",
+        "bytes": 4400
+      },
+      {
+        "file": "../../../src/js/queree/vendor/ublacklist/LICENSE",
+        "sha256": "3ade9b4bb49ccb36fcf1deb3eb713353abc45ca45e7c1bf84d32c9618bf77ca3",
+        "bytes": 1063
+      }
+    ]
+  }
+}

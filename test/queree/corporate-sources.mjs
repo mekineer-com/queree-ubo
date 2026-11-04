@@ -55,6 +55,15 @@ try {
     assert.deepEqual(sources.find(source => source.name === 'wikidata_public_companies').domains,
         [ 'example.org' ]);
     console.log('Passed: company imports preserve sources, omit nonprofits and protect shared hosts');
+
+    execFileSync(process.execPath, [
+        'tools/make-queree-website-lists.mjs',
+        'assets/queree/website-lists/provenance.json', output,
+    ]);
+    assert.equal(readFileSync(output, 'utf8'),
+        readFileSync('src/js/queree/vendor/website-lists.js', 'utf8'),
+        'Selected website lists must regenerate from the pinned source files');
+    console.log('Passed: website-list data reproduce exactly from attributed upstream inputs');
 } finally {
     rmSync(work, { recursive: true, force: true });
 }

@@ -81,6 +81,8 @@ EOF
 SOURCE_ROOT="$source_root" node --input-type=module <<'EOF' >> "$source_root/SOURCE-MANIFEST.txt"
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 
 const root = process.env.SOURCE_ROOT;
 const path = resolve(root, 'src/js/queree/vendor/domain-index-data.js');
@@ -97,6 +99,15 @@ for ( const [ category, sources ] of Object.entries(data.categories) ) {
         );
     }
 }
+const { promotionSources } = await import(pathToFileURL(
+    resolve(root, 'src/js/queree/vendor/website-lists.js')
+).href);
+for ( const source of promotionSources ) {
+    console.log(`URL data: ${source.name} | ${source.license} | sha256:${source.sha256} | ${source.source}`);
+}
+console.log('URL matcher: @ublacklist/match-pattern 2.0.0 | MIT | sha256:' +
+    createHash('sha256').update(readFileSync(resolve(root,
+        'src/js/queree/vendor/ublacklist/match-pattern.js'))).digest('hex'));
 EOF
 
 (cd "$source_root" && npm test)

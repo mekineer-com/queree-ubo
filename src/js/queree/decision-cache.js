@@ -109,7 +109,7 @@ export async function decisionPolicyFingerprint(
 
 export async function sharedDecisionCompatibility(profile) {
     const inputs = {
-        advertising: [],
+        advertising: [ profile.url_pattern_matcher, profile.promotion_lists ],
         affiliate_link: [ profile.affiliate_referral_lists?.map(({ name, sha256, excluded_sources }) => ({
             name, sha256,
             excluded_sources: excluded_sources?.map(({ name, sha256 }) => ({ name, sha256 })),

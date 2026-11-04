@@ -12,6 +12,8 @@ import { detect } from '../../src/js/queree/vendor/opentechalyzer/detect/engine.
 import {fileURLToPath} from 'node:url';
 import {readFileSync} from 'node:fs';
 import { restrictedSourceNamespaceFromHostname } from '../../src/js/queree/restricted-namespaces.js';
+import { listedPromotionalURLReasons } from '../../src/js/queree/website-lists.js';
+import { promotionSources, storefrontSources } from '../../src/js/queree/vendor/website-lists.js';
 import vm from 'node:vm';
 import { withoutTextDirective } from '../../src/js/queree/decision-cache.js';
 const root = fileURLToPath(new URL('../..', import.meta.url));
@@ -20,6 +22,47 @@ loadDomainIndexFromBuffer(domainIndex.buffer.slice(
     domainIndex.byteOffset,
     domainIndex.byteOffset + domainIndex.byteLength
 ));
+assert.equal(storefrontSources[0].domains.length, 29);
+assert.equal(promotionSources[0].rules.length, 3);
+for ( const domain of storefrontSources[0].domains ) {
+    assert.ok(listedDomainReasons(`https://${domain}/`,
+        domainIndexData.categories.commercial_domain, 'commercial_domain')
+        .some(reason => reason.list === storefrontSources[0].name), domain);
+}
+for ( const [ url, expected ] of [
+    [ 'https://slashdot.org/content/sponsored-article/', true ],
+    [ 'https://slashdot.org/software/', true ],
+    [ 'http://www.frandroid.com/author/frandroidcontent/', true ],
+    [ 'https://slashdot.org/story/community-discussion', false ],
+    [ 'https://slashdot.org/Content/example/', false ],
+    [ 'https://slashdot.org.evil.test/content/example/', false ],
+    [ 'https://personal.example/?next=https://slashdot.org/content/example/', false ],
+    [ 'https://www.frandroid.com/author/frandroidcontent', false ],
+    [ 'https://www.frandroid.com/ordinary-article', false ],
+    [ 'file://slashdot.org/content/example/', false ],
+    [ 'not a URL', false ],
+] ) {
+    const reasons = listedPromotionalURLReasons(url);
+    assert.equal(reasons.length !== 0, expected, url);
+    for ( const reason of reasons ) {
+        assert.equal(reason.kind, 'advertising');
+        assert.equal(reason.list, promotionSources[0].name);
+        assert.ok(promotionSources[0].rules.includes(reason.rule));
+        assert.equal(reason.request_url, new URL(url).href);
+    }
+}
+for ( const url of [
+    'https://en.wikipedia.org/wiki/Example',
+    'https://urlhaus.abuse.ch/',
+    'https://personal.ai/blog/example',
+    'https://webflow.com/blog/july-28-webflow-incident-report',
+    'https://digitalocean.com/community/tutorials/example',
+] ) {
+    assert.equal(listedPromotionalURLReasons(url).length, 0, url);
+    assert.equal(listedDomainReasons(url, [ domainIndexData.categories.commercial_domain
+        .find(source => source.name === storefrontSources[0].name) ], 'commercial_domain').length, 0, url);
+}
+console.log('Passed: upstream website lists preserve host/path scope and known allowed controls');
 const source=readFileSync(root + '/src/js/queree/search-results.js','utf8');
 const commerceProbe=readFileSync(root + '/src/js/queree/commerce-probe.js','utf8');
 const background=readFileSync(root + '/src/js/background.js','utf8');
@@ -78,7 +121,7 @@ assert.equal(
     'https://quer.ee/extension/updates.json'
 );
 assert.equal(manifest.browser_specific_settings.gecko_android, undefined);
-assert.equal(releaseVersion, '2.1.6');
+assert.equal(releaseVersion, '2.1.7');
 assert(manifest.permissions.includes('contextualIdentities'));
 assert(manifest.permissions.includes('cookies'));
 assert.match(quereeScript, /permissions\.request\(\{\s*data_collection:/);
@@ -499,13 +542,13 @@ console.log('Passed: interrupted inspection retries only unfinished results');
 console.log('Passed: bounded away searches retain results and original deadlines');
 assert.match(
     controller,
-    /const requiredLists = \[ 'adguard-generic' \];/,
+    /const requiredLists = \[ 'adguard-generic', 'ublock-filters' \];/,
     'Quer.ee eligibility must not classify ordinary EasyList tracking blocks as advertising'
 );
 assert.match(controller, /decisionPolicyFingerprint\(\s*deterministicProfile,\s*currentSettings\.sourceControls\s*\)/);
 assert.match(inspector, /advertising\.contentURL = \[ snapshot \]/);
 assert.match(inspector, /snapshot = 'assets\/queree\/adguard-ads\.txt'/);
-assert.match(controller, /@@\|\|static\.ads-twitter\.com\/uwt\.js\$script/);
+assert.match(controller, /@@\|\|static\.ads-twitter\.com\/uwt\.js'/);
 assert.match(
     controller,
     /if \( match\?\.result === 1 \) \{\s*if \( job\.platform === undefined \)/
@@ -877,7 +920,7 @@ const bundledContext = {
     sharedDecisionCompatibility: async () => ({}), sharedCompatibility: {},
     getContributionEpoch: () => 1,
     sourceDecision: () => undefined,
-    deterministicDomainReasons: () => [{ kind: 'commercial_domain' }],
+    deterministicExclusionReasons: () => [{ kind: 'commercial_domain' }],
     decisionCache: {
         get: async (url, fingerprint) => bundledCache.get(fingerprint + url),
         put: async (decisions, fingerprint) => {
@@ -929,7 +972,7 @@ console.log('Passed: bundled exclusions contribute once per policy without losin
     let expire;
     const queued = [];
     bundledContext.setTimeout = callback => { expire = callback; return 1; };
-    bundledContext.deterministicDomainReasons = () => [];
+    bundledContext.deterministicExclusionReasons = () => [];
     bundledContext.decisionCache.get = async () => undefined;
     bundledContext.normalizeShareableURL = () => undefined;
     bundledContext.enqueue = (_tab, _window, item, jobs) => new Promise(resolve => {
@@ -959,6 +1002,19 @@ const sourceCode = controller.slice(
     controller.indexOf('function sourceDecision('),
     controller.indexOf('function searchPageURL(')
 );
+const determineExclusions = vm.runInNewContext(
+    sourceCode + ';deterministicExclusionReasons', {
+        URL, listedDomainReasons, listedPromotionalURLReasons,
+        commercialDomainLists: domainIndexData.categories.commercial_domain,
+    }
+);
+assert.ok(determineExclusions('https://goodilmp.click/').some(reason =>
+    reason.list === storefrontSources[0].name && reason.kind === 'commercial_domain'));
+assert.ok(determineExclusions('https://slashdot.org/content/sponsor/').some(reason =>
+    reason.list === promotionSources[0].name && reason.kind === 'advertising'));
+assert.match(controller, /const reasons = deterministicExclusionReasons\(item\.url\)/);
+assert.match(controller, /const reasons = deterministicExclusionReasons\(fctxt\.url\)/);
+console.log('Passed: preflight and redirect exclusion share both website-list inputs');
 const decideSource = vm.runInNewContext(
     sourceCode + ';sourceDecision',
     {
