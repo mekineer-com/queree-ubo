@@ -36,7 +36,7 @@ import {
     listedSourceDomainReasons,
     loadDomainIndex,
 } from './domain-index.js';
-import { eligibilityExceptions, popupAdsAsset, popupAdsAssetKey, requiredLists } from './ad-profile.js';
+import { eligibilityExceptions, initializeAdProfileAssets, requiredLists } from './ad-profile.js';
 import { enqueueObservations, getContributionEpoch, lookupSharedExclusions } from './contribution.js';
 import { listedPromotionalURLReasons, urlPatternMatcher } from './website-lists.js';
 import {
@@ -278,10 +278,7 @@ async function loadEngine() {
                 }, 25);
             });
         }
-        await assets.registerAssetSource(popupAdsAssetKey, popupAdsAsset);
-        // Selfie startup can skip this native bad-list and metadata initialization.
-        await µb.getAvailableLists();
-        for ( const key of requiredLists ) { µb.quereeFilterLists.add(key); }
+        await initializeAdProfileAssets(µb, assets);
         const frame = await waitForPolicyEngine();
         const lists = await Promise.all(requiredLists.map(key =>
             µb.getCompiledFilterList(key)

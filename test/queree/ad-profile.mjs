@@ -4,6 +4,7 @@ import { domainToASCII } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import {
     eligibilityExceptions,
+    initializeAdProfileAssets,
     popupAdsAsset,
     popupAdsAssetKey,
     requiredLists,
@@ -291,7 +292,7 @@ const availabilityStarted = deferred();
 const startupEvents = [];
 let badListsReady = false;
 const startup = {
-    requiredLists, eligibilityExceptions, popupAdsAssetKey, popupAdsAsset,
+    requiredLists, eligibilityExceptions, initializeAdProfileAssets,
     engineReady: undefined,
     profile: undefined,
     profileFailure: '',
@@ -310,7 +311,7 @@ const startup = {
         return registration.promise;
     } },
     µb: {
-        readyToFilter: true,
+        readyToFilter: false,
         quereeFilterLists: new Set(),
         selectedFilterLists: selected,
         getAvailableLists() {
@@ -342,7 +343,7 @@ const loadEngine = runInNewContext(
     between(controller, 'function profileCompiledLists(', 'function record(') + ';loadEngine',
     startup
 );
-const loading = loadEngine();
+const initializing = initializeAdProfileAssets(startup.µb, startup.assets);
 await registrationStarted.promise;
 assert.deepEqual(startupEvents, [ 'register' ]);
 assert.equal(startup.µb.quereeFilterLists.size, 0);
@@ -351,6 +352,14 @@ await availabilityStarted.promise;
 assert.deepEqual(startupEvents, [ 'register', 'native-init' ]);
 assert.equal(startup.µb.quereeFilterLists.size, 0, 'Membership waits for native initialization');
 availability.resolve();
+await initializing;
+assert.deepEqual(startupEvents, [ 'register', 'native-init' ], 'Startup initialization does not compile filters');
+const startSource = read('src/js/start.js');
+assert.match(startSource, /await initializeAdProfileAssets\(µb, io\);\s*µb.readyToFilter = true;/);
+assert.ok(startSource.indexOf('µb.readyToFilter = true') < startSource.indexOf('io.addObserver('),
+    'Profile metadata is ready before native observers and the updater start');
+startup.µb.readyToFilter = true;
+const loading = loadEngine();
 assert.equal(await loading, 'frame');
 assert.deepEqual(startupEvents, [ 'register', 'native-init', ...requiredLists ]);
 assert.equal(startup.µb.selectedFilterLists, selected);
@@ -411,3 +420,239 @@ for ( const stage of [ 'ready', 'compile', 'hash', 'identity' ] ) {
     assert.equal(resets.length, 0, `Stale ${stage} refresh must not reset a newer profile`);
 }
 console.log('Passed: profile refresh keeps identical inputs and rejects stale generation/engine races');
+
+const assetSource = read('src/js/assets.js');
+const updaterCode = [
+    between(assetSource, 'async function assetCacheRead(', 'async function assetCacheWrite('),
+    between(assetSource, 'async function assetCacheWrite(', 'async function assetCacheGetDetails('),
+    between(assetSource, 'async function assetCacheSetDetails(', 'async function assetCacheMarkAsDirty('),
+    between(assetSource, 'async function getRemote(', '\n/******************************************************************************'),
+    between(assetSource, 'async function diffUpdater(', '\nassets.isUpdating ='),
+].join('\n');
+
+function updaterFixture({ differential = true, failWrite = false, keys = [ 'spa-0' ] } = {}) {
+    const writeStarted = deferred();
+    const releaseWrite = deferred();
+    const workerStarted = deferred();
+    const contents = new Map(keys.flatMap(key => [
+        [ `cache/${key}`, 'OLD' ], [ `cache/compiled/${key}`, '1\nOLD' ],
+    ]));
+    const cacheRegistry = Object.fromEntries(keys.map(key => [ key, {
+        writeTime: 1, readTime: 1, resourceTime: 1,
+    } ]));
+    const registry = Object.fromEntries(keys.map(key => [ key, {
+        content: 'filters', hasRemoteURL: true, contentURL: [ `https://filters.example/${key}` ],
+    } ]));
+    const events = [];
+    const completions = [];
+    const refreshes = [];
+    const resets = [];
+    const versions = [];
+    const fetches = [];
+    const timer = {
+        scheduled: false,
+        on() { this.scheduled = true; },
+        off() { this.scheduled = false; },
+        offon() { this.on(); },
+        fire() { this.scheduled = false; this.callback(); },
+    };
+    const ublock = {
+        ...native,
+        userSettings: { quereeEnabled: true },
+        quereeFilterLists: new Set(requiredLists),
+        availableFilterLists: {},
+        selectedFilterLists: Object.freeze([]),
+        badLists: new Map(),
+        readyToFilter: true,
+        compiledFormatChanged: false,
+        systemSettings: { compiledMagic: 1 },
+        hiddenSettings: { differentialUpdate: differential, userResourcesLocation: 'unset' },
+        compileFilters: raw => `1\n${raw}`,
+        getAvailableLists: async () => ({}),
+        loadFilterLists() { refreshes.push(context.refreshProfile({ listKeys: [] })); },
+        scheduleAssetUpdater() {},
+    };
+    const context = {
+        µb: ublock,
+        assets: {
+            fetchFilterList: async key => { fetches.push(key); return { content: 'NEW' }; },
+            registerAssetSource: async (key, details) => { Object.assign(registry[key], details); },
+        },
+        io: {
+            fromCache: async key => contents.get(`cache/${key}`) || '',
+            toCache: (key, content) => contents.set(`cache/${key}`, content),
+            remove: key => contents.delete(`cache/${key}`),
+        },
+        cacheStorage: {
+            async set(bin) {
+                for ( const [ key, value ] of Object.entries(bin) ) {
+                    if ( key.startsWith('cache/') === false ) { continue; }
+                    events.push('write-start');
+                    writeStarted.resolve();
+                    await releaseWrite.promise;
+                    if ( failWrite ) { throw new Error('test raw storage failure'); }
+                    contents.set(key, value);
+                    events.push('write-finish');
+                }
+            },
+            get: async key => ({ [key]: contents.get(key) }),
+            remove: async names => { for ( const key of names ) { contents.delete(key); } },
+        },
+        assetCacheRegistry: cacheRegistry,
+        assetCacheRegistryStartTime: 100,
+        getAssetCacheRegistry: async () => cacheRegistry,
+        getAssetSourceRegistry: async () => registry,
+        assetSourceGetDetails: async key => registry[key],
+        assetCacheGetDetails: async key => cacheRegistry[key],
+        getContentURLs: key => registry[key].contentURL,
+        getAssetDiffDetails: assetKey => ({ assetKey, patchPath: 'patch.diff' }),
+        computedPatchUpdateTime: () => 1,
+        getWriteTime: key => cacheRegistry[key].writeTime,
+        getUpdateAfterTime: () => 1000,
+        extractMetadataFromList: () => ({ lastModified: 2, diffPath: 'next.diff' }),
+        registerAssetSource: (key, details) => Object.assign(registry[key], details),
+        saveAssetCacheRegistry() {},
+        resourceIsStale: () => false,
+        stringIsNotEmpty: value => typeof value === 'string' && value !== '',
+        reIsExternalPath: /^https?:\/\//,
+        updaterAuto: false,
+        updaterStatus: undefined,
+        updaterPromise: undefined,
+        updaterFetched: new Set(),
+        updaterUpdated: [],
+        updaterAssetDelay: 100,
+        updaterAssetDelayDefault: 100,
+        remoteServerFriendly: false,
+        requiredLists: keys,
+        engineReady: Promise.resolve('frame'),
+        policyGeneration: 0,
+        profile: { version: keys.map(() => '1\nOLD').join('|') },
+        profileCompiledLists: lists => lists.map(details => details.content),
+        sha256: async lists => {
+            const version = lists.join('|');
+            versions.push(version);
+            return version;
+        },
+        resetProfile: (...args) => resets.push(args),
+        Worker: class {
+            constructor() { workerStarted.resolve(this); }
+            postMessage() {}
+            terminate() { events.push('worker-stop'); }
+        },
+        vAPI: {
+            defer: { create(callback) { timer.callback = callback; return timer; } },
+            webextFlavor: { soup: new Set() },
+        },
+        ubolog() {},
+        broadcast() {},
+        fireNotification(topic, details) {
+            if ( topic === 'after-assets-updated' ) {
+                events.push('batch-done');
+                completions.push(details);
+            }
+            return ublock.assetObserver(topic, details);
+        },
+    };
+    const functions = runInNewContext(
+        between(storage, 'µb.getCompiledFilterList =', 'µb.extractFilterListMetadata =') +
+        between(storage, 'µb.removeCompiledFilterList =', 'µb.removeFilterList =') +
+        storage.slice(storage.indexOf('µb.assetObserver =')) + refreshCode + updaterCode +
+        ';({ getUpdateCandidates })', context
+    );
+    async function finish() {
+        await context.updaterPromise;
+        for ( let i = 0; timer.scheduled && i < 10; i++ ) {
+            timer.fire();
+            await context.updaterPromise;
+        }
+        assert.equal(timer.scheduled, false, 'Native update cycle is bounded');
+        await Promise.all(refreshes);
+    }
+    return {
+        context, functions, contents, cacheRegistry, events, completions, resets, versions, fetches, timer,
+        writeStarted, releaseWrite, workerStarted, finish,
+    };
+}
+
+for ( const mode of [ 'diff', 'broken', 'worker-error', 'diff-reject', 'full', 'full-reject', 'full-stop', 'stop', 'restart', 'faster' ] ) {
+    const differential = mode.startsWith('full') === false;
+    const failWrite = mode.endsWith('reject');
+    const keys = [ 'broken', 'worker-error' ].includes(mode)
+        ? [ 'spa-0', 'adguard-generic' ] : [ 'spa-0' ];
+    const fixture = updaterFixture({ differential, failWrite, keys });
+    const { context, completions, contents, events } = fixture;
+    context.assets.updateStart({ auto: differential, fetchDelay: 10 });
+    if ( differential ) {
+        const worker = await fixture.workerStarted.promise;
+        worker.onmessage({ data: { what: 'ready' } });
+        worker.onmessage({ data: { status: 'updated', assetKey: 'spa-0', text: 'NEW' } });
+        if ( mode === 'broken' ) { worker.onmessage({ data: { what: 'broken', error: 'test worker stop' } }); }
+        if ( mode === 'worker-error' ) { worker.onerror({ message: 'test worker error' }); }
+    }
+    await fixture.writeStarted.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    if ( differential === false && fixture.timer.scheduled ) {
+        fixture.timer.fire();
+        await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.equal(completions.length, 0, `${mode}: raw write must precede native batch completion`);
+    assert.equal(contents.get('cache/compiled/spa-0'), '1\nOLD');
+    assert.ok(fixture.cacheRegistry['spa-0'].writeTime > 1,
+        'Native metadata publication still precedes persistence for pending cache readers');
+    let stopping;
+    if ( mode === 'faster' ) {
+        context.assets.updateStart({ auto: true, fetchDelay: 1 });
+        fixture.timer.fire();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(fixture.fetches.length, 0, 'Faster native timer cannot overtake differential writes');
+        assert.equal(completions.length, 0);
+    }
+    if ( mode === 'stop' || mode === 'full-stop' || mode === 'restart' ) {
+        stopping = context.assets.updateStop();
+        if ( mode === 'restart' ) {
+            context.assets.updateStart({ auto: false, fetchDelay: 1 });
+        }
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(completions.length, 0, 'Stopping cannot announce a batch with raw writes in flight');
+    }
+    fixture.releaseWrite.resolve();
+    if ( stopping ) { await stopping; }
+    await fixture.finish();
+    assert.equal(completions.length, mode === 'restart' ? 2 : 1, `${mode}: expected native completion count`);
+    assert.equal(contents.get('cache/compiled/spa-0'), failWrite ? '1\nOLD' : '1\nNEW');
+    assert.equal(fixture.resets.length, failWrite ? 0 : 1,
+        `${mode}: batch profile refresh must see new compiled rules, not the old cache`);
+    assert.deepEqual(fixture.versions, failWrite ? [] : [ keys.map(() => '1\nNEW').join('|') ],
+        `${mode}: actual profile hash inputs must be the new compiled cache`);
+    if ( failWrite ) {
+        assert.equal(fixture.cacheRegistry['spa-0'].writeTime, 0, 'Rejected storage remains eligible for native retry');
+        assert.equal(fixture.cacheRegistry['spa-0'].resourceTime, 1, 'Failed writes retain old resource metadata');
+        assert.equal(completions[0].assetKeys.length, 0, 'Rejected writes are not successful updates');
+    } else {
+        assert.ok(events.indexOf('write-finish') < events.indexOf('batch-done'));
+    }
+    if ( mode === 'broken' || mode === 'worker-error' || mode === 'diff-reject' ) {
+        assert.ok(fixture.fetches.length > 0, 'Differential failure retains the native full-download fallback');
+    }
+    const after = events.slice();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(events, after, `${mode}: no cache work remains after batch completion`);
+}
+console.log('Passed: native differential/full batches drain raw writes, failures, worker stops and stop/restart races');
+
+{
+    const keys = [ 'spa-0', popupAdsAssetKey ];
+    const fixture = updaterFixture({ keys });
+    fixture.context.µb.quereeFilterLists.clear();
+    fixture.context.engineReady = undefined;
+    await initializeAdProfileAssets(fixture.context.µb, fixture.context.assets);
+    const candidates = await fixture.functions.getUpdateCandidates();
+    assert.deepEqual(Array.from(candidates).sort(), keys.slice().sort());
+    for ( const key of keys ) {
+        assert.equal(fixture.contents.get(`cache/${key}`), 'OLD', 'Enabled warm profile raw cache survives before first query');
+        assert.equal(fixture.contents.get(`cache/compiled/${key}`), '1\nOLD');
+    }
+    assert.equal(fixture.resets.length, 0);
+    assert.deepEqual(fixture.context.µb.selectedFilterLists, []);
+}
+console.log('Passed: native candidate sweep retains enabled warm profile caches before the first query');

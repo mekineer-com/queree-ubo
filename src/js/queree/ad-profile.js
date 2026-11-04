@@ -34,3 +34,11 @@ export const popupAdsAsset = {
     submitter: 'queree',
     updateAfter: 8 / 24,
 };
+
+export async function initializeAdProfileAssets(ublock, assets) {
+    if ( ublock.quereeFilterLists.size !== 0 ) { return; }
+    await assets.registerAssetSource(popupAdsAssetKey, popupAdsAsset);
+    // Also initialize native bad-list data when ordinary filters used a selfie.
+    await ublock.getAvailableLists();
+    for ( const key of requiredLists ) { ublock.quereeFilterLists.add(key); }
+}
