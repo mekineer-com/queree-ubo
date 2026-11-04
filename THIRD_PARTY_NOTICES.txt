@@ -118,32 +118,3 @@ Quer.ee's generated commerce fingerprints use these preferred sources:
 
 Their exact source snapshots and license files are included in the
 corresponding Quer.ee source archive.
-
-People Data Labs company dataset
---------------------------------
-Company website data come from the People Data Labs Free Company Dataset:
-https://docs.peopledatalabs.com/docs/free-company-dataset
-Licensed under Creative Commons Attribution 4.0 International:
-https://creativecommons.org/licenses/by/4.0/
-
-Quer.ee selects website/industry fields, omits protected and shared hosts and
-selected institutional sectors, deduplicates domains and compiles a Bloom
-membership filter. It is approximate company-source evidence, not proof of
-legal status. The generated metadata records input hashes and transformations.
-
-Bloom membership implementation
---------------------------------
-Jason Davies' bloomfilter.js, revision
-55aa7e885237d3ba8b9ebc14fa2f67cd9f857c37:
-https://github.com/jasondavies/bloomfilter.js
-The unmodified implementation and BSD-3-Clause license are included in
-src/lib/bloomfilter/. The Python server lookup is an attributed port of its
-ASCII hash and bit-probe profile.
-
-Pinned Public Suffix List
--------------------------
-The company matcher also bundles an ASCII-normalized Mozilla Public Suffix
-List, under Mozilla Public License 2.0:
-https://publicsuffix.org/list/public_suffix_list.dat
-https://www.mozilla.org/MPL/2.0/
-The browser and server use the same pinned rules, including private tenants.

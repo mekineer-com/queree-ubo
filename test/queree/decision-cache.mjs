@@ -147,6 +147,22 @@ assert.equal(
 );
 
 let time = Date.UTC(2026, 9, 31);
+const rollbackStorage = new MemoryStorage();
+const rollbackCache = createDecisionCache(rollbackStorage, { now: ( ) => time });
+const pdlFingerprint = await decisionPolicyFingerprint({
+    domain_lists: [ { sha256: 'a'.repeat(64) } ],
+    corporate_lists: [ { name: 'pdl_companies', sha256: 'b'.repeat(64) } ],
+}, sourceControls);
+for ( const url of [ 'https://en.wikipedia.org/wiki/Example', 'https://urlhaus.abuse.ch/' ] ) {
+    await rollbackCache.put([ { url, verdict: 'candidate' } ], fingerprint);
+    await rollbackCache.put([ { url, verdict: 'exclude' } ], pdlFingerprint);
+    assert.equal(await rollbackCache.get(url, fingerprint), 'candidate');
+    assert.equal(await rollbackCache.get(url, pdlFingerprint), 'exclude');
+}
+await rollbackCache.put([ { url: 'https://example.com/other', verdict: 'exclude' } ], fingerprint);
+assert.equal(await rollbackCache.get('https://example.com/other', fingerprint), 'exclude');
+assert.equal(rollbackStorage.data.size, 5, 'Rollback ignores incompatible verdicts without clearing saved decisions');
+
 const storage = new MemoryStorage();
 const cache = createDecisionCache(
     storage,

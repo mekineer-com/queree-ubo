@@ -16,7 +16,6 @@ bash ./tools/copy-common-files.sh $DES
 rm "$DES"/js/queree/vendor/{commercial,corporate,institutional,public-interest}-domains.js
 mkdir -p "$DES"/assets/queree
 cp src/assets/queree/domain-index.bin "$DES"/assets/queree/
-cp src/assets/queree/pdl-bloom.bin src/assets/queree/pdl-public-suffix-list.dat "$DES"/assets/queree/
 
 # Firefox-specific
 echo "*** uBlock0.firefox: Copying firefox-specific files"

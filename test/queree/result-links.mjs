@@ -78,7 +78,7 @@ assert.equal(
     'https://quer.ee/extension/updates.json'
 );
 assert.equal(manifest.browser_specific_settings.gecko_android, undefined);
-assert.equal(releaseVersion, '2.1.5');
+assert.equal(releaseVersion, '2.1.6');
 assert(manifest.permissions.includes('contextualIdentities'));
 assert(manifest.permissions.includes('cookies'));
 assert.match(quereeScript, /permissions\.request\(\{\s*data_collection:/);
@@ -971,7 +971,6 @@ const decideSource = vm.runInNewContext(
         institutionalDomainLists: domainIndexData.categories.professional_publication,
         listedDomainReasons,
         publicInterestDomainLists: domainIndexData.categories.public_interest_organization,
-        companyDomainReason: () => undefined,
         publicSuffixList: {
             getDomain: hostname => hostname.split('.').slice(-2).join('.'),
         },
@@ -988,6 +987,16 @@ const defaultSources = {
 assert.equal(decideSource('https://www.bing.com/search?q=test',defaultSources),undefined);
 assert.equal(decideSource('https://www.google.com/search?q=test',defaultSources),undefined);
 console.log('Passed: charity records cannot classify shared search engines');
+for ( const url of [
+    'https://en.wikipedia.org/wiki/Example',
+    'https://www.wikimedia.org/',
+    'https://abuse.ch/',
+    'https://urlhaus.abuse.ch/',
+] ) {
+    assert.equal(decideSource(url, defaultSources), undefined, url);
+}
+assert.doesNotMatch(controller, /company-filter|companyDomainReason|loadCompanyFilter|companyFilterData/);
+console.log('Passed: removed PDL cannot classify Wikipedia, Wikimedia or abuse.ch');
 const platformDefault = decideSource(
     'https://www.reddit.com/r/example',
     defaultSources

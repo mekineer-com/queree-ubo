@@ -85,13 +85,6 @@ import { resolve } from 'node:path';
 const root = process.env.SOURCE_ROOT;
 const path = resolve(root, 'src/js/queree/vendor/domain-index-data.js');
 const data = (await import(`${pathToFileURL(path).href}?release`)).default;
-const company = (await import(pathToFileURL(resolve(root, 'src/js/queree/vendor/pdl-bloom-data.js')).href)).default;
-if ( typeof company.license !== 'string' || company.license === '' ) {
-    throw new Error('Company source has no license');
-}
-console.log(`Company data: ${company.name} | ${company.license} | sha256:${company.sha256} | ${company.source}`);
-console.log(`Bloom implementation: ${company.upstream.source} | ${company.upstream.revision} | ${company.upstream.license}`);
-console.log(`Company boundary profile: ${company.boundary_profile} | PSL sha256:${company.public_suffix_sha256}`);
 for ( const [ category, sources ] of Object.entries(data.categories) ) {
     for ( const source of sources ) {
         if ( typeof source.license !== 'string' || source.license === '' ) {
@@ -108,9 +101,6 @@ EOF
 
 (cd "$source_root" && npm test)
 (cd "$source_root" && bash tools/make-firefox.sh all)
-if [ "${QUEREE_VERIFY_FIREFOX:-}" = company ]; then
-    (cd "$source_root" && node test/queree/run-firefox.mjs --company-filter-only)
-fi
 xpi="$source_root/dist/build/uBlock0.firefox.xpi"
 python3 - "$xpi" "$version" "$source_root/LICENSE.txt" \
     "$source_root/THIRD_PARTY_NOTICES.txt" <<'PY'

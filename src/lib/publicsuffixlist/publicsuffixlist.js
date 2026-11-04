@@ -41,9 +41,7 @@
 
 /******************************************************************************/
 
-// Quer.ee pins a separate list without replacing uBO's default singleton.
-// Separate instances retain the upstream change-event behavior when parsed.
-export const createPublicSuffixList = function() {
+export default (function() {
 // >>>>>>>> start of anonymous namespace
 
 /*******************************************************************************
@@ -636,6 +634,4 @@ return ({
 /******************************************************************************/
 
 // <<<<<<<< end of anonymous namespace
-};
-
-export default createPublicSuffixList();
+})();

@@ -26,7 +26,7 @@ Mozilla signing adds signature files and also changes the distributed archive.
 `test/queree/run-firefox.mjs` accepts `QUEREE_TEST_XPI` for retained-package
 comparisons and `QUEREE_TEST_STARTUP_SETTINGS` as a JSON object of stored settings
 applied before startup in its disposable copy. `--startup-only` checks startup
-and observes it for a minute; `--company-filter-only` checks company controls.
+and observes it for a minute.
 On RAM-capped hosts, URLhaus cold compilation can dominate the startup peak.
 Omit it only from the test profile's `selectedFilterLists` when testing unrelated
 features; retain `adguard-generic` for Quer.ee eligibility checks. These overrides
@@ -105,38 +105,6 @@ final return does not revive an older website. Other charity sources are
 preserved. The importer requires Python's standard library,
 not a browser or an additional runtime matcher. Regenerate the server taxonomy
 from the committed extension source afterward, following the server README.
-
-## Compact Company Source
-
-The PDL source uses the unmodified Davies Bloom implementation and a fixed
-0.001 per-key false-positive target. It is separate from the exact uBO trie;
-current source/platform protections take precedence. Source data and bit hashes,
-hash parameters and pinned domain-boundary rules are in `pdl-bloom-data.js`.
-No original company names, addresses or officers are shipped.
-
-Download the free PDL CSV from the URL recorded in the metadata. Its `.zip`
-download is gzip-compressed CSV. In Bash, with disk-backed scratch space:
-
-```bash
-set -o pipefail
-raw=/path/to/free_company_dataset.csv.zip
-work=/path/to/pdl-work
-mkdir -p "$work"
-python3.12 tools/queree-pdl-websites.py "$raw" "$work/input-counts.json" |
-  node tools/queree-pdl-domains.mjs "$work/screen-counts.json" |
-  LC_ALL=C sort --parallel=1 -S 64M -T "$work" -u > "$work/domains.txt"
-node tools/make-queree-pdl-filter.mjs "$work/domains.txt" "$raw" "$work/screen-counts.json"
-```
-
-Keep the cleaned file and counts to avoid repeatedly scanning the raw dataset.
-The builder rejects a different exact-taxonomy revision and verifies every
-domain after insertion. It never retains the full domain set in memory. The
-pinned PSL parser has a small factory export; uBO's default singleton is unchanged.
-The shared company-boundary helper makes wildcard bases explicit and strips
-`www.` only outside the registrable/private tenant boundary. Both the cleaner
-and runtime use it; the manifest pins this matching profile as well as the rules.
-After committing the extension, regenerate the server taxonomy and its
-`.pdl-bloom` sidecar together. Do not update either under running workers.
 
 ## Licensing
 
