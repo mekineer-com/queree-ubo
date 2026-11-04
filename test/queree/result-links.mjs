@@ -5,6 +5,7 @@ import {
     listedSourceDomainReasons,
     loadDomainIndexFromBuffer,
 } from '../../src/js/queree/domain-index.js';
+import { promotionSources, storefrontSources } from '../../src/js/queree/vendor/website-lists.js';
 import { Buffer } from 'node:buffer';
 import { approvedPlatformFromHostname } from '../../src/js/queree/platforms.js';
 import assert from 'node:assert/strict';
@@ -12,10 +13,9 @@ import commerceFingerprints from '../../src/js/queree/vendor/commerce-fingerprin
 import { contributionObservation } from '../../src/js/queree/contribution-core.js';
 import { detect } from '../../src/js/queree/vendor/opentechalyzer/detect/engine.js';
 import {fileURLToPath} from 'node:url';
+import { listedPromotionalURLReasons } from '../../src/js/queree/website-lists.js';
 import {readFileSync} from 'node:fs';
 import { restrictedSourceNamespaceFromHostname } from '../../src/js/queree/restricted-namespaces.js';
-import { listedPromotionalURLReasons } from '../../src/js/queree/website-lists.js';
-import { promotionSources, storefrontSources } from '../../src/js/queree/vendor/website-lists.js';
 import vm from 'node:vm';
 import { withoutTextDirective } from '../../src/js/queree/decision-cache.js';
 const root = fileURLToPath(new URL('../..', import.meta.url));
@@ -823,6 +823,8 @@ const checkCompletion = vm.runInNewContext('(' + controller.slice(
     controller.indexOf('async function start(')
 ) + ')', {
     browser,
+    adultDomainLists: [],
+    listedDomainReasons: () => [],
     candidateRecord: async () => 'candidate',
     withoutTextDirective,
     commerceDecision: async () => undefined,
@@ -903,7 +905,9 @@ vm.runInNewContext(controller.slice(
     controller.indexOf('browser.tabs.onRemoved.addListener(')
 ), {
     browser,
+    adultDomainLists: [],
     inspectionTabs: new Map([[1, job]]),
+    listedDomainReasons: () => [],
     updateSourceLocation: () => {},
     observeHistoryCommit: () => {},
     withoutTextDirective,
@@ -993,6 +997,8 @@ const bundledContext = {
     searchPageURL: value => value,
     loadEngine: async () => {},
     deterministicProfile: {},
+    adultDomainLists: [],
+    listedDomainReasons: () => [],
     decisionPolicyFingerprint: async () => bundledFingerprint,
     sharedDecisionCompatibility: async () => ({}), sharedCompatibility: {},
     getContributionEpoch: () => 1,
@@ -1102,9 +1108,17 @@ const redirectHooks = vm.runInNewContext(
         controller.indexOf('export function inspectionRequestFinished(')).replace(/^export /gm, '') +
     ';({ filterInspectionRequest, filterInspectionHeaders })', {
         inspectionTabs: redirectTabs, clearTimeout, Date,
+        adultDomainLists: [ { name: 'hagezi_nsfw' } ],
+        listedDomainReasons: (_url, _lists, kind) => redirectMode === 'adult'
+            ? [ { kind, list: 'hagezi_nsfw', matched_hostname: 'store.example' } ]
+            : [],
         resetScroll: () => {},
         now: () => new Date().toISOString(),
-        profile: undefined, deterministicProfile: {}, sharedCompatibility: {},
+        profile: undefined,
+        deterministicProfile: { adult_lists: [ {
+            name: 'hagezi_nsfw', sha256: 'a'.repeat(64),
+        } ] },
+        sharedCompatibility: { adult_domain: `sha256:${'b'.repeat(64)}` },
         sourceDecision: () => redirectMode === 'category'
             ? { verdict: 'exclude', reasons: [ { kind: 'source_category' } ] }
             : undefined,
@@ -1124,7 +1138,7 @@ const redirectHooks = vm.runInNewContext(
 );
 const redirectSource = 'https://shortcut.example/article';
 const blockedTarget = 'https://store.example/product';
-for ( const mode of [ 'domain', 'category', 'request-ad', 'header-ad', 'subresource-ad', 'original-route' ] ) {
+for ( const mode of [ 'adult', 'domain', 'category', 'request-ad', 'header-ad', 'subresource-ad', 'original-route' ] ) {
     redirectMode = mode === 'original-route' ? 'domain' : mode;
     redirectDecision = undefined;
     const original = mode === 'original-route' ? `${redirectSource}#/chapter` : redirectSource;
@@ -1160,6 +1174,13 @@ for ( const mode of [ 'domain', 'category', 'request-ad', 'header-ad', 'subresou
     assert.equal(uploaded.result.url, original, mode);
     assert.equal(uploaded.decision.final_url, expected, mode);
     assert.equal(uploaded.document, undefined, 'Blocked destinations contribute no page text');
+    if ( mode === 'adult' ) {
+        assert.equal(uploaded.decision.reasons[0].kind, 'adult_domain');
+        assert.deepEqual(uploaded.decision.sender_profile,
+            { adult_lists: [ {
+                name: 'hagezi_nsfw', sha256: 'a'.repeat(64),
+            } ] });
+    }
 }
 console.log('Passed: blocked redirect destinations survive request/header exclusions and contribution');
 
@@ -1265,16 +1286,22 @@ assert.equal(
     undefined
 );
 const publicationDefault = decideSource(
-    'https://www.theguardian.com/example',
+    'https://www.addisonindependent.com/example',
     defaultSources
 );
-assert.equal(publicationDefault.verdict, 'exclude');
+assert.equal(publicationDefault.verdict, undefined);
 assert.deepEqual(Array.from(publicationDefault.categories), [ 'professional_publication' ]);
-const publicationEnabled = decideSource(
-    'https://www.theguardian.com/example',
-    { ...defaultSources, professional_publication: true }
+const publicationDisabled = decideSource(
+    'https://www.addisonindependent.com/example',
+    { ...defaultSources, professional_publication: false }
 );
-assert.equal(publicationEnabled.verdict, undefined);
+assert.equal(publicationDisabled.verdict, 'exclude');
+const massMedia = decideSource('https://www.theguardian.com/example', defaultSources);
+assert.equal(massMedia.verdict, 'exclude');
+assert.deepEqual(Array.from(massMedia.categories), [ 'commercial_corporate' ]);
+assert.equal(decideSource('https://www.theguardian.com/example', {
+    ...defaultSources, commercial_corporate: true,
+}).verdict, undefined);
 const corporateDefault = decideSource('https://www.apple.com/example', defaultSources);
 assert.equal(corporateDefault.verdict, 'exclude');
 assert.deepEqual(Array.from(corporateDefault.categories), [ 'commercial_corporate' ]);
