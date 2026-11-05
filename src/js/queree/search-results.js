@@ -463,9 +463,10 @@
         const reason = decision?.reasons?.[0];
         label.dataset.reason = reason?.kind || 'unresolved';
         label.title = reason?.detail || '';
-        label.textContent = characteristicMismatch
+        const text = characteristicMismatch
             ? decision?.single_domain === false ? 'Not single-domain' : 'Single-domain unconfirmed'
             : 'Quer.ee could not inspect this result';
+        if ( label.textContent !== text ) { label.textContent = text; }
         if ( existing === undefined ) { item.heading.after(label); }
     }
 
@@ -568,6 +569,14 @@
         }
         if ( running ) {
             rescan = true;
+            if ( requireSingleDomain ) {
+                const pendingSelectors = [];
+                for ( const item of collect() ) {
+                    processed.delete(item.anchor);
+                    apply(item, recorded.get(item.url), pendingSelectors);
+                }
+                await addExclusionSelectors(pendingSelectors);
+            }
             return;
         }
         const items = collect();

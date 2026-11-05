@@ -722,6 +722,56 @@ for ( const initiallyRequired of [ false, true ] ) {
     }
 }
 console.log('Passed: delayed inspections hide pending results, reveal only confirmed matches and restore without reinspection');
+{
+    const fixture = resultPresentationFixture({ requireSingleDomain: true, names: [ 'first' ] });
+    const { context, items, styles, replies } = fixture;
+    const flush = async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        await context.stylesheetOperation;
+    };
+    const firstScan = fixture.scan();
+    await flush();
+    const later = {
+        id: 'later', url: 'https://personal.example/later', anchor: { id: 'later' },
+        heading: { after: items[0].heading.after },
+    };
+    items.push(later);
+    await fixture.scan();
+    await flush();
+    assert.equal(context.excludedSelectors.has('#later'), true,
+        'A result inserted during another inspection is hidden immediately');
+    assert.equal(later.heading.nextElementSibling.textContent, 'Single-domain unconfirmed');
+    assert.equal(context.processed.has(later.anchor), false, 'The later result remains eligible for deferred inspection');
+    assert.equal(context.recorded.size, 0);
+    assert.equal(replies.length, 1, 'Presentation-only discovery must not start a replacement batch');
+    let labelWrites = 0;
+    const label = later.heading.nextElementSibling;
+    let text = label.textContent;
+    Object.defineProperty(label, 'textContent', {
+        get: () => text, set: value => { text = value; labelWrites += 1; },
+    });
+    await fixture.scan();
+    assert.equal(labelWrites, 0, 'Unchanged pending labels must not cause repeated DOM-mutation rescans');
+    replies[0].resolve([{ id: 'first', verdict: 'candidate', single_domain: true }]);
+    await firstScan;
+    const laterScan = fixture.scan();
+    await flush();
+    assert.equal(replies.length, 2);
+    assert.deepEqual(Array.from(replies[1].request.items, item => item.id), [ 'later' ]);
+    fixture.onMessage({ what: 'quereeSettingsChanged', enabled: true, requireSingleDomain: false });
+    await flush();
+    assert.equal(styles.size, 0, 'Turning off restores the deferred result while its inspection continues');
+    fixture.onMessage({ what: 'quereeSettingsChanged', enabled: true, requireSingleDomain: true });
+    await flush();
+    assert.equal(context.excludedSelectors.has('#later'), true);
+    replies[1].resolve([{ id: 'later', verdict: 'candidate', single_domain: true }]);
+    await laterScan;
+    await flush();
+    assert.equal(styles.size, 0, 'Confirmation restores the dynamically inserted result');
+    assert.equal(later.heading.nextElementSibling, undefined);
+    assert.equal(replies.length, 2);
+}
+console.log('Passed: results inserted during a batch hide immediately without replacing inspection or mutating unchanged labels');
 for ( const refreshAlreadyRunning of [ false, true ] ) {
     assert.equal(presentationLimits.maxExcludedSelectors, 256, 'Exercise the real production selector limit');
     const fixture = resultPresentationFixture({
