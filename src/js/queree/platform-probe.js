@@ -53,9 +53,9 @@
         const postId = /^\/r\/[^/]+\/comments\/([a-z0-9]+)(?:\/|$)/i
             .exec(location.pathname)?.[1].toLowerCase();
         const post = postId && Array.from(document.querySelectorAll(
-            'shreddit-post[post-id],article[data-post-id]'
+            'shreddit-post[id],shreddit-post[post-id],article[data-post-id]'
         )).find(post => (
-            post.getAttribute('post-id') ?? post.getAttribute('data-post-id')
+            post.getAttribute('post-id') ?? post.getAttribute('data-post-id') ?? post.getAttribute('id')
         ).replace(/^t3_/, '') === postId);
         if ( !post ) {
             return {

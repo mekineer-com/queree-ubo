@@ -1419,14 +1419,14 @@ const probeReddit = (posts, challenge = false,
     document: {
         querySelectorAll: () => posts,
         querySelector: selector => {
-            if ( selector === 'shreddit-post[post-id],article[data-post-id]' ) {
+            if ( selector === 'shreddit-post[id],shreddit-post[post-id],article[data-post-id]' ) {
                 return posts[0] || null;
             }
             return challenge && selector.includes('form input') ? {} : null;
         },
     },
 });
-for ( const attribute of [ 'post-id', 'data-post-id' ] ) {
+for ( const attribute of [ 'id', 'post-id', 'data-post-id' ] ) {
     for ( const id of [ 'abc123', 't3_abc123' ] ) {
         for ( const commercial of [ '', 'self', 'descendant' ] ) {
             const result = probeReddit([
@@ -1450,6 +1450,9 @@ for ( const posts of [
 }
 assert.equal(probeReddit([ redditPost('t3_abc123') ], false,
     '/r/test/comments/ABC123/post/').recognized, true);
+assert.equal(probeReddit([ redditPost('t3_1asw0rf', '', 'id') ], false,
+    '/r/windows/comments/1asw0rf/windows_10_concrete_purpose_of_searchappexe_and/').recognized, true,
+    'The rendered post from Marcos\'s URL uses its standard element id');
 assert.equal(probeReddit([ redditPost('t3_abc123') ], false,
     '/r/test/').recognized, false);
 const redditChallenge = probeReddit([], true);
