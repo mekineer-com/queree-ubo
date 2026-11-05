@@ -528,7 +528,7 @@ for ( const requireSingleDomain of [ false, true ] ) {
         const decision = { verdict, ...(single_domain === undefined ? {} : { single_domain }) };
         const unchanged = JSON.stringify(decision);
         const selectors = [];
-        apply({ anchor: {}, heading: { after: label => labels.push(label) } }, decision, selectors);
+        apply({ anchor: {}, heading: { closest: () => null, after: label => labels.push(label) } }, decision, selectors);
         const mismatch = requireSingleDomain && verdict !== 'exclude' && single_domain !== true;
         assert.equal(selectors.length, verdict === 'exclude' || mismatch ? 1 : 0);
         assert.equal(JSON.stringify(decision), unchanged, 'A preference never changes the intrinsic decision');
@@ -539,6 +539,35 @@ for ( const requireSingleDomain of [ false, true ] ) {
         if ( verdict === 'candidate' && !mismatch ) { assert.equal(labels.length, 0); }
     }
 }
+for ( const headingInLink of [ true, false ] ) {
+    const target = { after(label) {
+        this.nextElementSibling = label;
+        label.matches = selector => selector.includes(`.${label.className}`);
+        label.remove = () => { this.nextElementSibling = undefined; };
+    } };
+    const heading = headingInLink
+        ? { closest: () => target, after: () => assert.fail('Label must not go inside the link') }
+        : Object.assign(target, { closest: () => null });
+    const context = {
+        requireSingleDomain: false,
+        selectorsForExcludedResult: () => [],
+        document: { createElement: () => ({ dataset: {} }) },
+    };
+    const apply = vm.runInNewContext(source.slice(source.indexOf('    function exclusionLabel('),
+        source.indexOf('    async function refreshCharacteristic(')) + '; apply', context);
+    const item = { anchor: {}, heading };
+    const unresolved = { verdict: 'unresolved', reasons: [ { kind: 'http_error', detail: '403' } ] };
+    apply(item, unresolved, []);
+    const label = target.nextElementSibling;
+    assert.equal(label.textContent, 'Quer.ee could not inspect this result');
+    assert.equal(label.dataset.reason, 'http_error');
+    assert.equal(label.title, '403');
+    apply(item, unresolved, []);
+    assert.equal(target.nextElementSibling, label, 'Repeated decisions reuse the same label');
+    apply(item, { verdict: 'candidate' }, []);
+    assert.equal(target.nextElementSibling, undefined, 'A later pass removes the label');
+}
+console.log('Passed: unresolved labels stay outside Google links and beside Bing headings');
 const presentationLimits = vm.runInNewContext(source.slice(
     source.indexOf('    const maxExcludedSelectors ='),
     source.indexOf('    const summaryHoldDuration =')
@@ -583,7 +612,7 @@ function resultPresentationFixture({
     oldRules = false,
 } = {}) {
     const items = names.map(id => {
-        const heading = { after(label) {
+        const heading = { closest: () => null, after(label) {
             this.nextElementSibling = label;
             label.matches = selector => selector.includes(`.${label.className}`);
             label.remove = () => { this.nextElementSibling = undefined; };
@@ -842,7 +871,7 @@ console.log('Passed: a provisional marker becomes the completed exclusion reason
     await flush();
     const later = {
         id: 'later', url: 'https://personal.example/later', anchor: { id: 'later' },
-        heading: { after: items[0].heading.after },
+        heading: { closest: () => null, after: items[0].heading.after },
     };
     items.push(later);
     await fixture.scan();

@@ -500,7 +500,8 @@
                 pendingSelectors.push(...selectors.map(selector => [ selector, label ]));
             }
         }
-        const sibling = item.heading.nextElementSibling;
+        const labelTarget = item.heading.closest('a') || item.heading;
+        const sibling = labelTarget.nextElementSibling;
         const existing = sibling?.matches('.queree-unresolved, .queree-characteristic') ? sibling : undefined;
         if ( verdict !== 'unresolved' && characteristicMismatch === false ) {
             existing?.remove();
@@ -516,7 +517,7 @@
             ? decision?.single_domain === false ? 'Not single-domain' : 'Single-domain unconfirmed'
             : 'Quer.ee could not inspect this result';
         if ( label.textContent !== text ) { label.textContent = text; }
-        if ( existing === undefined ) { item.heading.after(label); }
+        if ( existing === undefined ) { labelTarget.after(label); }
     }
 
     function rememberDecision(item, decision) {

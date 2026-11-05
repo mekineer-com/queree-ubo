@@ -1510,6 +1510,13 @@ try {
     ) {
         throw new Error(`Cosmetic toggle failed: ${JSON.stringify(cosmetic)}`);
     }
+    const unresolvedInLink = await execute(endpoint, session, `
+        const label = document.querySelector('#challenge-result .queree-unresolved');
+        return label === null ? null : label.closest('a') !== null;
+    `);
+    if ( unresolvedInLink !== false ) {
+        throw new Error(`Unresolved label missing or inside result link: ${unresolvedInLink}`);
+    }
     if ( explanationsOnly ) {
         await navigate(endpoint, session, `${origin}/search?cached=1`);
         await waitForResults(endpoint, session);
