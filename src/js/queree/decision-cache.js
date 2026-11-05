@@ -151,6 +151,7 @@ class DecisionCache {
         this.maxEntries = options.maxEntries || 10000;
         this.entriesPromise = undefined;
         this.serial = Promise.resolve();
+        this.writeGeneration = 0;
     }
 
     async load() {
@@ -237,6 +238,7 @@ class DecisionCache {
 
     async put(decisions, policyFingerprint) {
         const writtenAt = this.now();
+        this.writeGeneration += 1;
         const run = this.serial.then(async ( ) => {
             const entries = await this.load();
             const day = currentDay(this.now);
@@ -286,6 +288,7 @@ class DecisionCache {
     }
 
     async clear() {
+        this.writeGeneration += 1;
         const run = this.serial.then(async ( ) => {
             const entries = await this.load();
             const keys = Array.from(await this.storage.keys(allKeyPattern));

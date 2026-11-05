@@ -1157,8 +1157,15 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
                     if ( job.finished ) { continue; }
                     const hit = byURL.get(normalizeShareableURL(job.url));
                     if ( hit === undefined ) { continue; }
-                    const cached = await decisionCache.getObservation(job.url, cacheFingerprint);
-                    if ( staleBatchReason() !== undefined || settings().enabled === false ) { return; }
+                    let cached;
+                    let generation;
+                    do {
+                        // Include local completions queued while the read was awaiting.
+                        generation = decisionCache.writeGeneration;
+                        cached = await decisionCache.getObservation(job.url, cacheFingerprint);
+                        if ( staleBatchReason() !== undefined || settings().enabled === false ) { return; }
+                        if ( job.finished ) { break; }
+                    } while ( generation !== decisionCache.writeGeneration );
                     if ( job.finished ) { continue; }
                     const newer = cached !== undefined &&
                         Date.parse(cached.observed_at) > Date.parse(hit.observed_at);

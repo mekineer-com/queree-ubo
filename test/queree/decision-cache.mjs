@@ -462,7 +462,7 @@ const callbackStart = controller.indexOf('.then(', lookupStart) + '.then('.lengt
 const callbackEnd = controller.indexOf(').catch(( ) => { });', callbackStart);
 assert(lookupStart !== -1 && callbackStart > lookupStart && callbackEnd > callbackStart);
 const sharedReplySource = controller.slice(callbackStart, callbackEnd);
-for ( const scenario of [ 'completed', 'pending-write', 'no-cache', 'finished', 'stale', 'disabled', 'write-during-lookup' ] ) {
+for ( const scenario of [ 'completed', 'pending-write', 'no-cache', 'finished', 'stale', 'disabled', 'write-during-lookup', 'write-after-read', 'clear-after-read' ] ) {
     const replyCache = createDecisionCache(new MemoryStorage(), { now: () => freshnessTime });
     const url = 'https://simultaneous.example/page';
     const searchA = { id: 'search-a', url, finished: false };
@@ -470,7 +470,7 @@ for ( const scenario of [ 'completed', 'pending-write', 'no-cache', 'finished', 
     assert.equal(await replyCache.get(searchA.url, fingerprint), undefined);
     assert.equal(await replyCache.get(searchB.url, fingerprint), undefined);
     const local = { url, verdict: 'candidate', observed_at: new Date(freshnessTime).toISOString() };
-    let localWrite = [ 'no-cache', 'write-during-lookup' ].includes(scenario)
+    let localWrite = [ 'no-cache', 'write-during-lookup', 'write-after-read' ].includes(scenario)
         ? Promise.resolve()
         : replyCache.put([ local ], fingerprint);
     searchA.finished = scenario !== 'write-during-lookup';
@@ -479,25 +479,39 @@ for ( const scenario of [ 'completed', 'pending-write', 'no-cache', 'finished', 
     let enabled = true;
     let stale;
     let dispatches = 0;
+    let reads = 0;
     const context = {
         batchJobs: new Set([ searchB ]),
         cacheFingerprint: fingerprint,
         normalizeShareableURL: canonicalPageURL,
         staleBatchReason: () => stale,
         settings: () => ({ enabled }),
-        decisionCache: { getObservation: async (...args) => {
-            const reading = replyCache.getObservation(...args);
-            if ( scenario === 'write-during-lookup' ) {
-                searchA.finished = true;
-                localWrite = replyCache.put([ local ], fingerprint);
-            }
-            const observation = await reading;
-            assert.equal(context.dispatchPaused, false, 'Dispatch must not stay paused during cache lookup');
-            if ( scenario === 'finished' ) { searchB.finished = true; }
-            if ( scenario === 'stale' ) { stale = 'source_changed'; }
-            if ( scenario === 'disabled' ) { enabled = false; }
-            return observation;
-        } },
+        decisionCache: {
+            get writeGeneration() { return replyCache.writeGeneration; },
+            getObservation: async (...args) => {
+                reads += 1;
+                const reading = replyCache.getObservation(...args);
+                if ( scenario === 'write-during-lookup' && reads === 1 ) {
+                    searchA.finished = true;
+                    localWrite = replyCache.put([ local ], fingerprint);
+                }
+                const observation = await reading;
+                if ( scenario === 'write-after-read' && reads === 1 ) {
+                    localWrite = replyCache.put([ local ], fingerprint);
+                }
+                if ( scenario === 'clear-after-read' && reads === 1 ) {
+                    const generation = replyCache.writeGeneration;
+                    localWrite = replyCache.clear();
+                    assert.equal(replyCache.writeGeneration, generation + 1,
+                        'Clearing advances the generation before its queued mutation runs');
+                }
+                assert.equal(context.dispatchPaused, false, 'Dispatch must not stay paused during cache lookup');
+                if ( scenario === 'finished' ) { searchB.finished = true; }
+                if ( scenario === 'stale' ) { stale = 'source_changed'; }
+                if ( scenario === 'disabled' ) { enabled = false; }
+                return observation;
+            },
+        },
         record: (job, verdict, reasons) => ({ id: job.id, url: job.url, verdict, reasons }),
         finish: (job, result) => {
             assert.equal(context.dispatchPaused, true);
@@ -520,7 +534,7 @@ for ( const scenario of [ 'completed', 'pending-write', 'no-cache', 'finished', 
     } else {
         assert.equal(finished.length, 1);
         const result = finished[0];
-        const newer = scenario !== 'no-cache';
+        const newer = [ 'no-cache', 'clear-after-read' ].includes(scenario) === false;
         assert.equal(result.verdict, newer ? 'candidate' : 'exclude',
             'Search B must reuse search A\'s fresher pass instead of hiding the page');
         assert.equal(result.observed_at, newer ? local.observed_at : hit.observed_at);
@@ -529,6 +543,124 @@ for ( const scenario of [ 'completed', 'pending-write', 'no-cache', 'finished', 
         assert.equal(result.reasons.length, newer ? 0 : hit.reasons.length);
         assert.equal(dispatches, 1);
     }
+    assert.equal(reads, [ 'write-during-lookup', 'write-after-read', 'clear-after-read' ].includes(scenario) ? 2 : 1,
+        'Only a queued write, not the metadata read itself, requires another read');
     assert.equal(context.dispatchPaused, false);
 }
 console.log('Passed: actual shared-reply callback preserves cross-search freshness and rechecks async races');
+
+const completionStart = controller.indexOf('result => {', controller.indexOf(
+    '}).map(pending => Promise.resolve(pending).then('
+));
+const completionEnd = controller.indexOf('\n        })));', completionStart) + '\n        }'.length;
+assert(completionStart !== -1 && completionEnd > completionStart);
+const completedResultSource = controller.slice(completionStart, completionEnd);
+for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled' ] ) {
+    const storage = new MemoryStorage();
+    const replyCache = createDecisionCache(storage, { now: () => freshnessTime });
+    const url = 'https://queued-local.example/page';
+    const searchB = { id: 'search-b', url, finished: false };
+    await replyCache.get(url, fingerprint);
+    assert.equal(replyCache.writeGeneration, 0, 'Reads must not advance write generation');
+    let releaseStorage, storageSuspended;
+    const suspended = new Promise(resolve => { storageSuspended = resolve; });
+    const gate = new Promise(resolve => { releaseStorage = resolve; });
+    const set = storage.set.bind(storage);
+    storage.set = async bin => {
+        storage.set = set;
+        storageSuspended();
+        await gate;
+        return set(bin);
+    };
+    const unrelatedWrite = replyCache.put([ {
+        url: 'https://unrelated.example/', verdict: 'candidate',
+    } ], fingerprint);
+    assert.equal(replyCache.writeGeneration, 1, 'Put advances generation synchronously');
+    await suspended;
+    const beforeRead = replyCache.serial;
+    const finished = [];
+    const uploads = [];
+    const progress = [];
+    let reads = 0;
+    let stale;
+    let enabled = true;
+    let dispatches = 0;
+    const context = {
+        batchJobs: new Set([ searchB ]), cacheFingerprint: fingerprint,
+        normalizeShareableURL: canonicalPageURL,
+        staleBatchReason: () => stale, settings: () => ({ enabled }),
+        decisionCache: {
+            get writeGeneration() { return replyCache.writeGeneration; },
+            getObservation: async (...args) => {
+                reads += 1;
+                const observation = await replyCache.getObservation(...args);
+                assert.equal(context.dispatchPaused, false);
+                if ( reads === 2 ) {
+                    if ( scenario === 'finished' ) { searchB.finished = true; }
+                    if ( scenario === 'stale' ) { stale = 'source_changed'; }
+                    if ( scenario === 'disabled' ) { enabled = false; }
+                }
+                return observation;
+            },
+        },
+        record: (job, verdict, reasons) => ({ id: job.id, url: job.url, verdict, reasons }),
+        finish: (job, result) => {
+            assert.equal(context.dispatchPaused, true);
+            assert.equal(job.finished, false);
+            job.finished = true;
+            finished.push(result);
+        },
+        dispatchPaused: false, dispatch: () => { dispatches += 1; },
+        completed: 0, items: [ searchB ], sourceTabId: 1, batchId: 'queued-race',
+        enqueueObservations: async decisions => { uploads.push(...decisions); },
+        browser: { tabs: { sendMessage: async (_tabId, message) => { progress.push(message); } } },
+    };
+    const sharedReply = vm.runInNewContext(`(${sharedReplySource})`, context);
+    const hit = { url, observed_at: new Date(freshnessTime - 864e5).toISOString(),
+        reasons: [ { kind: 'advertising' } ],
+    };
+    const replying = sharedReply([ hit ]);
+    for ( let i = 0; i < 100 && replyCache.serial === beforeRead; i++ ) {
+        await new Promise(resolve => setTimeout(resolve, 1));
+    }
+    assert.notEqual(replyCache.serial, beforeRead, 'Metadata read is queued behind suspended storage');
+    const cacheCompletedLocal = vm.runInNewContext(
+        `(${controller.slice(writeStart + 'pending.then('.length, writeEnd)})`, {
+            decisionCache: replyCache, cacheFingerprint: fingerprint, item: { url },
+        }
+    );
+    const local = { url, verdict: scenario === 'exclude' ? 'exclude' : 'candidate',
+        observed_at: new Date(freshnessTime).toISOString(),
+    };
+    const localWrite = cacheCompletedLocal(local);
+    assert.equal(replyCache.writeGeneration, 2,
+        'The actual completed-job callback advances generation while storage is still suspended');
+    releaseStorage();
+    await Promise.all([ unrelatedWrite, localWrite, replying ]);
+    assert.deepEqual(await replyCache.getObservation(url, fingerprint), {
+        verdict: local.verdict, observed_at: local.observed_at,
+    });
+    assert.equal(replyCache.writeGeneration, 2, 'Retrying metadata must not queue cache writes');
+    assert.equal(await replyCache.get(`${url}/other`, fingerprint), undefined);
+    if ( [ 'finished', 'stale', 'disabled' ].includes(scenario) ) {
+        assert.equal(finished.length, 0, `Retry must recheck ${scenario} after awaiting metadata`);
+        assert.equal(dispatches, 0);
+    } else {
+        assert.equal(finished.length, 1);
+        const result = finished[0];
+        assert.equal(result.verdict, local.verdict);
+        assert.equal(result.observed_at, local.observed_at);
+        assert.equal(result.server_sourced, false);
+        assert.equal(result.cached, true);
+        assert.equal(result.reasons.length, 0);
+        const completeResult = vm.runInNewContext(`(${completedResultSource})`, context);
+        await completeResult(result);
+        assert.equal(progress.length, 1);
+        assert.equal(progress[0].decision.verdict, local.verdict);
+        assert.equal(dispatches, 1);
+    }
+    assert.equal(reads, 2, 'Arbitration must retry a read queued before the local completion');
+    assert.equal(uploads.length, 0, 'The actual completion callback must not re-upload a reused decision');
+    assert.equal(context.dispatchPaused, false);
+}
+console.log('Passed: queued local completions win shared arbitration; retries preserve cancellation and skip uploads');
