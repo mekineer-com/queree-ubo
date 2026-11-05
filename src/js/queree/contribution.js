@@ -214,38 +214,31 @@ async function send(snapshot) {
         });
         return false;
     }
+    const remove = new Set();
     if ( snapshot.batch.payload.document !== undefined ) {
         if ( body?.schema !== 2 || body.status !== 'acknowledged' ) {
             await retry('invalid_response');
             return false;
         }
-        await mutate(state => {
-            state.outbox = state.outbox.filter(entry =>
-                entry.id !== snapshot.batch.entries[0].id
-            );
-            state.attempts = 0;
-            state.retryAt = 0;
-            state.lastError = '';
-        });
-        return true;
-    }
-    if ( body?.schema !== 2 || Array.isArray(body.results) === false ) {
-        await retry('invalid_response');
-        return false;
-    }
-    const remove = new Set();
-    for ( const result of body.results ) {
-        if (
-            Number.isInteger(result?.index) &&
-            [ 'acknowledged', 'invalid' ].includes(result.status)
-        ) {
-            const entry = snapshot.batch.entries[result.index];
-            if ( entry !== undefined ) { remove.add(entry.id); }
+        remove.add(snapshot.batch.entries[0].id);
+    } else {
+        if ( body?.schema !== 2 || Array.isArray(body.results) === false ) {
+            await retry('invalid_response');
+            return false;
         }
-    }
-    if ( remove.size !== snapshot.batch.entries.length ) {
-        await retry('invalid_response');
-        return false;
+        for ( const result of body.results ) {
+            if (
+                Number.isInteger(result?.index) &&
+                [ 'acknowledged', 'invalid' ].includes(result.status)
+            ) {
+                const entry = snapshot.batch.entries[result.index];
+                if ( entry !== undefined ) { remove.add(entry.id); }
+            }
+        }
+        if ( remove.size !== snapshot.batch.entries.length ) {
+            await retry('invalid_response');
+            return false;
+        }
     }
     await mutate(state => {
         state.outbox = state.outbox.filter(entry => remove.has(entry.id) === false);
@@ -399,16 +392,13 @@ browser.permissions.onRemoved.addListener(permissions => {
             contributionDataPermissions.has(value)
         )
     ) {
-        contributionAllowed = false;
-        permissionGeneration += 1;
-        activeRequest?.abort();
         setContributionConsent(false).catch(( ) => { });
     }
 });
 
 µb.isReadyPromise.then(async ( ) => {
     const generation = permissionGeneration;
-    await mutate(state => Object.assign(state, sanitizeState(state)));
+    const consent = await mutate(state => state.consent === true);
     const permissions = await browser.permissions.getAll().catch(( ) => ({}));
     if ( generation !== permissionGeneration ) { return; }
     if ( hasContributionDataPermissions(permissions) === false ) {
@@ -423,8 +413,6 @@ browser.permissions.onRemoved.addListener(permissions => {
         });
         return;
     }
-    const consent = await mutate(state => state.consent === true);
-    if ( generation !== permissionGeneration ) { return; }
     contributionAllowed = consent;
     if ( contributionAllowed ) { pump(); }
 });

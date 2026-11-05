@@ -165,19 +165,13 @@ class DecisionCache {
             }
             const entries = new Map();
             const remove = [];
-            const day = currentDay(this.now);
             for ( const key of keys ) {
                 if ( currentKeyPattern.test(key) === false ) {
                     remove.push(key);
                     continue;
                 }
                 if ( Object.hasOwn(bin || {}, key) === false ) { continue; }
-                const value = bin[key];
-                if ( liveEntry(value, day) === false ) {
-                    remove.push(key);
-                    continue;
-                }
-                entries.set(key, value);
+                entries.set(key, bin[key]);
             }
             remove.push(...this.prune(entries));
             if ( remove.length !== 0 ) { await this.storage.remove(remove); }

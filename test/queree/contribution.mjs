@@ -134,7 +134,12 @@ assert.equal(contributionDocument({ ...capture,
     original_url: 'http://example.com/article',
 }, producer('a')).url, 'https://example.com/article');
 for ( const directives of [
+    undefined, null, {},
     { complete: false, meta_robots: [], x_robots_tag: [] },
+    { complete: true, meta_robots: null, x_robots_tag: [] },
+    { complete: true, meta_robots: [], x_robots_tag: null },
+    { complete: true, meta_robots: [ null ], x_robots_tag: [] },
+    { complete: true, meta_robots: [], x_robots_tag: [ 1 ] },
 ] ) {
     assert.equal(contributionDocument({ ...capture, document: {
         ...capture.document, indexing_directives: directives,

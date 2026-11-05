@@ -61,13 +61,6 @@ function hasNoIndex(value) {
 }
 
 function mayIndex(directives) {
-    if (
-        directives?.complete !== true ||
-        Array.isArray(directives.meta_robots) === false ||
-        Array.isArray(directives.x_robots_tag) === false ||
-        directives.meta_robots.some(value => typeof value !== 'string') ||
-        directives.x_robots_tag.some(value => typeof value !== 'string')
-    ) { return false; }
     if ( directives.meta_robots.some(hasNoIndex) ) { return false; }
     const valueDirectives = new Set([
         'max-image-preview', 'max-snippet', 'max-video-preview', 'unavailable_after',

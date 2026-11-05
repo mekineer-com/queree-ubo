@@ -15,6 +15,10 @@ let sharedKind = 'advertising';
 let nextId = 0;
 let uploadStatus = 202;
 let retryAlarm;
+let permissionRemoved;
+let uploadReply;
+let holdUpload = false;
+let uploadSignal;
 const ctx = {
     URL, TextEncoder, TextDecoder, AbortController, setTimeout, clearTimeout, canonicalPageURL, adultSourceProfile,
     decisionPolicyRevision: 'policy-3',
@@ -30,7 +34,7 @@ const ctx = {
             'browsingActivity', 'authenticationInfo', 'technicalAndInteraction', 'websiteContent',
         ] }),
         remove: async () => true,
-        onRemoved: { addListener() {} },
+        onRemoved: { addListener(listener) { permissionRemoved = listener; } },
     } },
     vAPI: {
         app: { version: '2.0.0' },
@@ -52,8 +56,19 @@ const ctx = {
         }
         assert.equal(payload.schema, 2);
         sent.push(payload);
+        if ( holdUpload ) {
+            uploadSignal = options.signal;
+            return new Promise((_resolve, reject) => {
+                uploadSignal.addEventListener('abort', () =>
+                    reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+                );
+            });
+        }
         if ( uploadStatus !== 202 ) {
             return { ok: false, status: uploadStatus, headers: { get: () => '60' } };
+        }
+        if ( uploadReply !== undefined ) {
+            return { ok: true, status: 202, json: async () => uploadReply };
         }
         if ( payload.exclusions ) {
             return { ok: true, status: 202, json: async () => ({ schema: 2, results: payload.exclusions.map((_,index)=>({ index, status:'acknowledged' })) }) };
@@ -178,7 +193,7 @@ assert.equal((await ctx.api.lookupSharedExclusions(['https://example.net/other']
 assert.equal(lookupRequests.length, 2);
 console.log('Passed: shared lookup preserves observation time and requires opt-in.');
 
-let restartStored = JSON.stringify({
+const restartState = {
     schema: 1, consent: true, key: 'qk_' + 'a'.repeat(43),
     outbox: [
         { id: 'page', url: sent[0].document.url, producer: sent[0].producer,
@@ -187,31 +202,114 @@ let restartStored = JSON.stringify({
         { id: 'exclusion', url: adultDecision.final_url, producer: sent[3].producer,
             ...sent[3].exclusions[0], addedAt: Date.now() },
     ],
-});
-const restarted = {
-    ...ctx,
-    browser: { permissions: {
-        getAll: async () => ({ data_collection: [
-            'browsingActivity', 'authenticationInfo', 'technicalAndInteraction',
-        ] }),
-        remove: async () => true,
-        onRemoved: { addListener() {} },
-    } },
-    vAPI: {
-        ...ctx.vAPI,
-        storage: {
-            get: async key => { restarted._read = JSON.stringify({ [key]: JSON.parse(restartStored) }); return vm.runInContext('JSON.parse(_read)', restarted); },
-            set: async value => { restartStored = JSON.stringify(value.quereeContributionState); },
-        },
-    },
-    µb: { isReadyPromise: Promise.resolve() },
 };
-vm.createContext(restarted);
-vm.runInContext(coreSource, restarted);
-vm.runInContext(source.slice(source.indexOf('const endpoint =')).replace(/^export /gm, ''), restarted);
-for (let i=0; i<100 && JSON.parse(restartStored).consent; i++) await new Promise(resolve => setTimeout(resolve, 1));
-assert.equal(JSON.parse(restartStored).consent, false);
-assert.deepEqual(JSON.parse(restartStored).outbox, []);
-assert.equal(JSON.parse(restartStored).key, 'qk_' + 'a'.repeat(43));
-assert.equal(sent.length, 7);
-console.log('Passed: restart permission handling clears all queued reports when a required permission is missing.');
+for ( const interruption of [ 'missing', 'consent', 'permission', 'ready' ] ) {
+    let restartStored = JSON.stringify({
+        ...restartState, outbox: interruption === 'ready' ? [] : restartState.outbox,
+    });
+    let resolvePermissions, revokePermission;
+    const permissions = ctx.browser.permissions.getAll;
+    const restarted = {
+        ...ctx,
+        browser: { permissions: {
+            getAll: () => new Promise(resolve => { resolvePermissions = resolve; }),
+            remove: async () => true,
+            onRemoved: { addListener(listener) { revokePermission = listener; } },
+        } },
+        vAPI: {
+            ...ctx.vAPI,
+            alarms: { ...ctx.vAPI.alarms, onAlarm: { addListener() {} } },
+            storage: {
+                get: async key => { restarted._read = JSON.stringify({ [key]: JSON.parse(restartStored) }); return vm.runInContext('JSON.parse(_read)', restarted); },
+                set: async value => { restartStored = JSON.stringify(value.quereeContributionState); },
+            },
+        },
+        µb: { isReadyPromise: Promise.resolve() },
+    };
+    vm.createContext(restarted);
+    vm.runInContext(coreSource, restarted);
+    vm.runInContext(source.slice(source.indexOf('const endpoint =')).replace(/^export /gm, '') +
+        '\nthis.api = { setContributionConsent, getContributionEpoch, getContributionState };', restarted);
+    while ( resolvePermissions === undefined ) { await Promise.resolve(); }
+    if ( interruption === 'consent' ) { await restarted.api.setContributionConsent(false); }
+    if ( interruption === 'permission' ) {
+        revokePermission({ data_collection: [ 'websiteContent' ] });
+        assert.equal(restarted.api.getContributionEpoch(), undefined);
+        await restarted.api.getContributionState();
+    }
+    resolvePermissions(interruption === 'missing' ? { data_collection: [
+        'browsingActivity', 'authenticationInfo', 'technicalAndInteraction',
+    ] } : await permissions());
+    if ( interruption === 'ready' ) {
+        for (let i=0; i<100 && restarted.api.getContributionEpoch() === undefined; i++) await new Promise(resolve => setTimeout(resolve, 1));
+        assert.notEqual(restarted.api.getContributionEpoch(), undefined);
+        assert.equal(JSON.parse(restartStored).consent, true);
+        revokePermission({ data_collection: [ 'websiteContent' ] });
+        assert.equal(restarted.api.getContributionEpoch(), undefined);
+    }
+    for (let i=0; i<100 && JSON.parse(restartStored).consent; i++) await new Promise(resolve => setTimeout(resolve, 1));
+    await restarted.api.getContributionState();
+    assert.equal(JSON.parse(restartStored).consent, false);
+    assert.deepEqual(JSON.parse(restartStored).outbox, []);
+    assert.equal(JSON.parse(restartStored).key, 'qk_' + 'a'.repeat(43));
+    assert.equal(sent.length, 7);
+}
+console.log('Passed: startup permissions cannot revive revoked consent; a permitted restart still enables contribution.');
+
+const firstExclusion = waiting.outbox[1];
+const secondExclusion = {
+    ...firstExclusion, id: 'second-exclusion', url: 'https://listed.example/second',
+    result: { url: 'https://listed.example/second' },
+    decision: { ...firstExclusion.decision, final_url: 'https://listed.example/second' },
+};
+for ( const [ entries, replies, acknowledged ] of [
+    [ [ waiting.outbox[0] ], [ {}, { schema: 1, status: 'acknowledged' },
+        { schema: 2, status: 'invalid' } ], { schema: 2, status: 'acknowledged' } ],
+    [ [ firstExclusion, secondExclusion ], [ {}, { schema: 2, results: [] },
+        { schema: 2, results: [ { index: 0, status: 'acknowledged' } ] },
+        { schema: 2, results: [ { index: 0, status: 'acknowledged' }, { index: 0, status: 'invalid' } ] },
+        { schema: 2, results: [ { index: 0, status: 'acknowledged' }, { index: 2, status: 'acknowledged' } ] },
+        { schema: 2, results: [ { index: 0, status: 'acknowledged' }, { index: 1, status: 'pending' } ] },
+    ], { schema: 2, results: [ { index: 1, status: 'invalid' }, { index: 0, status: 'acknowledged' } ] } ],
+] ) {
+    stored = JSON.stringify({ ...restartState, outbox: entries });
+    let attempts = 0;
+    for ( const reply of replies ) {
+        uploadReply = reply;
+        attempts += 1;
+        stored = JSON.stringify({ ...JSON.parse(stored), retryAt: 0 });
+        await ctx.api.setContributionConsent(true);
+        for (let i=0; i<100 && JSON.parse(stored).attempts !== attempts; i++) await new Promise(resolve => setTimeout(resolve, 1));
+        const state = JSON.parse(stored);
+        assert.equal(state.attempts, attempts);
+        assert.equal(state.lastError, 'invalid_response');
+        assert(state.retryAt > Date.now());
+        assert.deepEqual(state.outbox, entries, 'Malformed or partial acknowledgements leave the entire batch queued');
+    }
+    uploadReply = acknowledged;
+    stored = JSON.stringify({ ...JSON.parse(stored), retryAt: 0 });
+    retryAlarm({ name: 'quereeContributionRetry' });
+    for (let i=0; i<100 && JSON.parse(stored).outbox.length; i++) await new Promise(resolve => setTimeout(resolve, 1));
+    const state = JSON.parse(stored);
+    assert.deepEqual(state.outbox, []);
+    assert.equal(state.attempts, 0);
+    assert.equal(state.retryAt, 0);
+    assert.equal(state.lastError, '');
+    assert.equal(state.discarded, 0);
+}
+console.log('Passed: document/batch acknowledgement validation preserves retries and shares successful cleanup.');
+
+holdUpload = true;
+ctx._input = JSON.stringify([ { ...decision, contribution_epoch: ctx.api.getContributionEpoch() } ]);
+await ctx.api.enqueueObservations(vm.runInContext('JSON.parse(_input)', ctx));
+for (let i=0; i<100 && uploadSignal === undefined; i++) await new Promise(resolve => setTimeout(resolve, 1));
+assert(uploadSignal);
+permissionRemoved({ data_collection: [ 'websiteContent' ] });
+assert.equal(ctx.api.getContributionEpoch(), undefined, 'Revocation disables contributions before awaiting storage');
+assert.equal(uploadSignal.aborted, true, 'Revocation aborts the in-flight upload synchronously');
+for (let i=0; i<100 && JSON.parse(stored).outbox.length; i++) await new Promise(resolve => setTimeout(resolve, 1));
+assert.deepEqual(JSON.parse(stored).outbox, []);
+assert.equal(JSON.parse(stored).attempts, 0);
+assert.equal(JSON.parse(stored).retryAt, 0);
+assert.equal(JSON.parse(stored).lastError, '');
+console.log('Passed: permission removal aborts an active upload without retrying revoked data.');

@@ -118,3 +118,19 @@ globalThis.browser.permissions.contains = async () => permission;
 await run({ final: () => [ { visitTime: Date.now() } ] });
 assert.equal(deleteCount, 3, 'A subsequent live inspection still cleans its own visit');
 console.log('Passed: delayed history permission cannot resurrect a finished or discarded owner');
+
+for ( const ordinary of [ false, true ] ) {
+    tabId += 1;
+    const url = baseURL + tabId;
+    let resolveVisits;
+    visitResponses = [ () => new Promise(resolve => { resolveVisits = resolve; }) ];
+    const beginning = beginInspectionHistory(tabId, url, true);
+    while ( resolveVisits === undefined ) { await Promise.resolve(); }
+    observeHistoryCommit({ tabId: ordinary ? 999 : tabId, frameId: 0, url });
+    resolveVisits([]);
+    await beginning;
+    observeHistoryCommit({ tabId, frameId: 0, url });
+    await finishInspectionHistory(tabId);
+    assert.equal(deleteCount, 3, 'A late baseline read cannot unprotect an observed navigation');
+}
+console.log('Passed: navigation during the initial history read remains protected');

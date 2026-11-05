@@ -54,17 +54,14 @@ async function trackURL(record, rawURL) {
     if ( url === undefined || record.urls.has(url) ) { return; }
     const entry = {
         url,
-        eligible: false,
         inspectionCommitted: false,
         navigationObserved: false,
-        ordinaryObserved: false,
         protected: true,
     };
     record.urls.set(url, entry);
     const pending = bounded(browser.history.getVisits({ url })).then(visits => {
         if ( Array.isArray(visits) === false ) { return; }
         if ( visits.length !== 0 || entry.navigationObserved ) { return; }
-        entry.eligible = true;
         entry.protected = false;
     }).catch(( ) => { });
     record.pending.add(pending);
@@ -110,7 +107,6 @@ export function observeHistoryCommit(details) {
         if ( entry !== undefined ) {
             entry.navigationObserved = true;
             entry.inspectionCommitted = true;
-            if ( entry.eligible === false ) { entry.protected = true; }
         }
         return;
     }
@@ -118,7 +114,6 @@ export function observeHistoryCommit(details) {
         const entry = record.urls.get(url);
         if ( entry === undefined ) { continue; }
         entry.navigationObserved = true;
-        entry.ordinaryObserved = true;
         entry.protected = true;
     }
 }
@@ -131,10 +126,7 @@ export async function finishInspectionHistory(tabId) {
         const deadline = Date.now() + apiTimeout;
         for ( const entry of record.urls.values() ) {
             if ( Date.now() >= deadline ) { break; }
-            if (
-                entry.eligible === false || entry.protected ||
-                entry.inspectionCommitted === false || entry.ordinaryObserved
-            ) {
+            if ( entry.protected || entry.inspectionCommitted === false ) {
                 continue;
             }
             const permitted = await bounded(
