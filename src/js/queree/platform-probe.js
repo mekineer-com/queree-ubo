@@ -68,7 +68,7 @@
         }
         const commercial = post.matches('[is-post-commercial-communication]') ||
             post.querySelector(
-                'shreddit-brand-affiliate-tag,[is-post-commercial-communication]'
+                `shreddit-brand-affiliate-tag[post-id="t3_${postId}"] > .brand-affiliate-tag:not(.hidden)`
             ) !== null;
         return {
             url: location.href,

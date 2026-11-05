@@ -1516,7 +1516,7 @@ export function filterInspectionHeaders(
     return {};
 }
 
-export function inspectionRequestFinished(details) {
+export function inspectionRequestFinished(details, requestHeaders = []) {
     const job = inspectionTabs.get(details.tabId);
     if ( job === undefined || job.requests.delete(details.requestId) === false ) { return; }
     if ( details.type === 'main_frame' && details.redirectUrl ) {
@@ -1535,6 +1535,16 @@ export function inspectionRequestFinished(details) {
         job.platform !== undefined &&
         details.type !== 'main_frame'
     ) {
+        scheduleCompletion(job);
+        return;
+    }
+    // Loading a future page is not required to inspect the current document.
+    const prefetch = details.type !== 'main_frame' && requestHeaders.some(({ name, value }) =>
+        /^(?:sec-)?purpose$/i.test(name)
+            ? /(?:^|[;\s])prefetch(?:[;\s]|$)/i.test(value)
+            : name.toLowerCase() === 'next-router-prefetch' && value === '1'
+    );
+    if ( prefetch ) {
         scheduleCompletion(job);
         return;
     }

@@ -106,6 +106,7 @@ const dashboardPage=readFileSync(root + '/src/dashboard.html','utf8');
 const quereePage=readFileSync(root + '/src/queree.html','utf8');
 const settingsPage=readFileSync(root + '/src/settings.html','utf8');
 const messaging=readFileSync(root + '/src/js/messaging.js','utf8');
+const traffic=readFileSync(root + '/src/js/traffic.js','utf8');
 const quereeMessaging=readFileSync(root + '/src/js/queree/messaging.js','utf8');
 const inspector=readFileSync(root + '/tools/queree-inspect.mjs','utf8');
 const quereeScript=readFileSync(root + '/src/js/queree.js','utf8');
@@ -1411,7 +1412,11 @@ for ( const [ path, scripts, missingMetadata ] of [
 const redditPost = (id, commercial = '', attribute = 'post-id') => ({
     getAttribute: name => name === attribute ? id : null,
     matches: () => commercial === 'self',
-    querySelector: () => commercial === 'descendant' ? {} : null,
+    querySelector: selector => {
+        assert.equal(selector,
+            `shreddit-brand-affiliate-tag[post-id="t3_${id.replace(/^t3_/, '').toLowerCase()}"] > .brand-affiliate-tag:not(.hidden)`);
+        return commercial === 'badge' ? {} : null;
+    },
 });
 const probeReddit = (posts, challenge = false,
     path = '/r/test/comments/abc123/post/') => probe({
@@ -1428,7 +1433,7 @@ const probeReddit = (posts, challenge = false,
 });
 for ( const attribute of [ 'id', 'post-id', 'data-post-id' ] ) {
     for ( const id of [ 'abc123', 't3_abc123' ] ) {
-        for ( const commercial of [ '', 'self', 'descendant' ] ) {
+        for ( const commercial of [ '', 'self', 'badge' ] ) {
             const result = probeReddit([
                 redditPost('t3_other', commercial ? '' : 'self', attribute),
                 redditPost(id, commercial, attribute),
@@ -1438,6 +1443,11 @@ for ( const attribute of [ 'id', 'post-id', 'data-post-id' ] ) {
                 commercial ? 'reddit_commercial_communication' : undefined);
         }
     }
+}
+for ( const inactive of [ 'empty-container', 'hidden-badge', 'other-post-badge', 'descendant-flag' ] ) {
+    const result = probeReddit([ redditPost('t3_abc123', inactive, 'id') ]);
+    assert.equal(result.recognized, true);
+    assert.equal(result.commercialDisclosure, undefined, inactive);
 }
 for ( const posts of [
     [], [ redditPost('t3_other') ], [ redditPost('t3_other', 'self') ],
@@ -1955,6 +1965,166 @@ requestFinished({
 assert.equal(requestOutcome, undefined);
 assert.equal(completionScheduled, true);
 console.log('Passed: platform and browser-policy subresource failures may settle');
+
+const nextPrefetchHeaders = [
+    { name: 'rsc', value: '1' },
+    { name: 'next-router-segment-prefetch', value: '/_tree' },
+    { name: 'next-router-prefetch', value: '1' },
+];
+const optionalPrefetchCases = [
+    { label: 'EchoTrail Next tree 404', headers: nextPrefetchHeaders },
+    { label: 'Purpose', headers: [ { name: 'Purpose', value: 'prefetch' } ] },
+    { label: 'Sec-Purpose', headers: [ { name: 'Sec-Purpose', value: 'prefetch;prerender' } ] },
+    { label: 'case and whitespace', headers: [ { name: 'sEc-PuRpOsE', value: '  PREFETCH\t' } ] },
+    { label: 'Next header case', headers: [ { name: 'Next-Router-Prefetch', value: '1' } ] },
+];
+const nextPrefetchURL = 'https://echotrail.io/insights/__next._tree.txt/?_rsc=fixture';
+for ( const { label, headers } of optionalPrefetchCases ) {
+    for ( const failure of [ { statusCode: 404 }, { error: 'NS_ERROR_FAILURE' } ] ) {
+        const { clock, hooks, job, results, state } = recoveryFixture();
+        if ( label === 'EchoTrail Next tree 404' ) {
+            state.tab.url = job.destinationURL = 'https://echotrail.io/insights/';
+            state.readiness = () => [ {
+                url: job.destinationURL, complete: true, content: true, quietFor: 100000,
+            } ];
+        }
+        job.contentReadyAt = undefined;
+        job.requests.add('prefetch');
+        hooks.inspectionRequestFinished({
+            tabId: 1, requestId: 'prefetch', type: 'xmlhttprequest',
+            method: 'GET', url: nextPrefetchURL, ...failure,
+        }, headers);
+        assert.equal(job.requests.size, 0, `${label}: release the tracked request`);
+        assert.equal(job.lastNetworkActivity, clock.Date.now());
+        assert.equal(job.recovery, undefined, `${label}: optional prefetch failure is not page failure`);
+        assert.equal(clock.timers.has(job.settleTimer), true, `${label}: resume normal inspection`);
+        assert.equal(results.length, 0, 'Ignoring prefetch does not itself approve the page');
+        await clock.advance(22999);
+        assert.equal(results.length, 0, 'Normal settling and observation are still required');
+        await clock.advance(1);
+        assert.equal(results[0].verdict, 'candidate', `${label}: an otherwise clean page may pass`);
+    }
+}
+console.log('Passed: failed Next.js and Purpose/Sec-Purpose prefetches settle without waiving normal page checks');
+
+const malformedPrefetchHeaders = [
+    { name: 'Purpose', value: 'navigate' },
+    { name: 'Sec-Purpose', value: 'prerender' },
+    { name: 'Purpose', value: 'prefetching' },
+    { name: 'Sec-Purpose', value: 'not-prefetch' },
+    { name: 'Purpose', value: '"prefetch"' },
+    { name: 'Purpose', value: '' },
+    { name: 'Purpose' },
+    { name: 'X-Purpose', value: 'prefetch' },
+    { name: 'Next-Router-Prefetch', value: '0' },
+    { name: 'Next-Router-Prefetch', value: 'true' },
+    { name: 'Next-Router-Prefetch', value: '1;prefetch' },
+    { name: 'Next-Router-Prefetch', value: 1 },
+    { name: 'Next-Router-Prefetch' },
+];
+const requiredRequestCases = [
+    ...[ 'script', 'stylesheet', 'xmlhttprequest' ].flatMap(type => [
+        { label: `${type} without headers`, type },
+        { label: `${type} RSC without prefetch`, type, headers: nextPrefetchHeaders.slice(0, 2) },
+    ]),
+    ...malformedPrefetchHeaders.map(header => ({
+        label: JSON.stringify(header), type: 'xmlhttprequest', headers: [ header ],
+    })),
+    ...optionalPrefetchCases.map(({ label, headers }) => ({
+        label: `main frame with ${label}`, type: 'main_frame', headers,
+    })),
+];
+for ( const { label, type, headers } of requiredRequestCases ) {
+    for ( const failure of [ { statusCode: 404 }, { error: 'NS_ERROR_FAILURE' } ] ) {
+        const { clock, hooks, job, results } = recoveryFixture();
+        job.requests.add('required');
+        hooks.inspectionRequestFinished({
+            tabId: 1, requestId: 'required', type, url: nextPrefetchURL, ...failure,
+        }, headers);
+        const kind = type === 'main_frame'
+            ? failure.error ? 'navigation_failed' : 'http_error'
+            : 'resource_load_failed';
+        assert.equal(job.requests.size, 0, label);
+        assert.equal(job.recovery?.reason.kind, kind, `${label}: do not waive required request failures`);
+        await hooks.completed(job, job.navigationId);
+        await clock.advance(9999);
+        assert.equal(job.finished, false, `${label}: retain the recovery grace`);
+        assert.equal(results.length, 0);
+        await clock.advance(1);
+        assert.equal(results.length, 1);
+        assert.equal(results[0].verdict, 'unresolved', label);
+        assert.equal(results[0].reasons[0].kind, kind, label);
+        assert.equal(results[0].reasons[0].detail, failure.error || '404', label);
+    }
+}
+console.log('Passed: main frames, ordinary/RSC resources and malformed prefetch headers retain deferred failures');
+
+const headersManagerStart = traffic.indexOf('const requestHeadersManager =');
+const headersManagerCode = traffic.slice(headersManagerStart,
+    traffic.indexOf('\n/******************************************************************************/', headersManagerStart));
+for ( const event of [ 'onBeforeRedirect', 'onCompleted', 'onErrorOccurred' ] ) {
+    const { clock, hooks, job, results } = recoveryFixture();
+    const listeners = {};
+    const calls = [];
+    const forwarded = [];
+    const manager = vm.runInNewContext(headersManagerCode + ';requestHeadersManager', {
+        isGecko: true,
+        browser: { webRequest: Object.fromEntries([
+            'onSendHeaders', 'onBeforeRedirect', 'onCompleted', 'onErrorOccurred',
+        ].map(name => [ name, { addListener: (callback, _filter, extraInfo) => {
+            assert.equal(listeners[name], undefined, `${name}: register once`);
+            listeners[name] = callback;
+            if ( name === 'onSendHeaders' ) {
+                assert.deepEqual(Array.from(extraInfo), [ 'requestHeaders' ]);
+            }
+        } } ])) },
+        inspectionRequestFinished: (details, headers) => {
+            calls.push([ 'handler', manager.requests.has(details.requestId) ]);
+            forwarded.push({ details, headers });
+            hooks.inspectionRequestFinished(details, headers);
+        },
+    });
+    const lookup = manager.lookup.bind(manager);
+    manager.lookup = details => {
+        calls.push([ 'lookup', manager.requests.has(details.requestId) ]);
+        return lookup(details);
+    };
+    const deleteRequest = manager.requests.delete.bind(manager.requests);
+    manager.requests.delete = id => {
+        calls.push([ 'delete', manager.requests.has(id) ]);
+        return deleteRequest(id);
+    };
+    manager.start();
+    const headers = nextPrefetchHeaders.map(header => ({ ...header }));
+    listeners.onSendHeaders({ requestId: event, requestHeaders: headers });
+    manager.requests.set('unrelated', [ { name: 'Purpose', value: 'navigate' } ]);
+    job.requests.add(event);
+    job.contentReadyAt = undefined;
+    const details = {
+        tabId: 1, requestId: event, type: 'xmlhttprequest', url: nextPrefetchURL,
+        // Only onSendHeaders has the real request headers.
+        requestHeaders: [ { name: 'Purpose', value: 'navigate' } ],
+        ...(event === 'onErrorOccurred' ? { error: 'NS_ERROR_FAILURE' }
+            : event === 'onBeforeRedirect' ? { statusCode: 302, redirectUrl: url }
+                : { statusCode: 404 }),
+    };
+    listeners[event](details);
+    assert.deepEqual(calls, [ [ 'lookup', true ], [ 'delete', true ], [ 'handler', false ] ], event);
+    assert.equal(forwarded[0].details, details);
+    assert.equal(forwarded[0].headers, headers, `${event}: forward the actual stored headers, not terminal-event data`);
+    assert.equal(manager.requests.has(event), false);
+    assert.equal(manager.requests.has('unrelated'), true, 'Do not remove other requests');
+    assert.equal(job.recovery, undefined, `${event}: the real handler recognizes the prefetch`);
+    await clock.advance(23000);
+    assert.equal(results[0].verdict, 'candidate', event);
+
+    calls.length = 0;
+    const missing = { ...details, requestId: 'no-send-headers' };
+    listeners[event](missing);
+    assert.deepEqual(calls, [ [ 'lookup', false ], [ 'delete', false ], [ 'handler', false ] ]);
+    assert.equal(forwarded[1].headers.length, 0, `${event}: missing native headers default to an empty list`);
+}
+console.log('Passed: native redirect/completed/error callbacks look up real request headers before deleting their records');
 
 for ( const failure of [ 'http', 'resource', 'navigation', 'completion' ] ) {
     const { clock, hooks, handlers, job, results, state, fail } = recoveryFixture();

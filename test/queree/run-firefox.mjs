@@ -59,6 +59,8 @@ const readinessExpected = {
     fetching: 'exclude',
     polling: 'unresolved',
     minimal: 'candidate',
+    prefetch: 'candidate',
+    'prefetch-ad': 'exclude',
     image: 'candidate',
     'empty-svg': 'unresolved',
     'empty-video': 'unresolved',
@@ -208,6 +210,16 @@ const server = createServer((request, response) => {
         const kind = request.url.slice('/readiness/'.length);
         const ad = 'fetch("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js")';
         switch ( kind ) {
+        case 'prefetch':
+            response.end(page('<p>Readable page with an optional future-page fetch.</p><script>fetch("/readiness/prefetch-data",{headers:{"Next-Router-Prefetch":"1","RSC":"1"}})</script>'));
+            break;
+        case 'prefetch-data':
+            response.statusCode = 404;
+            response.end(page('<p>Future page unavailable.</p>'));
+            break;
+        case 'prefetch-ad':
+            response.end(page('<p>Advertising is still checked during prefetch.</p><script>fetch("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",{headers:{"Next-Router-Prefetch":"1"}})</script>'));
+            break;
         case 'blank-200':
         case 'blank-202':
             response.statusCode = kind === 'blank-202' ? 202 : 200;
@@ -344,8 +356,20 @@ const server = createServer((request, response) => {
         response.end(page(`
             <main id="search">
                 <div class="MjjYud" id="platform-result"><a href="http://reddit.localhost:${port}/r/test/comments/fixture"><h3>Platform post</h3></a></div>
+                ${['clean', 'hidden', 'paid'].map(kind => `<div class="MjjYud" id="platform-${kind}"><a href="http://reddit.localhost:${port}/r/test/comments/fixture${kind}"><h3>${kind} post</h3></a></div>`).join('')}
             </main>
         `, 'Platform fixture'));
+        return;
+    }
+    const platformKind = /^\/r\/test\/comments\/fixture(clean|hidden|paid)\/?$/.exec(request.url)?.[1];
+    if ( platformKind ) {
+        const id = `t3_fixture${platformKind}`;
+        response.end(page(`<style>.hidden{display:none}</style>
+            <shreddit-post id="${id}"><h1>Independent contributor post</h1>
+            <shreddit-brand-affiliate-tag post-id="${id}">${platformKind === 'clean' ? ''
+                : `<span class="brand-affiliate-tag${platformKind === 'hidden' ? ' hidden' : ''}">Brand Affiliate</span>`}</shreddit-brand-affiliate-tag>
+            <shreddit-brand-affiliate-tag post-id="t3_other"><span class="brand-affiliate-tag">Another post's disclosure</span></shreddit-brand-affiliate-tag>
+            </shreddit-post>`));
         return;
     }
     if ( request.url?.startsWith('/search-errors') ) {
@@ -992,6 +1016,9 @@ async function waitForResults(endpoint, session, timeout = 180000) {
                 redirectPlatformHidden: hidden('#redirect-platform-result'),
                 navigationHidden: hidden('#navigation-result'),
                 platformHidden: hidden('#platform-result'),
+                platformCleanHidden: hidden('#platform-clean'),
+                platformInactiveHidden: hidden('#platform-hidden'),
+                platformPaidHidden: hidden('#platform-paid'),
                 bingHidden: hidden('#bing-result'),
                 bingPrefixHidden: hidden('#bing-prefix-result'),
                 bingDirectHidden: hidden('#bing-direct-result'),
@@ -1907,6 +1934,9 @@ try {
     const platformDefault = await waitForResults(endpoint, session);
     if (
         platformDefault.platformHidden !== false ||
+        platformDefault.platformCleanHidden !== false ||
+        platformDefault.platformInactiveHidden !== false ||
+        platformDefault.platformPaidHidden !== true ||
         platformDefault.unresolved !== 1 ||
         platformDefault.reasons[0]?.reason !== 'platform_post_unrecognized'
     ) {
@@ -1917,7 +1947,8 @@ try {
     });
     await navigate(endpoint, session, `${origin}/search-platform?community=off`);
     const platformDisabled = await waitForResults(endpoint, session);
-    if ( platformDisabled.platformHidden !== true ) {
+    if ( platformDisabled.platformHidden !== true || platformDisabled.platformCleanHidden !== true ||
+        platformDisabled.platformInactiveHidden !== true || platformDisabled.platformPaidHidden !== true ) {
         throw new Error(`Community control did not hide result: ${JSON.stringify(platformDisabled)}`);
     }
     await configureAside(endpoint, session, extensionURL, {
