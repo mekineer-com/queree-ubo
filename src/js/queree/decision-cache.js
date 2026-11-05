@@ -83,7 +83,8 @@ export function canonicalPageURL(rawURL) {
 
 function liveEntry(value, day) {
     return Array.isArray(value) &&
-        value.length === 3 &&
+        (value.length === 3 ||
+            (value.length === 4 && value[0] === 'p' && typeof value[3] === 'boolean')) &&
         [ 'p', 'x' ].includes(value[0]) &&
         Number.isInteger(value[1]) &&
         value[1] > day &&
@@ -227,6 +228,7 @@ class DecisionCache {
                 return {
                     verdict: value[0] === 'p' ? 'candidate' : 'exclude',
                     observed_at: new Date(value[2]).toISOString(),
+                    ...(value.length === 4 ? { single_domain: value[3] } : {}),
                 };
             });
             this.serial = run.catch(( ) => { });
@@ -255,6 +257,9 @@ class DecisionCache {
                     Math.min(day, Math.floor(observed / millisecondsPerDay)) + lifetime,
                     observed,
                 ];
+                if ( decision.verdict === 'candidate' && typeof decision.single_domain === 'boolean' ) {
+                    value.push(decision.single_domain);
+                }
                 if ( value[1] <= day ) { continue; }
                 const previous = entries.get(key);
                 if ( previous !== undefined && observed < previous[2] ) { continue; }

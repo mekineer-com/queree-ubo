@@ -402,11 +402,54 @@ for ( const verdict of [ 'candidate', 'exclude' ] ) {
 }
 console.log('Passed: precise observation ordering and current cache shape');
 
+{
+    const storage = new MemoryStorage();
+    const cache = createDecisionCache(storage, { now: () => freshnessTime });
+    const url = 'https://measured.example/article';
+    for ( const single_domain of [ undefined, true, false ] ) {
+        await cache.put([{ url, verdict: 'candidate', single_domain }], fingerprint);
+        const restored = createDecisionCache(storage, { now: () => freshnessTime });
+        const observation = await restored.getObservation(url, fingerprint);
+        assert.equal(observation.verdict, 'candidate');
+        assert.equal(observation.single_domain, single_domain);
+        assert.equal(Object.hasOwn(observation, 'single_domain'), single_domain !== undefined);
+        assert.equal([...storage.data.values()][0].length, single_domain === undefined ? 3 : 4);
+    }
+    await cache.put([{ url, verdict: 'unresolved' }], fingerprint);
+    assert.equal((await cache.getObservation(url, fingerprint)).single_domain, false,
+        'Failed remeasurement does not overwrite a reusable intrinsic pass');
+    await cache.put([{ url, verdict: 'exclude', single_domain: true }], fingerprint);
+    assert.equal([...storage.data.values()][0].length, 3, 'Exclusions never retain a characteristic');
+    assert.equal(Object.hasOwn(await cache.getObservation(url, fingerprint), 'single_domain'), false);
+}
+
 const controller = readFileSync(new URL('../../src/js/queree/controller.js', import.meta.url), 'utf8');
 const prepareStart = controller.indexOf('items.map(async rawItem => {', controller.indexOf('const prepared ='));
 const prepareEnd = controller.indexOf('\n        }));', prepareStart);
 assert(prepareStart !== -1 && prepareEnd > prepareStart);
 const prepareSource = controller.slice(prepareStart + 'items.map('.length, prepareEnd + '\n        }'.length);
+for ( const requireSingleDomain of [ false, true ] ) {
+    for ( const single_domain of [ undefined, false, true ] ) {
+        const observation = { verdict: 'candidate', single_domain, observed_at: new Date(freshnessTime).toISOString() };
+        const context = {
+            getContributionEpoch: () => undefined,
+            listedDomainReasons: () => [], adultDomainLists: [],
+            sourceDecision: () => undefined, deterministicExclusionReasons: () => [],
+            currentSettings: { requireSingleDomain, sourceControls: {} },
+            useDecisionCache: true, cacheFingerprint: fingerprint,
+            decisionCache: { getObservation: async () => observation },
+        };
+        const cachedRecordSource = controller.slice(controller.indexOf('function cachedRecord('),
+            controller.indexOf('async function candidateRecord('));
+        context.cachedRecord = vm.runInNewContext(`${cachedRecordSource}; cachedRecord`);
+        const prepare = vm.runInNewContext(`(${prepareSource})`, context);
+        const result = await prepare({ url: 'https://measured.example/' });
+        const reuse = requireSingleDomain === false || single_domain !== undefined;
+        assert.equal(result.decision?.verdict, reuse ? 'candidate' : undefined);
+        assert.equal(result.decision?.single_domain, reuse ? single_domain : undefined);
+        if ( reuse === false ) { assert.equal(result.item.url, 'https://measured.example/'); }
+    }
+}
 for ( const previousVerdict of [ undefined, 'candidate', 'exclude' ] ) {
     const preparationCache = createDecisionCache(new MemoryStorage(), { now: () => freshnessTime });
     const observed_at = new Date(freshnessTime - 864e5).toISOString();
@@ -462,7 +505,7 @@ const callbackStart = controller.indexOf('.then(', lookupStart) + '.then('.lengt
 const callbackEnd = controller.indexOf(').catch(( ) => { });', callbackStart);
 assert(lookupStart !== -1 && callbackStart > lookupStart && callbackEnd > callbackStart);
 const sharedReplySource = controller.slice(callbackStart, callbackEnd);
-for ( const scenario of [ 'completed', 'pending-write', 'no-cache', 'finished', 'stale', 'disabled', 'write-during-lookup', 'write-after-read', 'clear-after-read' ] ) {
+for ( const scenario of [ 'completed', 'pending-write', 'no-cache', 'finished', 'stale', 'disabled', 'write-during-lookup', 'write-after-read', 'clear-after-read', 'measured', 'measurement-needed' ] ) {
     const replyCache = createDecisionCache(new MemoryStorage(), { now: () => freshnessTime });
     const url = 'https://simultaneous.example/page';
     const searchA = { id: 'search-a', url, finished: false };
@@ -470,6 +513,7 @@ for ( const scenario of [ 'completed', 'pending-write', 'no-cache', 'finished', 
     assert.equal(await replyCache.get(searchA.url, fingerprint), undefined);
     assert.equal(await replyCache.get(searchB.url, fingerprint), undefined);
     const local = { url, verdict: 'candidate', observed_at: new Date(freshnessTime).toISOString() };
+    if ( scenario === 'measured' ) { local.single_domain = false; }
     let localWrite = [ 'no-cache', 'write-during-lookup', 'write-after-read' ].includes(scenario)
         ? Promise.resolve()
         : replyCache.put([ local ], fingerprint);
@@ -482,6 +526,7 @@ for ( const scenario of [ 'completed', 'pending-write', 'no-cache', 'finished', 
     let reads = 0;
     const context = {
         batchJobs: new Set([ searchB ]),
+        currentSettings: { requireSingleDomain: [ 'measured', 'measurement-needed' ].includes(scenario) },
         cacheFingerprint: fingerprint,
         normalizeShareableURL: canonicalPageURL,
         staleBatchReason: () => stale,
@@ -528,7 +573,7 @@ for ( const scenario of [ 'completed', 'pending-write', 'no-cache', 'finished', 
     };
     await sharedReply([ hit ]);
     await localWrite;
-    if ( [ 'finished', 'stale', 'disabled' ].includes(scenario) ) {
+    if ( [ 'finished', 'stale', 'disabled', 'measurement-needed' ].includes(scenario) ) {
         assert.equal(finished.length, 0, `Shared reply must recheck ${scenario} after awaiting metadata`);
         assert.equal(dispatches, 0);
     } else {
@@ -541,6 +586,7 @@ for ( const scenario of [ 'completed', 'pending-write', 'no-cache', 'finished', 
         assert.equal(result.cached, true, 'Reused decisions must bypass contribution uploads');
         assert.equal(result.server_sourced, newer === false);
         assert.equal(result.reasons.length, newer ? 0 : hit.reasons.length);
+        assert.equal(result.single_domain, local.single_domain);
         assert.equal(dispatches, 1);
     }
     assert.equal(reads, [ 'write-during-lookup', 'write-after-read', 'clear-after-read' ].includes(scenario) ? 2 : 1,
@@ -587,6 +633,7 @@ for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled
     let dispatches = 0;
     const context = {
         batchJobs: new Set([ searchB ]), cacheFingerprint: fingerprint,
+        currentSettings: { requireSingleDomain: false },
         normalizeShareableURL: canonicalPageURL,
         staleBatchReason: () => stale, settings: () => ({ enabled }),
         decisionCache: {

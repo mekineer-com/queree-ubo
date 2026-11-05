@@ -19,6 +19,8 @@ import {readFileSync} from 'node:fs';
 import { restrictedSourceNamespaceFromHostname } from '../../src/js/queree/restricted-namespaces.js';
 import vm from 'node:vm';
 import { withoutTextDirective } from '../../src/js/queree/decision-cache.js';
+import { domainFromHostname } from '../../src/js/uri-utils.js';
+import publicSuffixList from '../../src/lib/publicsuffixlist/publicsuffixlist.js';
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const domainIndex = readFileSync(root + '/src/assets/queree/domain-index.bin');
 loadDomainIndexFromBuffer(domainIndex.buffer.slice(
@@ -510,6 +512,58 @@ assert.match(commerceProbe, /scriptContentLength >= 256 \* 1024/);
 assert.match(commerceProbe, /const page = globalThis\.wrappedJSObject/);
 assert.doesNotMatch(controller, /scriptletsInjector|queree-.*marker/);
 console.log('Passed: inspection concurrency and commerce payloads are bounded');
+for ( const requireSingleDomain of [ false, true ] ) {
+    for ( const [ verdict, single_domain ] of [
+        [ 'candidate', true ], [ 'candidate', false ], [ 'candidate', undefined ],
+        [ 'unresolved', undefined ], [ 'exclude', undefined ],
+    ] ) {
+        const labels = [];
+        const context = {
+            requireSingleDomain,
+            selectorsForExcludedResult: () => [ '#result' ],
+            document: { createElement: () => ({ dataset: {} }) },
+        };
+        const apply = vm.runInNewContext(source.slice(source.indexOf('    function apply('),
+            source.indexOf('    async function refreshCharacteristic(')) + '; apply', context);
+        const decision = { verdict, ...(single_domain === undefined ? {} : { single_domain }) };
+        const unchanged = JSON.stringify(decision);
+        const selectors = [];
+        apply({ anchor: {}, heading: { after: label => labels.push(label) } }, decision, selectors);
+        const mismatch = requireSingleDomain && verdict !== 'exclude' && single_domain !== true;
+        assert.equal(selectors.length, verdict === 'exclude' || mismatch ? 1 : 0);
+        assert.equal(JSON.stringify(decision), unchanged, 'A preference never changes the intrinsic decision');
+        if ( mismatch ) {
+            assert.equal(labels[0].textContent, single_domain === false
+                ? 'Not single-domain' : 'Single-domain unconfirmed');
+        }
+        if ( verdict === 'candidate' && !mismatch ) { assert.equal(labels.length, 0); }
+    }
+}
+{
+    const context = {
+        requireSingleDomain: true,
+        recorded: new Map([
+            [ 'measured', { verdict: 'candidate', single_domain: false } ],
+            [ 'unknown', { verdict: 'candidate' } ],
+            [ 'excluded', { verdict: 'exclude' } ],
+        ]),
+        excludedSelectors: new Set([ '#old' ]),
+        exclusionStylesheets: new Map([ [ 'old hide', 'old mark' ] ]),
+        processed: new WeakSet(), document: { querySelectorAll: () => [] },
+        changeStylesheets: async (add, remove) => {
+            assert.deepEqual(Array.from(add), []);
+            assert.deepEqual(Array.from(remove), [ 'old hide', 'old mark' ]);
+        },
+        scheduleScan() {},
+    };
+    const refresh = vm.runInNewContext(source.slice(source.indexOf('    async function refreshCharacteristic('),
+        source.indexOf('    function emptySourceStatus(')) + '; refreshCharacteristic', context);
+    await refresh();
+    assert.deepEqual([...context.recorded.keys()], [ 'measured', 'excluded' ]);
+    assert.equal(context.excludedSelectors.size, 0);
+    assert.equal(context.exclusionStylesheets.size, 0);
+}
+console.log('Passed: single-domain presentation preserves intrinsic decisions and restores retained observations');
 assert.match(controller, /cancelJobs\(batchJobs, 'batch_timeout'\)/);
 const inspectionBatch = controller.slice(
     controller.indexOf('export async function inspectResults('),
@@ -548,7 +602,7 @@ for ( const restoring of [ false, true ] ) {
         source.indexOf('    function stop(')
     );
     const scanContext = {
-        enabled: true, generation: 1, restoreGeneration: 0, running: false, rescan: false,
+        enabled: true, requireSingleDomain: false, generation: 1, restoreGeneration: 0, running: false, rescan: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         activeBatchId: undefined, scanTimer: undefined,
         activeItems: new Map(), recorded, processed,
@@ -602,7 +656,7 @@ for ( const phase of [ 'preparation', 'reply', 'presentation' ] ) {
     let onMessage;
     let progressUpdates = 0;
     const scanContext = {
-        enabled: true, generation: 1, restoreGeneration: 0, running: false, rescan: false,
+        enabled: true, requireSingleDomain: false, generation: 1, restoreGeneration: 0, running: false, rescan: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         activeBatchId: undefined, scanTimer: undefined, summaryTimer: undefined,
         panel: undefined, status: undefined, style: undefined, toggle: undefined,
@@ -927,6 +981,8 @@ const captureCandidate = vm.runInNewContext('(' + controller.slice(
         },
     } },
     record: (_job, verdict, reasons = []) => ({ verdict, reasons }),
+    domainFromHostname,
+    URL,
     withoutTextDirective,
 });
 const captureJob = {
@@ -935,6 +991,7 @@ const captureJob = {
     finished: false,
     loaded: true,
     navigationId: 1,
+    requestHosts: new Set([ new URL(url).hostname ]),
     rootHeaders: {},
     tabId: 1,
     xRobotsTags: [ 'noindex' ],
@@ -965,6 +1022,26 @@ assert.deepEqual(
 );
 console.log('Passed: worker capture is opt-in and bound to the inspected document');
 
+captureTabURL = url;
+publicSuffixList.parse('net\norg\ncom\nio\ngithub.io\n', value => value);
+for ( const [ finalURL, hosts, platform, expected ] of [
+    [ url, [ 'example.net', 'images.example.net' ], undefined, true ],
+    [ url, [ 'example.net', 'fonts.example.org' ], undefined, false ],
+    [ url, [], undefined, undefined ],
+    [ 'https://alice.github.io/page', [ 'alice.github.io' ], undefined, true ],
+    [ 'https://alice.github.io/page', [ 'alice.github.io', 'bob.github.io' ], undefined, false ],
+    [ url, [ 'example.net' ], 'reddit.com', undefined ],
+    [ url, [ 'example.net', 'cdn.example.org' ], 'reddit.com', false ],
+] ) {
+    captureTabURL = finalURL;
+    const result = await captureCandidate({
+        ...captureJob, captureDocument: false, platform,
+        destinationURL: finalURL, requestHosts: new Set(hosts),
+    }, 1, finalURL);
+    assert.equal(result.verdict, 'candidate');
+    assert.equal(result.single_domain, expected, `${finalURL}: ${hosts}`);
+    assert.equal(Object.hasOwn(result, 'single_domain'), expected !== undefined);
+}
 captureTabURL = url;
 for ( const invalidate of [
     job => { job.navigationId += 1; job.loaded = false; },
@@ -1240,6 +1317,10 @@ const bundledContext = {
     deterministicExclusionReasons: () => [{ kind: 'commercial_domain' }],
     decisionCache: {
         get: async (url, fingerprint) => bundledCache.get(fingerprint + url),
+        getObservation: async (url, fingerprint) => {
+            const verdict = await bundledContext.decisionCache.get(url, fingerprint);
+            return verdict === undefined ? undefined : { verdict };
+        },
         put: async (decisions, fingerprint) => {
             for ( const decision of decisions ) {
                 bundledCache.set(fingerprint + decision.url, decision.verdict);
@@ -1378,7 +1459,7 @@ const redirectHooks = vm.runInNewContext(
     controller.slice(controller.indexOf('export function filterInspectionRequest('),
         controller.indexOf('function cancelJobs(')).replace(/^export /gm, '') +
     ';({ filterInspectionRequest, filterInspectionHeaders, scheduleCompletion, inspectionRequestFinished })', {
-        inspectionTabs: redirectTabs, Date, settleDelay: 3000,
+        inspectionTabs: redirectTabs, Date, URL, settleDelay: 3000,
         setTimeout: callback => { redirectTimers.set(++nextRedirectTimer, callback); return nextRedirectTimer; },
         clearTimeout: id => redirectTimers.delete(id),
         completed: () => { redirectDecision = 'completed'; },
@@ -1471,6 +1552,7 @@ console.log('Passed: blocked redirect destinations survive request/header exclus
     redirectHooks.scheduleCompletion(job);
     const timer = job.settleTimer;
     assert.equal(redirectHooks.filterInspectionRequest(request, 'socket').cancel, false);
+    assert.equal(job.requestHosts.has('personal.example'), true);
     redirectHooks.inspectionRequestFinished({ tabId: 1, requestId: 'socket', type: 'websocket', statusCode: 101 });
     assert.equal(job.requests.size, 0);
     assert.equal(redirectTimers.has(timer), true, 'A late socket preserves the document completion timer');
@@ -1492,6 +1574,8 @@ console.log('Passed: blocked redirect destinations survive request/header exclus
     job.platform = 'reddit.com';
     redirectDecision = undefined;
     assert.equal(redirectHooks.filterInspectionRequest(request, 'platform-ad-socket').cancel, true);
+    assert.equal(job.requestHosts.has('personal.example'), true,
+        'The existing host collection sees even blocked external sockets');
     assert.equal(redirectDecision, undefined, 'Platform advertising is blocked without excluding the contribution');
 }
 console.log('Passed: late WebSockets preserve completion, ordinary request tracking and platform/ad policy');

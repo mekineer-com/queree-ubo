@@ -163,6 +163,17 @@ assert(contributionDocument({ ...capture, document: {
 } }, producer('a')));
 state = emptyState();
 const captured = contributionObservation(capture, producer('a'));
+for ( const single_domain of [ true, false ] ) {
+    const measured = contributionObservation({ ...capture, single_domain }, producer('a'));
+    assert.equal(measured.decision.single_domain, single_domain);
+    assert.equal(Object.hasOwn(measured.document, 'single_domain'), false);
+    const queued = enqueue(emptyState(), [{ id: 'measured', ...measured }], 5000);
+    const restored = sanitizeState(queued, 5000);
+    assert.equal(nextBatch(restored).payload.decision.single_domain, single_domain);
+    queued.outbox[0].decision.single_domain = 'true';
+    assert.equal(sanitizeState(queued, 5000).outbox.length, 0);
+}
+assert.equal(Object.hasOwn(captured.decision, 'single_domain'), false);
 state = enqueue(state, [{
     id: 'document', ...captured,
 }], 5000);
@@ -184,6 +195,15 @@ const excluded = contributionObservation({
     shared_compatibility: { advertising: `sha256:${'a'.repeat(64)}` },
 }, producer('a'));
 assert.equal(excluded.document, undefined);
+assert.equal(Object.hasOwn(contributionObservation({
+    verdict: 'exclude', original_url: 'https://example.com/',
+    observed_at: new Date().toISOString(), single_domain: true,
+    reasons: [ { kind: 'advertising' } ],
+}, producer('a')).decision, 'single_domain'), false);
+const invalidExclusion = enqueue(emptyState(), [{
+    id: 'invalid', ...excluded, decision: { ...excluded.decision, single_domain: false },
+}], 5000);
+assert.equal(sanitizeState(invalidExclusion, 5000).outbox.length, 0);
 assert.equal(excluded.result.url, 'https://example.com/page?id=1#/chapter');
 assert.deepEqual(excluded.decision.reasons, [{ kind: 'advertising', rule: '||ads.example^', host: 'ads.example' }]);
 const adult = contributionObservation({

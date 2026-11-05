@@ -123,7 +123,7 @@ import zipfile
 
 with zipfile.ZipFile(sys.argv[1]) as archive:
     manifest = json.loads(archive.read("manifest.json"))
-    if manifest.get("name") != "Quer.ee":
+    if manifest.get("name") != "uBlock Origin + Quer.ee":
         raise SystemExit("XPI has wrong product name")
     if manifest.get("version") != sys.argv[2]:
         raise SystemExit("XPI has wrong version")

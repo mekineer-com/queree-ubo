@@ -37,6 +37,80 @@ body {
     margin-top: 1rem;
 }
 
+.queree-search-options {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 1.5rem;
+    max-width: 54rem;
+    margin: 1.5rem 0;
+}
+
+.queree-search-options > section {
+    min-width: 0;
+}
+
+.queree-search-options h2 {
+    margin: 0;
+}
+
+.queree-search-options label {
+    align-items: flex-start;
+}
+
+.queree-corporate-option {
+    gap: 0.4em;
+}
+
+.queree-corporate-indicator {
+    position: relative;
+    display: inline-block;
+    flex: none;
+    width: 1ch;
+    color: #b42318;
+    font-weight: 700;
+    text-align: center;
+    visibility: hidden;
+}
+
+.queree-corporate-indicator.enabled {
+    visibility: visible;
+}
+
+:root.dark .queree-corporate-indicator {
+    color: #ff746c;
+}
+
+.queree-corporate-indicator::after {
+    content: attr(aria-label);
+    position: absolute;
+    z-index: 1;
+    inset-inline-end: 0;
+    bottom: calc(100% + 0.4em);
+    width: max-content;
+    max-width: min(17rem, 75vw);
+    padding: 0.5em 0.75em;
+    border: 1px solid var(--surface-3);
+    border-radius: var(--button-border-radius);
+    color: var(--ink-1);
+    background: var(--surface-0);
+    font-size: var(--font-size-smaller);
+    font-weight: 400;
+    text-align: start;
+    visibility: hidden;
+}
+
+.queree-corporate-indicator.enabled:hover::after,
+.queree-corporate-indicator.enabled:focus::after,
+.queree-corporate-option:focus-within .queree-corporate-indicator.enabled::after {
+    visibility: visible;
+}
+
+@media (max-width: 760px) {
+    .queree-search-options {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
 @media (max-width: 480px) {
     .queree-intro {
         margin: 1rem 0.5rem 1.5rem;

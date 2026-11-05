@@ -30,11 +30,23 @@
 <div class="fieldset">
     <div class="fieldset-header">Quer.ee</div>
     <div class="li"><label><span class="input checkbox"><input type="checkbox" data-setting-name="quereeEnabled" data-setting-type="bool"><svg viewBox="0 0 24 24"><path d="M1.73,12.91 8.1,19.28 22.79,4.59"/></svg></span><span>Filter Google and Bing results locally</span></label></div>
+    <div class="queree-search-options">
+    <section aria-labelledby="queree-categories-heading">
+    <h2 id="queree-categories-heading" class="fieldset-header">Site categories</h2>
+    <p class="synopsis">Choose which kinds of sites to include.</p>
     <div class="li"><label><span class="input checkbox"><input type="checkbox" data-setting-name="quereeIncludeCommunityContributions" data-setting-type="bool"><svg viewBox="0 0 24 24"><path d="M1.73,12.91 8.1,19.28 22.79,4.59"/></svg></span><span>Community contributions</span></label></div>
     <div class="li"><label><span class="input checkbox"><input type="checkbox" data-setting-name="quereeIncludePublicInterestOrganizations" data-setting-type="bool"><svg viewBox="0 0 24 24"><path d="M1.73,12.91 8.1,19.28 22.79,4.59"/></svg></span><span>Public-interest organizations</span></label></div>
     <div class="li"><label><span class="input checkbox"><input type="checkbox" data-setting-name="quereeIncludeGovernmentEducation" data-setting-type="bool"><svg viewBox="0 0 24 24"><path d="M1.73,12.91 8.1,19.28 22.79,4.59"/></svg></span><span>Government and education</span></label></div>
     <div class="li"><label><span class="input checkbox"><input type="checkbox" data-setting-name="quereeIncludeProfessionalPublications" data-setting-type="bool"><svg viewBox="0 0 24 24"><path d="M1.73,12.91 8.1,19.28 22.79,4.59"/></svg></span><span>Professional publications</span></label></div>
-    <div class="li"><label><span class="input checkbox"><input type="checkbox" data-setting-name="quereeIncludeCommercialCorporate" data-setting-type="bool"><svg viewBox="0 0 24 24"><path d="M1.73,12.91 8.1,19.28 22.79,4.59"/></svg></span><span>Commercial and corporate sites</span></label></div>
+    <div class="li queree-corporate-option"><label><span class="input checkbox"><input type="checkbox" data-setting-name="quereeIncludeCommercialCorporate" data-setting-type="bool"><svg viewBox="0 0 24 24"><path d="M1.73,12.91 8.1,19.28 22.79,4.59"/></svg></span><span>Corporate information</span></label><span id="quereeCorporateIndicator" class="queree-corporate-indicator" role="img" aria-label="Corporate sites are included." tabindex="-1">!</span></div>
+    </section>
+    <section aria-labelledby="queree-characteristics-heading">
+    <h2 id="queree-characteristics-heading" class="fieldset-header">Site characteristics</h2>
+    <p class="synopsis">Apply these conditions to whichever categories you include.</p>
+    <div class="li"><label><span class="input checkbox"><input type="checkbox" data-setting-name="quereeRequireSingleDomain" data-setting-type="bool" aria-describedby="queree-single-domain-description"><svg viewBox="0 0 24 24"><path d="M1.73,12.91 8.1,19.28 22.79,4.59"/></svg></span><span>Single-domain pages</span></label></div>
+    <p id="queree-single-domain-description" class="synopsis">Loads resources only from its own domain. Links to other websites are fine.</p>
+    </section>
+    </div>
     <div class="li"><label>Simultaneous inspections&nbsp;<input type="number" min="1" max="8" data-setting-name="quereeSimultaneousInspections" data-setting-type="value"></label></div>
     <div class="li"><label><span class="input checkbox"><input id="quereeCleanHistory" type="checkbox" data-setting-name="quereeCleanHistory" data-setting-type="bool"><svg viewBox="0 0 24 24"><path d="M1.73,12.91 8.1,19.28 22.79,4.59"/></svg></span><span>Remove inspection-only history when safe</span></label></div>
     <div class="li synopsis">Known prior and ordinary visits are kept; an indistinguishable simultaneous visit may also be removed, and Firefox Sync may propagate deletion to other devices.</div>

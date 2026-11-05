@@ -121,6 +121,7 @@ const userSettingsDefault = {
     popupPanelSections: 0b111,
     prefetchingDisabled: true,
     quereeEnabled: true,
+    quereeRequireSingleDomain: false,
     quereeIncludeCommercialCorporate: false,
     quereeIncludeCommunityContributions: true,
     quereeIncludeGovernmentEducation: true,

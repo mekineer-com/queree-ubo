@@ -52,6 +52,7 @@ import assets from '../assets.js';
 import cacheStorage from '../cachestorage.js';
 import commerceFingerprints from './vendor/commerce-fingerprints.js';
 import { detect } from './vendor/opentechalyzer/detect/engine.js';
+import { domainFromHostname } from '../uri-utils.js';
 import { isLANAddress } from '../static-net-filtering.js';
 import { normalizeShareableURL } from './contribution-core.js';
 import { onBroadcast } from '../broadcast.js';
@@ -169,6 +170,7 @@ function now() {
 function settings() {
     return {
         enabled: µb.userSettings.quereeEnabled === true,
+        requireSingleDomain: µb.userSettings.quereeRequireSingleDomain === true,
         cleanHistory: µb.userSettings.quereeCleanHistory === true,
         sourceControls: {
             commercial_corporate:
@@ -339,13 +341,13 @@ function exclusionRecord(job, reasons) {
     return { ...record(job, 'exclude', reasons), url: url || job.url, final_url: url };
 }
 
-function cachedRecord(item, verdict) {
+function cachedRecord(item, observation) {
     return {
         schema: 1,
         id: item.id,
         url: item.url,
         original_url: item.url,
-        verdict,
+        ...observation,
         reasons: [],
         cached: true,
     };
@@ -394,6 +396,14 @@ async function candidateRecord(job, navigationId, url) {
     }
     const result = record(job, 'candidate');
     result.url = result.final_url = withoutTextDirective(tab.url);
+    const hostname = new URL(tab.url).hostname;
+    const domain = domainFromHostname(hostname) || hostname;
+    const external = Array.from(job.requestHosts).some(host =>
+        (domainFromHostname(host) || host) !== domain
+    );
+    if ( external || (job.platform === undefined && job.requestHosts.has(hostname)) ) {
+        result.single_domain = external === false;
+    }
     if ( documentError !== undefined ) { result.document_error = documentError; }
     if ( document === undefined ) { return result; }
     document.indexing_directives.complete =
@@ -1139,12 +1149,16 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
                 }
             }
             if ( useDecisionCache ) {
-                const verdict = await decisionCache.get(
+                const observation = await decisionCache.getObservation(
                     item.url,
                     cacheFingerprint
                 );
-                if ( verdict !== undefined ) {
-                    return { decision: cachedRecord(categorizedItem, verdict) };
+                if ( observation !== undefined && (
+                    observation.verdict === 'exclude' ||
+                    currentSettings.requireSingleDomain === false ||
+                    typeof observation.single_domain === 'boolean'
+                ) ) {
+                    return { decision: cachedRecord(categorizedItem, observation) };
                 }
             }
             return { item: categorizedItem };
@@ -1169,11 +1183,15 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
                     if ( job.finished ) { continue; }
                     const newer = cached !== undefined &&
                         Date.parse(cached.observed_at) > Date.parse(hit.observed_at);
+                    if ( newer && cached.verdict === 'candidate' &&
+                        currentSettings.requireSingleDomain &&
+                        typeof cached.single_domain !== 'boolean' ) { continue; }
                     const wasPaused = dispatchPaused;
                     dispatchPaused = true;
                     try {
                         finish(job, {
                             ...record(job, newer ? cached.verdict : 'exclude', newer ? [] : hit.reasons),
+                            ...(newer ? cached : {}),
                             observed_at: newer ? cached.observed_at : hit.observed_at,
                             server_sourced: newer === false, cached: true,
                         });
@@ -1215,6 +1233,7 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
                         url: item.url,
                         verdict: result.verdict,
                         observed_at: result.observed_at,
+                        single_domain: result.single_domain,
                     } ], cacheFingerprint)).catch(( ) => { });
                 }
             }
@@ -1233,6 +1252,7 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
                     id: result.id,
                     verdict: result.verdict,
                     reasons: result.reasons,
+                    single_domain: result.single_domain,
                 },
             }).catch(( ) => { });
             return result;
@@ -1528,6 +1548,7 @@ async function notifyEnabledChanged(enabled) {
         browser.tabs.sendMessage(tab.id, {
             what: 'quereeSettingsChanged',
             enabled,
+            requireSingleDomain: µb.userSettings.quereeRequireSingleDomain === true,
         }).catch(( ) => { });
     }
 }
@@ -1657,8 +1678,10 @@ browser.webNavigation.onErrorOccurred.addListener(details => {
 
 browser.storage.onChanged.addListener((changes, area) => {
     if ( area !== 'local' ) { return; }
-    if ( changes.quereeEnabled !== undefined ) {
-        const enabled = changes.quereeEnabled.newValue !== false;
+    if ( changes.quereeEnabled !== undefined || changes.quereeRequireSingleDomain !== undefined ) {
+        const enabled = changes.quereeEnabled !== undefined
+            ? changes.quereeEnabled.newValue !== false
+            : µb.userSettings.quereeEnabled === true;
         notifyEnabledChanged(enabled);
     }
     if ( changes.quereeSimultaneousInspections !== undefined ) {

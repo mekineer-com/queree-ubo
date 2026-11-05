@@ -18,6 +18,7 @@
     let processed = new WeakSet();
     let enabled = false;
     let settingEnabled = false;
+    let requireSingleDomain = false;
     let generation = 0;
     let restoreGeneration = 0;
     let running = false;
@@ -326,7 +327,7 @@
                 width: 100%; z-index: 2147483647;
             }
             #queree-results-control button { flex: none; margin-left: auto; }
-            .queree-unresolved { color: #8a4b00; font: 12px/1.3 sans-serif; }
+            .queree-unresolved, .queree-characteristic { color: #8a4b00; font: 12px/1.3 sans-serif; }
         `;
         document.documentElement.append(style);
         (document.querySelector(adapter.panelRoot) || document.body).prepend(panel);
@@ -343,7 +344,7 @@
             excluded.some(node => getComputedStyle(node).display !== 'none');
         status.textContent = hidingUnavailable || presentationFailed
             ? `Result hiding unavailable, ${unresolved} unresolved`
-            : `${excluded.length} excluded, ${unresolved} unresolved`;
+            : `${excluded.length} ${requireSingleDomain ? 'hidden' : 'excluded'}, ${unresolved} unresolved`;
     }
 
     function renderProgress() {
@@ -432,26 +433,53 @@
     }
 
     function apply(item, decision, pendingSelectors) {
-        if ( decision.verdict === 'exclude' ) {
+        const characteristicMismatch = requireSingleDomain &&
+            decision.verdict !== 'exclude' && decision.single_domain !== true;
+        if ( decision.verdict === 'exclude' || characteristicMismatch ) {
             const selectors = selectorsForExcludedResult(item.anchor);
             if ( selectors.length === 0 ) {
                 hidingUnavailable = true;
             } else {
                 pendingSelectors.push(...selectors);
             }
-            return;
+            if ( characteristicMismatch === false ) { return; }
         }
-        if ( decision.verdict !== 'unresolved' ) { return; }
-        if ( item.heading.nextElementSibling?.classList.contains('queree-unresolved') ) {
+        if ( decision.verdict !== 'unresolved' && characteristicMismatch === false ) { return; }
+        if ( item.heading.nextElementSibling?.matches('.queree-unresolved, .queree-characteristic') ) {
             return;
         }
         const label = document.createElement('div');
-        label.className = 'queree-unresolved';
+        label.className = decision.verdict === 'unresolved'
+            ? 'queree-unresolved' : 'queree-characteristic';
         const reason = decision.reasons?.[0];
         label.dataset.reason = reason?.kind || 'unresolved';
         label.title = reason?.detail || '';
-        label.textContent = 'Quer.ee could not inspect this result';
+        label.textContent = characteristicMismatch
+            ? decision.single_domain === false ? 'Not single-domain' : 'Single-domain unconfirmed'
+            : 'Quer.ee could not inspect this result';
         item.heading.after(label);
+    }
+
+    async function refreshCharacteristic() {
+        const clearing = changeStylesheets([], [
+            ...exclusionStylesheets.keys(),
+            ...exclusionStylesheets.values(),
+        ]);
+        excludedSelectors.clear();
+        exclusionStylesheets.clear();
+        for ( const node of document.querySelectorAll('.queree-unresolved, .queree-characteristic') ) {
+            node.remove();
+        }
+        if ( requireSingleDomain ) {
+            for ( const [ url, decision ] of recorded ) {
+                if ( decision.verdict === 'candidate' && typeof decision.single_domain !== 'boolean' ) {
+                    recorded.delete(url);
+                }
+            }
+        }
+        processed = new WeakSet();
+        await clearing;
+        scheduleScan();
     }
 
     function emptySourceStatus() {
@@ -537,7 +565,9 @@
         const freshItems = [];
         for ( const item of items ) {
             const decision = recorded.get(item.url);
-            if ( decision === undefined ) {
+            if ( decision === undefined || (requireSingleDomain &&
+                decision.verdict === 'candidate' && decision.cached === true &&
+                typeof decision.single_domain !== 'boolean') ) {
                 freshItems.push(item);
             } else {
                 apply(item, decision, pendingSelectors);
@@ -640,7 +670,7 @@
             ...exclusionStylesheets.keys(),
             ...exclusionStylesheets.values(),
         ]);
-        for ( const node of document.querySelectorAll('.queree-unresolved') ) {
+        for ( const node of document.querySelectorAll('.queree-unresolved, .queree-characteristic') ) {
             node.remove();
         }
         excludedSelectors.clear();
@@ -712,6 +742,9 @@
         }
         if ( message?.what === 'quereeSettingsChanged' ) {
             settingEnabled = message.enabled === true;
+            const changed = requireSingleDomain !== (message.requireSingleDomain === true);
+            requireSingleDomain = message.requireSingleDomain === true;
+            if ( changed && enabled ) { refreshCharacteristic(); }
             syncSearchMode();
             return;
         }
@@ -724,5 +757,6 @@
         what: 'getSettings',
     });
     settingEnabled = currentSettings?.enabled === true;
+    requireSingleDomain = currentSettings?.requireSingleDomain === true;
     syncSearchMode();
 })());

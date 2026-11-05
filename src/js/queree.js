@@ -29,6 +29,12 @@ function changeUserSetting(name, value) {
     });
 }
 
+function updateCorporateIndicator(enabled) {
+    const indicator = qs$('#quereeCorporateIndicator');
+    indicator.classList.toggle('enabled', enabled);
+    indicator.tabIndex = enabled ? 0 : -1;
+}
+
 function bindSettings(details) {
     for ( const checkbox of qsa$('[data-setting-type="bool"]') ) {
         const name = checkbox.dataset.settingName || '';
@@ -38,9 +44,15 @@ function bindSettings(details) {
             continue;
         }
         checkbox.checked = details[name] === true;
+        if ( name === 'quereeIncludeCommercialCorporate' ) {
+            updateCorporateIndicator(checkbox.checked);
+        }
         if ( name === 'quereeCleanHistory' ) { continue; }
         dom.on(checkbox, 'change', ev => {
             changeUserSetting(name, ev.target.checked);
+            if ( name === 'quereeIncludeCommercialCorporate' ) {
+                updateCorporateIndicator(ev.target.checked);
+            }
         });
     }
     const simultaneous = qs$('[data-setting-name="quereeSimultaneousInspections"]');

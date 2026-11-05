@@ -172,6 +172,9 @@ export function contributionObservation(value, producer) {
         return { url: finalURL || resultURL, result, decision, producer };
     }
     if ( value.verdict !== 'candidate' ) { return; }
+    if ( typeof value.single_domain === 'boolean' ) {
+        decision.single_domain = value.single_domain;
+    }
     for ( const [name, field, limit] of [
         [ 'title', 'result_title', 512 ], [ 'description', 'result_description', 1024 ],
     ] ) {
@@ -209,10 +212,13 @@ export function sanitizeState(raw, now = Date.now()) {
                 Number.isFinite(Date.parse(entry.decision.observed_at)) &&
                 (
                     (entry.decision.verdict === 'candidate' &&
+                        (entry.decision.single_domain === undefined ||
+                            typeof entry.decision.single_domain === 'boolean') &&
                         entry.document?.schema === 1 && entry.document.url === entry.url &&
                         typeof entry.document.title === 'string' &&
                         typeof entry.document.body === 'string') ||
                     (entry.decision.verdict === 'exclude' && entry.document === undefined &&
+                        entry.decision.single_domain === undefined &&
                         Array.isArray(entry.decision.reasons) &&
                         entry.decision.reasons.length > 0 && entry.decision.reasons.length <= 8 &&
                         entry.decision.reasons.every(reason => sharedReasonKinds.has(reason?.kind)))

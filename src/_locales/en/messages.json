@@ -1,10 +1,10 @@
 {
   "extName": {
-    "message": "Quer.ee",
+    "message": "uBlock Origin + Quer.ee",
     "description": "extension name."
   },
   "extShortDesc": {
-    "message": "Blocks ads and trackers, and locally filters Google and Bing results.",
+    "message": "Unofficial GPLv3 fork of uBlock Origin. Blocks ads and trackers, and locally filters Google and Bing results.",
     "description": "this will be in the Chrome web store: must be 132 characters or less"
   },
   "dashboardName": {
