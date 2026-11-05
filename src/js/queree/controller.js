@@ -66,6 +66,7 @@ const scrollInterval = 750;
 const scrollLimit = 20;
 const observationPeriod = 20000;
 const inspectionTimeout = 90000;
+const failureGrace = 10000;
 const batchTimeoutSlack = 10000;
 const resourceCleanupTimeout = 5000;
 const maxSimultaneousInspections = 8;
@@ -354,6 +355,8 @@ function cachedRecord(item, observation) {
 }
 
 async function candidateRecord(job, navigationId, url) {
+    if ( job.recovery?.reason !== undefined ) { return; }
+    const recovery = job.recovery;
     let document;
     let documentError;
     if ( job.captureDocument === true && job.localConnection ) {
@@ -371,7 +374,7 @@ async function candidateRecord(job, navigationId, url) {
         }
     }
     if (
-        job.finished || job.navigationId !== navigationId ||
+        job.finished || job.navigationId !== navigationId || job.recovery !== recovery ||
         job.loaded !== true
     ) { return; }
     let tab;
@@ -381,9 +384,14 @@ async function candidateRecord(job, navigationId, url) {
         return;
     }
     if (
-        job.finished || job.navigationId !== navigationId ||
+        job.finished || job.navigationId !== navigationId || job.recovery !== recovery ||
         job.loaded !== true
     ) { return; }
+    if ( challengeTitle.test(tab.title || '') || challengeURL.test(tab.url) ) {
+        recoverBeforeFailure(job, { kind: 'challenge_page' });
+        scheduleCompletion(job);
+        return;
+    }
     if (
         tab.url.split('#', 1)[0] !== job.destinationURL ||
         withoutTextDirective(tab.url) !== url ||
@@ -511,9 +519,54 @@ function finalizeJobResources(job) {
     });
 }
 
+function clearRecovery(job) {
+    clearTimeout(job.recovery?.timer);
+    job.recovery = undefined;
+}
+
+function resumeAfterChallenge(job) {
+    clearTimeout(job.recovery.timer);
+    job.recovery = { deadline: job.recovery.deadline };
+    job.contentReadyAt = undefined;
+    resetScroll(job);
+}
+
+function recoverBeforeFailure(job, reason) {
+    if ( job.finished ) { return; }
+    if ( job.recovery?.reason !== undefined ) {
+        // A failed request remains evidence even if the challenge title clears.
+        if ( job.recovery.reason.kind === 'challenge_page' ) {
+            job.recovery.reason = reason;
+        }
+        return;
+    }
+    // Keep the first deadline across repeated failures in this document.
+    const recovery = { reason, deadline: job.recovery?.deadline ?? Date.now() + failureGrace };
+    job.recovery = recovery;
+    recovery.timer = setTimeout(async ( ) => {
+        if ( job.finished || job.recovery !== recovery || recovery.reason === undefined ) { return; }
+        if ( recovery.reason.kind === 'challenge_page' ) {
+            let tab;
+            try { tab = await browser.tabs.get(job.tabId); } catch { }
+            if ( job.finished || job.recovery !== recovery || recovery.reason === undefined ) { return; }
+            if ( recovery.reason?.kind === 'challenge_page' && tab?.status === 'complete' &&
+                Number(job.statusCode) < 400 &&
+                challengeTitle.test(tab.title || '') === false &&
+                challengeURL.test(tab.url) === false ) {
+                resumeAfterChallenge(job);
+                scheduleCompletion(job, 0);
+                return;
+            }
+        }
+        finish(job, record(job, 'unresolved', [ recovery.reason ]));
+    }, Math.max(0, recovery.deadline - Date.now()));
+}
+
 function finish(job, result) {
     if ( job.finished ) { return; }
+    if ( result.verdict === 'candidate' && job.recovery?.reason !== undefined ) { return; }
     job.finished = true;
+    clearRecovery(job);
     clearTimeout(job.timeout);
     clearTimeout(job.settleTimer);
     detachFromSource(job);
@@ -543,6 +596,7 @@ function resetScroll(job) {
 }
 
 async function advanceScroll(job, navigationId) {
+    const recovery = job.recovery;
     let state;
     try {
         [ state ] = await browser.tabs.executeScript(job.tabId, {
@@ -551,14 +605,14 @@ async function advanceScroll(job, navigationId) {
         });
     } catch {
         if (
-            job.finished || job.navigationId !== navigationId ||
+            job.finished || job.navigationId !== navigationId || job.recovery !== recovery ||
             job.loaded !== true
         ) { return; }
         finish(job, record(job, 'unresolved', [ { kind: 'scroll_unavailable' } ]));
         return;
     }
     if (
-        job.finished || job.navigationId !== navigationId ||
+        job.finished || job.navigationId !== navigationId || job.recovery !== recovery ||
         job.loaded !== true
     ) { return; }
     if ( state?.moved === true ) {
@@ -727,6 +781,7 @@ async function platformDecision(job, navigationId, url) {
 
 async function completed(job, navigationId) {
     if ( job.finished ) { return; }
+    let recovery = job.recovery;
     let tab;
     try {
         tab = await browser.tabs.get(job.tabId);
@@ -734,7 +789,7 @@ async function completed(job, navigationId) {
         return;
     }
     if (
-        job.navigationId !== navigationId ||
+        job.finished || job.navigationId !== navigationId || job.recovery !== recovery ||
         job.committedNavigationId !== navigationId ||
         tab.status !== 'complete' ||
         tab.url.split('#', 1)[0] !== job.destinationURL ||
@@ -749,16 +804,22 @@ async function completed(job, navigationId) {
         return;
     }
     if ( challengeTitle.test(tab.title || '') || challengeURL.test(url) ) {
-        finish(job, record(job, 'unresolved', [ { kind: 'challenge_page' } ]));
+        recoverBeforeFailure(job, { kind: 'challenge_page' });
+        scheduleCompletion(job);
         return;
     }
     if ( Number(job.statusCode) >= 400 ) {
-        finish(job, record(job, 'unresolved', [ {
+        recoverBeforeFailure(job, {
             kind: 'http_error',
             detail: String(job.statusCode),
-        } ]));
+        });
         return;
     }
+    if ( job.recovery?.reason?.kind === 'challenge_page' ) {
+        resumeAfterChallenge(job);
+        recovery = job.recovery;
+    }
+    if ( job.recovery?.reason !== undefined ) { return; }
     let state;
     try {
         [ state ] = await browser.tabs.executeScript(job.tabId, {
@@ -767,14 +828,14 @@ async function completed(job, navigationId) {
         });
     } catch {
         if (
-            job.finished || job.navigationId !== navigationId ||
+            job.finished || job.navigationId !== navigationId || job.recovery !== recovery ||
             job.loaded !== true
         ) { return; }
         finish(job, record(job, 'unresolved', [ { kind: 'readiness_unavailable' } ]));
         return;
     }
     if (
-        job.finished || job.navigationId !== navigationId ||
+        job.finished || job.navigationId !== navigationId || job.recovery !== recovery ||
         job.loaded !== true
     ) { return; }
     if ( job.platform !== undefined ) {
@@ -786,7 +847,7 @@ async function completed(job, navigationId) {
             return;
         }
         const platform = await platformDecision(job, navigationId, url);
-        if ( job.finished || job.navigationId !== navigationId ) { return; }
+        if ( job.finished || job.navigationId !== navigationId || job.recovery !== recovery ) { return; }
         if ( platform === undefined ) { return; }
         if ( platform.verdict === 'pending' ) {
             scheduleCompletion(job);
@@ -827,7 +888,7 @@ async function completed(job, navigationId) {
         return;
     }
     const commerce = await commerceDecision(job, navigationId, url);
-    if ( job.finished || job.navigationId !== navigationId ) { return; }
+    if ( job.finished || job.navigationId !== navigationId || job.recovery !== recovery ) { return; }
     if ( commerce?.kind === 'affiliate_link' ) {
         finish(job, record(job, 'exclude', [ commerce ]));
         return;
@@ -1316,6 +1377,7 @@ export function filterInspectionRequest(fctxt, requestId) {
     const job = inspectionTabs.get(fctxt.tabId);
     if ( job === undefined ) { return; }
     if ( fctxt.isRootDocument() ) {
+        clearRecovery(job);
         job.destinationURL = fctxt.url.split('#', 1)[0];
         if ( job.observedURL?.split('#', 1)[0] !== job.destinationURL ) {
             job.observedURL = undefined;
@@ -1483,10 +1545,10 @@ export function inspectionRequestFinished(details) {
         const kind = details.type === 'main_frame'
             ? details.error ? 'navigation_failed' : 'http_error'
             : 'resource_load_failed';
-        finish(job, record(job, 'unresolved', [ {
+        recoverBeforeFailure(job, {
             kind,
             detail: details.error || String(details.statusCode),
-        } ]));
+        });
         return;
     }
     scheduleCompletion(job);
@@ -1606,6 +1668,7 @@ browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
         job.observedURL = withoutTextDirective(changeInfo.url);
     }
     if ( changeInfo.status === 'loading' ) {
+        clearRecovery(job);
         job.loaded = false;
         clearTimeout(job.settleTimer);
         return;
@@ -1621,6 +1684,7 @@ browser.webNavigation.onCommitted.addListener(details => {
     updateSourceLocation(details.tabId, details.url);
     const job = inspectionTabs.get(details.tabId);
     if ( job === undefined ) { return; }
+    clearRecovery(job);
     // History restoration can commit a new document without a network request.
     job.observedURL = withoutTextDirective(details.url);
     const adultReasons = listedDomainReasons(job.observedURL, adultDomainLists, 'adult_domain');
@@ -1678,10 +1742,10 @@ browser.webNavigation.onErrorOccurred.addListener(details => {
     ) {
         return;
     }
-    finish(job, record(job, 'unresolved', [ {
+    recoverBeforeFailure(job, {
         kind: 'navigation_failed',
         detail: details.error || '',
-    } ]));
+    });
 });
 
 browser.storage.onChanged.addListener((changes, area) => {

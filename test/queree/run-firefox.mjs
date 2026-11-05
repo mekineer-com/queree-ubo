@@ -41,6 +41,8 @@ const batchTimeoutSlack = 10000;
 let slowActive = 0;
 let maxSlowActive = 0;
 let delayedChallengeVisits = 0;
+let cleanChallengeVisits = 0;
+let challengeCookieHeader = '';
 let adVisits = 0;
 let cachePageVisits = 0;
 let cleanCookieHeader = '';
@@ -279,19 +281,27 @@ const server = createServer((request, response) => {
         const origin = `http://localhost:${server.address().port}`;
         response.end(page(`<main id="search">
             <div class="MjjYud" id="waf-delayed-result"><a href="${origin}/waf-delayed"><h3>Delayed challenge</h3></a></div>
+            <div class="MjjYud" id="waf-clean-result"><a href="${origin}/waf-clean"><h3>Recovering clean page</h3></a></div>
             <div class="MjjYud" id="waf-stuck-result"><a href="${origin}/waf-stuck"><h3>Unfinished challenge</h3></a></div>
             <div class="MjjYud" id="accepted-result"><a href="${origin}/accepted"><h3>Ordinary accepted page</h3></a></div>
         </main>`));
         return;
     }
     if ( request.url === '/waf-stuck' ||
-        request.url === '/waf-delayed' && delayedChallengeVisits++ === 0
+        request.url === '/waf-delayed' && delayedChallengeVisits++ === 0 ||
+        request.url === '/waf-clean' && cleanChallengeVisits++ === 0
     ) {
-        response.statusCode = 202;
-        response.setHeader('X-Amzn-Waf-Action', 'challenge');
-        response.end(page(request.url === '/waf-delayed'
-            ? '<script>setTimeout(() => location.reload(), 5000)</script>'
-            : '', ''));
+        // No provider marker: generic 403s must get the same recovery window.
+        response.statusCode = 403;
+        response.setHeader('set-cookie', 'queree_check=passed; Path=/; SameSite=Lax');
+        response.end(page(request.url === '/waf-stuck'
+            ? '<p>Access denied.</p>'
+            : '<script>setTimeout(() => location.reload(), 5000)</script>', 'Unavailable'));
+        return;
+    }
+    if ( request.url === '/waf-clean' ) {
+        challengeCookieHeader = request.headers.cookie || '';
+        response.end(page('<p>Ordinary page after the browser check.</p>'));
         return;
     }
     if ( request.url === '/waf-delayed' ) {
@@ -992,6 +1002,7 @@ async function waitForResults(endpoint, session, timeout = 180000) {
                 affiliateShortenersHidden: hidden('#affiliate-shorteners'),
                 affiliateProseHidden: hidden('#affiliate-prose'),
                 wafDelayedHidden: hidden('#waf-delayed-result'),
+                wafCleanHidden: hidden('#waf-clean-result'),
                 wafStuckHidden: hidden('#waf-stuck-result'),
                 acceptedHidden: hidden('#accepted-result'),
                 unresolved: document.querySelectorAll('.queree-unresolved').length,
@@ -1855,11 +1866,12 @@ try {
     await navigate(endpoint, session, `${origin}/search-waf`);
     const waf = await waitForResults(endpoint, session);
     if (
-        waf.wafDelayedHidden !== true || waf.wafStuckHidden !== false ||
+        waf.wafDelayedHidden !== true || waf.wafCleanHidden !== false || waf.wafStuckHidden !== false ||
         waf.acceptedHidden !== false || waf.unresolved !== 1 ||
-        waf.reasons[0]?.reason !== 'incomplete_load'
+        waf.reasons[0]?.reason !== 'http_error' ||
+        cleanChallengeVisits !== 2 || /queree_check=passed/.test(challengeCookieHeader) === false
     ) {
-        throw new Error(`AWS challenge handling failed: ${JSON.stringify(waf)}`);
+        throw new Error(`Generic recovery failed: ${JSON.stringify({ waf, cleanChallengeVisits, challengeCookieHeader })}`);
     }
 
     await configure(endpoint, session, extensionURL, {

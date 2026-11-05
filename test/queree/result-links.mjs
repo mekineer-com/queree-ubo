@@ -1375,10 +1375,16 @@ const capturedDocument = {
     truncated: false,
     indexing_directives: { complete: true, meta_robots: [], x_robots_tag: [] },
 };
-const captureCandidate = vm.runInNewContext('(' + controller.slice(
+const candidateRecordCode = controller.slice(
     controller.indexOf('async function candidateRecord('),
     controller.indexOf('function detachFromSource(')
-) + ')', {
+);
+const challengePatterns = vm.runInNewContext(controller.slice(
+    controller.indexOf('const challengeTitle'),
+    controller.indexOf('const browserPolicyErrors')
+) + ';({ challengeTitle, challengeURL })');
+const captureCandidate = vm.runInNewContext('(' + candidateRecordCode + ')', {
+    ...challengePatterns,
     browser: { tabs: {
         executeScript: async () => {
             captureCalls += 1;
@@ -1393,6 +1399,7 @@ const captureCandidate = vm.runInNewContext('(' + controller.slice(
     domainFromHostname,
     settleDelay: 3000,
     scheduleCompletion: () => { captureRescheduled = true; },
+    recoverBeforeFailure: () => assert.fail('Clean capture fixture unexpectedly entered recovery'),
     URL,
     withoutTextDirective,
 });
@@ -1501,6 +1508,135 @@ assert.deepEqual(
 );
 console.log('Passed: stale commerce probes cannot become clean candidates');
 
+const recoveryHelpersCode = controller.slice(
+    controller.indexOf('function clearRecovery('),
+    controller.indexOf('function finish(')
+);
+const completionCode = controller.slice(
+    controller.indexOf('async function completed('),
+    controller.indexOf('async function start(')
+);
+const committedCode = controller.slice(
+    controller.indexOf('browser.webNavigation.onCommitted.addListener('),
+    controller.indexOf('browser.webNavigation.onHistoryStateUpdated.addListener(')
+);
+const requestFinishedCode = controller.slice(
+    controller.indexOf('export function inspectionRequestFinished('),
+    controller.indexOf('function cancelJobs(')
+).replace('export function', 'function');
+const browserPolicyCode = controller.slice(
+    controller.indexOf('const browserPolicyErrors'),
+    controller.indexOf('const commercialDomainLists')
+);
+
+function recoveryClock() {
+    let now = 100000;
+    let nextId = 0;
+    const timers = new Map();
+    return {
+        timers,
+        Date: { now: () => now },
+        setTimeout(callback, delay) {
+            const id = ++nextId;
+            timers.set(id, { callback, at: now + delay });
+            return id;
+        },
+        clearTimeout: id => timers.delete(id),
+        async advance(delay) {
+            const end = now + delay;
+            for (;;) {
+                const next = Array.from(timers).filter(([, timer]) => timer.at <= end)
+                    .sort((a, b) => a[1].at - b[1].at)[0];
+                if ( next === undefined ) { break; }
+                const [ id, timer ] = next;
+                timers.delete(id);
+                now = timer.at;
+                await timer.callback();
+            }
+            now = end;
+            await new Promise(resolve => setImmediate(resolve));
+        },
+    };
+}
+
+function recoveryFixture() {
+    const clock = recoveryClock();
+    const results = [];
+    const handlers = {};
+    const state = {
+        tab: { url, status: 'complete', title: 'Personal article' },
+        lookup: () => state.tab,
+        readiness: () => [ { url, complete: true, content: true, quietFor: 100000 } ],
+        capture: () => [ structuredClone(capturedDocument) ],
+        commerce: async () => undefined,
+        scripts: [], scrolls: 0, cleanups: 0, detachments: 0, advertising: false,
+    };
+    const target = {
+        tabId: 1, started: true, finished: false, loaded: true,
+        navigationId: 1, committedNavigationId: 1, destinationURL: url,
+        statusCode: 200, requests: new Set(), requestHosts: new Set(),
+        lastNetworkActivity: 0, contentReadyAt: clock.Date.now() - 20000,
+        scrollDone: true, resolve: result => results.push(result),
+    };
+    const hooks = vm.runInNewContext(
+        controller.slice(controller.indexOf('const settleDelay'), controller.indexOf('const batchTimeoutSlack')) +
+        controller.slice(controller.indexOf('const challengeTitle'), controller.indexOf('const commercialDomainLists')) +
+        controller.slice(controller.indexOf('function clearRecovery('), controller.indexOf('async function advanceScroll(')) +
+        candidateRecordCode + completionCode +
+        controller.slice(controller.indexOf('export function filterInspectionRequest('),
+            controller.indexOf('function cancelSource(')).replace(/^export /gm, '') +
+        controller.slice(controller.indexOf('browser.tabs.onUpdated.addListener('),
+            controller.indexOf('browser.webNavigation.onCommitted.addListener(')) + committedCode +
+        controller.slice(controller.indexOf('browser.webNavigation.onErrorOccurred.addListener('),
+            controller.indexOf('browser.storage.onChanged.addListener(')) +
+        ';({ clearRecovery, resumeAfterChallenge, recoverBeforeFailure, candidateRecord, finish, completed, scheduleCompletion, cancelJobs, filterInspectionRequest, inspectionRequestFinished })', {
+            ...clock, URL, withoutTextDirective, domainFromHostname,
+            browser: {
+                tabs: {
+                    get: async () => state.lookup(),
+                    executeScript: async (_tabId, details) => {
+                        state.scripts.push(details.file);
+                        return details.file.endsWith('document-capture.js')
+                            ? state.capture() : state.readiness();
+                    },
+                    onUpdated: { addListener: callback => { handlers.updated = callback; } },
+                },
+                webNavigation: {
+                    onCommitted: { addListener: callback => { handlers.committed = callback; } },
+                    onErrorOccurred: { addListener: callback => { handlers.error = callback; } },
+                },
+            },
+            inspectionTabs: new Map([[ 1, target ]]), sourceStates: new Map(),
+            adultDomainLists: [], listedDomainReasons: () => [],
+            record: (_job, verdict, reasons = []) => ({ verdict, reasons }),
+            exclusionRecord: (_job, reasons) => ({ verdict: 'exclude', reasons }),
+            detachFromSource: () => { state.detachments += 1; },
+            finalizeJobResources: async () => { state.cleanups += 1; return true; },
+            dispatchPaused: false, dispatch: () => {},
+            sourceDecision: () => undefined, deterministicExclusionReasons: () => [],
+            contextDetails: () => ({}),
+            policyCommand: () => ({ result: state.advertising ? 1 : 0 }),
+            advertisingReason: () => ({ kind: 'advertising' }),
+            observeHistoryCommit: () => {}, updateSourceLocation: () => {},
+            commerceDecision: (...args) => state.commerce(...args),
+            advanceScroll: async job => {
+                state.scrolls += 1;
+                job.scrollDone = true;
+                hooks.scheduleCompletion(job);
+            },
+        }
+    );
+    const request = (type = 'script') => ({
+        tabId: 1, type, url, isRootDocument: () => type === 'main_frame',
+    });
+    const fail = (details = {}) => {
+        const event = { tabId: 1, requestId: 'failed-request', type: 'script', statusCode: 403, ...details };
+        target.requests.add(event.requestId);
+        hooks.inspectionRequestFinished(event);
+    };
+    return { clock, results, handlers, state, job: target, hooks, request, fail };
+}
+
 let tabURL = url;
 let verdict;
 let platformResult = { verdict: 'candidate' };
@@ -1517,10 +1653,7 @@ const browser = { tabs: {
         return [{ url: tabURL, complete: true, content: true, quietFor: 100000 }];
     },
 } };
-const checkCompletion = vm.runInNewContext('(' + controller.slice(
-    controller.indexOf('async function completed('),
-    controller.indexOf('async function start(')
-) + ')', {
+const checkCompletion = vm.runInNewContext('(' + completionCode + ')', {
     browser,
     adultDomainLists: [],
     listedDomainReasons: () => [],
@@ -1599,7 +1732,7 @@ browser.webNavigation = {
     onCommitted: { addListener: callback => { committed = callback; } },
     onHistoryStateUpdated: { addListener: () => {} },
 };
-vm.runInNewContext(controller.slice(
+vm.runInNewContext(recoveryHelpersCode + controller.slice(
     controller.indexOf('browser.webNavigation.onCommitted.addListener('),
     controller.indexOf('browser.tabs.onRemoved.addListener(')
 ), {
@@ -1665,17 +1798,11 @@ console.log('Passed: stale script rejections cannot finish a replacement documen
 let requestOutcome;
 let completionScheduled = false;
 const requestJob = { requests: new Set() };
-const requestFinishedCode = controller.slice(
-    controller.indexOf('export function inspectionRequestFinished('),
-    controller.indexOf('function cancelJobs(')
-).replace('export function', 'function');
-const browserPolicyCode = controller.slice(
-    controller.indexOf('const browserPolicyErrors'),
-    controller.indexOf('const commercialDomainLists')
-);
+const requestClock = recoveryClock();
 const requestFinished = vm.runInNewContext(
-    browserPolicyCode + requestFinishedCode + ';inspectionRequestFinished',
+    browserPolicyCode + recoveryHelpersCode + requestFinishedCode + ';inspectionRequestFinished',
     {
+        ...requestClock, failureGrace: 10000,
         inspectionTabs: new Map([[1, requestJob]]),
         Date,
         scheduleCompletion: () => { completionScheduled = true; },
@@ -1703,6 +1830,8 @@ requestFinished({
     type: 'stylesheet',
     error: 'NS_ERROR_FAILURE',
 });
+assert.equal(requestOutcome, undefined, 'Ordinary resource failures get a recovery grace period');
+await requestClock.advance(10000);
 assert.equal(requestOutcome.outcome, 'unresolved');
 assert.equal(requestOutcome.reasons[0].kind, 'resource_load_failed');
 requestOutcome = undefined;
@@ -1718,6 +1847,417 @@ requestFinished({
 assert.equal(requestOutcome, undefined);
 assert.equal(completionScheduled, true);
 console.log('Passed: platform and browser-policy subresource failures may settle');
+
+for ( const failure of [ 'http', 'resource', 'navigation', 'completion' ] ) {
+    const { clock, hooks, handlers, job, results, state, fail } = recoveryFixture();
+    if ( failure === 'http' ) { fail({ type: 'main_frame' }); }
+    if ( failure === 'resource' ) { fail({ error: 'NS_ERROR_FAILURE' }); }
+    if ( failure === 'navigation' ) {
+        handlers.error({ tabId: 1, frameId: 0, url, error: 'NS_ERROR_NET_TIMEOUT' });
+    }
+    if ( failure === 'completion' ) {
+        job.statusCode = 403;
+        await hooks.completed(job, 1);
+    }
+    const reason = {
+        http: [ 'http_error', '403' ],
+        resource: [ 'resource_load_failed', 'NS_ERROR_FAILURE' ],
+        navigation: [ 'navigation_failed', 'NS_ERROR_NET_TIMEOUT' ],
+        completion: [ 'http_error', '403' ],
+    }[failure];
+    assert.equal(job.finished, false, `${failure}: failure is deferred`);
+    assert.equal(results.length, 0);
+    await hooks.completed(job, 1);
+    hooks.finish(job, { verdict: 'candidate' });
+    assert.equal(job.finished, false, `${failure}: pending recovery cannot pass`);
+    assert.equal(state.scripts.length, 0, 'A known failure must not start normal page probes');
+    await clock.advance(9999);
+    assert.equal(results.length, 0, `${failure}: the full ten seconds remain available`);
+    await clock.advance(1);
+    assert.equal(results.length, 1);
+    assert.equal(results[0].verdict, 'unresolved');
+    assert.deepEqual(Array.from([ results[0].reasons[0].kind, results[0].reasons[0].detail ]), reason);
+    assert.equal(job.recovery, undefined);
+    assert.equal(state.cleanups, 1);
+}
+console.log('Passed: HTTP, resource and navigation failures wait ten seconds without passing');
+
+{
+    const { clock, hooks, handlers, job, results, fail } = recoveryFixture();
+    fail({ type: 'main_frame' });
+    const first = job.recovery;
+    const expiry = clock.timers.get(first.timer).at;
+    await clock.advance(4000);
+    fail({ error: 'NS_ERROR_FAILURE' });
+    handlers.error({ tabId: 1, frameId: 0, url, error: 'NS_ERROR_NET_TIMEOUT' });
+    hooks.recoverBeforeFailure(job, { kind: 'challenge_page' });
+    assert.equal(job.recovery, first, 'Repeated failures retain the original recovery');
+    assert.equal(clock.timers.size, 1, 'Repeated failures do not add timers');
+    assert.equal(clock.timers.get(first.timer).at, expiry);
+    await clock.advance(5999);
+    assert.equal(job.finished, false);
+    await clock.advance(1);
+    assert.equal(results[0].reasons[0].kind, 'http_error');
+    assert.equal(results[0].reasons[0].detail, '403', 'Retain the first actual failure evidence');
+    hooks.recoverBeforeFailure(job, { kind: 'navigation_failed' });
+    assert.equal(clock.timers.size, 0, 'Finished jobs cannot start recovery again');
+}
+console.log('Passed: repeated failures keep the first recovery expiry and failure evidence');
+
+for ( const phase of [ 'readiness', 'commerce', 'candidate' ] ) {
+    const { clock, hooks, job, state, results, fail } = recoveryFixture();
+    let release;
+    let entered;
+    const started = new Promise(resolve => { entered = resolve; });
+    const probeResult = phase === 'readiness' ? state.readiness()
+        : phase === 'candidate' ? state.tab : undefined;
+    const block = () => {
+        entered();
+        return new Promise(resolve => { release = resolve; });
+    };
+    if ( phase === 'candidate' ) {
+        let lookups = 0;
+        state.lookup = () => ++lookups === 1 ? state.tab : block();
+    } else { state[phase] = block; }
+    const pending = hooks.completed(job, 1);
+    await started;
+    fail();
+    release(probeResult);
+    await pending;
+    assert.equal(job.finished, false, `${phase}: late async completion cannot pass during recovery`);
+    assert.equal(results.length, 0);
+    assert.equal(state.cleanups, 0, 'A suppressed candidate must not clean up the recovering tab');
+    await clock.advance(10000);
+    assert.equal(results.length, 1);
+    assert.equal(results[0].verdict, 'unresolved');
+    assert.equal(results[0].reasons[0].kind, 'resource_load_failed');
+}
+console.log('Passed: late readiness, commerce and candidate completions cannot bypass recovery');
+
+for ( const phase of [ 'commerce', 'capture' ] ) {
+    for ( const signal of [ 'title', 'url' ] ) {
+        const { clock, hooks, job, results, state } = recoveryFixture();
+        job.captureDocument = phase === 'capture';
+        const gate = Promise.withResolvers();
+        const entered = Promise.withResolvers();
+        const value = state[phase]();
+        state[phase] = () => { entered.resolve(); return gate.promise; };
+        const pending = hooks.completed(job, 1);
+        await entered.promise;
+        assert.equal(job.recovery, undefined, 'There has been no earlier recovery event');
+        if ( signal === 'title' ) { state.tab.title = 'Verify you are human'; }
+        else { state.tab.url = `${url}?challenge=1`; }
+        gate.resolve(await value);
+        await pending;
+        assert.equal(job.finished, false, `${phase}/${signal}: the final tab lookup must not pass a new challenge`);
+        assert.equal(job.recovery.reason.kind, 'challenge_page');
+        assert.equal(results.length, 0);
+        assert.equal(state.cleanups, 0);
+        await clock.advance(10000);
+        assert.equal(results[0].verdict, 'unresolved');
+        assert.equal(results[0].reasons[0].kind, 'challenge_page');
+    }
+}
+console.log('Passed: final candidate lookup detects title/URL challenges first appearing during commerce or capture');
+
+for ( const navigation of [ 'request', 'commit', 'loading' ] ) {
+    const { clock, hooks, handlers, job, results, request, fail } = recoveryFixture();
+    fail();
+    const oldTimer = job.recovery.timer;
+    const staleCallback = clock.timers.get(oldTimer).callback;
+    await clock.advance(4000);
+    if ( navigation === 'request' ) {
+        hooks.filterInspectionRequest(request('main_frame'), 'replacement');
+    } else if ( navigation === 'commit' ) {
+        handlers.committed({ tabId: 1, frameId: 0, url });
+    } else {
+        handlers.updated(1, { status: 'loading' });
+    }
+    assert.equal(job.recovery, undefined, `${navigation}: a new document clears recovery`);
+    assert.equal(clock.timers.has(oldTimer), false, `${navigation}: old timer is cancelled`);
+    staleCallback();
+    assert.equal(job.finished, false, 'A queued old callback cannot finish a document without recovery');
+    fail({ error: 'NS_ERROR_NET_TIMEOUT' });
+    const replacement = job.recovery;
+    staleCallback();
+    assert.equal(job.finished, false, 'A queued old callback cannot finish replacement recovery');
+    assert.equal(job.recovery, replacement);
+    await clock.advance(6000);
+    assert.equal(results.length, 0, 'The old deadline does not apply to the replacement');
+    await clock.advance(4000);
+    assert.equal(results.length, 1);
+    assert.equal(results[0].reasons[0].detail, 'NS_ERROR_NET_TIMEOUT');
+}
+console.log('Passed: root requests, commits and loading cancel recovery; stale callbacks cannot finish replacements');
+
+for ( const outcome of [ 'candidate', 'exclude' ] ) {
+    const { clock, hooks, handlers, job, results, state, request, fail } = recoveryFixture();
+    fail({ type: 'main_frame' });
+    hooks.filterInspectionRequest(request('main_frame'), 'replacement');
+    job.statusCode = 200;
+    handlers.committed({ tabId: 1, frameId: 0, url });
+    hooks.inspectionRequestFinished({ tabId: 1, requestId: 'replacement', type: 'main_frame', statusCode: 200 });
+    job.loaded = true;
+    if ( outcome === 'exclude' ) {
+        state.advertising = true;
+        assert.equal(hooks.filterInspectionRequest(request(), 'ad').cancel, true);
+    } else {
+        await hooks.completed(job, job.navigationId);
+        await clock.advance(26000);
+    }
+    await clock.advance(0);
+    assert.equal(results.length, 1);
+    assert.equal(results[0].verdict, outcome, 'A recovered new document still receives normal checks');
+    if ( outcome === 'exclude' ) { assert.equal(results[0].reasons[0].kind, 'advertising'); }
+    assert.equal(clock.timers.size, 0);
+}
+console.log('Passed: replacement documents can pass normally or be excluded for advertising');
+
+for ( const outcome of [ 'exclude', 'cancel' ] ) {
+    const { clock, hooks, job, results, state, request, fail } = recoveryFixture();
+    fail();
+    const staleCallback = clock.timers.get(job.recovery.timer).callback;
+    job.timeout = clock.setTimeout(() => assert.fail('Overall timeout survived completion'), 90000);
+    hooks.scheduleCompletion(job);
+    if ( outcome === 'exclude' ) {
+        state.advertising = true;
+        assert.equal(hooks.filterInspectionRequest(request(), 'ad').cancel, true);
+    } else {
+        hooks.cancelJobs(new Set([ job ]), 'source_closed', 'fixture cancellation');
+    }
+    assert.equal(job.finished, true, `${outcome}: no grace delay for exclusion or cancellation`);
+    assert.equal(job.recovery, undefined);
+    assert.equal(clock.timers.size, 0, 'Recovery, overall and settle timers are cleared');
+    await clock.advance(0);
+    assert.equal(results.length, 1);
+    assert.equal(results[0].verdict, outcome === 'exclude' ? 'exclude' : 'unresolved');
+    assert.equal(results[0].reasons[0].kind, outcome === 'exclude' ? 'advertising' : 'source_closed');
+    staleCallback();
+    await clock.advance(90000);
+    assert.equal(results.length, 1, 'Queued callbacks cannot resolve a finished job twice');
+    assert.equal(state.cleanups, 1);
+    assert.equal(state.detachments, 1);
+}
+console.log('Passed: immediate exclusions and cancellation clear timers and finalize once');
+
+{
+    const { clock, hooks, job, results, state } = recoveryFixture();
+    await hooks.completed(job, 1);
+    await clock.advance(0);
+    assert.equal(results[0].verdict, 'candidate', 'Clean pages do not acquire an extra ten-second delay');
+    assert.equal(clock.timers.size, 0);
+    assert.equal(state.cleanups, 1);
+}
+for ( const signal of [ 'title', 'url' ] ) {
+    const { clock, hooks, job, results, state } = recoveryFixture();
+    if ( signal === 'title' ) { state.tab.title = 'Just a moment...'; }
+    else { state.tab.url = job.destinationURL = `${url}?challenge=1`; }
+    await hooks.completed(job, 1);
+    const recovery = job.recovery;
+    const timer = job.recovery.timer;
+    assert.equal(job.recovery.reason.kind, 'challenge_page');
+    assert.equal(state.scripts.length, 0, 'Challenge content is not inspected as a clean page');
+    await clock.advance(3000);
+    assert.equal(job.recovery.timer, timer, 'Challenge polling does not restart the grace period');
+    state.tab.title = 'Personal article';
+    state.tab.url = job.destinationURL = url;
+    await hooks.completed(job, 1);
+    assert.equal(job.recovery.reason, undefined, 'Challenge-only recovery can clear in the same document');
+    assert.notEqual(job.recovery, recovery, 'Challenge clearance invalidates work from the old recovery episode');
+    assert.equal(job.recovery.deadline, 110000, 'Challenge clearance retains the first deadline');
+    assert.equal(clock.timers.has(timer), false);
+    assert.equal(state.scrolls, 1, 'Recovered content must be scrolled again');
+    assert.equal(job.contentReadyAt, undefined, 'Recovered content needs a fresh observation window');
+    assert.equal(job.navigationId, 1, 'Recovery does not require a replacement document');
+    await clock.advance(22999);
+    assert.equal(results.length, 0, 'The normal observation window must still elapse');
+    await clock.advance(1);
+    assert.equal(results[0].verdict, 'candidate');
+    assert.equal(clock.timers.size, 0);
+}
+console.log('Passed: challenge-only title/URL recovery resumes scrolling and normal observation without a grace penalty');
+
+for ( const failure of [ 'http', 'resource' ] ) {
+    const { clock, hooks, job, results, state, fail } = recoveryFixture();
+    state.tab.title = 'Verify you are human';
+    await hooks.completed(job, 1);
+    const timer = job.recovery.timer;
+    await clock.advance(4000);
+    fail(failure === 'http' ? { type: 'main_frame' } : { error: 'NS_ERROR_FAILURE' });
+    assert.equal(job.recovery.timer, timer, 'Actual failure during a challenge retains the first deadline');
+    state.tab.title = 'Personal article';
+    await hooks.completed(job, 1);
+    assert.equal(state.scripts.length, 0, 'Title disappearance cannot erase actual failure evidence');
+    assert.notEqual(job.recovery, undefined);
+    await clock.advance(5999);
+    assert.equal(results.length, 0);
+    await clock.advance(1);
+    assert.equal(results[0].verdict, 'unresolved');
+    assert.equal(results[0].reasons[0].kind, failure === 'http' ? 'http_error' : 'resource_load_failed');
+}
+console.log('Passed: clearing a challenge title cannot erase HTTP or resource failure evidence');
+
+for ( const relapse of [ 'challenge', 'resource', 'expired' ] ) {
+    const { clock, hooks, job, results, state, fail } = recoveryFixture();
+    state.tab.title = 'Just a moment';
+    await hooks.completed(job, 1);
+    const original = job.recovery;
+    await clock.advance(4000);
+    state.tab.title = 'Personal article';
+    await hooks.completed(job, 1);
+    const cleared = job.recovery;
+    assert.notEqual(cleared, original);
+    assert.equal(cleared.reason, undefined);
+    assert.equal(cleared.deadline, original.deadline);
+    if ( relapse === 'expired' ) { await clock.advance(7000); }
+    if ( relapse === 'challenge' ) {
+        state.tab.title = 'Attention required';
+        await hooks.completed(job, 1);
+    } else { fail({ error: 'NS_ERROR_FAILURE' }); }
+    assert.notEqual(job.recovery, cleared, 'A new episode gets a new identity');
+    assert.equal(job.recovery.deadline, original.deadline, 'A new episode retains the document deadline');
+    assert.equal(clock.timers.get(job.recovery.timer).at,
+        Math.max(clock.Date.now(), original.deadline));
+    if ( relapse !== 'expired' ) {
+        await clock.advance(5999);
+        assert.equal(results.length, 0);
+        await clock.advance(1);
+    } else { await clock.advance(0); }
+    assert.equal(results.length, 1);
+    assert.equal(results[0].verdict, 'unresolved');
+    assert.equal(results[0].reasons[0].kind,
+        relapse === 'challenge' ? 'challenge_page' : 'resource_load_failed');
+}
+console.log('Passed: challenge clearance retains the deadline across new and already-expired recovery episodes');
+
+for ( const phase of [ 'lookup', 'readiness', 'commerce' ] ) {
+    const { clock, hooks, job, results, state } = recoveryFixture();
+    const gate = Promise.withResolvers();
+    const entered = Promise.withResolvers();
+    const original = state[phase];
+    const value = phase === 'commerce' ? { kind: 'affiliate_link' } : original();
+    state[phase] = () => { entered.resolve(); return gate.promise; };
+    const pending = hooks.completed(job, 1);
+    await entered.promise;
+    hooks.recoverBeforeFailure(job, { kind: 'challenge_page' });
+    hooks.resumeAfterChallenge(job);
+    state[phase] = original;
+    gate.resolve(value);
+    await pending;
+    assert.equal(job.finished, false, `${phase}: work predating a cleared recovery must be ignored`);
+    assert.equal(state.scrolls, 0, 'Stale completion must not advance the recovered page');
+    assert.equal(results.length, 0, 'Stale commerce exclusions must also be ignored');
+    if ( phase === 'lookup' ) { assert.equal(state.scripts.length, 0); }
+    await hooks.completed(job, 1);
+    await clock.advance(23000);
+    assert.equal(results[0].verdict, 'candidate', 'Fresh work can pass with only a retained deadline');
+}
+for ( const phase of [ 'capture', 'lookup' ] ) {
+    for ( const priorRecovery of [ false, true ] ) {
+        const { hooks, job, state } = recoveryFixture();
+        if ( priorRecovery ) {
+            hooks.recoverBeforeFailure(job, { kind: 'challenge_page' });
+            hooks.resumeAfterChallenge(job);
+        }
+        job.captureDocument = phase === 'capture';
+        const gate = Promise.withResolvers();
+        const entered = Promise.withResolvers();
+        const value = state[phase]();
+        state[phase] = () => { entered.resolve(); return gate.promise; };
+        const pending = hooks.candidateRecord(job, 1, url);
+        await entered.promise;
+        const before = job.recovery;
+        hooks.recoverBeforeFailure(job, { kind: 'challenge_page' });
+        hooks.resumeAfterChallenge(job);
+        assert.notEqual(job.recovery, before);
+        gate.resolve(value);
+        assert.equal(await pending, undefined,
+            `${phase}: candidate evidence cannot cross a recovery episode, even after clearance`);
+    }
+}
+console.log('Passed: completed and candidate snapshots reject async work crossing a cleared recovery episode');
+
+for ( const interruption of [ 'clear', 'replacement', 'cancel', 'resource' ] ) {
+    const { clock, hooks, handlers, job, results, state, request, fail } = recoveryFixture();
+    state.tab.title = 'Just a moment';
+    await hooks.completed(job, 1);
+    const recovery = job.recovery;
+    await clock.advance(9999);
+    const gate = Promise.withResolvers();
+    const entered = Promise.withResolvers();
+    state.lookup = () => { entered.resolve(); return gate.promise; };
+    const expiring = clock.advance(1);
+    await entered.promise;
+    state.tab.title = 'Personal article';
+    state.lookup = () => state.tab;
+    if ( interruption === 'clear' ) {
+        await hooks.completed(job, 1);
+        assert.notEqual(job.recovery, recovery);
+        assert.equal(job.recovery.reason, undefined);
+    } else if ( interruption === 'replacement' ) {
+        handlers.updated(1, { status: 'loading' });
+        hooks.filterInspectionRequest(request('main_frame'), 'replacement');
+        fail({ error: 'NS_ERROR_NET_TIMEOUT' });
+    } else if ( interruption === 'cancel' ) {
+        hooks.cancelJobs(new Set([ job ]), 'source_closed');
+    } else { fail({ error: 'NS_ERROR_FAILURE' }); }
+    gate.resolve({ ...state.tab, title: 'Just a moment' });
+    await expiring;
+    if ( interruption === 'cancel' || interruption === 'resource' ) {
+        assert.equal(results.length, 1);
+        assert.equal(results[0].verdict, 'unresolved');
+        assert.equal(results[0].reasons[0].kind,
+            interruption === 'cancel' ? 'source_closed' : 'resource_load_failed');
+        assert.equal(state.cleanups, 1);
+    } else {
+        assert.equal(results.length, 0, 'An awaited old expiry must not emit a stale or malformed unresolved result');
+        assert.equal(job.finished, false);
+        if ( interruption === 'clear' ) {
+            await clock.advance(23000);
+            assert.equal(results[0].verdict, 'candidate');
+        } else {
+            await clock.advance(9999);
+            assert.equal(results.length, 0, 'Replacement recovery keeps its own deadline');
+            await clock.advance(1);
+            assert.equal(results[0].reasons[0].detail, 'NS_ERROR_NET_TIMEOUT');
+        }
+    }
+}
+console.log('Passed: awaiting challenge expiry rechecks recovery identity and reason after clearance, navigation, cancellation or failure');
+
+{
+    const { clock, hooks, job, results, state } = recoveryFixture();
+    state.tab.title = 'Just a moment';
+    await hooks.completed(job, 1);
+    await clock.advance(9999);
+    state.tab.title = 'Personal article';
+    await clock.advance(1);
+    assert.equal(job.finished, false, 'Expiry must re-read the tab instead of rejecting an already-cleared challenge');
+    assert.equal(job.recovery.reason, undefined);
+    assert.equal(state.scrolls, 1, 'Expiry clearance resumes normal checks');
+    await clock.advance(23000);
+    assert.equal(results[0].verdict, 'candidate');
+}
+console.log('Passed: expiry observes a last-moment challenge clearance and resumes normal inspection');
+
+{
+    const { clock, hooks, handlers, job, results, state } = recoveryFixture();
+    for ( const details of [
+        { frameId: 1, url, error: 'NS_ERROR_FAILURE' },
+        { frameId: 0, url: 'about:blank', error: 'NS_ERROR_FAILURE' },
+        { frameId: 0, url, error: 'Error code 2152398850' },
+    ] ) {
+        handlers.error({ tabId: 1, ...details });
+    }
+    assert.equal(job.recovery, undefined, 'Ignored navigation errors must not start recovery');
+    state.tab.title = 'Attention required';
+    await hooks.completed(job, 1);
+    await clock.advance(10000);
+    assert.equal(results[0].verdict, 'unresolved');
+    assert.equal(results[0].reasons[0].kind, 'challenge_page');
+    assert.equal(clock.timers.size, 0, 'Persistent challenge expiry also clears its polling timer');
+}
+console.log('Passed: persistent challenges expire unresolved and ignored navigation errors stay ignored');
 
 const bundledCache = new Map();
 const bundledUploads = [];
@@ -1880,6 +2420,7 @@ const redirectTabs = new Map();
 const redirectTimers = new Map();
 let nextRedirectTimer = 0;
 const redirectHooks = vm.runInNewContext(
+    recoveryHelpersCode +
     controller.slice(controller.indexOf('function scheduleCompletion('), controller.indexOf('function resetScroll(')) +
     controller.slice(controller.indexOf('function record('), controller.indexOf('function cachedRecord(')) +
     controller.slice(controller.indexOf('export function filterInspectionRequest('),
