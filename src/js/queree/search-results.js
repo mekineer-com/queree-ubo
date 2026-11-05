@@ -48,8 +48,8 @@
     const maxExcludedSelectors = 256;
     const maxExclusionCSSLength = 64 * 1024;
     const summaryHoldDuration = 2000;
-    const excludedSelectors = new Set();
-    const exclusionStylesheets = new Map();
+    let excludedSelectors = new Set();
+    let exclusionStylesheets = new Map();
     const recorded = new Map();
 
     function isGoogleImages() {
@@ -251,11 +251,11 @@
         return stylesheetOperation;
     }
 
-    async function addExclusionSelectors(selectors) {
+    async function addExclusionSelectors(selectors, remove = []) {
         const additions = Array.from(new Set(selectors)).filter(selector =>
             excludedSelectors.has(selector) === false
         );
-        if ( additions.length === 0 ) { return stylesheetOperation; }
+        if ( additions.length === 0 ) { return changeStylesheets([], remove); }
         const hiddenCSS = exclusionCSS(additions);
         const markerCSS = exclusionMarkerCSS(additions);
         const currentHiddenLength = Array.from(
@@ -270,13 +270,13 @@
             currentMarkerLength + markerCSS.length > maxExclusionCSSLength
         ) {
             hidingUnavailable = true;
-            return;
+            return false;
         }
         for ( const selector of additions ) { excludedSelectors.add(selector); }
         exclusionStylesheets.set(hiddenCSS, markerCSS);
         await changeStylesheets([
             excludedVisible ? markerCSS : hiddenCSS,
-        ]);
+        ], remove);
     }
 
     function matchedExcludedContainers() {
@@ -460,25 +460,54 @@
         item.heading.after(label);
     }
 
-    async function refreshCharacteristic() {
-        const clearing = changeStylesheets([], [
+    function rememberDecision(item, decision) {
+        const previous = recorded.get(item.url);
+        recorded.set(item.url, decision);
+        return requireSingleDomain && previous?.verdict === 'candidate' &&
+            previous.single_domain !== decision.single_domain;
+    }
+
+    async function refreshCharacteristic(remeasure = true) {
+        const previousSelectors = excludedSelectors;
+        const previousStylesheets = exclusionStylesheets;
+        const previous = [
             ...exclusionStylesheets.keys(),
             ...exclusionStylesheets.values(),
-        ]);
-        excludedSelectors.clear();
-        exclusionStylesheets.clear();
+        ];
+        excludedSelectors = new Set();
+        exclusionStylesheets = new Map();
+        hidingUnavailable = false;
         for ( const node of document.querySelectorAll('.queree-unresolved, .queree-characteristic') ) {
             node.remove();
         }
-        if ( requireSingleDomain ) {
+        if ( requireSingleDomain && remeasure ) {
             for ( const [ url, decision ] of recorded ) {
                 if ( decision.verdict === 'candidate' && typeof decision.single_domain !== 'boolean' ) {
-                    recorded.delete(url);
+                    // Keep the observation hidden while requesting its missing measurement.
+                    recorded.set(url, { ...decision, cached: true });
                 }
             }
         }
         processed = new WeakSet();
-        await clearing;
+        const pendingSelectors = [];
+        for ( const item of collect() ) {
+            const decision = recorded.get(item.url);
+            if ( decision === undefined ) {
+                processed.delete(item.anchor);
+            } else {
+                apply(item, decision, pendingSelectors);
+                if ( requireSingleDomain && decision.verdict === 'candidate' &&
+                    decision.cached === true && typeof decision.single_domain !== 'boolean' ) {
+                    processed.delete(item.anchor);
+                }
+            }
+        }
+        // Swap rules together, even while inspection has an unfinished batch.
+        if ( await addExclusionSelectors(pendingSelectors, previous) === false ) {
+            excludedSelectors = previousSelectors;
+            exclusionStylesheets = previousStylesheets;
+        }
+        updateStatus();
         scheduleScan();
     }
 
@@ -619,14 +648,16 @@
         if ( enabled === false || generation !== scanGeneration ) { return; }
         if ( Array.isArray(decisions) ) {
             pendingSelectors.length = 0;
+            let refresh = false;
             const byId = new Map(decisions.map(decision => [ decision.id, decision ]));
             for ( const item of freshItems ) {
                 const decision = byId.get(item.id);
                 if ( decision === undefined ) { continue; }
-                recorded.set(item.url, decision);
+                refresh = rememberDecision(item, decision) || refresh;
                 apply(item, decision, pendingSelectors);
             }
-            await addExclusionSelectors(pendingSelectors);
+            if ( refresh ) { await refreshCharacteristic(false); }
+            else { await addExclusionSelectors(pendingSelectors); }
         } else {
             for ( const item of freshItems ) {
                 if ( recorded.has(item.url) ) { continue; }
@@ -731,7 +762,11 @@
                     item !== undefined &&
                     /^(?:candidate|exclude|unresolved)$/.test(decision.verdict)
                 ) {
-                    recorded.set(item.url, decision);
+                    if ( rememberDecision(item, decision) ) {
+                        refreshCharacteristic(false);
+                        updateProgress(message.completed, message.total);
+                        return;
+                    }
                     const pendingSelectors = [];
                     apply(item, decision, pendingSelectors);
                     addExclusionSelectors(pendingSelectors).catch(( ) => { });

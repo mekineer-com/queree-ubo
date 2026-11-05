@@ -539,9 +539,14 @@ for ( const requireSingleDomain of [ false, true ] ) {
         if ( verdict === 'candidate' && !mismatch ) { assert.equal(labels.length, 0); }
     }
 }
-{
+for ( const [ requireSingleDomain, maxSelectors ] of [ [ false, 256 ], [ true, 256 ], [ true, 1 ] ] ) {
+    const items = [ 'measured', 'unknown', 'excluded' ].map(url => ({
+        url, anchor: { id: url }, heading: { after() {} },
+    }));
+    const styles = new Set([ 'old hide' ]);
+    const applied = [];
     const context = {
-        requireSingleDomain: true,
+        requireSingleDomain, running: true, rescan: false,
         recorded: new Map([
             [ 'measured', { verdict: 'candidate', single_domain: false } ],
             [ 'unknown', { verdict: 'candidate' } ],
@@ -549,21 +554,66 @@ for ( const requireSingleDomain of [ false, true ] ) {
         ]),
         excludedSelectors: new Set([ '#old' ]),
         exclusionStylesheets: new Map([ [ 'old hide', 'old mark' ] ]),
-        processed: new WeakSet(), document: { querySelectorAll: () => [] },
-        changeStylesheets: async (add, remove) => {
-            assert.deepEqual(Array.from(add), []);
-            assert.deepEqual(Array.from(remove), [ 'old hide', 'old mark' ]);
+        processed: new WeakSet(),
+        document: { querySelectorAll: () => [], createElement: () => ({ dataset: {} }) },
+        selectorsForExcludedResult: anchor => [ `#${anchor.id}` ],
+        collect: () => {
+            for ( const item of items ) { context.processed.add(item.anchor); }
+            return items;
         },
-        scheduleScan() {},
+        stylesheetOperation: Promise.resolve(), stylesheetOperationsPending: 0,
+        excludedVisible: false, maxExcludedSelectors: maxSelectors, maxExclusionCSSLength: 65536,
+        vAPI: { userStylesheet: {
+            add: css => styles.add(css), remove: css => styles.delete(css),
+            apply: done => { applied.push([...styles]); done(); },
+        } },
+        updateStatus() {}, scheduleScan: () => { context.rescan = true; },
     };
-    const refresh = vm.runInNewContext(source.slice(source.indexOf('    async function refreshCharacteristic('),
+    const refresh = vm.runInNewContext(
+        source.slice(source.indexOf('    function exclusionCSS('), source.indexOf('    function matchedExcludedContainers(')) +
+        source.slice(source.indexOf('    function apply('),
         source.indexOf('    function emptySourceStatus(')) + '; refreshCharacteristic', context);
     await refresh();
-    assert.deepEqual([...context.recorded.keys()], [ 'measured', 'excluded' ]);
-    assert.equal(context.excludedSelectors.size, 0);
-    assert.equal(context.exclusionStylesheets.size, 0);
+    assert.deepEqual([...context.recorded.keys()], [ 'measured', 'unknown', 'excluded' ]);
+    if ( requireSingleDomain && maxSelectors === 1 ) {
+        assert.equal(context.hidingUnavailable, true);
+        assert.equal(context.excludedSelectors.has('#old'), true);
+        assert.equal(context.exclusionStylesheets.get('old hide'), 'old mark');
+        assert.equal(applied.length, 0, 'A rejected oversized replacement retains tracked rules');
+        continue;
+    }
+    assert.equal(context.excludedSelectors.has('#excluded'), true);
+    assert.equal(context.excludedSelectors.has('#measured'), requireSingleDomain);
+    assert.equal(context.excludedSelectors.has('#unknown'), requireSingleDomain,
+        'A missing measurement stays hidden while waiting for a busy batch');
+    assert.equal(context.processed.has(items[1].anchor), requireSingleDomain === false);
+    assert.equal(context.rescan, true, 'Unfinished inspections do not defer presentation rebuilding');
+    assert.equal(applied.length, 1, 'Replace old and new presentation rules in one application');
+    assert.match(applied[0].join(''), /#excluded/);
 }
 console.log('Passed: single-domain presentation preserves intrinsic decisions and restores retained observations');
+for ( const single_domain of [ false, true ] ) {
+    let onMessage;
+    const refreshes = [];
+    const item = { id: 'measured', url: 'https://personal.example/' };
+    const context = {
+        running: true, requireSingleDomain: true, activeBatchId: 'measurement',
+        activeItems: new Map([[item.id, item]]),
+        recorded: new Map([[item.url, { verdict: 'candidate', cached: true }]]),
+        refreshCharacteristic: remeasure => { refreshes.push(remeasure); },
+        updateProgress() {}, apply() {}, addExclusionSelectors: async () => {},
+        browser: { runtime: { onMessage: { addListener: listener => { onMessage = listener; } } } },
+    };
+    vm.runInNewContext(source.slice(source.indexOf('    function rememberDecision('),
+        source.indexOf('    async function refreshCharacteristic(')) +
+        source.slice(source.indexOf('    browser.runtime.onMessage.addListener('),
+            source.indexOf('    const currentSettings = await')), context);
+    onMessage({ what: 'quereeInspectionProgress', batchId: 'measurement', completed: 1, total: 1,
+        decision: { id: item.id, verdict: 'candidate', single_domain },
+    });
+    assert.deepEqual(refreshes, [ false ], 'New measurement replaces the old unconfirmed hiding/label');
+    assert.equal(context.recorded.get(item.url).single_domain, single_domain);
+}
 assert.match(controller, /cancelJobs\(batchJobs, 'batch_timeout'\)/);
 const inspectionBatch = controller.slice(
     controller.indexOf('export async function inspectResults('),
@@ -606,6 +656,7 @@ for ( const restoring of [ false, true ] ) {
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         activeBatchId: undefined, scanTimer: undefined,
         activeItems: new Map(), recorded, processed,
+        rememberDecision: (item, decision) => { recorded.set(item.url, decision); return false; },
         isGoogleImages: () => false,
         collect: () => items.filter(item => {
             if ( processed.has(item.anchor) ) { return false; }
@@ -662,6 +713,7 @@ for ( const phase of [ 'preparation', 'reply', 'presentation' ] ) {
         panel: undefined, status: undefined, style: undefined, toggle: undefined,
         observer: undefined, excludedVisible: false, hidingUnavailable: false,
         activeItems: new Map(), recorded: new Map(), processed: new WeakSet(),
+        rememberDecision: (item, decision) => { scanContext.recorded.set(item.url, decision); return false; },
         excludedSelectors: new Set(), exclusionStylesheets: new Map(),
         isGoogleImages: () => false,
         collect: () => items.filter(item => {
@@ -957,6 +1009,7 @@ console.log('Passed: result URLs and volatile Google/Bing navigation tokens norm
 const url = 'https://example.net/article';
 let captureTabURL = url;
 let captureCalls = 0;
+let captureRescheduled = false;
 let duringTabLookup = () => {};
 const capturedDocument = {
     url,
@@ -982,6 +1035,8 @@ const captureCandidate = vm.runInNewContext('(' + controller.slice(
     } },
     record: (_job, verdict, reasons = []) => ({ verdict, reasons }),
     domainFromHostname,
+    settleDelay: 3000,
+    scheduleCompletion: () => { captureRescheduled = true; },
     URL,
     withoutTextDirective,
 });
@@ -992,6 +1047,8 @@ const captureJob = {
     loaded: true,
     navigationId: 1,
     requestHosts: new Set([ new URL(url).hostname ]),
+    requests: new Set(),
+    lastNetworkActivity: 0,
     rootHeaders: {},
     tabId: 1,
     xRobotsTags: [ 'noindex' ],
@@ -1043,6 +1100,19 @@ for ( const [ finalURL, hosts, platform, expected ] of [
     assert.equal(Object.hasOwn(result, 'single_domain'), expected !== undefined);
 }
 captureTabURL = url;
+for ( const phase of [ 'pending', 'just-finished' ] ) {
+    const loadingJob = { ...captureJob, requests: new Set(), contentReadyAt: Date.now() - 20000 };
+    captureRescheduled = false;
+    duringTabLookup = () => {
+        if ( phase === 'pending' ) { loadingJob.requests.add('late-script'); }
+        else { loadingJob.lastNetworkActivity = Date.now(); }
+    };
+    assert.equal(await captureCandidate(loadingJob, 1, url), undefined,
+        'Network activity during awaited final checks cannot establish a completed candidate');
+    assert.equal(captureRescheduled, true);
+    assert.equal(loadingJob.contentReadyAt, undefined);
+}
+duringTabLookup = () => {};
 for ( const invalidate of [
     job => { job.navigationId += 1; job.loaded = false; },
     job => { job.finished = true; },

@@ -394,6 +394,13 @@ async function candidateRecord(job, navigationId, url) {
     ) {
         return record(job, 'unresolved', [ { kind: 'stale_observation' } ]);
     }
+    if ( job.platform === undefined && (
+        job.requests.size !== 0 || Date.now() - job.lastNetworkActivity < settleDelay
+    ) ) {
+        job.contentReadyAt = undefined;
+        scheduleCompletion(job);
+        return;
+    }
     const result = record(job, 'candidate');
     result.url = result.final_url = withoutTextDirective(tab.url);
     const hostname = new URL(tab.url).hostname;
