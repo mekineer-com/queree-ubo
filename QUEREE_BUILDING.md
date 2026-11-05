@@ -34,6 +34,8 @@ unchanged vendored uBlacklist library.
 comparisons and `QUEREE_TEST_STARTUP_SETTINGS` as a JSON object of stored settings
 applied before startup in its disposable copy. `--startup-only` checks startup
 and observes it for a minute.
+`--single-domain-only` checks observed resource boundaries, provisional hiding,
+contribution metadata and checkbox restoration on disposable local pages.
 On RAM-capped hosts, URLhaus cold compilation can dominate the startup peak.
 Omit it only from the test profile's `selectedFilterLists` when testing unrelated
 features; retain `adguard-generic` for Quer.ee eligibility checks. These overrides
