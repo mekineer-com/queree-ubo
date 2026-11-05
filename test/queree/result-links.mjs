@@ -11,8 +11,8 @@ import { approvedPlatformFromHostname } from '../../src/js/queree/platforms.js';
 import assert from 'node:assert/strict';
 import commerceFingerprints from '../../src/js/queree/vendor/commerce-fingerprints.js';
 import { contributionObservation } from '../../src/js/queree/contribution-core.js';
-import { eligibilityExceptions } from '../../src/js/queree/ad-profile.js';
 import { detect } from '../../src/js/queree/vendor/opentechalyzer/detect/engine.js';
+import { eligibilityExceptions } from '../../src/js/queree/ad-profile.js';
 import {fileURLToPath} from 'node:url';
 import { listedPromotionalURLReasons } from '../../src/js/queree/website-lists.js';
 import {readFileSync} from 'node:fs';
@@ -104,6 +104,7 @@ const dashboardPage=readFileSync(root + '/src/dashboard.html','utf8');
 const quereePage=readFileSync(root + '/src/queree.html','utf8');
 const settingsPage=readFileSync(root + '/src/settings.html','utf8');
 const messaging=readFileSync(root + '/src/js/messaging.js','utf8');
+const quereeMessaging=readFileSync(root + '/src/js/queree/messaging.js','utf8');
 const inspector=readFileSync(root + '/tools/queree-inspect.mjs','utf8');
 const quereeScript=readFileSync(root + '/src/js/queree.js','utf8');
 const settingsScript=readFileSync(root + '/src/js/settings.js','utf8');
@@ -123,14 +124,99 @@ for ( const [ name, value ] of Object.entries({
     assert.match(background, new RegExp(`${name}: ${value}`));
     assert.match(quereePage, new RegExp(`data-setting-name="${name}"`));
 }
-assert.match(
-    messaging,
-    /captureDocuments:\s*extensionPage && request\.captureDocuments === true/
+const privilegedOperations = [
+    [ 'clearDecisionCache', {}, [] ],
+    [ 'getDecisionCacheState', {}, [] ],
+    [ 'getContributionState', {}, [] ],
+    [ 'setContributionConsent', { consent: true }, [ true ] ],
+    [ 'setContributionKey', { key: 'qk_fixture' }, [ 'qk_fixture' ] ],
+];
+const messageCalls = [];
+const messageReplies = [];
+const messageResponse = { status: 'ok' };
+const messageRegistrations = [];
+const unhandledMessage = Symbol('unhandled');
+const quereeMessagingContext = {
+    ...Object.fromEntries(privilegedOperations.map(([ what ]) => [
+        what, async (...args) => {
+            messageCalls.push({ what, args });
+            return messageResponse;
+        },
+    ])),
+    inspectResults: async (...args) => {
+        messageCalls.push({ what: 'inspectResults', args });
+        return messageResponse;
+    },
+    µb: { userSettings: { quereeEnabled: true } },
+    vAPI: { messaging: {
+        UNHANDLED: unhandledMessage,
+        listen: registration => messageRegistrations.push(registration),
+    } },
+};
+const registerQuereeMessaging = vm.runInNewContext(
+    quereeMessaging.replace(/^import[\s\S]*?;\n/gm, '')
+        .replace(/^export /gm, '') + ';registerQuereeMessaging',
+    quereeMessagingContext
 );
+assert.equal(messageRegistrations.length, 0, 'Importing must not register the channel');
+registerQuereeMessaging();
+assert.equal(messageRegistrations.length, 1);
+assert.equal(messageRegistrations[0].name, 'queree');
+const quereeMessageListener = messageRegistrations[0].listener;
+const messageCallback = reply => { messageReplies.push(reply); };
+assert.match(messaging, /\} from '\.\/uri-utils\.js';\s+import \{ registerQuereeMessaging \} from '\.\/queree\/messaging\.js'/);
+assert.equal(messaging.match(/registerQuereeMessaging\(\);/g).length, 1);
+assert.ok(messaging.indexOf('vAPI.messaging.setup(') >= 0);
+assert.ok(messaging.indexOf('registerQuereeMessaging();') > messaging.indexOf('vAPI.messaging.setup('));
+assert.ok(messaging.indexOf('registerQuereeMessaging();') > messaging.lastIndexOf('vAPI.messaging.listen('),
+    'Quer.ee registration stays after native setup and all native channels');
+assert.match(messaging, /import \* as sfp from '\.\/static-filtering-parser\.js';\s+import \{ isInspectionTab \} from '\.\/queree\/controller\.js'/);
+assert.match(messaging, /if \( isInspectionTab\(tabId\) \) \{ return \{\}; \}/);
+for ( const [ what, request, expectedArgs ] of privilegedOperations ) {
+    for ( const privileged of [ false, undefined, 'true' ] ) {
+        assert.equal(quereeMessageListener({ what, ...request }, { privileged }, messageCallback), unhandledMessage);
+        assert.equal(messageCalls.length, 0, `${what}: unprivileged requests cannot reach the operation`);
+        assert.equal(messageReplies.length, 0);
+    }
+    await quereeMessageListener({ what, ...request }, { privileged: true }, messageCallback);
+    assert.deepEqual(messageCalls.splice(0), [ { what, args: expectedArgs } ]);
+    assert.deepEqual(messageReplies.splice(0), [ messageResponse ]);
+}
+assert.equal(quereeMessageListener({ what: 'unknown' }, { privileged: true }, messageCallback), unhandledMessage);
+assert.equal(messageCalls.length, 0);
+assert.equal(messageReplies.length, 0);
+for ( const enabled of [ true, false, 'true' ] ) {
+    quereeMessagingContext.µb.userSettings.quereeEnabled = enabled;
+    assert.equal(quereeMessageListener({ what: 'getSettings' }, {}, messageCallback), undefined);
+    assert.equal(messageReplies.length, 1);
+    assert.equal(messageReplies.shift().enabled, enabled === true);
+}
+for ( const privileged of [ true, false, undefined, 'true' ] ) {
+    for ( const captureDocuments of [ true, false, undefined, 'true' ] ) {
+        const items = [ { id: 'message-item', url: 'https://personal.example/' } ];
+        const sender = { privileged, tabId: 17, tabURL: 'https://www.google.com/search?q=birds' };
+        await quereeMessageListener({
+            what: 'inspectResults', items, batchId: 'message-batch', captureDocuments,
+            tabId: 99, sourceTabId: 99, windowId: 99, sourceWindowId: 99,
+            tabURL: 'https://spoof.example/', sourceURL: 'https://spoof.example/',
+        }, sender, messageCallback);
+        assert.equal(messageCalls.length, 1);
+        const { what, args } = messageCalls.pop();
+        assert.equal(what, 'inspectResults');
+        assert.equal(args.length, 5);
+        assert.equal(args[0], sender.tabId);
+        assert.equal(args[1], items);
+        assert.equal(args[2], sender.tabURL);
+        assert.equal(args[3], 'message-batch');
+        assert.deepEqual(Object.keys(args[4]), [ 'captureDocuments' ]);
+        assert.equal(args[4].captureDocuments, privileged === true && captureDocuments === true);
+        assert.deepEqual(messageReplies.splice(0), [ messageResponse ]);
+    }
+}
 assert.match(inspector, /captureDocuments: true/);
 assert.match(inspector, /const simultaneousInspections = 4/);
 assert.match(inspector, /const scriptTimeout = waves \* inspectionTimeout/);
-console.log('Passed: only a privileged extension page may request document capture');
+console.log('Passed: deferred Quer.ee registration preserves native order, privileged callbacks and sender identity');
 const manifest=JSON.parse(firefoxManifest);
 assert.deepEqual(
     manifest.browser_specific_settings.gecko.data_collection_permissions,
@@ -1211,8 +1297,8 @@ console.log('Passed: bundled exclusions contribute once per policy without losin
         classifications += 1;
         return { categories: [ 'community_contribution' ], platform: 'reddit.com' };
     };
-    bundledContext.enqueue = (_tab, _window, item, jobs) => new Promise(resolve => {
-        const job = { item, resolve };
+    bundledContext.enqueue = (sourceTabId, sourceWindowId, item, jobs) => new Promise(resolve => {
+        const job = { item, resolve, sourceTabId, sourceWindowId };
         queued.push(job);
         jobs.add(job);
     });
@@ -1233,8 +1319,35 @@ console.log('Passed: bundled exclusions contribute once per policy without losin
     assert.equal(await inspectBundled(1, [bundledItem],
         'https://www.google.com/search?q=tools', `bundled-batch-${bundledBatch}`), result);
     assert.equal(queued.length, 1, 'Returning to an expired search does not restart it');
+
+    const tabLookups = [];
+    bundledContext.browser.tabs.get = async id => {
+        tabLookups.push(id);
+        return { id, windowId: 23 };
+    };
+    quereeMessagingContext.inspectResults = inspectBundled;
+    const sender = {
+        tabId: 17, tabURL: 'https://www.google.com/search?q=sender', windowId: 99,
+    };
+    let messageResult;
+    const inspection = quereeMessageListener({
+        what: 'inspectResults', items: [ bundledItem ], batchId: 'sender-window-batch',
+        tabId: 99, sourceTabId: 99, windowId: 99, sourceWindowId: 99,
+        tabURL: 'https://spoof.example/', sourceURL: 'https://spoof.example/',
+    }, sender, result => { messageResult = result; });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.deepEqual(tabLookups, [ sender.tabId ]);
+    assert.equal(queued.length, 2);
+    assert.equal(queued[1].sourceTabId, sender.tabId);
+    assert.equal(queued[1].sourceWindowId, 23, 'Inspection uses the source tab window, not a supplied window ID');
+    assert.equal(bundledContext.sourceStates.get(sender.tabId).pageURL, sender.tabURL);
+    expire();
+    await inspection;
+    assert.equal(messageResult[0].id, bundledItem.id);
+    assert.equal(messageResult[0].reasons[0].kind, 'batch_timeout');
 }
 console.log('Passed: whole-search timeout settles queued work and survives reconnection');
+console.log('Passed: actual message handler resolves inspection tab/window and search URL from sender identity');
 
 const sourceCode = controller.slice(
     controller.indexOf('function sourceDecision('),

@@ -22,12 +22,8 @@
 import * as s14e from './s14e-serializer.js';
 import * as sfp from './static-filtering-parser.js';
 
-import {
-    clearDecisionCache,
-    getDecisionCacheState,
-    inspectResults,
-    isInspectionTab,
-} from './queree/controller.js';
+import { isInspectionTab } from './queree/controller.js';
+// eslint-disable-next-line sort-imports -- Preserve startup dependency evaluation order.
 import {
     domainFromHostname,
     domainFromURI,
@@ -35,12 +31,9 @@ import {
     isNetworkURI,
 } from './uri-utils.js';
 
-import {
-    getContributionState,
-    setContributionConsent,
-    setContributionKey,
-} from './queree/contribution.js';
+import { registerQuereeMessaging } from './queree/messaging.js';
 
+// eslint-disable-next-line sort-imports -- Preserve startup dependency evaluation order.
 import {
     permanentFirewall,
     permanentSwitches,
@@ -2173,49 +2166,7 @@ vAPI.messaging.listen({
 
 // Channel: queree
 
-{
-const onMessage = function(request, sender, callback) {
-    const extensionPage = sender.privileged === true;
-    switch ( request.what ) {
-    case 'clearDecisionCache':
-        if ( extensionPage === false ) { return vAPI.messaging.UNHANDLED; }
-        return clearDecisionCache().then(callback);
-    case 'getDecisionCacheState':
-        if ( extensionPage === false ) { return vAPI.messaging.UNHANDLED; }
-        return getDecisionCacheState().then(callback);
-    case 'getContributionState':
-        if ( extensionPage === false ) { return vAPI.messaging.UNHANDLED; }
-        return getContributionState().then(callback);
-    case 'getSettings':
-        callback({ enabled: µb.userSettings.quereeEnabled === true });
-        return;
-    case 'inspectResults':
-        return inspectResults(
-            sender.tabId,
-            request.items,
-            sender.tabURL,
-            request.batchId,
-            {
-                captureDocuments:
-                    extensionPage && request.captureDocuments === true,
-            }
-        ).then(callback);
-    case 'setContributionConsent':
-        if ( extensionPage === false ) { return vAPI.messaging.UNHANDLED; }
-        return setContributionConsent(request.consent).then(callback);
-    case 'setContributionKey':
-        if ( extensionPage === false ) { return vAPI.messaging.UNHANDLED; }
-        return setContributionKey(request.key).then(callback);
-    default:
-        return vAPI.messaging.UNHANDLED;
-    }
-};
-
-vAPI.messaging.listen({
-    name: 'queree',
-    listener: onMessage,
-});
-}
+registerQuereeMessaging();
 
 
 /******************************************************************************/
