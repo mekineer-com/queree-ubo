@@ -348,7 +348,7 @@
                 width: 100%; z-index: 2147483647;
             }
             #queree-results-control button { flex: none; margin-left: auto; }
-            .queree-unresolved, .queree-characteristic { color: #8a4b00; font: 12px/1.3 sans-serif; }
+            .queree-unresolved, .queree-characteristic { display: block; color: #8a4b00; font: 12px/1.3 sans-serif; }
         `;
         document.documentElement.append(style);
         (document.querySelector(adapter.panelRoot) || document.body).prepend(panel);
@@ -414,6 +414,14 @@
         }, summaryHoldDuration);
     }
 
+    function resultTitle(heading) {
+        const title = heading.cloneNode(true);
+        for ( const label of title.querySelectorAll('.queree-unresolved, .queree-characteristic') ) {
+            label.remove();
+        }
+        return title.textContent?.trim() || '';
+    }
+
     function collect() {
         const out = [];
         for ( const heading of document.querySelectorAll(adapter.headingSelector) ) {
@@ -445,7 +453,7 @@
                 url: url.href,
                 anchor,
                 heading,
-                result_title: Array.from(heading.textContent?.trim() || '').slice(0, 512).join(''),
+                result_title: Array.from(resultTitle(heading)).slice(0, 512).join(''),
                 result_description: Array.from(container?.querySelector(adapter.descriptionSelector)?.textContent?.trim() || '').slice(0, 1024).join(''),
                 sourceReasons: adapter.sourceReasons(url),
             });
@@ -500,14 +508,13 @@
                 pendingSelectors.push(...selectors.map(selector => [ selector, label ]));
             }
         }
-        const labelTarget = item.heading.closest('a') || item.heading;
-        const sibling = labelTarget.nextElementSibling;
-        const existing = sibling?.matches('.queree-unresolved, .queree-characteristic') ? sibling : undefined;
+        // Keep status in the title's orientation when result wrappers are transformed.
+        const existing = item.heading.querySelector('.queree-unresolved, .queree-characteristic');
         if ( verdict !== 'unresolved' && characteristicMismatch === false ) {
             existing?.remove();
             return;
         }
-        const label = existing || document.createElement('div');
+        const label = existing || document.createElement('span');
         label.className = verdict === 'unresolved'
             ? 'queree-unresolved' : 'queree-characteristic';
         const reason = decision?.reasons?.[0];
@@ -517,7 +524,7 @@
             ? decision?.single_domain === false ? 'Not single-domain' : 'Single-domain unconfirmed'
             : 'Quer.ee could not inspect this result';
         if ( label.textContent !== text ) { label.textContent = text; }
-        if ( existing === undefined ) { labelTarget.after(label); }
+        if ( existing === null ) { item.heading.append(label); }
     }
 
     function rememberDecision(item, decision) {

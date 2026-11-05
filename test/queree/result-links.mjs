@@ -313,6 +313,52 @@ const collectCode=source.slice(
     source.indexOf('    function searchEngineAdapter('),
     source.indexOf('    function apply(')
 );
+const statusSelector = '.queree-unresolved, .queree-characteristic';
+function resultElement(tagName, text = '', selectors = []) {
+    return {
+        tagName: tagName.toUpperCase(), children: [], dataset: {},
+        get textContent() { return text + this.children.map(child => child.textContent).join(''); },
+        set textContent(value) { text = value; this.children = []; },
+        matches(selector) {
+            return selector.split(',').some(part => {
+                const value = part.trim();
+                return selectors.includes(value) || value === tagName ||
+                    (value === 'a[href]' && tagName === 'a' && this.href !== undefined) ||
+                    (value.startsWith('.') && value.slice(1) === this.className);
+            });
+        },
+        append(child) {
+            child.remove?.();
+            child.parentElement = this;
+            this.children.push(child);
+        },
+        remove() {
+            const parent = this.parentElement;
+            if ( !parent ) { return; }
+            parent.children.splice(parent.children.indexOf(this), 1);
+            this.parentElement = null;
+        },
+        closest(selector) {
+            return this.matches(selector) ? this : this.parentElement?.closest(selector) || null;
+        },
+        querySelectorAll(selector) {
+            return this.children.flatMap(child => [
+                ...(child.matches(selector) ? [ child ] : []),
+                ...child.querySelectorAll(selector),
+            ]);
+        },
+        querySelector(selector) { return this.querySelectorAll(selector)[0] || null; },
+        cloneNode(deep) {
+            const clone = resultElement(tagName, text, selectors);
+            clone.className = this.className;
+            clone.href = this.href;
+            if ( deep ) {
+                for ( const child of this.children ) { clone.append(child.cloneNode(true)); }
+            }
+            return clone;
+        },
+    };
+}
 const rawURLs=[
  'https://www.google.com/goto?url=CAESopaque',
  'https://www.google.com/url?url=https%3A%2F%2Fexample.net%2Fpage',
@@ -323,7 +369,7 @@ const rawURLs=[
 const headings=rawURLs.map(href=>{
     const container={querySelector:()=>({textContent:'Search description'})};
     const anchor={href,closest:()=>container,setAttribute(name,value){assert.equal(name,'href');this.href=value;}};
-    return {closest:()=>anchor,textContent:'Search title'};
+    return Object.assign(resultElement('h3', 'Search title'), { closest:()=>anchor });
 });
 headings.push({closest:()=>({href:'https://not-a-result.example/',closest:()=>null})});
 const context={
@@ -349,7 +395,10 @@ const malformedBingRedirect='https://www.bing.com/ck/a?p=missing-target';
 const bingHeadings=[bingRedirect,bingURLs[1],bingURLs[2],malformedBingRedirect].map(href=>{
     const container={querySelector:()=>({textContent:'Bing description'})};
     const anchor={href,closest:()=>container,setAttribute(name,value){assert.equal(name,'href');this.href=value;}};
-    return {querySelector:()=>anchor,textContent:'Bing title'};
+    const heading = resultElement('h2', 'Bing title');
+    const querySelector = heading.querySelector;
+    heading.querySelector = selector => selector === 'a[href]' ? anchor : querySelector.call(heading, selector);
+    return heading;
 });
 bingHeadings.push({querySelector:()=>null});
 const bingResults=vm.runInNewContext('(function(){'+collectCode+';return collect()})()',{
@@ -517,18 +566,19 @@ for ( const requireSingleDomain of [ false, true ] ) {
         [ 'candidate', true ], [ 'candidate', false ], [ 'candidate', undefined ],
         [ 'unresolved', undefined ], [ 'exclude', undefined ],
     ] ) {
-        const labels = [];
+        const heading = resultElement('h3');
+        const labels = heading.children;
         const context = {
             requireSingleDomain,
             selectorsForExcludedResult: () => [ '#result' ],
-            document: { createElement: () => ({ dataset: {} }) },
+            document: { createElement: resultElement },
         };
         const apply = vm.runInNewContext(source.slice(source.indexOf('    function exclusionLabel('),
             source.indexOf('    async function refreshCharacteristic(')) + '; apply', context);
         const decision = { verdict, ...(single_domain === undefined ? {} : { single_domain }) };
         const unchanged = JSON.stringify(decision);
         const selectors = [];
-        apply({ anchor: {}, heading: { closest: () => null, after: label => labels.push(label) } }, decision, selectors);
+        apply({ anchor: {}, heading }, decision, selectors);
         const mismatch = requireSingleDomain && verdict !== 'exclude' && single_domain !== true;
         assert.equal(selectors.length, verdict === 'exclude' || mismatch ? 1 : 0);
         assert.equal(JSON.stringify(decision), unchanged, 'A preference never changes the intrinsic decision');
@@ -539,35 +589,94 @@ for ( const requireSingleDomain of [ false, true ] ) {
         if ( verdict === 'candidate' && !mismatch ) { assert.equal(labels.length, 0); }
     }
 }
-for ( const headingInLink of [ true, false ] ) {
-    const target = { after(label) {
-        this.nextElementSibling = label;
-        label.matches = selector => selector.includes(`.${label.className}`);
-        label.remove = () => { this.nextElementSibling = undefined; };
-    } };
-    const heading = headingInLink
-        ? { closest: () => target, after: () => assert.fail('Label must not go inside the link') }
-        : Object.assign(target, { closest: () => null });
+for ( const engine of [ 'Google', 'Bing' ] ) {
+    const google = engine === 'Google';
+    const title = `${engine} result title`;
+    const containerSelector = google ? '.MjjYud' : '#b_results > li.b_algo';
+    const container = resultElement(google ? 'div' : 'li', '', [ containerSelector ]);
+    const heading = resultElement(google ? 'h3' : 'h2');
+    const anchor = resultElement('a');
+    anchor.href = 'https://personal.example/article';
+    const titleSpan = resultElement('span', `  ${title}  `);
+    if ( google ) {
+        container.append(anchor);
+        anchor.append(heading);
+        heading.append(titleSpan);
+    } else {
+        container.append(heading);
+        heading.append(anchor);
+        anchor.append(titleSpan);
+    }
     const context = {
         requireSingleDomain: false,
         selectorsForExcludedResult: () => [],
-        document: { createElement: () => ({ dataset: {} }) },
+        document: {
+            createElement: resultElement,
+            querySelectorAll: selector => {
+                assert.equal(selector, google ? 'h3' : '#b_results > li.b_algo h2');
+                return [ heading ];
+            },
+        },
+        location: { hostname: google ? 'www.google.com' : 'www.bing.com' },
+        processed: new WeakSet(), URL, Date,
     };
-    const apply = vm.runInNewContext(source.slice(source.indexOf('    function exclusionLabel('),
+    vm.createContext(context);
+    const { collect, resultTitle } = vm.runInContext(
+        '(function(){' + collectCode + ';return { collect, resultTitle };})()', context
+    );
+    const apply = vm.runInContext(source.slice(source.indexOf('    function exclusionLabel('),
         source.indexOf('    async function refreshCharacteristic(')) + '; apply', context);
-    const item = { anchor: {}, heading };
+    const [ item ] = collect();
+    assert.equal(item.anchor, anchor);
+    assert.equal(item.result_title, title);
+    const originalText = heading.textContent;
+    const originalChildren = [ ...heading.children ];
     const unresolved = { verdict: 'unresolved', reasons: [ { kind: 'http_error', detail: '403' } ] };
     apply(item, unresolved, []);
-    const label = target.nextElementSibling;
+    const label = heading.querySelector(statusSelector);
+    assert.equal(label.tagName, 'SPAN');
+    assert.equal(label.parentElement, heading, 'Status shares the title heading and its transform');
+    assert.equal(heading.children.at(-1), label, 'Status follows the title content inside the heading');
     assert.equal(label.textContent, 'Quer.ee could not inspect this result');
     assert.equal(label.dataset.reason, 'http_error');
     assert.equal(label.title, '403');
+    const assertCleanTitle = () => {
+        assert.equal(heading.textContent, originalText + label.textContent);
+        assert.equal(resultTitle(heading), title);
+        context.processed = new WeakSet();
+        const [ recollected ] = collect();
+        assert.equal(recollected.result_title, title, 'Recollection never includes status metadata');
+        assert.equal(heading.querySelector(statusSelector), label, 'Title extraction leaves the live label intact');
+        assert.equal(heading.querySelectorAll(statusSelector).length, 1);
+        assert.deepEqual(heading.children.slice(0, -1), originalChildren);
+    };
+    assertCleanTitle();
     apply(item, unresolved, []);
-    assert.equal(target.nextElementSibling, label, 'Repeated decisions reuse the same label');
+    assert.equal(heading.querySelector(statusSelector), label, 'Repeated decisions reuse the same label');
+    assertCleanTitle();
+    apply(item, { verdict: 'unresolved', reasons: [ { kind: 'timeout', detail: 'Timed out' } ] }, []);
+    assert.equal(heading.querySelector(statusSelector), label);
+    assert.equal(label.dataset.reason, 'timeout');
+    assert.equal(label.title, 'Timed out');
+    context.requireSingleDomain = true;
+    apply(item, { verdict: 'candidate', single_domain: false }, []);
+    assert.equal(heading.querySelector(statusSelector), label, 'Changed status reuses the existing child');
+    assert.equal(label.className, 'queree-characteristic');
+    assert.equal(label.textContent, 'Not single-domain');
+    assert.equal(label.title, '');
+    assertCleanTitle();
+    apply(item, { verdict: 'candidate', single_domain: false }, []);
+    assertCleanTitle();
+    context.requireSingleDomain = false;
     apply(item, { verdict: 'candidate' }, []);
-    assert.equal(target.nextElementSibling, undefined, 'A later pass removes the label');
+    assert.equal(heading.querySelector(statusSelector), null, 'A later pass removes the label');
+    assert.equal(heading.textContent, originalText);
+    assert.deepEqual(heading.children, originalChildren);
+    context.processed = new WeakSet();
+    assert.equal(collect()[0].result_title, title);
 }
-console.log('Passed: unresolved labels stay outside Google links and beside Bing headings');
+assert.match(source, /\.queree-unresolved, \.queree-characteristic\s*\{\s*display: block;/);
+console.log('Passed: Google and Bing statuses are heading children, update without duplicates and never pollute recollected titles');
 const presentationLimits = vm.runInNewContext(source.slice(
     source.indexOf('    const maxExcludedSelectors ='),
     source.indexOf('    const summaryHoldDuration =')
@@ -612,11 +721,7 @@ function resultPresentationFixture({
     oldRules = false,
 } = {}) {
     const items = names.map(id => {
-        const heading = { closest: () => null, after(label) {
-            this.nextElementSibling = label;
-            label.matches = selector => selector.includes(`.${label.className}`);
-            label.remove = () => { this.nextElementSibling = undefined; };
-        } };
+        const heading = resultElement('h3');
         return { id, url: `https://personal.example/${id}`, anchor: { id }, heading };
     });
     const styles = new Set(oldRules ? [ 'old hide' ] : []);
@@ -635,8 +740,8 @@ function resultPresentationFixture({
         exclusionStylesheets: new Map(oldRules ? [ [ 'old hide', 'old mark' ] ] : []),
         processed: new WeakSet(),
         document: {
-            querySelectorAll: () => items.map(item => item.heading.nextElementSibling).filter(Boolean),
-            createElement: () => ({ dataset: {} }),
+            querySelectorAll: () => items.flatMap(item => item.heading.querySelectorAll(statusSelector)),
+            createElement: resultElement,
         },
         selectorsForExcludedResult: anchor => [ `#${anchor.id}` ],
         collect: () => items.filter(item => {
@@ -819,9 +924,9 @@ for ( const initiallyRequired of [ false, true ] ) {
         await scanning;
         await flush();
         assertHidden([ 'nonmatch', 'unknown' ]);
-        assert.equal(items[0].heading.nextElementSibling, undefined, 'Confirmation removes the provisional label');
-        assert.equal(items[1].heading.nextElementSibling.textContent, 'Not single-domain');
-        assert.equal(items[2].heading.nextElementSibling.textContent, 'Single-domain unconfirmed');
+        assert.equal(items[0].heading.querySelector(statusSelector), null, 'Confirmation removes the provisional label');
+        assert.equal(items[1].heading.querySelector(statusSelector).textContent, 'Not single-domain');
+        assert.equal(items[2].heading.querySelector(statusSelector).textContent, 'Single-domain unconfirmed');
 
         settings(false);
         await flush();
@@ -829,7 +934,7 @@ for ( const initiallyRequired of [ false, true ] ) {
         assertHidden([]);
         assert.equal(styles.size, 0);
         assert.equal(context.exclusionStylesheets.size, 0);
-        assert.ok(items.every(item => item.heading.nextElementSibling === undefined));
+        assert.ok(items.every(item => item.heading.querySelector(statusSelector) === null));
         assert.equal(replies.length, 1, 'Turning off restores results without reinspection');
         assert.equal(context.recorded.size, decisions.length);
         for ( const [ index, item ] of items.entries() ) {
@@ -871,19 +976,19 @@ console.log('Passed: a provisional marker becomes the completed exclusion reason
     await flush();
     const later = {
         id: 'later', url: 'https://personal.example/later', anchor: { id: 'later' },
-        heading: { closest: () => null, after: items[0].heading.after },
+        heading: resultElement('h3'),
     };
     items.push(later);
     await fixture.scan();
     await flush();
     assert.equal(context.selectorReasons.has('#later'), true,
         'A result inserted during another inspection is hidden immediately');
-    assert.equal(later.heading.nextElementSibling.textContent, 'Single-domain unconfirmed');
+    assert.equal(later.heading.querySelector(statusSelector).textContent, 'Single-domain unconfirmed');
     assert.equal(context.processed.has(later.anchor), false, 'The later result remains eligible for deferred inspection');
     assert.equal(context.recorded.size, 0);
     assert.equal(replies.length, 1, 'Presentation-only discovery must not start a replacement batch');
     let labelWrites = 0;
-    const label = later.heading.nextElementSibling;
+    const label = later.heading.querySelector(statusSelector);
     let text = label.textContent;
     Object.defineProperty(label, 'textContent', {
         get: () => text, set: value => { text = value; labelWrites += 1; },
@@ -906,7 +1011,7 @@ console.log('Passed: a provisional marker becomes the completed exclusion reason
     await laterScan;
     await flush();
     assert.equal(styles.size, 0, 'Confirmation restores the dynamically inserted result');
-    assert.equal(later.heading.nextElementSibling, undefined);
+    assert.equal(later.heading.querySelector(statusSelector), null);
     assert.equal(replies.length, 2);
 }
 console.log('Passed: results inserted during a batch hide immediately without replacing inspection or mutating unchanged labels');
@@ -944,7 +1049,7 @@ for ( const refreshAlreadyRunning of [ false, true ] ) {
     assert.equal(context.activeItems.size, 0);
     assert.equal(context.stylesheetOperationsPending, 0);
     assert.equal(fixture.replies.length, 0, 'A combined disable message never starts an inspection');
-    assert.ok(items.every(item => item.heading.nextElementSibling === undefined));
+    assert.ok(items.every(item => item.heading.querySelector(statusSelector) === null));
     assert.deepEqual(applied, [ [] ], 'Only the stop cleanup reaches the native stylesheet API');
 }
 console.log('Passed: combined disable and in-flight rejected refresh cannot resurrect CSS or tracked maps at 257 results');

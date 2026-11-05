@@ -1521,12 +1521,15 @@ try {
     ) {
         throw new Error(`Cosmetic toggle failed: ${JSON.stringify(cosmetic)}`);
     }
-    const unresolvedInLink = await execute(endpoint, session, `
+    const unresolvedPlacement = await execute(endpoint, session, `
         const label = document.querySelector('#challenge-result .queree-unresolved');
-        return label === null ? null : label.closest('a') !== null;
+        return label === null ? null : {
+            belowTitle: label.parentElement === document.querySelector('#challenge-result h3'),
+            display: getComputedStyle(label).display,
+        };
     `);
-    if ( unresolvedInLink !== false ) {
-        throw new Error(`Unresolved label missing or inside result link: ${unresolvedInLink}`);
+    if ( unresolvedPlacement?.belowTitle !== true || unresolvedPlacement.display !== 'block' ) {
+        throw new Error(`Unresolved label is not below title: ${JSON.stringify(unresolvedPlacement)}`);
     }
     if ( explanationsOnly ) {
         await navigate(endpoint, session, `${origin}/search?cached=1`);
