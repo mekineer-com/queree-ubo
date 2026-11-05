@@ -30,6 +30,7 @@ const inspectionTimeout = 90000;
 const readinessConcurrency = 4;
 const historyNavigationOnly = process.argv.includes('--history-navigation-only');
 const startupOnly = process.argv.includes('--startup-only');
+const singleDomainOnly = process.argv.includes('--single-domain-only');
 const startupSettings = {
     ...(startupOnly ? { quereeEnabled: false } : {}),
     ...JSON.parse(process.env.QUEREE_TEST_STARTUP_SETTINGS || '{}'),
@@ -70,12 +71,44 @@ let sharedLoadingVisits = 0;
 let sharedQueuedVisits = 0;
 const upgradedSockets = new Set();
 const navigationVisits = new Map();
+const singleDomainVisits = new Map();
+const singleDomainResources = new Set();
 
 function page(body, title = 'Fixture') {
     return `<!doctype html><meta charset="utf-8"><title>${title}</title>${body}`;
 }
 
 const server = createServer((request, response) => {
+    if ( request.url === '/search-single-domain' ) {
+        const origin = `http://localhost:${server.address().port}`;
+        response.end(page(`<main id="search">${['own', 'linked', 'external', 'unknown'].map(kind =>
+            `<div class="MjjYud" id="single-${kind}"><a href="${origin}/single-domain/${kind}"><h3>${kind}</h3></a></div>`
+        ).join('')}</main>`, 'Single-domain fixture'));
+        return;
+    }
+    if ( request.url?.startsWith('/single-domain/') ) {
+        const key = `${request.headers.host}${request.url}`;
+        singleDomainVisits.set(key, (singleDomainVisits.get(key) || 0) + 1);
+        if ( request.url.startsWith('/single-domain/resource.js?') ) {
+            // Hold actual resources until the browser has asserted pending hiding.
+            response.setHeader('content-type', 'application/javascript');
+            singleDomainResources.add(response);
+            response.on('close', () => singleDomainResources.delete(response));
+            return;
+        }
+        response.setHeader('content-type', 'text/html; charset=utf-8');
+        if ( request.url === '/single-domain/unknown' ) {
+            response.end(page('<p>Checking your browser</p>', 'Just a moment...'));
+            return;
+        }
+        const kind = request.url.slice('/single-domain/'.length);
+        const host = kind === 'external' ? '127.0.0.1' : 'localhost';
+        response.end(page(`<p>A personal garden notebook.</p>
+            <script src="http://${host}:${server.address().port}/single-domain/resource.js?${kind}"></script>
+            ${kind === 'linked' ? `<a href="http://127.0.0.1:${server.address().port}/single-domain/link-target">Another notebook</a>` : ''}`,
+        `Single-domain ${kind}`));
+        return;
+    }
     if ( request.url?.startsWith('/search-history-navigation') ) {
         const origin = `http://localhost:${server.address().port}`;
         const suffix = request.url.includes('timeout=1') ? '?stuck=1' : '';
@@ -614,6 +647,23 @@ async function configure(endpoint, session, extensionURL, changes) {
         }
     );
     if ( result?.error ) { throw new Error(result.error); }
+    if ( changes.requireSingleDomain !== undefined ) {
+        const selector = '[data-setting-name="quereeRequireSingleDomain"]';
+        const element = await webdriverRequest(endpoint, `/session/${session}/element`, {
+            using: 'css selector', value: selector,
+        });
+        const id = element['element-6066-11e4-a52e-4f735466cecf'];
+        const selected = await webdriverRequest(endpoint, `/session/${session}/element/${id}/selected`);
+        if ( selected !== changes.requireSingleDomain ) {
+            await webdriverRequest(endpoint, `/session/${session}/element/${id}/click`, {});
+        }
+        await waitForValue(endpoint, session, `
+            return vAPI.messaging.send('queree', { what: 'getSettings' }).then(settings =>
+                settings.requireSingleDomain === ${changes.requireSingleDomain} &&
+                document.querySelector('${selector}').checked === ${changes.requireSingleDomain}
+            );
+        `, value => value === true);
+    }
     if ( changes.contributionConsent !== undefined ) {
         // Direct fixture messages bypass the settings page's refreshContribution().
         await navigate(endpoint, session, `${extensionURL}/queree.html`);
@@ -1198,6 +1248,7 @@ try {
         settings: {
             autoUpdate: false,
             ...(historyNavigationOnly ? { quereeSimultaneousInspections: 2 } : {}),
+            ...(singleDomainOnly ? { quereeSimultaneousInspections: 4 } : {}),
         },
         contributionKey: `qk_${'x'.repeat(43)}`,
         contributionConsent: true,
@@ -1242,6 +1293,115 @@ try {
         }
         console.log(JSON.stringify({ passed: true, timeout, before, restored, after, whileAway, cleanup, visits: Object.fromEntries(navigationVisits) }));
         }
+    } else if ( singleDomainOnly ) {
+    const defaultRequirement = await execute(endpoint, session, `
+        const checkbox = document.querySelector('[data-setting-name="quereeRequireSingleDomain"]');
+        return checkbox !== null && checkbox.disabled === false && checkbox.checked === false;
+    `);
+    if ( defaultRequirement !== true ) {
+        throw new Error('Single-domain checkbox missing, disabled or not off by default');
+    }
+    await configureAside(endpoint, session, extensionURL, { requireSingleDomain: true });
+    const reportsBefore = exclusionRequests.length;
+    const contributionsBefore = contributionRequests.length;
+    await navigate(endpoint, session, `${origin}/search-single-domain`);
+    const stateScript = `
+        return {
+            status: document.querySelector('#queree-results-control span')?.textContent || '',
+            results: ['own', 'linked', 'external', 'unknown'].map(kind => {
+                const node = document.querySelector('#single-' + kind);
+                const label = node?.querySelector('.queree-characteristic, .queree-unresolved');
+                return {
+                    kind,
+                    hidden: node !== null && getComputedStyle(node).display === 'none',
+                    label: label?.textContent || '',
+                    reason: label?.dataset.reason,
+                };
+            }),
+        };
+    `;
+    const pending = await waitForValue(endpoint, session, stateScript, state =>
+        state.status.includes('of 4 results inspected') &&
+        state.results.every(result => result.hidden && result.label === 'Single-domain unconfirmed')
+    );
+    if ( singleDomainResources.size !== 3 ) {
+        // Wait for all three real resource requests, without releasing any early.
+        for ( let attempt = 0; singleDomainResources.size !== 3 && attempt < 100; attempt++ ) {
+            await sleep(100);
+        }
+    }
+    const port = server.address().port;
+    const expectedVisits = {
+        [`localhost:${port}/single-domain/own`]: 1,
+        [`localhost:${port}/single-domain/linked`]: 1,
+        [`localhost:${port}/single-domain/external`]: 1,
+        [`localhost:${port}/single-domain/unknown`]: 1,
+        [`localhost:${port}/single-domain/resource.js?own`]: 1,
+        [`localhost:${port}/single-domain/resource.js?linked`]: 1,
+        [`127.0.0.1:${port}/single-domain/resource.js?external`]: 1,
+    };
+    const visitsMatch = () => singleDomainVisits.size === Object.keys(expectedVisits).length &&
+        Object.entries(expectedVisits).every(([url, count]) => singleDomainVisits.get(url) === count);
+    if ( singleDomainResources.size !== 3 || visitsMatch() === false ) {
+        throw new Error(`Single-domain resource requests missing or link followed: ${JSON.stringify(Object.fromEntries(singleDomainVisits))}`);
+    }
+    for ( const response of singleDomainResources ) { response.end('window.fixtureResourceLoaded = true;'); }
+    await waitForResults(endpoint, session, inspectionTimeout + batchTimeoutSlack);
+    const completed = await waitForValue(endpoint, session, stateScript, state =>
+        state.status === '2 hidden, 1 unresolved' &&
+        state.results.every(result => result.hidden === ['external', 'unknown'].includes(result.kind)) &&
+        state.results[2].label === 'Not single-domain' &&
+        state.results[3].label === 'Single-domain unconfirmed' &&
+        state.results[3].reason === 'challenge_page'
+    );
+    for ( let attempt = 0; contributionRequests.length < contributionsBefore + 3 && attempt < 100; attempt++ ) {
+        await sleep(100);
+    }
+    const contributions = contributionRequests.slice(contributionsBefore);
+    if ( contributions.length !== 3 || ['own', 'linked', 'external'].some(kind => {
+        const matches = contributions.filter(({body}) => body.document?.url === `${origin}/single-domain/${kind}`);
+        const body = matches[0]?.body;
+        return matches.length !== 1 || body.schema !== 2 ||
+            body.decision?.verdict !== 'candidate' ||
+            body.decision.single_domain !== (kind !== 'external') ||
+            typeof body.document.body !== 'string' || body.document.body === '' ||
+            Object.hasOwn(body.document, 'single_domain') ||
+            JSON.stringify(body).includes('require_single_domain') ||
+            JSON.stringify(body).includes('requireSingleDomain');
+    }) || exclusionRequests.length !== reportsBefore ) {
+        throw new Error(`Single-domain contribution boundary failed: ${JSON.stringify({ contributions, exclusionRequests })}`);
+    }
+    await execute(endpoint, session, `document.querySelector('#queree-results-control button').click();`);
+    const shown = await waitForValue(endpoint, session, stateScript, state =>
+        state.results.every(result => result.hidden === false) &&
+        state.results[2].label === 'Not single-domain' &&
+        state.results[3].label === 'Single-domain unconfirmed'
+    );
+    await execute(endpoint, session, `document.querySelector('#queree-results-control button').click();`);
+    await waitForValue(endpoint, session, stateScript, state =>
+        state.results[2].hidden && state.results[3].hidden
+    );
+    await configureAside(endpoint, session, extensionURL, { requireSingleDomain: false });
+    const disabled = await waitForValue(endpoint, session, stateScript, state =>
+        state.status === '0 excluded, 1 unresolved' &&
+        state.results.every(result => result.hidden === false) &&
+        state.results[2].label === ''
+    );
+    await configureAside(endpoint, session, extensionURL, { requireSingleDomain: true });
+    const enabledAgain = await waitForValue(endpoint, session, stateScript, state =>
+        state.status === completed.status &&
+        JSON.stringify(state.results) === JSON.stringify(completed.results)
+    );
+    await sleep(1000);
+    if ( visitsMatch() === false || contributionRequests.length !== contributionsBefore + 3 ||
+        exclusionRequests.length !== reportsBefore ) {
+        throw new Error(`Single-domain toggles revisited or shared an exclusion: ${JSON.stringify(Object.fromEntries(singleDomainVisits))}`);
+    }
+    console.log(JSON.stringify({ passed: true, singleDomain: {
+        pending, completed, shown, disabled, enabledAgain,
+        visits: Object.fromEntries(singleDomainVisits),
+        decisions: contributions.map(({body}) => body.decision),
+    } }, null, 2));
     } else {
     scriptletStates.length = 0;
     await navigate(endpoint, session, `${origin}/search`);
