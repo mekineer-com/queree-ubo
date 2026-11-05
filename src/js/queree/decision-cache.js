@@ -21,6 +21,30 @@ const lifetimeDays = {
     candidate: 90,
     exclude: 180,
 };
+const exclusionKinds = new Set([
+    'advertising', 'affiliate_link', 'commercial_store', 'paid_promotion',
+    'commercial_domain', 'adult_domain',
+]);
+const sourceCategories = new Set([
+    'community_contribution', 'public_interest_organization',
+    'government_education', 'professional_publication', 'commercial_corporate',
+]);
+
+function reasonCode(reasons = []) {
+    for ( const reason of reasons ) {
+        if ( exclusionKinds.has(reason?.kind) ) { return reason.kind; }
+        if ( reason?.kind === 'source_category' && sourceCategories.has(reason.category) ) {
+            return `source_category:${reason.category}`;
+        }
+    }
+}
+
+function cachedReason(code) {
+    if ( exclusionKinds.has(code) ) { return { kind: code }; }
+    if ( typeof code !== 'string' || code.startsWith('source_category:') === false ) { return; }
+    const category = code.slice('source_category:'.length);
+    if ( sourceCategories.has(category) ) { return { kind: 'source_category', category }; }
+}
 
 async function sha256(value) {
     const data = new TextEncoder().encode(value);
@@ -84,7 +108,10 @@ export function canonicalPageURL(rawURL) {
 function liveEntry(value, day) {
     return Array.isArray(value) &&
         (value.length === 3 ||
-            (value.length === 4 && value[0] === 'p' && typeof value[3] === 'boolean')) &&
+            (value.length === 4 && (
+                (value[0] === 'p' && typeof value[3] === 'boolean') ||
+                (value[0] === 'x' && cachedReason(value[3]) !== undefined)
+            ))) &&
         [ 'p', 'x' ].includes(value[0]) &&
         Number.isInteger(value[1]) &&
         value[1] > day &&
@@ -228,7 +255,8 @@ class DecisionCache {
                 return {
                     verdict: value[0] === 'p' ? 'candidate' : 'exclude',
                     observed_at: new Date(value[2]).toISOString(),
-                    ...(value.length === 4 ? { single_domain: value[3] } : {}),
+                    ...(value.length === 4 && value[0] === 'p' ? { single_domain: value[3] } : {}),
+                    ...(value.length === 4 && value[0] === 'x' ? { reasons: [ cachedReason(value[3]) ] } : {}),
                 };
             });
             this.serial = run.catch(( ) => { });
@@ -260,9 +288,18 @@ class DecisionCache {
                 if ( decision.verdict === 'candidate' && typeof decision.single_domain === 'boolean' ) {
                     value.push(decision.single_domain);
                 }
+                if ( decision.verdict === 'exclude' ) {
+                    const reason = reasonCode(decision.reasons);
+                    if ( reason !== undefined ) { value.push(reason); }
+                }
                 if ( value[1] <= day ) { continue; }
                 const previous = entries.get(key);
                 if ( previous !== undefined && observed < previous[2] ) { continue; }
+                if ( previous !== undefined && observed === previous[2] &&
+                    value[0] === 'x' && value.length === 3 &&
+                    previous[0] === 'x' && previous.length === 4 ) {
+                    value.push(previous[3]);
+                }
                 entries.set(key, value);
                 additions[key] = value;
             }

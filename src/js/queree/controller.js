@@ -348,7 +348,7 @@ function cachedRecord(item, observation) {
         url: item.url,
         original_url: item.url,
         ...observation,
-        reasons: [],
+        reasons: observation.reasons || [],
         cached: true,
     };
 }
@@ -1240,6 +1240,7 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
                         url: item.url,
                         verdict: result.verdict,
                         observed_at: result.observed_at,
+                        reasons: result.reasons,
                         single_domain: result.single_domain,
                     } ], cacheFingerprint)).catch(( ) => { });
                 }

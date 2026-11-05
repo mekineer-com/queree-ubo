@@ -523,7 +523,7 @@ for ( const requireSingleDomain of [ false, true ] ) {
             selectorsForExcludedResult: () => [ '#result' ],
             document: { createElement: () => ({ dataset: {} }) },
         };
-        const apply = vm.runInNewContext(source.slice(source.indexOf('    function apply('),
+        const apply = vm.runInNewContext(source.slice(source.indexOf('    function exclusionLabel('),
             source.indexOf('    async function refreshCharacteristic(')) + '; apply', context);
         const decision = { verdict, ...(single_domain === undefined ? {} : { single_domain }) };
         const unchanged = JSON.stringify(decision);
@@ -543,6 +543,39 @@ const presentationLimits = vm.runInNewContext(source.slice(
     source.indexOf('    const maxExcludedSelectors ='),
     source.indexOf('    const summaryHoldDuration =')
 ) + ';({ maxExcludedSelectors, maxExclusionCSSLength })');
+const exclusionLabel = vm.runInNewContext(source.slice(
+    source.indexOf('    function exclusionLabel('), source.indexOf('    function apply(')
+) + ';exclusionLabel');
+for ( const [ kind, expected ] of [
+    [ 'advertising', 'Advertising' ], [ 'search_advertising', 'Ad result' ],
+    [ 'affiliate_link', 'Affiliate links' ],
+    [ 'commercial_store', 'Storefront' ], [ 'paid_promotion', 'Paid promotion' ],
+    [ 'commercial_domain', 'Commercial site' ], [ 'adult_domain', 'Adult content' ],
+] ) {
+    const item = { sourceReasons: [ { kind: 'search_advertising' } ] };
+    assert.equal(exclusionLabel({ reasons: [ { kind } ] }, false, item), expected);
+}
+for ( const [ category, expected ] of [
+    [ 'community_contribution', 'Community contributions' ],
+    [ 'public_interest_organization', 'Public-interest organizations' ],
+    [ 'government_education', 'Government and education' ],
+    [ 'professional_publication', 'Professional publications' ],
+    [ 'commercial_corporate', 'Corporate information' ],
+] ) {
+    assert.equal(exclusionLabel({ reasons: [ { kind: 'source_category', category } ] }, false, {}),
+        `Hidden by setting: ${expected}`);
+}
+assert.equal(exclusionLabel({ reasons: [ { kind: 'search_advertising' } ] }, false, {}),
+    'Excluded by Quer.ee', 'A result-specific ad reason cannot label another result');
+assert.equal(exclusionLabel({ reasons: [ { kind: 'unknown' }, { kind: 'adult_domain' } ] }, false, {}),
+    'Adult content', 'Use the first supported reason');
+for ( const decision of [ {}, { reasons: [] }, { reasons: [ { kind: 'source_category', category: 'constructor' } ] },
+    { reasons: [ { kind: 'affiliate_referral' } ] }, { reasons: [ { kind: '"; color: red' } ] } ] ) {
+    assert.equal(exclusionLabel(decision, false, {}), 'Excluded by Quer.ee');
+}
+assert.equal(exclusionLabel({ single_domain: false }, true, {}), 'Not single-domain');
+assert.equal(exclusionLabel(undefined, true, {}), 'Single-domain unconfirmed');
+console.log('Passed: exclusion explanations use fixed labels and distinguish settings, ads and provisional results');
 function resultPresentationFixture({
     requireSingleDomain = false,
     maxSelectors = presentationLimits.maxExcludedSelectors,
@@ -569,7 +602,7 @@ function resultPresentationFixture({
         scanTimer: undefined, summaryTimer: undefined, activeBatchId: undefined,
         observer: undefined, panel: undefined, status: undefined, style: undefined, toggle: undefined,
         recorded: new Map(), activeItems: new Map(),
-        excludedSelectors: new Set(oldRules ? [ '#old' ] : []),
+        selectorReasons: new Map(oldRules ? [ [ '#old', 'Excluded by Quer.ee' ] ] : []),
         exclusionStylesheets: new Map(oldRules ? [ [ 'old hide', 'old mark' ] ] : []),
         processed: new WeakSet(),
         document: {
@@ -603,13 +636,68 @@ function resultPresentationFixture({
     };
     const lifecycle = vm.runInNewContext(
         source.slice(source.indexOf('    function exclusionCSS('), source.indexOf('    function matchedExcludedContainers(')) +
-        source.slice(source.indexOf('    function apply('),
+        source.slice(source.indexOf('    function exclusionLabel('),
             source.indexOf('    function emptySourceStatus(')) +
         source.slice(source.indexOf('    async function scan('),
             source.indexOf('    const currentSettings = await')) +
-        ';({ scan, refreshCharacteristic })', context);
+        ';({ scan, refreshCharacteristic, addExclusionSelectors, exclusionMarkerCSS })', context);
     return { context, items, styles, applied, replies, scheduledScans, ...lifecycle, onMessage };
 }
+{
+    const fixture = resultPresentationFixture();
+    const { context, styles, addExclusionSelectors } = fixture;
+    context.excludedVisible = true;
+    await addExclusionSelectors([ [ '#shared', 'Advertising' ], [ '#first', 'Advertising' ] ]);
+    await addExclusionSelectors([ [ '#shared', 'Storefront' ], [ '#second', 'Storefront' ] ]);
+    assert.equal(context.selectorReasons.get('#shared'), 'Excluded by Quer.ee');
+    const marker = [...styles].join('');
+    assert.match(marker, /content: "Excluded by Quer\.ee"/);
+    assert.match(marker, /:is\(#first\):not\(:is\(#shared,\n#second\)\)::before/);
+    assert.match(marker, /:is\(#second\):not\(:is\(#shared,\n#first\)\)::before/);
+    assert.equal(styles.size, 1, 'Incremental updates replace the previous marker stylesheet');
+    const before = [...styles];
+    await addExclusionSelectors([ [ '#' + 'x'.repeat(presentationLimits.maxExclusionCSSLength), 'Advertising' ] ]);
+    assert.equal(context.hidingUnavailable, true);
+    assert.deepEqual([...styles], before, 'Oversized marker rules leave the previous stylesheet intact');
+    assert.equal(context.selectorReasons.size, 3);
+    await addExclusionSelectors([ [ '#replacement', 'Adult content' ] ], true);
+    assert.deepEqual([...context.selectorReasons], [ [ '#replacement', 'Adult content' ] ]);
+    assert.match([...styles].join(''), /Adult content/);
+}
+console.log('Passed: incremental and replacement marker CSS is bounded and conflicting selectors stay generic');
+{
+    const fixture = resultPresentationFixture();
+    const { context, styles, addExclusionSelectors, exclusionMarkerCSS } = fixture;
+    const labels = [ 'Advertising', 'Affiliate links', 'Storefront', 'Paid promotion',
+        'Commercial site', 'Adult content' ];
+    const entries = Array.from({ length: 18 }, (_, index) => [
+        `#result-${index}-${'x'.repeat(800)}`, labels[index % labels.length],
+    ]);
+    const reasons = new Map(entries);
+    assert.ok(exclusionMarkerCSS(reasons).length > presentationLimits.maxExclusionCSSLength);
+    assert.ok(exclusionMarkerCSS(reasons, true).length < presentationLimits.maxExclusionCSSLength);
+    await addExclusionSelectors(entries);
+    const [ [ hidden, marker ] ] = context.exclusionStylesheets;
+    assert.ok(hidden.length < presentationLimits.maxExclusionCSSLength);
+    assert.equal(marker, exclusionMarkerCSS(reasons, true));
+    assert.ok(styles.has(hidden), 'Every result remains hidden despite oversized explanation CSS');
+    assert.equal(context.selectorReasons.size, entries.length);
+    assert.equal(context.hidingUnavailable, false);
+
+    const genericOverflow = `#${'x'.repeat(33000)}`;
+    assert.ok(genericOverflow.length < presentationLimits.maxExclusionCSSLength);
+    assert.ok(exclusionMarkerCSS(new Map([ [ genericOverflow, 'Advertising' ] ]), true).length >
+        presentationLimits.maxExclusionCSSLength);
+    assert.equal(await addExclusionSelectors([ [ genericOverflow, 'Advertising' ] ], true), false);
+    assert.equal(context.hidingUnavailable, true);
+    assert.ok(styles.has(hidden), 'A genuinely oversized generic marker retains the previous rules');
+    assert.equal(context.selectorReasons.size, entries.length);
+
+    await addExclusionSelectors([ [ '#short', 'Advertising' ] ], true);
+    assert.match([...context.exclusionStylesheets.values()][0], /content: "Advertising"/,
+        'Explanations return when the replacement fits');
+}
+console.log('Passed: oversized explanations fall back to bounded generic markers without losing hiding');
 for ( const [ requireSingleDomain, maxSelectors ] of [ [ false, 256 ], [ true, 256 ], [ true, 1 ] ] ) {
     const fixture = resultPresentationFixture({ requireSingleDomain, maxSelectors, oldRules: true });
     const { context, items, applied } = fixture;
@@ -621,14 +709,14 @@ for ( const [ requireSingleDomain, maxSelectors ] of [ [ false, 256 ], [ true, 2
     assert.deepEqual([...context.recorded.keys()], items.map(item => item.url));
     if ( requireSingleDomain && maxSelectors === 1 ) {
         assert.equal(context.hidingUnavailable, true);
-        assert.equal(context.excludedSelectors.has('#old'), true);
+        assert.equal(context.selectorReasons.has('#old'), true);
         assert.equal(context.exclusionStylesheets.get('old hide'), 'old mark');
         assert.equal(applied.length, 0, 'A rejected oversized replacement retains tracked rules');
         continue;
     }
-    assert.equal(context.excludedSelectors.has('#excluded'), true);
-    assert.equal(context.excludedSelectors.has('#measured'), requireSingleDomain);
-    assert.equal(context.excludedSelectors.has('#unknown'), requireSingleDomain,
+    assert.equal(context.selectorReasons.has('#excluded'), true);
+    assert.equal(context.selectorReasons.has('#measured'), requireSingleDomain);
+    assert.equal(context.selectorReasons.has('#unknown'), requireSingleDomain,
         'A missing measurement stays hidden while waiting for a busy batch');
     assert.equal(context.processed.has(items[1].anchor), requireSingleDomain === false);
     assert.equal(context.processed.has(items[0].anchor), true,
@@ -653,7 +741,7 @@ for ( const initiallyRequired of [ false, true ] ) {
         });
         const assertHidden = expected => {
             for ( const item of items ) {
-                assert.equal(context.excludedSelectors.has(`#${item.id}`), expected.includes(item.id),
+                assert.equal(context.selectorReasons.has(`#${item.id}`), expected.includes(item.id),
                     `${initiallyRequired}/${replyMode}: ${item.id} tracked hiding selector`);
                 assert.equal([...styles].some(css => css.includes(`#${item.id}`)), expected.includes(item.id),
                     `${initiallyRequired}/${replyMode}: ${item.id} native hiding CSS`);
@@ -723,6 +811,27 @@ for ( const initiallyRequired of [ false, true ] ) {
 }
 console.log('Passed: delayed inspections hide pending results, reveal only confirmed matches and restore without reinspection');
 {
+    const fixture = resultPresentationFixture({ requireSingleDomain: true, names: [ 'pending' ] });
+    const { context, styles, replies, onMessage } = fixture;
+    context.excludedVisible = true;
+    const scanning = fixture.scan();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.match([...styles].join(''), /Single-domain unconfirmed/);
+    const decision = { id: 'pending', verdict: 'exclude', reasons: [ { kind: 'advertising' } ] };
+    onMessage({ what: 'quereeInspectionProgress', batchId: context.activeBatchId,
+        completed: 1, total: 1, decision });
+    await context.stylesheetOperation;
+    assert.match([...styles].join(''), /content: "Advertising"/);
+    assert.doesNotMatch([...styles].join(''), /Single-domain unconfirmed/);
+    replies[0].resolve([ decision ]);
+    await scanning;
+    onMessage({ what: 'quereeSettingsChanged', enabled: false, requireSingleDomain: true });
+    await context.stylesheetOperation;
+    assert.equal(styles.size, 0);
+    assert.equal(context.selectorReasons.size, 0);
+}
+console.log('Passed: a provisional marker becomes the completed exclusion reason and is cleaned up');
+{
     const fixture = resultPresentationFixture({ requireSingleDomain: true, names: [ 'first' ] });
     const { context, items, styles, replies } = fixture;
     const flush = async () => {
@@ -738,7 +847,7 @@ console.log('Passed: delayed inspections hide pending results, reveal only confi
     items.push(later);
     await fixture.scan();
     await flush();
-    assert.equal(context.excludedSelectors.has('#later'), true,
+    assert.equal(context.selectorReasons.has('#later'), true,
         'A result inserted during another inspection is hidden immediately');
     assert.equal(later.heading.nextElementSibling.textContent, 'Single-domain unconfirmed');
     assert.equal(context.processed.has(later.anchor), false, 'The later result remains eligible for deferred inspection');
@@ -763,7 +872,7 @@ console.log('Passed: delayed inspections hide pending results, reveal only confi
     assert.equal(styles.size, 0, 'Turning off restores the deferred result while its inspection continues');
     fixture.onMessage({ what: 'quereeSettingsChanged', enabled: true, requireSingleDomain: true });
     await flush();
-    assert.equal(context.excludedSelectors.has('#later'), true);
+    assert.equal(context.selectorReasons.has('#later'), true);
     replies[1].resolve([{ id: 'later', verdict: 'candidate', single_domain: true }]);
     await laterScan;
     await flush();
@@ -787,20 +896,20 @@ for ( const refreshAlreadyRunning of [ false, true ] ) {
         context.requireSingleDomain = true;
         refreshing = fixture.refreshCharacteristic();
         assert.equal(context.hidingUnavailable, true);
-        assert.deepEqual([...context.excludedSelectors], [ '#old' ], 'Rejected replacement keeps tracked selectors synchronously');
+        assert.deepEqual([...context.selectorReasons.keys()], [ '#old' ], 'Rejected replacement keeps tracked selectors synchronously');
         assert.deepEqual([...context.exclusionStylesheets], [ [ 'old hide', 'old mark' ] ],
             'Stop must still be able to find old CSS before refresh resumes');
         assert.equal(applied.length, 0, 'An oversized replacement never queues CSS changes');
     }
     onMessage({ what: 'quereeSettingsChanged', enabled: false, requireSingleDomain: true });
     assert.equal(context.enabled, false);
-    assert.equal(context.excludedSelectors.size, 0);
+    assert.equal(context.selectorReasons.size, 0);
     assert.equal(context.exclusionStylesheets.size, 0);
     await refreshing;
     await new Promise(resolve => setTimeout(resolve, 0));
     await context.stylesheetOperation;
     assert.equal(styles.size, 0, 'Disabling removes old hiding CSS even at the replacement limit');
-    assert.equal(context.excludedSelectors.size, 0, 'Refresh must not resurrect stopped selectors');
+    assert.equal(context.selectorReasons.size, 0, 'Refresh must not resurrect stopped selectors');
     assert.equal(context.exclusionStylesheets.size, 0, 'Refresh must not resurrect stopped stylesheet maps');
     assert.equal(context.recorded.size, 0);
     assert.equal(context.activeItems.size, 0);
@@ -932,7 +1041,7 @@ for ( const phase of [ 'preparation', 'reply', 'presentation' ] ) {
         observer: undefined, excludedVisible: false, hidingUnavailable: false,
         activeItems: new Map(), recorded: new Map(), processed: new WeakSet(),
         rememberDecision: (item, decision) => { scanContext.recorded.set(item.url, decision); return false; },
-        excludedSelectors: new Set(), exclusionStylesheets: new Map(),
+        selectorReasons: new Map(), exclusionStylesheets: new Map(),
         isGoogleImages: () => false,
         collect: () => items.filter(item => {
             if ( scanContext.processed.has(item.anchor) ) { return false; }

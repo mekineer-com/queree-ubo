@@ -39,9 +39,9 @@ or contribute their results.
 
 Quer.ee locally remembers page decisions using URL hashes so the same
 page can reuse a passed or excluded decision without another hidden visit.
-Each entry stores a URL hash, verdict and expiry day. It stores neither the
-plaintext URL nor later access times, though the fixed lifetime makes the
-approximate observation day inferable from the expiry. Someone able to read the
+Each entry stores a URL hash, verdict, observation time and expiry day. It can
+also store a single-domain result or a short exclusion reason. It stores neither
+the plaintext URL, rule details nor later access times. Someone able to read the
 browser profile can still test guessed URLs against their hashes. Entries expire
 automatically after 90 days for passed pages and 180 days for excluded pages;
 incompatible policy or source-setting changes are not reused.

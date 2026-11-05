@@ -31,6 +31,7 @@ const readinessConcurrency = 4;
 const historyNavigationOnly = process.argv.includes('--history-navigation-only');
 const startupOnly = process.argv.includes('--startup-only');
 const singleDomainOnly = process.argv.includes('--single-domain-only');
+const explanationsOnly = process.argv.includes('--explanations-only');
 const startupSettings = {
     ...(startupOnly ? { quereeEnabled: false } : {}),
     ...JSON.parse(process.env.QUEREE_TEST_STARTUP_SETTINGS || '{}'),
@@ -1479,7 +1480,7 @@ try {
         endpoint,
         session,
         `return getComputedStyle(document.querySelector('#ad-result'), '::before').content;`,
-        value => value.includes('Excluded by Quer.ee')
+        value => value.includes('Advertising')
     );
     cosmetic.cleanMarker = await execute(
         endpoint,
@@ -1504,11 +1505,30 @@ try {
     );
     if (
         cosmetic.shown === 'none' || cosmetic.hiddenAgain !== 'none' ||
-        cosmetic.cleanMarker.includes('Excluded by Quer.ee') ||
+        cosmetic.cleanMarker.includes('Advertising') ||
         cosmetic.statusAfterToggle.includes('unavailable')
     ) {
         throw new Error(`Cosmetic toggle failed: ${JSON.stringify(cosmetic)}`);
     }
+    if ( explanationsOnly ) {
+        await navigate(endpoint, session, `${origin}/search?cached=1`);
+        await waitForResults(endpoint, session);
+        if ( adVisits !== 1 ) { throw new Error(`Cached ad was revisited ${adVisits} times`); }
+        await execute(endpoint, session, `document.querySelector('#queree-results-control button').click();`);
+        const cachedMarker = await waitForValue(endpoint, session,
+            `return getComputedStyle(document.querySelector('#ad-result'), '::before').content;`,
+            value => value.includes('Advertising'));
+        await navigate(endpoint, session, `${origin}/search-bing?engine=bing`);
+        const bing = await waitForResults(endpoint, session);
+        if ( bing.bingHidden !== true || bing.bingPrefixHidden !== false || bing.bingDirectHidden !== true ) {
+            throw new Error(`Bing result hiding failed: ${JSON.stringify(bing)}`);
+        }
+        await execute(endpoint, session, `document.querySelector('#queree-results-control button').click();`);
+        const bingMarker = await waitForValue(endpoint, session,
+            `return getComputedStyle(document.querySelector('#bing-result'), '::before').content;`,
+            value => value.includes('Advertising'));
+        console.log(JSON.stringify({ passed: true, cosmetic, cachedMarker, bingMarker, adVisits }, null, 2));
+    } else {
     await execute(endpoint, session, `
         const original = document.querySelector('#challenge-result');
         original.replaceWith(original.cloneNode(true));
@@ -1926,6 +1946,7 @@ try {
         disabledHistoryCleanup: disabledHistoryState,
         disabled: true,
     }, null, 2));
+    }
     }
     }
 } finally {

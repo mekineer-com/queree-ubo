@@ -48,7 +48,7 @@
     const maxExcludedSelectors = 256;
     const maxExclusionCSSLength = 64 * 1024;
     const summaryHoldDuration = 2000;
-    const excludedSelectors = new Set();
+    const selectorReasons = new Map();
     const exclusionStylesheets = new Map();
     const recorded = new Map();
 
@@ -217,9 +217,10 @@
         `;
     }
 
-    function exclusionMarkerCSS(selectors) {
+    function exclusionMarkerCSS(reasons, genericOnly = false) {
+        const selectors = Array.from(reasons.keys());
         const targets = `:is(${selectors.join(',\n')})`;
-        return `
+        let css = `
             ${targets} {
                 background-color: rgba(217, 145, 0, 0.12) !important;
                 box-shadow: inset 4px 0 #a65f00 !important;
@@ -234,6 +235,16 @@
                 padding: 2px 7px !important;
             }
         `;
+        if ( genericOnly ) { return css; }
+        const labels = new Set(reasons.values());
+        for ( const label of labels ) {
+            if ( label === 'Excluded by Quer.ee' ) { continue; }
+            const matching = selectors.filter(selector => reasons.get(selector) === label);
+            const others = selectors.filter(selector => reasons.get(selector) !== label);
+            const unambiguous = others.length === 0 ? '' : `:not(:is(${others.join(',\n')}))`;
+            css += `\n:is(${matching.join(',\n')})${unambiguous}::before { content: "${label}" !important; }\n`;
+        }
+        return css;
     }
 
     function changeStylesheets(add, remove = []) {
@@ -252,34 +263,37 @@
     }
 
     async function addExclusionSelectors(selectors, replace = false) {
-        const additions = Array.from(new Set(selectors)).filter(selector =>
-            replace || excludedSelectors.has(selector) === false
-        );
-        if ( additions.length === 0 && replace === false ) { return stylesheetOperation; }
+        const reasons = replace ? new Map() : new Map(selectorReasons);
+        let changed = replace;
+        for ( const [ selector, label ] of selectors ) {
+            const previous = reasons.get(selector);
+            const next = previous === undefined || previous === label
+                ? label : 'Excluded by Quer.ee';
+            if ( previous !== next ) { changed = true; }
+            reasons.set(selector, next);
+        }
+        if ( changed === false ) { return stylesheetOperation; }
+        const additions = Array.from(reasons.keys());
         const hiddenCSS = additions.length === 0 ? '' : exclusionCSS(additions);
-        const markerCSS = additions.length === 0 ? '' : exclusionMarkerCSS(additions);
-        const currentHiddenLength = replace ? 0 : Array.from(
-            exclusionStylesheets.keys(), block => block.length
-        ).reduce((total, length) => total + length, 0);
-        const currentMarkerLength = replace ? 0 : Array.from(
-            exclusionStylesheets.values(), block => block.length
-        ).reduce((total, length) => total + length, 0);
+        let markerCSS = additions.length === 0 ? '' : exclusionMarkerCSS(reasons, true);
         if (
-            (replace ? 0 : excludedSelectors.size) + additions.length > maxExcludedSelectors ||
-            currentHiddenLength + hiddenCSS.length > maxExclusionCSSLength ||
-            currentMarkerLength + markerCSS.length > maxExclusionCSSLength
+            additions.length > maxExcludedSelectors ||
+            hiddenCSS.length > maxExclusionCSSLength ||
+            markerCSS.length > maxExclusionCSSLength
         ) {
             hidingUnavailable = true;
             return false;
         }
-        const remove = replace ? [
-            ...exclusionStylesheets.keys(), ...exclusionStylesheets.values(),
-        ] : [];
-        if ( replace ) {
-            excludedSelectors.clear();
-            exclusionStylesheets.clear();
+        if ( additions.length !== 0 ) {
+            const explainedCSS = exclusionMarkerCSS(reasons);
+            if ( explainedCSS.length <= maxExclusionCSSLength ) { markerCSS = explainedCSS; }
         }
-        for ( const selector of additions ) { excludedSelectors.add(selector); }
+        const remove = [
+            ...exclusionStylesheets.keys(), ...exclusionStylesheets.values(),
+        ];
+        selectorReasons.clear();
+        exclusionStylesheets.clear();
+        for ( const [ selector, label ] of reasons ) { selectorReasons.set(selector, label); }
         if ( additions.length !== 0 ) { exclusionStylesheets.set(hiddenCSS, markerCSS); }
         await changeStylesheets(additions.length === 0 ? [] : [
             excludedVisible ? markerCSS : hiddenCSS,
@@ -287,10 +301,10 @@
     }
 
     function matchedExcludedContainers() {
-        if ( excludedSelectors.size === 0 ) { return []; }
+        if ( selectorReasons.size === 0 ) { return []; }
         try {
             return Array.from(document.querySelectorAll(
-                Array.from(excludedSelectors).join(',')
+                Array.from(selectorReasons.keys()).join(',')
             ));
         } catch ( reason ) {
             hidingUnavailable = true;
@@ -439,6 +453,40 @@
         return out;
     }
 
+    function exclusionLabel(decision, characteristicMismatch, item) {
+        if ( characteristicMismatch ) {
+            return decision?.single_domain === false
+                ? 'Not single-domain' : 'Single-domain unconfirmed';
+        }
+        const labels = {
+            advertising: 'Advertising',
+            search_advertising: 'Ad result',
+            affiliate_link: 'Affiliate links',
+            commercial_store: 'Storefront',
+            paid_promotion: 'Paid promotion',
+            commercial_domain: 'Commercial site',
+            adult_domain: 'Adult content',
+        };
+        const categories = {
+            community_contribution: 'Community contributions',
+            public_interest_organization: 'Public-interest organizations',
+            government_education: 'Government and education',
+            professional_publication: 'Professional publications',
+            commercial_corporate: 'Corporate information',
+        };
+        for ( const reason of decision?.reasons || [] ) {
+            if ( reason?.kind === 'search_advertising' &&
+                item.sourceReasons?.some(source => source.kind === 'search_advertising') !== true ) {
+                return 'Excluded by Quer.ee';
+            }
+            if ( reason?.kind === 'source_category' && Object.hasOwn(categories, reason.category) ) {
+                return `Hidden by setting: ${categories[reason.category]}`;
+            }
+            if ( Object.hasOwn(labels, reason?.kind) ) { return labels[reason.kind]; }
+        }
+        return 'Excluded by Quer.ee';
+    }
+
     function apply(item, decision, pendingSelectors) {
         const verdict = decision?.verdict;
         const characteristicMismatch = requireSingleDomain &&
@@ -448,7 +496,8 @@
             if ( selectors.length === 0 ) {
                 hidingUnavailable = true;
             } else {
-                pendingSelectors.push(...selectors);
+                const label = exclusionLabel(decision, characteristicMismatch, item);
+                pendingSelectors.push(...selectors.map(selector => [ selector, label ]));
             }
         }
         const sibling = item.heading.nextElementSibling;
@@ -474,7 +523,7 @@
         const previous = recorded.get(item.url);
         recorded.set(item.url, decision);
         return requireSingleDomain && previous?.verdict !== 'exclude' &&
-            previous?.single_domain !== decision.single_domain;
+            (decision.verdict === 'exclude' || previous?.single_domain !== decision.single_domain);
     }
 
     async function refreshCharacteristic(remeasure = true) {
@@ -707,7 +756,7 @@
         for ( const node of document.querySelectorAll('.queree-unresolved, .queree-characteristic') ) {
             node.remove();
         }
-        excludedSelectors.clear();
+        selectorReasons.clear();
         exclusionStylesheets.clear();
         recorded.clear();
         activeItems.clear();

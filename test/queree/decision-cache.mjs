@@ -323,12 +323,12 @@ await adultCache.put([ {
     url: adultURL, verdict: 'exclude', reasons: adultReasons, observed_at: adultStamp,
 } ], adultFingerprint);
 assert.deepEqual(await adultCache.getObservation(adultURL, adultFingerprint), {
-    verdict: 'exclude', observed_at: adultStamp,
+    verdict: 'exclude', observed_at: adultStamp, reasons: [ { kind: 'adult_domain' } ],
 });
 assert.equal(JSON.stringify(Array.from(adultStorage.data)).includes(adultURL), false);
 assert.equal(JSON.stringify(Array.from(adultStorage.data)).includes('listed.example'), false,
     'Hashed local cache keys must not be paired with plaintext adult hostnames');
-assert.equal(Array.from(adultStorage.data.values())[0].length, 3);
+assert.equal(Array.from(adultStorage.data.values())[0].length, 4);
 assert.equal(JSON.stringify(Array.from(adultStorage.data)).includes('Must not persist'), false);
 assert.equal(await adultCache.get(adultURL, await decisionPolicyFingerprint(adultProfile, sourceControls)), undefined,
     'Removing or changing adult input must invalidate its cached exclusion');
@@ -337,7 +337,56 @@ assert.equal(await adultCache.get(`${adultURL}/other`, adultFingerprint), undefi
 time += 11 * 864e5;
 assert.equal(await adultCache.get(adultURL, adultFingerprint), undefined,
     'Adult evidence expires from its original observation time');
-console.log('Passed: verified pinned adult input, canonical source-only compatibility, verdict-only cache and original expiry');
+console.log('Passed: adult cache retains only the reason kind and original expiry');
+
+{
+    const storage = new MemoryStorage();
+    const cache = createDecisionCache(storage, { now: () => time });
+    const stamp = new Date(time).toISOString();
+    const cases = [
+        [ 'advertising', { kind: 'advertising', rule: 'private rule' }, { kind: 'advertising' } ],
+        [ 'affiliate_link', { kind: 'affiliate_link' }, { kind: 'affiliate_link' } ],
+        [ 'commercial_store', { kind: 'commercial_store' }, { kind: 'commercial_store' } ],
+        [ 'paid_promotion', { kind: 'paid_promotion' }, { kind: 'paid_promotion' } ],
+        [ 'commercial_domain', { kind: 'commercial_domain' }, { kind: 'commercial_domain' } ],
+        [ 'adult_domain', { kind: 'adult_domain' }, { kind: 'adult_domain' } ],
+        [ 'source', { kind: 'source_category', category: 'commercial_corporate', list: 'private list' },
+            { kind: 'source_category', category: 'commercial_corporate' } ],
+        [ 'search-ad', { kind: 'search_advertising' }, undefined ],
+        [ 'unknown', { kind: 'unknown' }, undefined ],
+        [ 'bad-category', { kind: 'source_category', category: 'private category' }, undefined ],
+    ];
+    for ( const [ name, reason, expected ] of cases ) {
+        const url = `https://${name}.example/`;
+        await cache.put([ { url, verdict: 'exclude', observed_at: stamp, reasons: [ reason ] } ], fingerprint);
+        const observation = await cache.getObservation(url, fingerprint);
+        assert.deepEqual(observation.reasons, expected === undefined ? undefined : [ expected ], name);
+    }
+    for ( const category of [ 'community_contribution', 'public_interest_organization',
+        'government_education', 'professional_publication', 'commercial_corporate' ] ) {
+        const url = `https://${category}.example/`;
+        await cache.put([ { url, verdict: 'exclude', observed_at: stamp,
+            reasons: [ { kind: 'source_category', category } ] } ], fingerprint);
+        assert.deepEqual((await cache.getObservation(url, fingerprint)).reasons,
+            [ { kind: 'source_category', category } ]);
+    }
+    const raw = JSON.stringify(Array.from(storage.data));
+    for ( const secret of [ 'private rule', 'private list', 'private category', 'example/' ] ) {
+        assert.equal(raw.includes(secret), false, `Cache must not retain ${secret}`);
+    }
+    const url = 'https://advertising.example/';
+    await cache.put([ { url, verdict: 'exclude', observed_at: stamp } ], fingerprint);
+    assert.deepEqual((await cache.getObservation(url, fingerprint)).reasons, [ { kind: 'advertising' } ],
+        'A same-observation write without reasons must not erase known evidence');
+    await cache.put([ { url, verdict: 'exclude', observed_at: new Date(time + 1).toISOString() } ], fingerprint);
+    assert.equal((await cache.getObservation(url, fingerprint)).reasons, undefined,
+        'A genuinely newer observation must not inherit an older reason');
+    const reloaded = createDecisionCache(storage, { now: () => time });
+    assert.deepEqual((await reloaded.getObservation('https://source.example/', fingerprint)).reasons,
+        [ { kind: 'source_category', category: 'commercial_corporate' } ]);
+    assert.equal((await reloaded.getObservation('https://unknown.example/', fingerprint)).reasons, undefined);
+}
+console.log('Passed: bounded reason codes, legacy entries, equal-time writes and privacy');
 
 const freshnessTime = Date.UTC(2026, 10, 4, 12, 0, 0, 123);
 const day = Math.floor(freshnessTime / 864e5);
@@ -481,6 +530,14 @@ for ( const previousVerdict of [ undefined, 'candidate', 'exclude' ] ) {
 }
 
 const redirectCache = createDecisionCache(new MemoryStorage(), { now: () => freshnessTime });
+const cachedRecord = vm.runInNewContext(controller.slice(
+    controller.indexOf('function cachedRecord('), controller.indexOf('async function candidateRecord(')
+) + ';cachedRecord');
+const cachedObservation = { verdict: 'exclude', reasons: [ { kind: 'affiliate_link' } ] };
+assert.deepEqual(cachedRecord({ id: 'one', url: 'https://cached.example/' }, cachedObservation).reasons,
+    cachedObservation.reasons, 'Cache hits pass reasons to the presentation layer');
+assert.equal(cachedRecord({ id: 'two', url: 'https://cached.example/' }, { verdict: 'exclude' }).reasons.length, 0,
+    'Old cached exclusions keep their generic reason');
 const writeStart = controller.indexOf('pending.then(result => decisionCache.put(');
 const writeEnd = controller.indexOf(').catch(', writeStart);
 assert(writeStart !== -1 && writeEnd > writeStart);
@@ -497,15 +554,16 @@ assert.equal(await redirectCache.get('https://clean.example/original', adultFing
     'Redirect exclusions reuse the existing exact-result cache key');
 assert.deepEqual(await redirectCache.getObservation('https://clean.example/original', adultFingerprint), {
     verdict: 'exclude', observed_at: new Date(freshnessTime).toISOString(),
+    reasons: [ { kind: 'adult_domain' } ],
 });
-console.log('Passed: actual adult preparation bypasses cached passes/source controls and retains verdict-only result-alias caching');
+console.log('Passed: adult preparation and redirected result-alias caching retain reason kinds');
 
 const lookupStart = controller.indexOf('lookupSharedExclusions(prepared.filter(');
 const callbackStart = controller.indexOf('.then(', lookupStart) + '.then('.length;
 const callbackEnd = controller.indexOf(').catch(( ) => { });', callbackStart);
 assert(lookupStart !== -1 && callbackStart > lookupStart && callbackEnd > callbackStart);
 const sharedReplySource = controller.slice(callbackStart, callbackEnd);
-for ( const scenario of [ 'completed', 'pending-write', 'no-cache', 'finished', 'stale', 'disabled', 'write-during-lookup', 'write-after-read', 'clear-after-read', 'measured', 'measurement-needed' ] ) {
+for ( const scenario of [ 'completed', 'local-excluded', 'pending-write', 'no-cache', 'finished', 'stale', 'disabled', 'write-during-lookup', 'write-after-read', 'clear-after-read', 'measured', 'measurement-needed' ] ) {
     const replyCache = createDecisionCache(new MemoryStorage(), { now: () => freshnessTime });
     const url = 'https://simultaneous.example/page';
     const searchA = { id: 'search-a', url, finished: false };
@@ -513,6 +571,10 @@ for ( const scenario of [ 'completed', 'pending-write', 'no-cache', 'finished', 
     assert.equal(await replyCache.get(searchA.url, fingerprint), undefined);
     assert.equal(await replyCache.get(searchB.url, fingerprint), undefined);
     const local = { url, verdict: 'candidate', observed_at: new Date(freshnessTime).toISOString() };
+    if ( scenario === 'local-excluded' ) {
+        local.verdict = 'exclude';
+        local.reasons = [ { kind: 'affiliate_link' } ];
+    }
     if ( scenario === 'measured' ) { local.single_domain = false; }
     let localWrite = [ 'no-cache', 'write-during-lookup', 'write-after-read' ].includes(scenario)
         ? Promise.resolve()
@@ -580,12 +642,16 @@ for ( const scenario of [ 'completed', 'pending-write', 'no-cache', 'finished', 
         assert.equal(finished.length, 1);
         const result = finished[0];
         const newer = [ 'no-cache', 'clear-after-read' ].includes(scenario) === false;
-        assert.equal(result.verdict, newer ? 'candidate' : 'exclude',
-            'Search B must reuse search A\'s fresher pass instead of hiding the page');
+        assert.equal(result.verdict, newer ? local.verdict : 'exclude',
+            'Search B must reuse search A\'s fresher decision');
         assert.equal(result.observed_at, newer ? local.observed_at : hit.observed_at);
         assert.equal(result.cached, true, 'Reused decisions must bypass contribution uploads');
         assert.equal(result.server_sourced, newer === false);
-        assert.equal(result.reasons.length, newer ? 0 : hit.reasons.length);
+        assert.equal(result.reasons.length, newer ? (local.reasons?.length || 0) : hit.reasons.length);
+        if ( scenario === 'local-excluded' ) {
+            assert.equal(result.reasons[0].kind, 'affiliate_link',
+                'A fresher local exclusion keeps its reason instead of the shared reason');
+        }
         assert.equal(result.single_domain, local.single_domain);
         assert.equal(dispatches, 1);
     }
