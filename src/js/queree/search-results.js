@@ -48,8 +48,8 @@
     const maxExcludedSelectors = 256;
     const maxExclusionCSSLength = 64 * 1024;
     const summaryHoldDuration = 2000;
-    let excludedSelectors = new Set();
-    let exclusionStylesheets = new Map();
+    const excludedSelectors = new Set();
+    const exclusionStylesheets = new Map();
     const recorded = new Map();
 
     function isGoogleImages() {
@@ -251,30 +251,37 @@
         return stylesheetOperation;
     }
 
-    async function addExclusionSelectors(selectors, remove = []) {
+    async function addExclusionSelectors(selectors, replace = false) {
         const additions = Array.from(new Set(selectors)).filter(selector =>
-            excludedSelectors.has(selector) === false
+            replace || excludedSelectors.has(selector) === false
         );
-        if ( additions.length === 0 ) { return changeStylesheets([], remove); }
-        const hiddenCSS = exclusionCSS(additions);
-        const markerCSS = exclusionMarkerCSS(additions);
-        const currentHiddenLength = Array.from(
+        if ( additions.length === 0 && replace === false ) { return stylesheetOperation; }
+        const hiddenCSS = additions.length === 0 ? '' : exclusionCSS(additions);
+        const markerCSS = additions.length === 0 ? '' : exclusionMarkerCSS(additions);
+        const currentHiddenLength = replace ? 0 : Array.from(
             exclusionStylesheets.keys(), block => block.length
         ).reduce((total, length) => total + length, 0);
-        const currentMarkerLength = Array.from(
+        const currentMarkerLength = replace ? 0 : Array.from(
             exclusionStylesheets.values(), block => block.length
         ).reduce((total, length) => total + length, 0);
         if (
-            excludedSelectors.size + additions.length > maxExcludedSelectors ||
+            (replace ? 0 : excludedSelectors.size) + additions.length > maxExcludedSelectors ||
             currentHiddenLength + hiddenCSS.length > maxExclusionCSSLength ||
             currentMarkerLength + markerCSS.length > maxExclusionCSSLength
         ) {
             hidingUnavailable = true;
             return false;
         }
+        const remove = replace ? [
+            ...exclusionStylesheets.keys(), ...exclusionStylesheets.values(),
+        ] : [];
+        if ( replace ) {
+            excludedSelectors.clear();
+            exclusionStylesheets.clear();
+        }
         for ( const selector of additions ) { excludedSelectors.add(selector); }
-        exclusionStylesheets.set(hiddenCSS, markerCSS);
-        await changeStylesheets([
+        if ( additions.length !== 0 ) { exclusionStylesheets.set(hiddenCSS, markerCSS); }
+        await changeStylesheets(additions.length === 0 ? [] : [
             excludedVisible ? markerCSS : hiddenCSS,
         ], remove);
     }
@@ -433,49 +440,43 @@
     }
 
     function apply(item, decision, pendingSelectors) {
+        const verdict = decision?.verdict;
         const characteristicMismatch = requireSingleDomain &&
-            decision.verdict !== 'exclude' && decision.single_domain !== true;
-        if ( decision.verdict === 'exclude' || characteristicMismatch ) {
+            verdict !== 'exclude' && decision?.single_domain !== true;
+        if ( verdict === 'exclude' || characteristicMismatch ) {
             const selectors = selectorsForExcludedResult(item.anchor);
             if ( selectors.length === 0 ) {
                 hidingUnavailable = true;
             } else {
                 pendingSelectors.push(...selectors);
             }
-            if ( characteristicMismatch === false ) { return; }
         }
-        if ( decision.verdict !== 'unresolved' && characteristicMismatch === false ) { return; }
-        if ( item.heading.nextElementSibling?.matches('.queree-unresolved, .queree-characteristic') ) {
+        const sibling = item.heading.nextElementSibling;
+        const existing = sibling?.matches('.queree-unresolved, .queree-characteristic') ? sibling : undefined;
+        if ( verdict !== 'unresolved' && characteristicMismatch === false ) {
+            existing?.remove();
             return;
         }
-        const label = document.createElement('div');
-        label.className = decision.verdict === 'unresolved'
+        const label = existing || document.createElement('div');
+        label.className = verdict === 'unresolved'
             ? 'queree-unresolved' : 'queree-characteristic';
-        const reason = decision.reasons?.[0];
+        const reason = decision?.reasons?.[0];
         label.dataset.reason = reason?.kind || 'unresolved';
         label.title = reason?.detail || '';
         label.textContent = characteristicMismatch
-            ? decision.single_domain === false ? 'Not single-domain' : 'Single-domain unconfirmed'
+            ? decision?.single_domain === false ? 'Not single-domain' : 'Single-domain unconfirmed'
             : 'Quer.ee could not inspect this result';
-        item.heading.after(label);
+        if ( existing === undefined ) { item.heading.after(label); }
     }
 
     function rememberDecision(item, decision) {
         const previous = recorded.get(item.url);
         recorded.set(item.url, decision);
-        return requireSingleDomain && previous?.verdict === 'candidate' &&
-            previous.single_domain !== decision.single_domain;
+        return requireSingleDomain && previous?.verdict !== 'exclude' &&
+            previous?.single_domain !== decision.single_domain;
     }
 
     async function refreshCharacteristic(remeasure = true) {
-        const previousSelectors = excludedSelectors;
-        const previousStylesheets = exclusionStylesheets;
-        const previous = [
-            ...exclusionStylesheets.keys(),
-            ...exclusionStylesheets.values(),
-        ];
-        excludedSelectors = new Set();
-        exclusionStylesheets = new Map();
         hidingUnavailable = false;
         for ( const node of document.querySelectorAll('.queree-unresolved, .queree-characteristic') ) {
             node.remove();
@@ -492,21 +493,15 @@
         const pendingSelectors = [];
         for ( const item of collect() ) {
             const decision = recorded.get(item.url);
-            if ( decision === undefined ) {
+            if ( decision === undefined || (requireSingleDomain &&
+                decision.verdict === 'candidate' && decision.cached === true &&
+                typeof decision.single_domain !== 'boolean') ) {
                 processed.delete(item.anchor);
-            } else {
-                apply(item, decision, pendingSelectors);
-                if ( requireSingleDomain && decision.verdict === 'candidate' &&
-                    decision.cached === true && typeof decision.single_domain !== 'boolean' ) {
-                    processed.delete(item.anchor);
-                }
             }
+            apply(item, decision, pendingSelectors);
         }
         // Swap rules together, even while inspection has an unfinished batch.
-        if ( await addExclusionSelectors(pendingSelectors, previous) === false ) {
-            excludedSelectors = previousSelectors;
-            exclusionStylesheets = previousStylesheets;
-        }
+        await addExclusionSelectors(pendingSelectors, true);
         updateStatus();
         scheduleScan();
     }
@@ -598,9 +593,8 @@
                 decision.verdict === 'candidate' && decision.cached === true &&
                 typeof decision.single_domain !== 'boolean') ) {
                 freshItems.push(item);
-            } else {
-                apply(item, decision, pendingSelectors);
             }
+            apply(item, decision, pendingSelectors);
         }
         await addExclusionSelectors(pendingSelectors);
         if ( enabled === false || generation !== scanGeneration ) { return; }
@@ -779,8 +773,8 @@
             settingEnabled = message.enabled === true;
             const changed = requireSingleDomain !== (message.requireSingleDomain === true);
             requireSingleDomain = message.requireSingleDomain === true;
-            if ( changed && enabled ) { refreshCharacteristic(); }
             syncSearchMode();
+            if ( changed && enabled ) { refreshCharacteristic(); }
             return;
         }
         if ( message?.what === 'quereeSearchURLChanged' ) {

@@ -539,42 +539,86 @@ for ( const requireSingleDomain of [ false, true ] ) {
         if ( verdict === 'candidate' && !mismatch ) { assert.equal(labels.length, 0); }
     }
 }
-for ( const [ requireSingleDomain, maxSelectors ] of [ [ false, 256 ], [ true, 256 ], [ true, 1 ] ] ) {
-    const items = [ 'measured', 'unknown', 'excluded' ].map(url => ({
-        url, anchor: { id: url }, heading: { after() {} },
-    }));
-    const styles = new Set([ 'old hide' ]);
+const presentationLimits = vm.runInNewContext(source.slice(
+    source.indexOf('    const maxExcludedSelectors ='),
+    source.indexOf('    const summaryHoldDuration =')
+) + ';({ maxExcludedSelectors, maxExclusionCSSLength })');
+function resultPresentationFixture({
+    requireSingleDomain = false,
+    maxSelectors = presentationLimits.maxExcludedSelectors,
+    names = [ 'measured', 'unknown', 'excluded' ],
+    oldRules = false,
+} = {}) {
+    const items = names.map(id => {
+        const heading = { after(label) {
+            this.nextElementSibling = label;
+            label.matches = selector => selector.includes(`.${label.className}`);
+            label.remove = () => { this.nextElementSibling = undefined; };
+        } };
+        return { id, url: `https://personal.example/${id}`, anchor: { id }, heading };
+    });
+    const styles = new Set(oldRules ? [ 'old hide' ] : []);
     const applied = [];
+    const replies = [];
+    const scheduledScans = [];
+    let onMessage;
     const context = {
-        requireSingleDomain, running: true, rescan: false,
-        recorded: new Map([
-            [ 'measured', { verdict: 'candidate', single_domain: false } ],
-            [ 'unknown', { verdict: 'candidate' } ],
-            [ 'excluded', { verdict: 'exclude' } ],
-        ]),
-        excludedSelectors: new Set([ '#old' ]),
-        exclusionStylesheets: new Map([ [ 'old hide', 'old mark' ] ]),
+        enabled: true, settingEnabled: true, requireSingleDomain,
+        generation: 1, restoreGeneration: 0, running: false, rescan: false,
+        emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
+        scanTimer: undefined, summaryTimer: undefined, activeBatchId: undefined,
+        observer: undefined, panel: undefined, status: undefined, style: undefined, toggle: undefined,
+        recorded: new Map(), activeItems: new Map(),
+        excludedSelectors: new Set(oldRules ? [ '#old' ] : []),
+        exclusionStylesheets: new Map(oldRules ? [ [ 'old hide', 'old mark' ] ] : []),
         processed: new WeakSet(),
-        document: { querySelectorAll: () => [], createElement: () => ({ dataset: {} }) },
-        selectorsForExcludedResult: anchor => [ `#${anchor.id}` ],
-        collect: () => {
-            for ( const item of items ) { context.processed.add(item.anchor); }
-            return items;
+        document: {
+            querySelectorAll: () => items.map(item => item.heading.nextElementSibling).filter(Boolean),
+            createElement: () => ({ dataset: {} }),
         },
+        selectorsForExcludedResult: anchor => [ `#${anchor.id}` ],
+        collect: () => items.filter(item => {
+            if ( context.processed.has(item.anchor) ) { return false; }
+            context.processed.add(item.anchor);
+            return true;
+        }),
         stylesheetOperation: Promise.resolve(), stylesheetOperationsPending: 0,
-        excludedVisible: false, maxExcludedSelectors: maxSelectors, maxExclusionCSSLength: 65536,
-        vAPI: { userStylesheet: {
-            add: css => styles.add(css), remove: css => styles.delete(css),
-            apply: done => { applied.push([...styles]); done(); },
-        } },
-        updateStatus() {}, scheduleScan: () => { context.rescan = true; },
+        excludedVisible: false, hidingUnavailable: false, maxExcludedSelectors: maxSelectors,
+        maxExclusionCSSLength: presentationLimits.maxExclusionCSSLength,
+        vAPI: {
+            userStylesheet: {
+                add: css => styles.add(css), remove: css => styles.delete(css),
+                apply: done => { applied.push([...styles]); done(); },
+            },
+            messaging: { send: (_channel, request) => new Promise(resolve => {
+                assert.equal(request.what, 'inspectResults');
+                replies.push({ request, resolve });
+            }) },
+        },
+        browser: { runtime: { onMessage: { addListener: listener => { onMessage = listener; } } } },
+        window: { addEventListener() {} },
+        isGoogleImages: () => false, hasResultAnchor: () => items.length !== 0,
+        ensurePanel() {}, updateStatus() {}, startProgress() {}, stopProgress() {}, updateProgress() {},
+        clearTimeout() {}, setTimeout: callback => { scheduledScans.push(callback); },
     };
-    const refresh = vm.runInNewContext(
+    const lifecycle = vm.runInNewContext(
         source.slice(source.indexOf('    function exclusionCSS('), source.indexOf('    function matchedExcludedContainers(')) +
         source.slice(source.indexOf('    function apply('),
-        source.indexOf('    function emptySourceStatus(')) + '; refreshCharacteristic', context);
-    await refresh();
-    assert.deepEqual([...context.recorded.keys()], [ 'measured', 'unknown', 'excluded' ]);
+            source.indexOf('    function emptySourceStatus(')) +
+        source.slice(source.indexOf('    async function scan('),
+            source.indexOf('    const currentSettings = await')) +
+        ';({ scan, refreshCharacteristic })', context);
+    return { context, items, styles, applied, replies, scheduledScans, ...lifecycle, onMessage };
+}
+for ( const [ requireSingleDomain, maxSelectors ] of [ [ false, 256 ], [ true, 256 ], [ true, 1 ] ] ) {
+    const fixture = resultPresentationFixture({ requireSingleDomain, maxSelectors, oldRules: true });
+    const { context, items, applied } = fixture;
+    for ( const [ index, decision ] of [
+        { verdict: 'candidate', single_domain: false }, { verdict: 'candidate' }, { verdict: 'exclude' },
+    ].entries() ) { context.recorded.set(items[index].url, decision); }
+    context.running = true;
+    await fixture.refreshCharacteristic();
+    assert.deepEqual([...context.recorded.keys()], items.map(item => item.url));
     if ( requireSingleDomain && maxSelectors === 1 ) {
         assert.equal(context.hidingUnavailable, true);
         assert.equal(context.excludedSelectors.has('#old'), true);
@@ -587,11 +631,135 @@ for ( const [ requireSingleDomain, maxSelectors ] of [ [ false, 256 ], [ true, 2
     assert.equal(context.excludedSelectors.has('#unknown'), requireSingleDomain,
         'A missing measurement stays hidden while waiting for a busy batch');
     assert.equal(context.processed.has(items[1].anchor), requireSingleDomain === false);
-    assert.equal(context.rescan, true, 'Unfinished inspections do not defer presentation rebuilding');
+    assert.equal(context.processed.has(items[0].anchor), true,
+        'Measured observations need no new inspection during presentation rebuilding');
+    assert.equal(fixture.scheduledScans.length, 1, 'Unfinished inspections do not defer presentation rebuilding');
     assert.equal(applied.length, 1, 'Replace old and new presentation rules in one application');
     assert.match(applied[0].join(''), /#excluded/);
 }
 console.log('Passed: single-domain presentation preserves intrinsic decisions and restores retained observations');
+for ( const initiallyRequired of [ false, true ] ) {
+    for ( const replyMode of [ 'progress', 'final' ] ) {
+        const fixture = resultPresentationFixture({
+            requireSingleDomain: initiallyRequired, names: [ 'match', 'nonmatch', 'unknown' ],
+        });
+        const { context, items, styles, replies, onMessage } = fixture;
+        const flush = async () => {
+            await new Promise(resolve => setTimeout(resolve, 0));
+            await context.stylesheetOperation;
+        };
+        const settings = requireSingleDomain => onMessage({
+            what: 'quereeSettingsChanged', enabled: true, requireSingleDomain,
+        });
+        const assertHidden = expected => {
+            for ( const item of items ) {
+                assert.equal(context.excludedSelectors.has(`#${item.id}`), expected.includes(item.id),
+                    `${initiallyRequired}/${replyMode}: ${item.id} tracked hiding selector`);
+                assert.equal([...styles].some(css => css.includes(`#${item.id}`)), expected.includes(item.id),
+                    `${initiallyRequired}/${replyMode}: ${item.id} native hiding CSS`);
+            }
+        };
+        const scanning = fixture.scan();
+        await flush();
+        assert.equal(replies.length, 1);
+        assert.equal(context.running, true, 'Inspection is deliberately still pending');
+        assertHidden(initiallyRequired ? items.map(item => item.id) : []);
+        if ( initiallyRequired === false ) {
+            settings(true);
+            await flush();
+        }
+        assertHidden(items.map(item => item.id));
+        assert.equal(context.recorded.size, 0, 'Provisional hiding is not an intrinsic/cache decision');
+        assert.deepEqual(Array.from(replies[0].request.items, item => item.id), items.map(item => item.id));
+        assert.ok(replies[0].request.items.every(item => item.verdict === undefined && item.cached === undefined));
+
+        settings(false);
+        await flush();
+        assertHidden([]);
+        assert.equal(context.recorded.size, 0, 'Turning off pending presentation creates no exclusions');
+        await fixture.scan();
+        assert.equal(replies.length, 1, 'Turning off during a batch starts no new inspection');
+        settings(true);
+        await flush();
+        assertHidden(items.map(item => item.id));
+
+        const decisions = [
+            { id: 'match', verdict: 'candidate', single_domain: true },
+            { id: 'nonmatch', verdict: 'candidate', single_domain: false },
+            { id: 'unknown', verdict: 'candidate' },
+        ];
+        const unchanged = JSON.stringify(decisions);
+        if ( replyMode === 'progress' ) {
+            for ( const [ index, decision ] of decisions.entries() ) {
+                onMessage({ what: 'quereeInspectionProgress', batchId: context.activeBatchId,
+                    completed: index + 1, total: decisions.length, decision });
+                await flush();
+                assertHidden([ 'nonmatch', 'unknown' ]);
+            }
+            assert.equal(context.running, true, 'Confirmed matches reveal before the batch finishes');
+        }
+        replies[0].resolve(decisions);
+        await scanning;
+        await flush();
+        assertHidden([ 'nonmatch', 'unknown' ]);
+        assert.equal(items[0].heading.nextElementSibling, undefined, 'Confirmation removes the provisional label');
+        assert.equal(items[1].heading.nextElementSibling.textContent, 'Not single-domain');
+        assert.equal(items[2].heading.nextElementSibling.textContent, 'Single-domain unconfirmed');
+
+        settings(false);
+        await flush();
+        await fixture.scan();
+        assertHidden([]);
+        assert.equal(styles.size, 0);
+        assert.equal(context.exclusionStylesheets.size, 0);
+        assert.ok(items.every(item => item.heading.nextElementSibling === undefined));
+        assert.equal(replies.length, 1, 'Turning off restores results without reinspection');
+        assert.equal(context.recorded.size, decisions.length);
+        for ( const [ index, item ] of items.entries() ) {
+            assert.equal(context.recorded.get(item.url), decisions[index], 'Retain the actual intrinsic observation');
+        }
+        assert.equal(JSON.stringify(decisions), unchanged, 'Presentation never mutates cached/intrinsic observations');
+    }
+}
+console.log('Passed: delayed inspections hide pending results, reveal only confirmed matches and restore without reinspection');
+for ( const refreshAlreadyRunning of [ false, true ] ) {
+    assert.equal(presentationLimits.maxExcludedSelectors, 256, 'Exercise the real production selector limit');
+    const fixture = resultPresentationFixture({
+        oldRules: true,
+        names: Array.from({ length: presentationLimits.maxExcludedSelectors + 1 }, (_, i) => `nonmatch-${i}`),
+    });
+    const { context, items, styles, applied, onMessage } = fixture;
+    for ( const item of items ) {
+        context.recorded.set(item.url, { verdict: 'candidate', single_domain: false });
+    }
+    let refreshing;
+    if ( refreshAlreadyRunning ) {
+        context.requireSingleDomain = true;
+        refreshing = fixture.refreshCharacteristic();
+        assert.equal(context.hidingUnavailable, true);
+        assert.deepEqual([...context.excludedSelectors], [ '#old' ], 'Rejected replacement keeps tracked selectors synchronously');
+        assert.deepEqual([...context.exclusionStylesheets], [ [ 'old hide', 'old mark' ] ],
+            'Stop must still be able to find old CSS before refresh resumes');
+        assert.equal(applied.length, 0, 'An oversized replacement never queues CSS changes');
+    }
+    onMessage({ what: 'quereeSettingsChanged', enabled: false, requireSingleDomain: true });
+    assert.equal(context.enabled, false);
+    assert.equal(context.excludedSelectors.size, 0);
+    assert.equal(context.exclusionStylesheets.size, 0);
+    await refreshing;
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await context.stylesheetOperation;
+    assert.equal(styles.size, 0, 'Disabling removes old hiding CSS even at the replacement limit');
+    assert.equal(context.excludedSelectors.size, 0, 'Refresh must not resurrect stopped selectors');
+    assert.equal(context.exclusionStylesheets.size, 0, 'Refresh must not resurrect stopped stylesheet maps');
+    assert.equal(context.recorded.size, 0);
+    assert.equal(context.activeItems.size, 0);
+    assert.equal(context.stylesheetOperationsPending, 0);
+    assert.equal(fixture.replies.length, 0, 'A combined disable message never starts an inspection');
+    assert.ok(items.every(item => item.heading.nextElementSibling === undefined));
+    assert.deepEqual(applied, [ [] ], 'Only the stop cleanup reaches the native stylesheet API');
+}
+console.log('Passed: combined disable and in-flight rejected refresh cannot resurrect CSS or tracked maps at 257 results');
 for ( const single_domain of [ false, true ] ) {
     let onMessage;
     const refreshes = [];
