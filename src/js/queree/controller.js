@@ -977,44 +977,19 @@ function sourceDecision(rawURL, controls) {
             verdict: controls[category] ? undefined : 'exclude',
         };
     }
-    const corporateMatches = listedSourceDomainReasons(
-        rawURL,
-        corporateDomainLists,
-        'source_category'
-    );
-    if ( corporateMatches.length !== 0 ) {
-        const category = 'commercial_corporate';
-        return {
-            categories: [ category ],
-            reasons: corporateMatches.map(reason => ({ ...reason, category })),
-            verdict: controls[category] ? undefined : 'exclude',
-        };
-    }
-    const matches = listedSourceDomainReasons(
-        rawURL,
-        institutionalDomainLists,
-        'source_category'
-    );
-    if ( matches.length !== 0 ) {
-        const category = 'professional_publication';
+    for ( const [ category, lists ] of [
+        [ 'commercial_corporate', corporateDomainLists ],
+        [ 'professional_publication', institutionalDomainLists ],
+        [ 'public_interest_organization', publicInterestDomainLists ],
+    ] ) {
+        const matches = listedSourceDomainReasons(rawURL, lists, 'source_category');
+        if ( matches.length === 0 ) { continue; }
         return {
             categories: [ category ],
             reasons: matches.map(reason => ({ ...reason, category })),
             verdict: controls[category] ? undefined : 'exclude',
         };
     }
-    const publicInterestMatches = listedSourceDomainReasons(
-        rawURL,
-        publicInterestDomainLists,
-        'source_category'
-    );
-    if ( publicInterestMatches.length === 0 ) { return; }
-    const category = 'public_interest_organization';
-    return {
-        categories: [ category ],
-        reasons: publicInterestMatches.map(reason => ({ ...reason, category })),
-        verdict: controls[category] ? undefined : 'exclude',
-    };
 }
 
 // Hunk-port of single_domain_search/research/website_categories.mjs.
@@ -1147,6 +1122,7 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
             const categorizedItem = {
                 ...item,
                 sourceCategories: source?.categories || [],
+                platform: source?.platform,
             };
             if ( source?.verdict !== undefined ) {
                 return { decision: record(categorizedItem, source.verdict, source.reasons) };
@@ -1224,7 +1200,6 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
                     ...item,
                     captureDocument: options.captureDocuments === true || epoch !== undefined,
                     contributionEpoch: epoch,
-                    platform: sourceDecision(item.url, currentSettings.sourceControls)?.platform,
                     sourceControls: currentSettings.sourceControls,
                 }, batchJobs);
                 seen.set(item.url, pending);

@@ -1206,6 +1206,11 @@ console.log('Passed: bundled exclusions contribute once per policy without losin
     bundledContext.deterministicExclusionReasons = () => [];
     bundledContext.decisionCache.get = async () => undefined;
     bundledContext.normalizeShareableURL = () => undefined;
+    let classifications = 0;
+    bundledContext.sourceDecision = () => {
+        classifications += 1;
+        return { categories: [ 'community_contribution' ], platform: 'reddit.com' };
+    };
     bundledContext.enqueue = (_tab, _window, item, jobs) => new Promise(resolve => {
         const job = { item, resolve };
         queued.push(job);
@@ -1219,6 +1224,8 @@ console.log('Passed: bundled exclusions contribute once per policy without losin
     const pending = inspectBundledAgain();
     await new Promise(resolve => setTimeout(resolve, 0));
     assert.equal(queued.length, 1);
+    assert.equal(classifications, 1, 'Queueing reuses the initial source classification');
+    assert.equal(queued[0].item.platform, 'reddit.com');
     expire();
     const result = await pending;
     assert.equal(result[0].verdict, 'unresolved');
@@ -1404,6 +1411,7 @@ const defaultSources = {
 };
 const overlapCorporate = [ {} ];
 const overlapPublications = [ {} ];
+const overlapCharities = [ {} ];
 const decideOverlapSource = vm.runInNewContext(
     sourceCode + ';sourceDecision',
     {
@@ -1411,11 +1419,10 @@ const decideOverlapSource = vm.runInNewContext(
         approvedPlatformFromHostname: () => undefined,
         corporateDomainLists: overlapCorporate,
         institutionalDomainLists: overlapPublications,
-        listedSourceDomainReasons: (_url, lists) =>
-            lists === overlapCorporate || lists === overlapPublications
-                ? [ { matched_hostname: 'overlap.example', list: 'fixture' } ]
-                : [],
-        publicInterestDomainLists: [],
+        listedSourceDomainReasons: (_url, lists) => lists.length !== 0
+            ? [ { matched_hostname: 'overlap.example', list: 'fixture' } ]
+            : [],
+        publicInterestDomainLists: overlapCharities,
         publicSuffixList: { getDomain: hostname => hostname },
         restrictedSourceNamespaceFromHostname: () => undefined,
     }
@@ -1425,6 +1432,22 @@ assert.deepEqual(
     [ 'commercial_corporate' ],
     'Corporate ownership must take precedence over a publication label'
 );
+for ( const [ category, matches ] of [
+    [ 'commercial_corporate', overlapCorporate ],
+    [ 'professional_publication', overlapPublications ],
+    [ 'public_interest_organization', overlapCharities ],
+] ) {
+    for ( const included of [ false, true ] ) {
+        const decision = decideOverlapSource('https://overlap.example/', {
+            ...defaultSources, [category]: included,
+        });
+        assert.deepEqual(Array.from(decision.categories), [ category ]);
+        assert.equal(decision.reasons[0].category, category);
+        assert.equal(decision.verdict, included ? undefined : 'exclude');
+    }
+    matches.length = 0;
+}
+assert.equal(decideOverlapSource('https://overlap.example/', defaultSources), undefined);
 assert.equal(decideSource('https://www.bing.com/search?q=test',defaultSources),undefined);
 assert.equal(decideSource('https://www.google.com/search?q=test',defaultSources),undefined);
 console.log('Passed: charity records cannot classify shared search engines');
