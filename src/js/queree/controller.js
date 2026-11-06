@@ -47,10 +47,10 @@ import {
     restrictedSourceNamespaceFromHostname,
     restrictedSourceNamespaces,
 } from './restricted-namespaces.js';
-import { approvedPlatformFromHostname } from './platforms.js';
 import assets from '../assets.js';
 import cacheStorage from '../cachestorage.js';
 import commerceFingerprints from './vendor/commerce-fingerprints.js';
+import { communityDomainFromHostname } from './community-domains.js';
 import { detect } from './vendor/opentechalyzer/detect/engine.js';
 import { domainFromHostname } from '../uri-utils.js';
 import { isLANAddress } from '../static-net-filtering.js';
@@ -402,9 +402,9 @@ async function candidateRecord(job, navigationId, url) {
     ) {
         return record(job, 'unresolved', [ { kind: 'stale_observation' } ]);
     }
-    if ( job.platform === undefined && (
+    if (
         job.requests.size !== 0 || Date.now() - job.lastNetworkActivity < settleDelay
-    ) ) {
+    ) {
         job.contentReadyAt = undefined;
         scheduleCompletion(job);
         return;
@@ -416,7 +416,7 @@ async function candidateRecord(job, navigationId, url) {
     const external = Array.from(job.requestHosts).some(host =>
         (domainFromHostname(host) || host) !== domain
     );
-    if ( external || (job.platform === undefined && job.requestHosts.has(hostname)) ) {
+    if ( external || job.requestHosts.has(hostname) ) {
         result.single_domain = external === false;
     }
     if ( documentError !== undefined ) { result.document_error = documentError; }
@@ -742,43 +742,6 @@ function commerceExcludesPage(job, commerce) {
         (signals.has('add-to-cart') || signals.has('add-to-cart-api'));
 }
 
-async function platformDecision(job, navigationId, url) {
-    let state;
-    try {
-        [ state ] = await browser.tabs.executeScript(job.tabId, {
-            file: '/js/queree/platform-probe.js',
-            runAt: 'document_idle',
-        });
-    } catch {
-        return {
-            verdict: 'unresolved',
-            reason: { kind: 'platform_probe_unavailable', platform: job.platform },
-        };
-    }
-    if (
-        job.finished || job.navigationId !== navigationId ||
-        job.loaded !== true || state?.url !== url
-    ) { return; }
-    if ( state.pending === true ) { return { verdict: 'pending' }; }
-    if ( state.recognized !== true ) {
-        return {
-            verdict: 'unresolved',
-            reason: { kind: 'platform_post_unrecognized', platform: job.platform },
-        };
-    }
-    if ( state.commercialDisclosure ) {
-        return {
-            verdict: 'exclude',
-            reason: {
-                kind: 'paid_promotion',
-                platform: job.platform,
-                disclosure: state.commercialDisclosure,
-            },
-        };
-    }
-    return { verdict: 'candidate' };
-}
-
 async function completed(job, navigationId) {
     if ( job.finished ) { return; }
     let recovery = job.recovery;
@@ -838,33 +801,6 @@ async function completed(job, navigationId) {
         job.finished || job.navigationId !== navigationId || job.recovery !== recovery ||
         job.loaded !== true
     ) { return; }
-    if ( job.platform !== undefined ) {
-        if (
-            state?.url !== url || state.complete !== true ||
-            state.content !== true
-        ) {
-            scheduleCompletion(job);
-            return;
-        }
-        const platform = await platformDecision(job, navigationId, url);
-        if ( job.finished || job.navigationId !== navigationId || job.recovery !== recovery ) { return; }
-        if ( platform === undefined ) { return; }
-        if ( platform.verdict === 'pending' ) {
-            scheduleCompletion(job);
-            return;
-        }
-        if ( platform.verdict === 'candidate' ) {
-            const result = await candidateRecord(job, navigationId, url);
-            if ( result !== undefined ) { finish(job, result); }
-            return;
-        }
-        finish(job, record(
-            job,
-            platform.verdict,
-            platform.reason ? [ platform.reason ] : []
-        ));
-        return;
-    }
     if ( state?.content !== true || state.busy ) {
         job.contentReadyAt = undefined;
     }
@@ -1005,7 +941,6 @@ function enqueue(sourceTabId, sourceWindowId, item, batchJobs) {
             captureDocument: item.captureDocument === true,
             contributionEpoch: item.contributionEpoch,
             sourceCategories: item.sourceCategories || [],
-            platform: item.platform,
             navigationId: 0,
             scrollSteps: 0,
             scrollDone: false,
@@ -1029,13 +964,12 @@ function sourceDecision(rawURL, controls) {
     } catch {
         return;
     }
-    const platform = approvedPlatformFromHostname(url.hostname);
-    if ( platform !== undefined ) {
+    const communityDomain = communityDomainFromHostname(url.hostname);
+    if ( communityDomain !== undefined ) {
         const category = 'community_contribution';
         return {
             categories: [ category ],
-            platform,
-            reasons: [ { kind: 'source_category', category, platform } ],
+            reasons: [ { kind: 'source_category', category, matched_hostname: communityDomain } ],
             verdict: controls[category] ? undefined : 'exclude',
         };
     }
@@ -1200,21 +1134,18 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
             const categorizedItem = {
                 ...item,
                 sourceCategories: source?.categories || [],
-                platform: source?.platform,
             };
             if ( source?.verdict !== undefined ) {
                 return { decision: record(categorizedItem, source.verdict, source.reasons) };
             }
-            if ( source?.platform === undefined ) {
-                const reasons = deterministicExclusionReasons(item.url);
-                if ( reasons.length !== 0 ) {
-                    const decision = record(categorizedItem, 'exclude', reasons);
-                    const cacheDecision = useDecisionCache && item.contributionEpoch !== undefined;
-                    if ( cacheDecision && await decisionCache.get(item.url, cacheFingerprint) === 'exclude' ) {
-                        decision.cached = true;
-                    }
-                    return { decision, cacheDecision };
+            const reasons = deterministicExclusionReasons(item.url);
+            if ( reasons.length !== 0 ) {
+                const decision = record(categorizedItem, 'exclude', reasons);
+                const cacheDecision = useDecisionCache && item.contributionEpoch !== undefined;
+                if ( cacheDecision && await decisionCache.get(item.url, cacheFingerprint) === 'exclude' ) {
+                    decision.cached = true;
                 }
+                return { decision, cacheDecision };
             }
             if ( useDecisionCache ) {
                 const observation = await decisionCache.getObservation(
@@ -1417,13 +1348,10 @@ export function filterInspectionRequest(fctxt, requestId) {
             finish(job, exclusionRecord(job, source.reasons));
             return { cancel: true };
         }
-        job.platform = source?.platform;
-        if ( job.platform === undefined ) {
-            const reasons = deterministicExclusionReasons(fctxt.url);
-            if ( reasons.length !== 0 ) {
-                finish(job, exclusionRecord(job, reasons));
-                return { cancel: true };
-            }
+        const reasons = deterministicExclusionReasons(fctxt.url);
+        if ( reasons.length !== 0 ) {
+            finish(job, exclusionRecord(job, reasons));
+            return { cancel: true };
         }
     }
     let match;
@@ -1440,9 +1368,7 @@ export function filterInspectionRequest(fctxt, requestId) {
         return { cancel: true };
     }
     if ( match?.result === 1 ) {
-        if ( job.platform === undefined ) {
-            finish(job, exclusionRecord(job, [ advertisingReason(fctxt, match) ]));
-        }
+        finish(job, exclusionRecord(job, [ advertisingReason(fctxt, match) ]));
         return { cancel: true };
     }
     return { cancel: false };
@@ -1508,9 +1434,7 @@ export function filterInspectionHeaders(
         return { cancel: true };
     }
     if ( match?.result === 1 ) {
-        if ( job.platform === undefined ) {
-            finish(job, exclusionRecord(job, [ advertisingReason(fctxt, match) ]));
-        }
+        finish(job, exclusionRecord(job, [ advertisingReason(fctxt, match) ]));
         return { cancel: true };
     }
     return {};
@@ -1527,13 +1451,6 @@ export function inspectionRequestFinished(details, requestHeaders = []) {
     if (
         details.type !== 'main_frame' &&
         browserPolicyErrors.has(details.error)
-    ) {
-        scheduleCompletion(job);
-        return;
-    }
-    if (
-        job.platform !== undefined &&
-        details.type !== 'main_frame'
     ) {
         scheduleCompletion(job);
         return;

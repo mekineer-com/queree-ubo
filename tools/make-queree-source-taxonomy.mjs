@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { nonExclusiveHostSuffixes, nonExclusiveHosts } from '../src/js/queree/nonexclusive-hosts.js';
 import { ownershipCategories, ownershipHostnameKind } from './queree-ownership-sources.mjs';
 import { DatabaseSync } from 'node:sqlite';
-import { approvedPlatforms } from '../src/js/queree/platforms.js';
+import { communityDomains } from '../src/js/queree/community-domains.js';
 import corporate from '../src/js/queree/vendor/corporate-domains.js';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -35,7 +35,7 @@ const groups = {
     adult_domain: loadAdultSources(),
     community_contribution: [ {
         name: 'approved_platforms',
-        domains: approvedPlatforms,
+        domains: communityDomains,
     } ],
     government_education: [ {
         name: 'restricted_namespaces',

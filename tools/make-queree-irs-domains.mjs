@@ -3,7 +3,7 @@
 import { createReadStream, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { domainToASCII, fileURLToPath, pathToFileURL } from 'node:url';
 import HNTrieContainer from '../src/js/hntrie.js';
-import { approvedPlatformFromHostname } from '../src/js/queree/platforms.js';
+import { communityDomainFromHostname } from '../src/js/queree/community-domains.js';
 import commercial from '../src/js/queree/vendor/commercial-domains.js';
 import corporate from '../src/js/queree/vendor/corporate-domains.js';
 import { createHash } from 'node:crypto';
@@ -84,7 +84,7 @@ for await ( const line of lines ) {
     const [ ein, website ] = row;
     const domain = hostname(website);
     if ( domain === undefined ) { excluded.invalid += 1; continue; }
-    if ( approvedPlatformFromHostname(domain) !== undefined ) {
+    if ( communityDomainFromHostname(domain) !== undefined ) {
         excluded.platform += 1;
         continue;
     }

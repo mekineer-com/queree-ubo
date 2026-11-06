@@ -3,7 +3,7 @@
 /* globals process */
 
 import { createReadStream, createWriteStream, readFileSync } from 'node:fs';
-import { approvedPlatformFromHostname } from '../src/js/queree/platforms.js';
+import { communityDomainFromHostname } from '../src/js/queree/community-domains.js';
 import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { domainToASCII } from 'node:url';
@@ -91,7 +91,7 @@ function finishRecord() {
     const website = normalizeWebsite(record.web);
     if ( website === undefined ) { return; }
     if ( website !== normalizeEmailDomain(record.email) ) { return; }
-    if ( approvedPlatformFromHostname(website) !== undefined ) {
+    if ( communityDomainFromHostname(website) !== undefined ) {
         excluded.platform += 1;
         return;
     }

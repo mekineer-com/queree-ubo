@@ -1,6 +1,6 @@
 /*******************************************************************************
 
-    Quer.ee known platforms
+    Quer.ee community-source category data
     Copyright (C) 2026-present Marcos
 
     This program is free software: you can redistribute it and/or modify
@@ -10,7 +10,7 @@
 
 */
 
-export const approvedPlatforms = [
+export const communityDomains = [
     'facebook.com',
     'linkedin.com',
     'reddit.com',
@@ -19,9 +19,9 @@ export const approvedPlatforms = [
     'youtube.com',
 ];
 
-export function approvedPlatformFromHostname(hostname) {
+export function communityDomainFromHostname(hostname) {
     hostname = hostname.toLowerCase().replace(/\.$/, '');
-    return approvedPlatforms.find(domain =>
+    return communityDomains.find(domain =>
         hostname === domain || hostname.endsWith(`.${domain}`)
     );
 }

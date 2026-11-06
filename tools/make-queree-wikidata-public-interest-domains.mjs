@@ -4,7 +4,7 @@
 
 import { createWriteStream, readFileSync } from 'node:fs';
 import { domainToASCII, pathToFileURL } from 'node:url';
-import { approvedPlatformFromHostname } from '../src/js/queree/platforms.js';
+import { communityDomainFromHostname } from '../src/js/queree/community-domains.js';
 import { createHash } from 'node:crypto';
 import { finished } from 'node:stream/promises';
 import { isNonExclusiveHost } from '../src/js/queree/nonexclusive-hosts.js';
@@ -84,7 +84,7 @@ for ( const binding of parsed.results?.bindings || [] ) {
         excluded.archive += 1;
         continue;
     }
-    if ( approvedPlatformFromHostname(domain) !== undefined ) {
+    if ( communityDomainFromHostname(domain) !== undefined ) {
         excluded.platform += 1;
         continue;
     }

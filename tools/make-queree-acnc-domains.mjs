@@ -4,7 +4,7 @@
 
 import { createReadStream, createWriteStream, readFileSync } from 'node:fs';
 import { domainToASCII, pathToFileURL } from 'node:url';
-import { approvedPlatformFromHostname } from '../src/js/queree/platforms.js';
+import { communityDomainFromHostname } from '../src/js/queree/community-domains.js';
 import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { finished } from 'node:stream/promises';
@@ -79,7 +79,7 @@ for await ( const line of lines ) {
         excluded.invalid += 1;
         continue;
     }
-    if ( approvedPlatformFromHostname(domain) !== undefined ) {
+    if ( communityDomainFromHostname(domain) !== undefined ) {
         excluded.platform += 1;
         continue;
     }

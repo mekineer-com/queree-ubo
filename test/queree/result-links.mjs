@@ -7,12 +7,13 @@ import {
 } from '../../src/js/queree/domain-index.js';
 import { promotionSources, storefrontSources } from '../../src/js/queree/vendor/website-lists.js';
 import { Buffer } from 'node:buffer';
-import { approvedPlatformFromHostname } from '../../src/js/queree/platforms.js';
+import { communityDomainFromHostname, communityDomains } from '../../src/js/queree/community-domains.js';
 import assert from 'node:assert/strict';
 import commerceFingerprints from '../../src/js/queree/vendor/commerce-fingerprints.js';
 import { contributionObservation } from '../../src/js/queree/contribution-core.js';
 import { detect } from '../../src/js/queree/vendor/opentechalyzer/detect/engine.js';
 import { eligibilityExceptions } from '../../src/js/queree/ad-profile.js';
+import { decisionPolicyRevision } from '../../src/js/queree/policy.js';
 import {fileURLToPath} from 'node:url';
 import { listedPromotionalURLReasons } from '../../src/js/queree/website-lists.js';
 import {readFileSync} from 'node:fs';
@@ -99,7 +100,6 @@ const source=readFileSync(root + '/src/js/queree/search-results.js','utf8');
 const commerceProbe=readFileSync(root + '/src/js/queree/commerce-probe.js','utf8');
 const background=readFileSync(root + '/src/js/background.js','utf8');
 const firefoxManifest=readFileSync(root + '/platform/firefox/manifest.json','utf8');
-const platformProbe=readFileSync(root + '/src/js/queree/platform-probe.js','utf8');
 const popupPage=readFileSync(root + '/src/popup-fenix.html','utf8');
 const privacy=readFileSync(root + '/QUEREE_PRIVACY.md','utf8');
 const dashboardPage=readFileSync(root + '/src/dashboard.html','utf8');
@@ -116,7 +116,12 @@ const scriptletFiltering=readFileSync(root + '/src/js/scriptlet-filtering.js','u
 const inspectionContext=readFileSync(root + '/src/js/queree/inspection-context.js','utf8');
 const inspectionHistory=readFileSync(root + '/src/js/queree/inspection-history.js','utf8');
 const startup=readFileSync(root + '/src/js/start.js','utf8');
-assert.equal(approvedPlatformFromHostname('www.youtube.com.'), 'youtube.com');
+assert.equal(decisionPolicyRevision, 'queree-policy-16');
+assert.deepEqual(communityDomains, [
+    'facebook.com', 'linkedin.com', 'reddit.com', 'twitter.com', 'x.com', 'youtube.com',
+]);
+assert.equal(communityDomainFromHostname('WWW.YOUTUBE.COM.'), 'youtube.com');
+assert.equal(communityDomainFromHostname('youtube.com.evil.test'), undefined);
 for ( const [ name, value ] of Object.entries({
     quereeIncludeCommercialCorporate: false,
     quereeIncludeCommunityContributions: true,
@@ -1315,10 +1320,6 @@ assert.match(controller, /decisionPolicyFingerprint\(\s*deterministicProfile,\s*
 assert.match(inspector, /advertising\.contentURL = \[ snapshot \]/);
 assert.match(inspector, /snapshot = 'assets\/queree\/adguard-ads\.txt'/);
 assert.ok(eligibilityExceptions.includes('@@||static.ads-twitter.com/uwt.js'));
-assert.match(
-    controller,
-    /if \( match\?\.result === 1 \) \{\s*if \( job\.platform === undefined \)/
-);
 console.log('Passed: conversion-only X tag is a native uBO eligibility exception');
 const advertisingReasonCode=controller.slice(
     controller.indexOf('function advertisingReason('),
@@ -1342,133 +1343,6 @@ assert.deepEqual(
     }
 );
 console.log('Passed: advertising evidence retains the matched request URL and type');
-const probe = context => vm.runInNewContext(platformProbe, { URL, ...context });
-const playerScript = (videoId, commercial = false, extra = {}) => ({
-    textContent: 'var ytInitialPlayerResponse = ' + JSON.stringify({
-        videoDetails: { videoId },
-        ...(commercial ? {
-            paidContentOverlay: { paidContentOverlayRenderer: {} },
-        } : {}),
-        ...extra,
-    }) + ';',
-});
-const probeYouTube = (path, scripts, missingMetadata = '') => probe({
-    location: new URL(path, 'https://www.youtube.com'),
-    document: {
-        querySelector: selector => missingMetadata &&
-            selector.includes(missingMetadata) ? null : {},
-        scripts,
-    },
-});
-const cleanYouTube = probeYouTube('/watch?v=clean', [
-    playerScript('clean'),
-    playerScript('other', true),
-    { textContent: 'var ytInitialData = ' + JSON.stringify({
-        videoId: 'other',
-        paidContentOverlay: { paidContentOverlayRenderer: {} },
-    }) + ';' },
-]);
-assert.equal(cleanYouTube.recognized, true);
-assert.equal(cleanYouTube.commercialDisclosure, undefined);
-const nestedRecommendation = probeYouTube('/watch?v=clean', [
-    playerScript('clean', false, {
-        recommendations: {
-            videoId: 'other',
-            paidContentOverlay: { paidContentOverlayRenderer: {} },
-        },
-    }),
-]);
-assert.equal(nestedRecommendation.recognized, true);
-assert.equal(nestedRecommendation.commercialDisclosure, undefined);
-const paidYouTube = probeYouTube('/watch?v=paid', [
-    playerScript('other'), playerScript('paid', true),
-]);
-assert.equal(paidYouTube.recognized, true);
-assert.equal(paidYouTube.commercialDisclosure, 'youtube_paid_content');
-for ( const commercial of [ false, true ] ) {
-    const shorts = probeYouTube('/shorts/short-id', [
-        playerScript('other', !commercial), playerScript('short-id', commercial),
-    ]);
-    assert.equal(shorts.recognized, true);
-    assert.equal(shorts.commercialDisclosure,
-        commercial ? 'youtube_paid_content' : undefined);
-}
-for ( const [ path, scripts, missingMetadata ] of [
-    [ '/watch?v=clean', [ playerScript('other', true) ] ],
-    [ '/watch?v=clean', [ playerScript(undefined, true) ] ],
-    [ '/watch?v=clean', [] ],
-    [ '/watch?v=clean', [ { textContent: 'var ytInitialPlayerResponse = {broken};' } ] ],
-    [ '/watch?v=clean', [ playerScript('clean') ], 'VideoObject' ],
-    [ '/watch?v=clean', [ playerScript('clean') ], 'author' ],
-    [ '/watch', [ playerScript('clean') ] ],
-    [ '/watchlater?v=clean', [ playerScript('clean') ] ],
-    [ '/shorts/', [ playerScript('clean') ] ],
-    [ '/shorts/clean', [ playerScript('other') ] ],
-] ) {
-    const result = probeYouTube(path, scripts, missingMetadata);
-    assert.equal(result.recognized, false, path);
-    assert.equal(result.commercialDisclosure, undefined, path);
-}
-const redditPost = (id, commercial = '', attribute = 'post-id') => ({
-    getAttribute: name => name === attribute ? id : null,
-    matches: () => commercial === 'self',
-    querySelector: selector => {
-        assert.equal(selector,
-            `shreddit-brand-affiliate-tag[post-id="t3_${id.replace(/^t3_/, '').toLowerCase()}"] > .brand-affiliate-tag:not(.hidden)`);
-        return commercial === 'badge' ? {} : null;
-    },
-});
-const probeReddit = (posts, challenge = false,
-    path = '/r/test/comments/abc123/post/') => probe({
-    location: new URL(path, 'https://www.reddit.com'),
-    document: {
-        querySelectorAll: () => posts,
-        querySelector: selector => {
-            if ( selector === 'shreddit-post[id],shreddit-post[post-id],article[data-post-id]' ) {
-                return posts[0] || null;
-            }
-            return challenge && selector.includes('form input') ? {} : null;
-        },
-    },
-});
-for ( const attribute of [ 'id', 'post-id', 'data-post-id' ] ) {
-    for ( const id of [ 'abc123', 't3_abc123' ] ) {
-        for ( const commercial of [ '', 'self', 'badge' ] ) {
-            const result = probeReddit([
-                redditPost('t3_other', commercial ? '' : 'self', attribute),
-                redditPost(id, commercial, attribute),
-            ]);
-            assert.equal(result.recognized, true);
-            assert.equal(result.commercialDisclosure,
-                commercial ? 'reddit_commercial_communication' : undefined);
-        }
-    }
-}
-for ( const inactive of [ 'empty-container', 'hidden-badge', 'other-post-badge', 'descendant-flag' ] ) {
-    const result = probeReddit([ redditPost('t3_abc123', inactive, 'id') ]);
-    assert.equal(result.recognized, true);
-    assert.equal(result.commercialDisclosure, undefined, inactive);
-}
-for ( const posts of [
-    [], [ redditPost('t3_other') ], [ redditPost('t3_other', 'self') ],
-    [ redditPost('') ],
-] ) {
-    const result = probeReddit(posts);
-    assert.equal(result.recognized, false);
-    assert.equal(result.pending, false);
-    assert.equal(result.commercialDisclosure, undefined);
-}
-assert.equal(probeReddit([ redditPost('t3_abc123') ], false,
-    '/r/test/comments/ABC123/post/').recognized, true);
-assert.equal(probeReddit([ redditPost('t3_1asw0rf', '', 'id') ], false,
-    '/r/windows/comments/1asw0rf/windows_10_concrete_purpose_of_searchappexe_and/').recognized, true,
-    'The rendered post from Marcos\'s URL uses its standard element id');
-assert.equal(probeReddit([ redditPost('t3_abc123') ], false,
-    '/r/test/').recognized, false);
-const redditChallenge = probeReddit([], true);
-assert.equal(redditChallenge.recognized, false);
-assert.equal(redditChallenge.pending, true);
-console.log('Passed: platform probe isolates official contributor disclosures');
 const keyCode=controller.slice(controller.indexOf('function searchPageURL('),controller.indexOf('export async function inspectResults('));
 const normalize=vm.runInNewContext(keyCode+';searchPageURL',{URL});
 const a='https://www.google.com/search?q=faucet';
@@ -1562,37 +1436,46 @@ console.log('Passed: worker capture is opt-in and bound to the inspected documen
 
 captureTabURL = url;
 publicSuffixList.parse('net\norg\ncom\nio\ngithub.io\n', value => value);
-for ( const [ finalURL, hosts, platform, expected ] of [
-    [ url, [ 'example.net', 'images.example.net' ], undefined, true ],
-    [ url, [ 'example.net', 'fonts.example.org' ], undefined, false ],
-    [ url, [], undefined, undefined ],
-    [ 'https://alice.github.io/page', [ 'alice.github.io' ], undefined, true ],
-    [ 'https://alice.github.io/page', [ 'alice.github.io', 'bob.github.io' ], undefined, false ],
-    [ url, [ 'example.net' ], 'reddit.com', undefined ],
-    [ url, [ 'example.net', 'cdn.example.org' ], 'reddit.com', false ],
+for ( const [ finalURL, hosts, expected ] of [
+    [ url, [ 'example.net', 'images.example.net' ], true ],
+    [ url, [ 'example.net', 'fonts.example.org' ], false ],
+    [ url, [], undefined ],
+    [ 'https://alice.github.io/page', [ 'alice.github.io' ], true ],
+    [ 'https://alice.github.io/page', [ 'alice.github.io', 'bob.github.io' ], false ],
+    ...communityDomains.flatMap(host => [
+        [ `https://${host}/article`, [ host, `images.${host}` ], true ],
+        [ `https://${host}/article`, [ host, 'cdn.example.org' ], false ],
+        [ `https://${host}/article`, [], undefined ],
+    ]),
 ] ) {
     captureTabURL = finalURL;
     const result = await captureCandidate({
-        ...captureJob, captureDocument: false, platform,
+        ...captureJob, captureDocument: false,
         destinationURL: finalURL, requestHosts: new Set(hosts),
     }, 1, finalURL);
     assert.equal(result.verdict, 'candidate');
     assert.equal(result.single_domain, expected, `${finalURL}: ${hosts}`);
     assert.equal(Object.hasOwn(result, 'single_domain'), expected !== undefined);
 }
-captureTabURL = url;
-for ( const phase of [ 'pending', 'just-finished' ] ) {
-    const loadingJob = { ...captureJob, requests: new Set(), contentReadyAt: Date.now() - 20000 };
-    captureRescheduled = false;
-    duringTabLookup = () => {
-        if ( phase === 'pending' ) { loadingJob.requests.add('late-script'); }
-        else { loadingJob.lastNetworkActivity = Date.now(); }
-    };
-    assert.equal(await captureCandidate(loadingJob, 1, url), undefined,
-        'Network activity during awaited final checks cannot establish a completed candidate');
-    assert.equal(captureRescheduled, true);
-    assert.equal(loadingJob.contentReadyAt, undefined);
+for ( const targetURL of [ url, ...communityDomains.map(host => `https://${host}/article`) ] ) {
+    captureTabURL = targetURL;
+    for ( const phase of [ 'pending', 'just-finished' ] ) {
+        const loadingJob = {
+            ...captureJob, destinationURL: targetURL,
+            requests: new Set(), contentReadyAt: Date.now() - 20000,
+        };
+        captureRescheduled = false;
+        duringTabLookup = () => {
+            if ( phase === 'pending' ) { loadingJob.requests.add('late-script'); }
+            else { loadingJob.lastNetworkActivity = Date.now(); }
+        };
+        assert.equal(await captureCandidate(loadingJob, 1, targetURL), undefined,
+            'Network activity during awaited final checks cannot establish a completed candidate');
+        assert.equal(captureRescheduled, true);
+        assert.equal(loadingJob.contentReadyAt, undefined);
+    }
 }
+captureTabURL = url;
 duringTabLookup = () => {};
 for ( const invalidate of [
     job => { job.navigationId += 1; job.loaded = false; },
@@ -1638,14 +1521,6 @@ const committedCode = controller.slice(
     controller.indexOf('browser.webNavigation.onCommitted.addListener('),
     controller.indexOf('browser.webNavigation.onHistoryStateUpdated.addListener(')
 );
-const requestFinishedCode = controller.slice(
-    controller.indexOf('export function inspectionRequestFinished('),
-    controller.indexOf('function cancelJobs(')
-).replace('export function', 'function');
-const browserPolicyCode = controller.slice(
-    controller.indexOf('const browserPolicyErrors'),
-    controller.indexOf('const commercialDomainLists')
-);
 
 function recoveryClock() {
     let now = 100000;
@@ -1677,21 +1552,23 @@ function recoveryClock() {
     };
 }
 
-function recoveryFixture() {
+function recoveryFixture(targetURL = url) {
     const clock = recoveryClock();
     const results = [];
     const handlers = {};
     const state = {
-        tab: { url, status: 'complete', title: 'Personal article' },
+        tab: { url: targetURL, status: 'complete', title: 'Personal article' },
         lookup: () => state.tab,
-        readiness: () => [ { url, complete: true, content: true, quietFor: 100000 } ],
-        capture: () => [ structuredClone(capturedDocument) ],
+        readiness: () => [ { url: targetURL, complete: true, content: true, quietFor: 100000 } ],
+        capture: () => [ structuredClone({ ...capturedDocument, url: targetURL }) ],
         commerce: async () => undefined,
         scripts: [], scrolls: 0, cleanups: 0, detachments: 0, advertising: false,
     };
     const target = {
         tabId: 1, started: true, finished: false, loaded: true,
-        navigationId: 1, committedNavigationId: 1, destinationURL: url,
+        navigationId: 1, committedNavigationId: 1, destinationURL: targetURL,
+        sourceCategories: communityDomainFromHostname(new URL(targetURL).hostname)
+            ? [ 'community_contribution' ] : [],
         statusCode: 200, requests: new Set(), requestHosts: new Set(),
         lastNetworkActivity: 0, contentReadyAt: clock.Date.now() - 20000,
         scrollDone: true, resolve: result => results.push(result),
@@ -1700,7 +1577,9 @@ function recoveryFixture() {
         controller.slice(controller.indexOf('const settleDelay'), controller.indexOf('const batchTimeoutSlack')) +
         controller.slice(controller.indexOf('const challengeTitle'), controller.indexOf('const commercialDomainLists')) +
         controller.slice(controller.indexOf('function clearRecovery('), controller.indexOf('async function advanceScroll(')) +
-        candidateRecordCode + completionCode +
+        candidateRecordCode +
+        controller.slice(controller.indexOf('function commerceExcludesPage('),
+            controller.indexOf('async function completed(')) + completionCode +
         controller.slice(controller.indexOf('export function filterInspectionRequest('),
             controller.indexOf('function cancelSource(')).replace(/^export /gm, '') +
         controller.slice(controller.indexOf('browser.tabs.onUpdated.addListener('),
@@ -1745,7 +1624,7 @@ function recoveryFixture() {
         }
     );
     const request = (type = 'script') => ({
-        tabId: 1, type, url, isRootDocument: () => type === 'main_frame',
+        tabId: 1, type, url: targetURL, isRootDocument: () => type === 'main_frame',
     });
     const fail = (details = {}) => {
         const event = { tabId: 1, requestId: 'failed-request', type: 'script', statusCode: 403, ...details };
@@ -1755,9 +1634,61 @@ function recoveryFixture() {
     return { clock, results, handlers, state, job: target, hooks, request, fail };
 }
 
+for ( const targetURL of [ url, ...communityDomains.map(host => `https://${host}/article`) ] ) {
+    const { clock, hooks, job, results, state } = recoveryFixture(targetURL);
+    job.contentReadyAt = undefined;
+    job.scrollDone = false;
+    const ready = state.readiness;
+    for ( const unavailable of [ { content: false }, { busy: true }, { quietFor: 0 } ] ) {
+        state.readiness = () => [ { ...ready()[0], ...unavailable } ];
+        await hooks.completed(job, 1);
+        assert.equal(job.contentReadyAt, undefined, targetURL);
+        assert.equal(state.scrolls, 0, 'Unready content cannot start scrolling');
+    }
+    state.readiness = ready;
+    job.requests.add('pending-script');
+    await hooks.completed(job, 1);
+    assert.equal(state.scrolls, 0, 'Pending resources must settle before scrolling');
+    job.requests.clear();
+    job.lastNetworkActivity = clock.Date.now();
+    await hooks.completed(job, 1);
+    await clock.advance(2999);
+    assert.equal(state.scrolls, 0, targetURL);
+    await clock.advance(1);
+    assert.equal(state.scrolls, 1, 'Every page goes through the shared scroll flow');
+    await clock.advance(3000);
+    assert.equal(job.contentReadyAt, clock.Date.now(), targetURL);
+    await clock.advance(19999);
+    assert.equal(results.length, 0, 'Every page needs the full observation period');
+    await clock.advance(1);
+    assert.equal(results[0].verdict, 'candidate', targetURL);
+    assert.ok(state.scripts.every(file => file.endsWith('/readiness.js')),
+        'Generic inspection needs no target-specific parser');
+
+    const failed = recoveryFixture(targetURL);
+    failed.fail({ type: 'xmlhttprequest', statusCode: 429 });
+    await failed.hooks.completed(failed.job, 1);
+    await failed.clock.advance(10000);
+    assert.equal(failed.results[0].verdict, 'unresolved', targetURL);
+    assert.equal(failed.results[0].reasons[0].kind, 'resource_load_failed');
+    assert.equal(failed.state.scripts.length, 0, 'Failed resources cannot become clean evidence');
+
+    for ( const [ kind, expected ] of [
+        [ 'affiliate_link', 'exclude' ], [ 'commercial_store', 'exclude' ],
+        [ 'commerce_probe_unavailable', 'unresolved' ],
+    ] ) {
+        const checked = recoveryFixture(targetURL);
+        checked.state.commerce = async () => ({ kind, signals: [] });
+        await checked.hooks.completed(checked.job, 1);
+        await checked.clock.advance(0);
+        assert.equal(checked.results[0].verdict, expected, `${targetURL}: ${kind}`);
+        assert.equal(checked.results[0].reasons[0].kind, kind);
+    }
+}
+console.log('Passed: ordinary and community pages share readiness, settling, scrolling, observation and content checks');
+
 let tabURL = url;
 let verdict;
-let platformResult = { verdict: 'candidate' };
 let completionRescheduled = false;
 let blockProbe = false;
 let resolveProbe;
@@ -1778,7 +1709,6 @@ const checkCompletion = vm.runInNewContext('(' + completionCode + ')', {
     candidateRecord: async () => 'candidate',
     withoutTextDirective,
     commerceDecision: async () => undefined,
-    platformDecision: async () => platformResult,
     Date,
     settleDelay: 3000,
     observationPeriod: 20000,
@@ -1812,37 +1742,15 @@ await checkCompletion(job, 2, true);
 assert.equal(verdict, 'candidate', 'A fragment does not change the committed document');
 verdict = undefined;
 tabURL = url;
-job.platform = 'reddit.com';
-job.requests.add('platform-background-request');
+job.requests.add('background-request');
 job.scrollDone = false;
 await checkCompletion(job, 2, true);
+assert.equal(completionRescheduled, true);
 assert.equal(
     verdict,
-    'candidate',
-    'A recognized contribution does not wait for platform chrome to settle'
+    undefined,
+    'Pending requests cannot pass before settling'
 );
-verdict = undefined;
-platformResult = {
-    verdict: 'exclude',
-    reason: { kind: 'paid_promotion', platform: 'reddit.com' },
-};
-await checkCompletion(job, 2, true);
-assert.equal(verdict, 'exclude', 'A declared commercial contribution is excluded');
-verdict = undefined;
-platformResult = {
-    verdict: 'unresolved',
-    reason: { kind: 'platform_post_unrecognized', platform: 'reddit.com' },
-};
-await checkCompletion(job, 2, true);
-assert.equal(verdict, 'unresolved', 'Unknown platform layouts remain unresolved');
-verdict = undefined;
-platformResult = { verdict: 'pending' };
-completionRescheduled = false;
-await checkCompletion(job, 2, true);
-assert.equal(verdict, undefined, 'A platform challenge may finish before timeout');
-assert.equal(completionRescheduled, true);
-platformResult = { verdict: 'candidate' };
-job.platform = undefined;
 job.requests.clear();
 job.scrollDone = true;
 let committed;
@@ -1913,21 +1821,6 @@ for ( const probe of [ 'scroll', 'readiness' ] ) {
 }
 console.log('Passed: stale script rejections cannot finish a replacement document; current failures remain unresolved');
 
-let requestOutcome;
-let completionScheduled = false;
-const requestJob = { requests: new Set() };
-const requestClock = recoveryClock();
-const requestFinished = vm.runInNewContext(
-    browserPolicyCode + recoveryHelpersCode + requestFinishedCode + ';inspectionRequestFinished',
-    {
-        ...requestClock, failureGrace: 10000,
-        inspectionTabs: new Map([[1, requestJob]]),
-        Date,
-        scheduleCompletion: () => { completionScheduled = true; },
-        record: (_job, outcome, reasons) => ({ outcome, reasons }),
-        finish: (_job, outcome) => { requestOutcome = outcome; },
-    }
-);
 for ( const error of [
     'NS_ERROR_TRACKING_URI',
     'NS_ERROR_FINGERPRINTING_URI',
@@ -1935,36 +1828,15 @@ for ( const error of [
     'NS_ERROR_SOCIALTRACKING_URI',
     'NS_ERROR_EMAILTRACKING_URI',
 ] ) {
-    requestJob.requests.add(error);
-    completionScheduled = false;
-    requestFinished({ tabId: 1, requestId: error, type: 'script', error });
-    assert.equal(requestOutcome, undefined);
-    assert.equal(completionScheduled, true, `${error} should continue inspection`);
+    const { clock, hooks, job, results } = recoveryFixture();
+    job.requests.add(error);
+    hooks.inspectionRequestFinished({ tabId: 1, requestId: error, type: 'script', error });
+    assert.equal(job.requests.size, 0);
+    assert.equal(job.recovery, undefined, `${error} is intentional browser cancellation`);
+    assert.equal(results.length, 0, 'Cancellation is not itself acceptance');
+    assert.equal(clock.timers.has(job.settleTimer), true, `${error} should continue inspection`);
 }
-requestJob.requests.add('ordinary-failure');
-requestFinished({
-    tabId: 1,
-    requestId: 'ordinary-failure',
-    type: 'stylesheet',
-    error: 'NS_ERROR_FAILURE',
-});
-assert.equal(requestOutcome, undefined, 'Ordinary resource failures get a recovery grace period');
-await requestClock.advance(10000);
-assert.equal(requestOutcome.outcome, 'unresolved');
-assert.equal(requestOutcome.reasons[0].kind, 'resource_load_failed');
-requestOutcome = undefined;
-requestJob.platform = 'youtube.com';
-requestJob.requests.add('platform-subresource');
-completionScheduled = false;
-requestFinished({
-    tabId: 1,
-    requestId: 'platform-subresource',
-    type: 'xmlhttprequest',
-    statusCode: 429,
-});
-assert.equal(requestOutcome, undefined);
-assert.equal(completionScheduled, true);
-console.log('Passed: platform and browser-policy subresource failures may settle');
+console.log('Passed: intentional browser-policy cancellations continue normal inspection');
 
 const nextPrefetchHeaders = [
     { name: 'rsc', value: '1' },
@@ -2610,6 +2482,9 @@ bundledContext.getContributionEpoch = () => undefined;
 bundledContext.decisionCache.get = async () => { throw new Error('Non-contributors do not need this lookup'); };
 assert.equal((await inspectBundledAgain())[0].verdict, 'exclude');
 console.log('Passed: bundled exclusions contribute once per policy without losing corrections');
+bundledContext.sourceDecision = () => ({ categories: [ 'community_contribution' ] });
+assert.equal((await inspectBundledAgain())[0].verdict, 'exclude',
+    'Community classification cannot waive deterministic preflight exclusions');
 {
     let expire;
     const queued = [];
@@ -2620,7 +2495,7 @@ console.log('Passed: bundled exclusions contribute once per policy without losin
     let classifications = 0;
     bundledContext.sourceDecision = () => {
         classifications += 1;
-        return { categories: [ 'community_contribution' ], platform: 'reddit.com' };
+        return { categories: [ 'community_contribution' ] };
     };
     bundledContext.enqueue = (sourceTabId, sourceWindowId, item, jobs) => new Promise(resolve => {
         const job = { item, resolve, sourceTabId, sourceWindowId };
@@ -2636,7 +2511,7 @@ console.log('Passed: bundled exclusions contribute once per policy without losin
     await new Promise(resolve => setTimeout(resolve, 0));
     assert.equal(queued.length, 1);
     assert.equal(classifications, 1, 'Queueing reuses the initial source classification');
-    assert.equal(queued[0].item.platform, 'reddit.com');
+    assert.deepEqual(Array.from(queued[0].item.sourceCategories), [ 'community_contribution' ]);
     expire();
     const result = await pending;
     assert.equal(result[0].verdict, 'unresolved');
@@ -2720,9 +2595,11 @@ const redirectHooks = vm.runInNewContext(
             name: 'hagezi_nsfw', sha256: 'a'.repeat(64),
         } ] },
         sharedCompatibility: { adult_domain: `sha256:${'b'.repeat(64)}` },
-        sourceDecision: () => redirectMode === 'category'
+        sourceDecision: rawURL => redirectMode === 'category'
             ? { verdict: 'exclude', reasons: [ { kind: 'source_category' } ] }
-            : undefined,
+            : communityDomainFromHostname(new URL(rawURL).hostname)
+                ? { categories: [ 'community_contribution' ] }
+                : undefined,
         deterministicExclusionReasons: () => redirectMode === 'domain'
             ? [ { kind: 'commercial_domain', matched_hostname: 'store.example' } ] : [],
         policyCommand: request => ({
@@ -2785,6 +2662,41 @@ for ( const mode of [ 'adult', 'domain', 'category', 'request-ad', 'header-ad', 
 }
 console.log('Passed: blocked redirect destinations survive request/header exclusions and contribution');
 
+for ( const host of communityDomains ) {
+    for ( const mode of [ 'domain', 'request-ad', 'header-ad', 'subresource-ad' ] ) {
+        redirectMode = mode;
+        redirectDecision = undefined;
+        const targetURL = `https://${host}/article`;
+        const job = {
+            id: 1, url: targetURL, requests: new Set(), requestHosts: new Set(),
+            navigationId: 1,
+        };
+        redirectTabs.set(1, job);
+        const fctxt = {
+            tabId: 1, url: targetURL, type: 'main_frame',
+            isRootDocument: () => true, getIPAddress: () => '203.0.113.10',
+        };
+        redirectHooks.filterInspectionRequest(fctxt, 'root');
+        assert.deepEqual(Array.from(job.sourceCategories), [ 'community_contribution' ]);
+        if ( mode === 'header-ad' ) {
+            redirectHooks.filterInspectionHeaders(fctxt, [], [], 200);
+        }
+        if ( mode === 'subresource-ad' ) {
+            job.observedURL = targetURL;
+            redirectMode = 'request-ad';
+            redirectHooks.filterInspectionRequest({
+                ...fctxt, url: 'https://advertiser.example/pixel', type: 'image',
+                isRootDocument: () => false,
+            }, 'ad');
+        }
+        assert.equal(redirectDecision.verdict, 'exclude', `${host}: ${mode}`);
+        assert.equal(redirectDecision.reasons[0].kind,
+            mode === 'domain' ? 'commercial_domain' : 'advertising');
+        assert.equal(redirectDecision.final_url, targetURL);
+    }
+}
+console.log('Passed: community categories waive neither deterministic nor request/header advertising exclusions');
+
 {
     redirectMode = 'socket';
     const job = {
@@ -2816,23 +2728,20 @@ console.log('Passed: blocked redirect destinations survive request/header exclus
     redirectDecision = undefined;
     assert.equal(redirectHooks.filterInspectionRequest(request, 'ad-socket').cancel, true);
     assert.equal(redirectDecision.verdict, 'exclude', 'WebSocket advertising is still checked');
-    job.platform = 'reddit.com';
+    job.sourceCategories = [ 'community_contribution' ];
     redirectDecision = undefined;
-    assert.equal(redirectHooks.filterInspectionRequest(request, 'platform-ad-socket').cancel, true);
+    assert.equal(redirectHooks.filterInspectionRequest(request, 'community-ad-socket').cancel, true);
     assert.equal(job.requestHosts.has('personal.example'), true,
         'The existing host collection sees even blocked external sockets');
-    assert.equal(redirectDecision, undefined, 'Platform advertising is blocked without excluding the contribution');
+    assert.equal(redirectDecision.verdict, 'exclude', 'Community category does not waive advertising');
 }
-console.log('Passed: late WebSockets preserve completion, ordinary request tracking and platform/ad policy');
+console.log('Passed: late WebSockets preserve completion and ads exclude even community contributions');
 
 const decideSource = vm.runInNewContext(
     sourceCode + ';sourceDecision',
     {
         URL,
-        approvedPlatformFromHostname: hostname =>
-            hostname === 'www.reddit.com' || hostname === 'www.facebook.com'
-                ? hostname.slice(4)
-                : undefined,
+        communityDomainFromHostname,
         corporateDomainLists: domainIndexData.categories.commercial_corporate,
         institutionalDomainLists: domainIndexData.categories.professional_publication,
         listedDomainReasons,
@@ -2858,7 +2767,7 @@ const decideOverlapSource = vm.runInNewContext(
     sourceCode + ';sourceDecision',
     {
         URL,
-        approvedPlatformFromHostname: () => undefined,
+        communityDomainFromHostname,
         corporateDomainLists: overlapCorporate,
         institutionalDomainLists: overlapPublications,
         listedSourceDomainReasons: (_url, lists) => lists.length !== 0
@@ -2903,18 +2812,18 @@ for ( const url of [
 }
 assert.doesNotMatch(controller, /company-filter|companyDomainReason|loadCompanyFilter|companyFilterData/);
 console.log('Passed: removed PDL cannot classify Wikipedia, Wikimedia or abuse.ch');
-const platformDefault = decideSource(
+const communityDefault = decideSource(
     'https://www.reddit.com/r/example',
     defaultSources
 );
-assert.equal(platformDefault.verdict, undefined);
-assert.deepEqual(Array.from(platformDefault.categories), [ 'community_contribution' ]);
-const platformDisabled = decideSource(
+assert.equal(communityDefault.verdict, undefined);
+assert.deepEqual(Array.from(communityDefault.categories), [ 'community_contribution' ]);
+const communityDisabled = decideSource(
     'https://www.reddit.com/r/example',
     { ...defaultSources, community_contribution: false }
 );
-assert.equal(platformDisabled.verdict, 'exclude');
-assert.equal(platformDisabled.reasons[0].kind, 'source_category');
+assert.equal(communityDisabled.verdict, 'exclude');
+assert.equal(communityDisabled.reasons[0].kind, 'source_category');
 const governmentDefault = decideSource('https://www.nps.gov/example', defaultSources);
 assert.equal(governmentDefault.verdict, undefined);
 assert.deepEqual(Array.from(governmentDefault.categories), [ 'government_education' ]);

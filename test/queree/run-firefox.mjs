@@ -85,7 +85,8 @@ function page(body, title = 'Fixture') {
 
 const server = createServer((request, response) => {
     if ( request.url === '/search-single-domain' ) {
-        const origin = `http://localhost:${server.address().port}`;
+        // Categorized pages must use the same resource inspection as other sites.
+        const origin = `http://community.localhost:${server.address().port}`;
         response.end(page(`<main id="search">${['own', 'linked', 'external', 'unknown'].map(kind =>
             `<div class="MjjYud" id="single-${kind}"><a href="${origin}/single-domain/${kind}"><h3>${kind}</h3></a></div>`
         ).join('')}</main>`, 'Single-domain fixture'));
@@ -107,7 +108,7 @@ const server = createServer((request, response) => {
             return;
         }
         const kind = request.url.slice('/single-domain/'.length);
-        const host = kind === 'external' ? '127.0.0.1' : 'localhost';
+        const host = kind === 'external' ? '127.0.0.1' : 'community.localhost';
         response.end(page(`<p>A personal garden notebook.</p>
             <script src="http://${host}:${server.address().port}/single-domain/resource.js?${kind}"></script>
             ${kind === 'linked' ? `<a href="http://127.0.0.1:${server.address().port}/single-domain/link-target">Another notebook</a>` : ''}`,
@@ -351,25 +352,20 @@ const server = createServer((request, response) => {
         </main>`, 'History disable fixture'));
         return;
     }
-    if ( request.url?.startsWith('/search-platform') ) {
+    if ( request.url?.startsWith('/search-community') ) {
         const port = server.address().port;
         response.end(page(`
             <main id="search">
-                <div class="MjjYud" id="platform-result"><a href="http://reddit.localhost:${port}/r/test/comments/fixture"><h3>Platform post</h3></a></div>
-                ${['clean', 'hidden', 'paid'].map(kind => `<div class="MjjYud" id="platform-${kind}"><a href="http://reddit.localhost:${port}/r/test/comments/fixture${kind}"><h3>${kind} post</h3></a></div>`).join('')}
+                ${['plain', 'ad'].map(kind => `<div class="MjjYud" id="community-${kind}"><a href="http://community.localhost:${port}/community/${kind}"><h3>${kind} community page</h3></a></div>`).join('')}
             </main>
-        `, 'Platform fixture'));
+        `, 'Community fixture'));
         return;
     }
-    const platformKind = /^\/r\/test\/comments\/fixture(clean|hidden|paid)\/?$/.exec(request.url)?.[1];
-    if ( platformKind ) {
-        const id = `t3_fixture${platformKind}`;
-        response.end(page(`<style>.hidden{display:none}</style>
-            <shreddit-post id="${id}"><h1>Independent contributor post</h1>
-            <shreddit-brand-affiliate-tag post-id="${id}">${platformKind === 'clean' ? ''
-                : `<span class="brand-affiliate-tag${platformKind === 'hidden' ? ' hidden' : ''}">Brand Affiliate</span>`}</shreddit-brand-affiliate-tag>
-            <shreddit-brand-affiliate-tag post-id="t3_other"><span class="brand-affiliate-tag">Another post's disclosure</span></shreddit-brand-affiliate-tag>
-            </shreddit-post>`));
+    if ( request.url === '/community/plain' || request.url === '/community/ad' ) {
+        response.end(page(`<p>An independent contributor's garden notebook.</p>
+            ${request.url === '/community/ad'
+                ? '<script>fetch("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js")</script>'
+                : ''}`, 'Community page'));
         return;
     }
     if ( request.url?.startsWith('/search-errors') ) {
@@ -377,7 +373,7 @@ const server = createServer((request, response) => {
         response.end(page(`
             <main id="search">
                 <div class="MjjYud" id="missing-result"><a href="${origin}/missing"><h3>Missing page</h3></a></div>
-                <div class="MjjYud" id="redirect-platform-result"><a href="${origin}/to-platform"><h3>Redirected platform</h3></a></div>
+                <div class="MjjYud" id="redirect-community-result"><a href="${origin}/to-community"><h3>Redirected community page</h3></a></div>
                 <div class="MjjYud" id="download-result"><a href="${origin}/download"><h3>Download response</h3></a></div>
             </main>
         `, 'Error fixture'));
@@ -569,11 +565,11 @@ const server = createServer((request, response) => {
         response.end(page('<p>Missing</p>', 'Not found'));
         return;
     }
-    if ( request.url === '/to-platform' ) {
+    if ( request.url === '/to-community' ) {
         response.statusCode = 302;
         response.setHeader(
             'location',
-            `http://reddit.localhost:${server.address().port}/r/test/comments/redirected`
+            `http://community.localhost:${server.address().port}/community/plain`
         );
         response.end();
         return;
@@ -1013,12 +1009,10 @@ async function waitForResults(endpoint, session, timeout = 180000) {
                 storeHidden: hidden('#store-result'),
                 missingHidden: hidden('#missing-result'),
                 downloadHidden: hidden('#download-result'),
-                redirectPlatformHidden: hidden('#redirect-platform-result'),
+                redirectCommunityHidden: hidden('#redirect-community-result'),
                 navigationHidden: hidden('#navigation-result'),
-                platformHidden: hidden('#platform-result'),
-                platformCleanHidden: hidden('#platform-clean'),
-                platformInactiveHidden: hidden('#platform-hidden'),
-                platformPaidHidden: hidden('#platform-paid'),
+                communityPlainHidden: hidden('#community-plain'),
+                communityAdHidden: hidden('#community-ad'),
                 bingHidden: hidden('#bing-result'),
                 bingPrefixHidden: hidden('#bing-prefix-result'),
                 bingDirectHidden: hidden('#bing-direct-result'),
@@ -1134,36 +1128,31 @@ try {
             "hostname === 'queree-invalid-fixture' ||"
         )
         .replace(
+            "hostname.endsWith('.localhost') ||",
+            "(hostname.endsWith('.localhost') && hostname !== 'community.localhost') ||"
+        )
+        .replace(
             "hostname.includes('.') === false ||",
             "hostname === 'queree-single-label-fixture' ||"
         );
     if (
         fixtureContributionCore === contributionCore ||
+        fixtureContributionCore.includes("hostname.endsWith('.localhost') ||") ||
         fixtureContributionCore.includes("hostname.includes('.') === false ||")
     ) {
         throw new Error('Could not allow the contribution fixture host');
     }
     await writeFile(contributionCorePath, fixtureContributionCore);
-    const platformsPath = resolve(extension, 'js/queree/platforms.js');
-    const platformsSource = await readFile(platformsPath, 'utf8');
-    const fixturePlatforms = platformsSource.replace(
-        "    'reddit.com',",
-        "    'reddit.localhost',\n    'reddit.com',"
+    const communityDomainsPath = resolve(extension, 'js/queree/community-domains.js');
+    const communityDomainsSource = await readFile(communityDomainsPath, 'utf8');
+    const fixtureCommunityDomains = communityDomainsSource.replace(
+        'export const communityDomains = [',
+        "export const communityDomains = [\n    'community.localhost',"
     );
-    if ( fixturePlatforms === platformsSource ) {
-        throw new Error('Could not configure the local platform fixture');
+    if ( fixtureCommunityDomains === communityDomainsSource ) {
+        throw new Error('Could not configure the local community domain fixture');
     }
-    await writeFile(platformsPath, fixturePlatforms);
-    const platformProbePath = resolve(extension, 'js/queree/platform-probe.js');
-    const platformProbeSource = await readFile(platformProbePath, 'utf8');
-    const fixturePlatformProbe = platformProbeSource.replace(
-        "if ( hostname === 'reddit.com' || hostname.endsWith('.reddit.com') ) {",
-        "if ( hostname === 'reddit.localhost' || hostname === 'reddit.com' || hostname.endsWith('.reddit.com') ) {"
-    );
-    if ( fixturePlatformProbe === platformProbeSource ) {
-        throw new Error('Could not configure the local platform probe');
-    }
-    await writeFile(platformProbePath, fixturePlatformProbe);
+    await writeFile(communityDomainsPath, fixtureCommunityDomains);
     const inspectionContextPath = resolve(
         extension,
         'js/queree/inspection-context.js'
@@ -1343,6 +1332,7 @@ try {
     await configureAside(endpoint, session, extensionURL, { requireSingleDomain: true });
     const reportsBefore = exclusionRequests.length;
     const contributionsBefore = contributionRequests.length;
+    const communityOrigin = `http://community.localhost:${server.address().port}`;
     await navigate(endpoint, session, `${origin}/search-single-domain`);
     const stateScript = `
         return {
@@ -1371,12 +1361,12 @@ try {
     }
     const port = server.address().port;
     const expectedVisits = {
-        [`localhost:${port}/single-domain/own`]: 1,
-        [`localhost:${port}/single-domain/linked`]: 1,
-        [`localhost:${port}/single-domain/external`]: 1,
-        [`localhost:${port}/single-domain/unknown`]: 1,
-        [`localhost:${port}/single-domain/resource.js?own`]: 1,
-        [`localhost:${port}/single-domain/resource.js?linked`]: 1,
+        [`community.localhost:${port}/single-domain/own`]: 1,
+        [`community.localhost:${port}/single-domain/linked`]: 1,
+        [`community.localhost:${port}/single-domain/external`]: 1,
+        [`community.localhost:${port}/single-domain/unknown`]: 1,
+        [`community.localhost:${port}/single-domain/resource.js?own`]: 1,
+        [`community.localhost:${port}/single-domain/resource.js?linked`]: 1,
         [`127.0.0.1:${port}/single-domain/resource.js?external`]: 1,
     };
     const visitsMatch = () => singleDomainVisits.size === Object.keys(expectedVisits).length &&
@@ -1398,7 +1388,7 @@ try {
     }
     const contributions = contributionRequests.slice(contributionsBefore);
     if ( contributions.length !== 3 || ['own', 'linked', 'external'].some(kind => {
-        const matches = contributions.filter(({body}) => body.document?.url === `${origin}/single-domain/${kind}`);
+        const matches = contributions.filter(({body}) => body.document?.url === `${communityOrigin}/single-domain/${kind}`);
         const body = matches[0]?.body;
         return matches.length !== 1 || body.schema !== 2 ||
             body.decision?.verdict !== 'candidate' ||
@@ -1880,7 +1870,8 @@ try {
     if (
         errors.missingHidden !== false ||
         errors.downloadHidden !== false ||
-        errors.redirectPlatformHidden !== false ||
+        errors.redirectCommunityHidden !== false ||
+        errors.unresolved !== 2 ||
         errorReasons.has('http_error') === false ||
         errorReasons.has('download_response') === false
     ) {
@@ -1930,27 +1921,39 @@ try {
         throw new Error(`Readiness checks failed: ${JSON.stringify({ readiness, reasons })}`);
     }
 
-    await navigate(endpoint, session, `${origin}/search-platform`);
-    const platformDefault = await waitForResults(endpoint, session);
+    await clearDecisionCacheAside(endpoint, session, extensionURL);
+    await configureAside(endpoint, session, extensionURL, {
+        settings: { quereeIncludeCommunityContributions: true },
+    });
+    await navigate(endpoint, session, `${origin}/search-community`);
+    const communityDefault = await waitForResults(endpoint, session);
     if (
-        platformDefault.platformHidden !== false ||
-        platformDefault.platformCleanHidden !== false ||
-        platformDefault.platformInactiveHidden !== false ||
-        platformDefault.platformPaidHidden !== true ||
-        platformDefault.unresolved !== 1 ||
-        platformDefault.reasons[0]?.reason !== 'platform_post_unrecognized'
+        communityDefault.communityPlainHidden !== false ||
+        communityDefault.communityAdHidden !== true ||
+        communityDefault.status !== '1 excluded, 0 unresolved' ||
+        communityDefault.unresolved !== 0
     ) {
-        throw new Error(`Platform source control failed: ${JSON.stringify(platformDefault)}`);
+        throw new Error(`Community shared inspection failed: ${JSON.stringify(communityDefault)}`);
     }
+    await execute(endpoint, session, `document.querySelector('#queree-results-control button').click();`);
+    communityDefault.adMarker = await waitForValue(endpoint, session,
+        `return getComputedStyle(document.querySelector('#community-ad'), '::before').content;`,
+        value => value.includes('Advertising'));
     await configureAside(endpoint, session, extensionURL, {
         settings: { quereeIncludeCommunityContributions: false },
     });
-    await navigate(endpoint, session, `${origin}/search-platform?community=off`);
-    const platformDisabled = await waitForResults(endpoint, session);
-    if ( platformDisabled.platformHidden !== true || platformDisabled.platformCleanHidden !== true ||
-        platformDisabled.platformInactiveHidden !== true || platformDisabled.platformPaidHidden !== true ) {
-        throw new Error(`Community control did not hide result: ${JSON.stringify(platformDisabled)}`);
+    await navigate(endpoint, session, `${origin}/search-community?community=off`);
+    const communityDisabled = await waitForResults(endpoint, session);
+    if ( communityDisabled.communityPlainHidden !== true || communityDisabled.communityAdHidden !== true ||
+        communityDisabled.status !== '2 excluded, 0 unresolved' || communityDisabled.unresolved !== 0 ) {
+        throw new Error(`Community control did not hide both results: ${JSON.stringify(communityDisabled)}`);
     }
+    await execute(endpoint, session, `document.querySelector('#queree-results-control button').click();`);
+    communityDisabled.markers = await waitForValue(endpoint, session, `
+        return ['plain', 'ad'].map(kind =>
+            getComputedStyle(document.querySelector('#community-' + kind), '::before').content
+        );
+    `, markers => markers.every(marker => marker.includes('Hidden by setting: Community contributions')));
     await configureAside(endpoint, session, extensionURL, {
         settings: { quereeIncludeCommunityContributions: true },
     });
@@ -1993,8 +1996,8 @@ try {
         navigation,
         waf,
         readiness,
-        platformDefault,
-        platformDisabled,
+        communityDefault,
+        communityDisabled,
         inspectionCleanup: inspectionState,
         disabledHistoryCleanup: disabledHistoryState,
         disabled: true,
