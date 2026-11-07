@@ -123,7 +123,7 @@ const userSettingsDefault = {
     quereeEnabled: true,
     quereeRequireSingleDomain: false,
     quereeIncludeCommercialCorporate: false,
-    quereeIncludeCommunityContributions: true,
+    quereeIncludeCommunityContributions: false,
     quereeIncludeGovernmentEducation: true,
     quereeIncludeProfessionalPublications: true,
     quereeIncludePublicInterestOrganizations: true,

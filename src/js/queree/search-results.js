@@ -476,11 +476,11 @@
             adult_domain: 'Adult content',
         };
         const categories = {
-            community_contribution: 'Community contributions',
+            community_contribution: 'Social platforms',
             public_interest_organization: 'Public-interest organizations',
             government_education: 'Government and education',
             professional_publication: 'Professional publications',
-            commercial_corporate: 'Corporate information',
+            commercial_corporate: 'Corporations',
         };
         for ( const reason of decision?.reasons || [] ) {
             if ( reason?.kind === 'search_advertising' &&

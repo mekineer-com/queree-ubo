@@ -1329,7 +1329,10 @@ try {
     if ( defaultRequirement !== true ) {
         throw new Error('Single-domain checkbox missing, disabled or not off by default');
     }
-    await configureAside(endpoint, session, extensionURL, { requireSingleDomain: true });
+    await configureAside(endpoint, session, extensionURL, {
+        requireSingleDomain: true,
+        settings: { quereeIncludeCommunityContributions: true },
+    });
     const reportsBefore = exclusionRequests.length;
     const contributionsBefore = contributionRequests.length;
     const communityOrigin = `http://community.localhost:${server.address().port}`;
@@ -1864,6 +1867,9 @@ try {
         throw new Error(`Streamed exclusion was lost: ${JSON.stringify(concurrency)}`);
     }
 
+    await configureAside(endpoint, session, extensionURL, {
+        settings: { quereeIncludeCommunityContributions: true },
+    });
     await navigate(endpoint, session, `${origin}/search-errors`);
     const errors = await waitForResults(endpoint, session);
     const errorReasons = new Set(errors.reasons.map(reason => reason.reason));
@@ -1929,16 +1935,12 @@ try {
     const communityDefault = await waitForResults(endpoint, session);
     if (
         communityDefault.communityPlainHidden !== false ||
-        communityDefault.communityAdHidden !== true ||
-        communityDefault.status !== '1 excluded, 0 unresolved' ||
+        communityDefault.communityAdHidden !== false ||
+        communityDefault.status !== '0 excluded, 0 unresolved' ||
         communityDefault.unresolved !== 0
     ) {
         throw new Error(`Community shared inspection failed: ${JSON.stringify(communityDefault)}`);
     }
-    await execute(endpoint, session, `document.querySelector('#queree-results-control button').click();`);
-    communityDefault.adMarker = await waitForValue(endpoint, session,
-        `return getComputedStyle(document.querySelector('#community-ad'), '::before').content;`,
-        value => value.includes('Advertising'));
     await configureAside(endpoint, session, extensionURL, {
         settings: { quereeIncludeCommunityContributions: false },
     });
@@ -1953,7 +1955,7 @@ try {
         return ['plain', 'ad'].map(kind =>
             getComputedStyle(document.querySelector('#community-' + kind), '::before').content
         );
-    `, markers => markers.every(marker => marker.includes('Hidden by setting: Community contributions')));
+    `, markers => markers.every(marker => marker.includes('Hidden by setting: Social platforms')));
     await configureAside(endpoint, session, extensionURL, {
         settings: { quereeIncludeCommunityContributions: true },
     });

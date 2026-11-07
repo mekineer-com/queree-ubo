@@ -823,7 +823,9 @@ async function completed(job, navigationId) {
         scheduleCompletion(job, remaining);
         return;
     }
-    const commerce = await commerceDecision(job, navigationId, url);
+    const commerce = job.sourceCategories.includes('community_contribution')
+        ? undefined
+        : await commerceDecision(job, navigationId, url);
     if ( job.finished || job.navigationId !== navigationId || job.recovery !== recovery ) { return; }
     if ( commerce?.kind === 'affiliate_link' ) {
         finish(job, record(job, 'exclude', [ commerce ]));
@@ -1138,7 +1140,9 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
             if ( source?.verdict !== undefined ) {
                 return { decision: record(categorizedItem, source.verdict, source.reasons) };
             }
-            const reasons = deterministicExclusionReasons(item.url);
+            const reasons = categorizedItem.sourceCategories.includes('community_contribution')
+                ? []
+                : deterministicExclusionReasons(item.url);
             if ( reasons.length !== 0 ) {
                 const decision = record(categorizedItem, 'exclude', reasons);
                 const cacheDecision = useDecisionCache && item.contributionEpoch !== undefined;
@@ -1348,7 +1352,9 @@ export function filterInspectionRequest(fctxt, requestId) {
             finish(job, exclusionRecord(job, source.reasons));
             return { cancel: true };
         }
-        const reasons = deterministicExclusionReasons(fctxt.url);
+        const reasons = job.sourceCategories.includes('community_contribution')
+            ? []
+            : deterministicExclusionReasons(fctxt.url);
         if ( reasons.length !== 0 ) {
             finish(job, exclusionRecord(job, reasons));
             return { cancel: true };
@@ -1368,8 +1374,7 @@ export function filterInspectionRequest(fctxt, requestId) {
         return { cancel: true };
     }
     if ( match?.result === 1 ) {
-        finish(job, exclusionRecord(job, [ advertisingReason(fctxt, match) ]));
-        return { cancel: true };
+        return cancelAdvertisingRequest(job, fctxt, match, requestId);
     }
     return { cancel: false };
 }
@@ -1379,7 +1384,8 @@ export function filterInspectionHeaders(
     responseHeaders,
     requestHeaders,
     statusCode,
-    proxyInfo
+    proxyInfo,
+    requestId
 ) {
     const job = inspectionTabs.get(fctxt.tabId);
     if ( job === undefined ) { return; }
@@ -1434,10 +1440,25 @@ export function filterInspectionHeaders(
         return { cancel: true };
     }
     if ( match?.result === 1 ) {
-        finish(job, exclusionRecord(job, [ advertisingReason(fctxt, match) ]));
-        return { cancel: true };
+        return cancelAdvertisingRequest(job, fctxt, match, requestId);
     }
     return {};
+}
+
+function cancelAdvertisingRequest(job, fctxt, match, requestId) {
+    if ( job.sourceCategories.includes('community_contribution') === false ) {
+        finish(job, exclusionRecord(job, [ advertisingReason(fctxt, match) ]));
+    } else if ( fctxt.isRootDocument() ) {
+        finish(job, record(job, 'unresolved', [ {
+            kind: 'navigation_failed', detail: 'Advertising filter canceled page navigation',
+        } ]));
+    } else {
+        // Our canceled ad is neither an unfinished request nor a loading failure.
+        job.requests.delete(requestId);
+        job.lastNetworkActivity = Date.now();
+        scheduleCompletion(job);
+    }
+    return { cancel: true };
 }
 
 export function inspectionRequestFinished(details, requestHeaders = []) {

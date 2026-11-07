@@ -11,4 +11,4 @@
 */
 
 // Bump whenever page-inspection logic can change a verdict.
-export const decisionPolicyRevision = 'queree-policy-16';
+export const decisionPolicyRevision = 'queree-policy-17';

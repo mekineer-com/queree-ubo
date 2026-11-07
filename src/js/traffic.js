@@ -498,7 +498,8 @@ function onHeadersReceived(details) {
         details.responseHeaders || [],
         requestHeadersManager.lookup(details),
         details.statusCode,
-        details.proxyInfo
+        details.proxyInfo,
+        details.requestId
     );
     if ( quereeResult !== undefined ) { return quereeResult; }
     const isRootDoc = fctxt.itype === fctxt.MAIN_FRAME;

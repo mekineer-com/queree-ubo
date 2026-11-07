@@ -40,7 +40,8 @@ async function dashboard(saved = {}) {
     const details = {
         quereeEnabled: true, quereeCleanHistory: false,
         quereeSimultaneousInspections: 6, quereeRequireSingleDomain: false,
-        ...Object.fromEntries(categoryKeys.map(name => [name, name !== 'quereeIncludeCommercialCorporate'])),
+        ...Object.fromEntries(categoryKeys.map(name => [name,
+            name !== 'quereeIncludeCommercialCorporate' && name !== 'quereeIncludeCommunityContributions'])),
         ...saved,
     };
     const messages = [];
@@ -114,6 +115,8 @@ test('settings markup keeps category keys, no added gear, warning space and mobi
     assert.deepEqual(Array.from(html.matchAll(/data-setting-name="(quereeInclude[^"]+)"/g), match => match[1]), categoryKeys);
     assert.match(html, /Site categories/);
     assert.match(html, /Site characteristics/);
+    assert.match(html, /<span>Social platforms<\/span>/);
+    assert.match(html, /<span>Corporations<\/span>/);
     assert.match(html, /aria-label="Corporate sites are included\."/);
     assert.doesNotMatch(html, /settings-toggle/);
     assert.match(css, /\.queree-corporate-indicator\s*\{[^}]*width: 1ch;[^}]*visibility: hidden;/);
