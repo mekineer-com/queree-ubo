@@ -36,17 +36,10 @@ function normalizedURL(rawURL) {
     return url.href;
 }
 
-function protectAll() {
-    for ( const record of records.values() ) {
-        for ( const entry of record.urls.values() ) {
-            entry.protected = true;
-        }
-    }
-}
-
 export function setInspectionHistoryEnabled(enabled) {
     cleanupEnabled = enabled === true;
-    if ( cleanupEnabled === false ) { protectAll(); }
+    // Invalidate pending reads too, even if cleanup is enabled again later.
+    if ( cleanupEnabled === false ) { records.clear(); }
 }
 
 async function trackURL(record, rawURL) {
@@ -77,18 +70,6 @@ export async function beginInspectionHistory(tabId, url, enabled) {
         urls: new Map(),
     };
     records.set(tabId, record);
-    let permitted = false;
-    try {
-        permitted = await bounded(
-            browser.permissions.contains({ permissions: [ 'history' ] })
-        );
-    } catch {
-    }
-    if ( records.get(tabId) !== record ) { return; }
-    if ( permitted !== true || cleanupEnabled === false ) {
-        records.delete(tabId);
-        return;
-    }
     await trackURL(record, url);
 }
 
@@ -125,16 +106,12 @@ export async function finishInspectionHistory(tabId) {
         await Promise.all(Array.from(record.pending));
         const deadline = Date.now() + apiTimeout;
         for ( const entry of record.urls.values() ) {
+            if ( cleanupEnabled === false || records.get(tabId) !== record ) {
+                break;
+            }
             if ( Date.now() >= deadline ) { break; }
             if ( entry.protected || entry.inspectionCommitted === false ) {
                 continue;
-            }
-            const permitted = await bounded(
-                browser.permissions.contains({ permissions: [ 'history' ] })
-            );
-            if ( cleanupEnabled === false || permitted !== true ) {
-                protectAll();
-                break;
             }
             let visits;
             try {
@@ -151,28 +128,19 @@ export async function finishInspectionHistory(tabId) {
             ) {
                 continue;
             }
-            const stillPermitted = await bounded(
-                browser.permissions.contains({ permissions: [ 'history' ] })
-            );
             if (
                 cleanupEnabled === false || entry.protected ||
-                stillPermitted !== true
+                records.get(tabId) !== record
             ) {
                 continue;
             }
             await bounded(browser.history.deleteUrl({ url: entry.url }));
         }
     } finally {
-        records.delete(tabId);
+        if ( records.get(tabId) === record ) { records.delete(tabId); }
     }
 }
 
 export function discardInspectionHistory(tabId) {
     records.delete(tabId);
 }
-
-browser.permissions.onRemoved.addListener(permissions => {
-    if ( permissions.permissions?.includes('history') ) {
-        setInspectionHistoryEnabled(false);
-    }
-});

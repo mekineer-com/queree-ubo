@@ -639,7 +639,6 @@ assert.doesNotMatch(scriptletFiltering, /quereeIsInspectionTab|inspectionWindowN
 assert.match(inspectionContext, /tabs\.query\(\{ cookieStoreId \}\)/);
 assert.match(inspectionContext, /contextualIdentities\.remove\(cookieStoreId\)/);
 assert.match(inspectionContext, /const ownedCookieStoreIds = new Set\(\)/);
-assert.match(inspectionContext, /const tabIds = tabs\.map\(tab => tab\.id\)/);
 assert.match(inspectionContext, /supported === false/);
 assert.match(scriptletFiltering, /cookieStoreId !== null/);
 assert.match(controller, /function finalizeJobResources\(job\)/);
@@ -649,7 +648,6 @@ assert.doesNotMatch(firefoxManifest, /"optional_permissions"/);
 assert.match(inspectionHistory, /history\.getVisits\(\{ url \}\)/);
 assert.match(inspectionHistory, /visits\.length !== 1/);
 assert.match(inspectionHistory, /history\.deleteUrl\(\{ url: entry\.url \}\)/);
-assert.match(inspectionHistory, /setInspectionHistoryEnabled\(false\)/);
 assert.match(privacy, /fresh disposable container/);
 assert.match(privacy, /final check is not atomic/);
 assert.match(controller, /kind: 'download_response'/);
@@ -1715,6 +1713,7 @@ function recoveryFixture(targetURL = url) {
             controller.indexOf('browser.tabs.onRemoved.addListener(')) +
         ';({ clearRecovery, resumeAfterChallenge, recoverBeforeFailure, candidateRecord, finish, completed, scheduleCompletion, cancelJobs, filterInspectionRequest, filterInspectionHeaders, inspectionRequestFinished })', {
             ...clock, URL, withoutTextDirective, domainFromHostname,
+            isLANAddress: () => false,
             browser: {
                 tabs: {
                     get: async () => state.lookup(),
@@ -2065,6 +2064,44 @@ console.log('Passed: awaited source lookups recheck both identity and generation
     assert.equal(results.length, 0, 'A retained finished tab cannot produce another verdict');
 }
 console.log('Passed: retained finished inspection tabs cancel late traffic without restarting policy work');
+
+for ( const [ type, download, status = 200, attachment = false ] of [
+    [ 'application/octet-stream', true ],
+    [ 'application/octet-stream', false, 302 ],
+    [ 'application/octet-stream', true, 404 ],
+    [ 'APPLICATION/ZIP; filename=archive.zip', true ],
+    [ 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', true ],
+    [ 'application/x-msdownload', true ],
+    [ 'text/html; charset=utf-8', false ],
+    [ 'text/html', true, 200, true ],
+    [ 'text/plain', false ],
+    [ 'image/svg+xml', false ],
+    [ 'video/webm', false ],
+    [ 'application/ogg', false ],
+    [ 'application/pdf', false ],
+    [ 'application/ld+json', false ],
+    [ 'application/atom+xml', false ],
+    [ '', false ],
+] ) {
+    const { hooks, job, results, clock } = recoveryFixture();
+    const root = {
+        tabId: 1, type: 'main_frame', url, isRootDocument: () => true,
+        getIPAddress: () => '203.0.113.10',
+    };
+    const details = { requestId: 'file-root' };
+    hooks.filterInspectionRequest(root, details);
+    const headers = [ { name: 'Content-Type', value: type } ];
+    if ( attachment ) { headers.push({ name: 'Content-Disposition', value: 'attachment' }); }
+    const reply = hooks.filterInspectionHeaders(root, headers, [], status, undefined, details);
+    assert.equal(reply.cancel === true, download, type);
+    assert.equal(job.finished, download, type);
+    if ( download ) {
+        await clock.advance(0);
+        assert.equal(results[0].verdict, 'unresolved');
+        assert.equal(results[0].reasons[0].kind, 'download_response');
+    }
+}
+console.log('Passed: explicit file responses stop before download handling without rejecting normal document/media types');
 
 for ( const targetURL of [ url, ...communityDomains.map(host => `https://${host}/article`) ] ) {
     const { clock, hooks, job, results, state } = recoveryFixture(targetURL);

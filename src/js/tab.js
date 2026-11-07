@@ -36,6 +36,7 @@ import contextMenu from './contextmenu.js';
 import { i18n$ } from './i18n.js';
 import { isInspectionTab } from './queree/controller.js';
 import logger from './logger.js';
+import { markInspectionTab } from './queree/inspection-tab-recovery.js';
 import scriptletFilteringEngine from './scriptlet-filtering.js';
 import staticNetFilteringEngine from './static-net-filtering.js';
 import webext from './webext.js';
@@ -557,6 +558,15 @@ housekeep itself.
 
     const onTabCreated = async function(createDetails) {
         const { sourceTabId, sourceFrameId, tabId } = createDetails;
+        if ( isInspectionTab(sourceTabId) ) {
+            try {
+                await markInspectionTab(tabId);
+            } catch {
+                // A failed marker write must not leave the popup open.
+            }
+            await vAPI.tabs.remove(tabId);
+            return;
+        }
         const popup = popupCandidates.get(tabId);
         if ( popup === undefined ) {
             let openerDetails;

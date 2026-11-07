@@ -8,6 +8,8 @@
 
 /* globals browser */
 
+import { isMarkedInspectionTab } from './inspection-tab-recovery.js';
+
 const storageKey = 'quereeInspectionCookieStoreIds';
 const listeners = new Set();
 const activeCookieStoreIds = new Set();
@@ -135,7 +137,14 @@ async function recoverOwnedContext(cookieStoreId) {
         return true;
     }
     const tabs = await browser.tabs.query({ cookieStoreId });
-    const tabIds = tabs.map(tab => tab.id);
+    const tabIds = [];
+    for ( const tab of tabs ) {
+        try {
+            if ( await isMarkedInspectionTab(tab.id) ) { tabIds.push(tab.id); }
+        } catch {
+            // Container membership alone does not prove tab ownership.
+        }
+    }
     if ( tabIds.length !== 0 ) {
         await browser.tabs.remove(tabIds).catch(( ) => { });
     }

@@ -14,13 +14,17 @@ export function markInspectionTab(tabId) {
     return browser.sessions.setTabValue(tabId, marker, true);
 }
 
+export async function isMarkedInspectionTab(tabId) {
+    return await browser.sessions.getTabValue(tabId, marker) === true;
+}
+
 export function startInspectionTabRecovery(isActive) {
     const check = async tabId => {
         if ( isActive(tabId) ) { return; }
         try {
             const tab = await browser.tabs.get(tabId);
             if ( tab.hidden !== true || isActive(tabId) ) { return; }
-            if ( await browser.sessions.getTabValue(tabId, marker) !== true ) {
+            if ( await isMarkedInspectionTab(tabId) === false ) {
                 return;
             }
             const current = await browser.tabs.get(tabId);

@@ -76,11 +76,12 @@ const contentScriptRegisterer = {
         if ( cookieStoreId !== null ) { options.cookieStoreId = cookieStoreId; }
         const promise = browser.contentScripts.register(options).then(handle => {
             const details = this.hostnameToDetails.get(hostname);
-            if ( details === undefined ) { return; }
-            if ( details.id !== id ) { return; }
-            details.handle = handle;
+            if ( details?.id === id ) { details.handle = handle; }
+            return handle;
         }).catch(( ) => {
-            this.hostnameToDetails.delete(hostname);
+            if ( this.hostnameToDetails.get(hostname)?.id === id ) {
+                this.hostnameToDetails.delete(hostname);
+            }
         });
         this.hostnameToDetails.set(hostname, { id, handle: promise, code });
         return false;

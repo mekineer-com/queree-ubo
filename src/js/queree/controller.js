@@ -1393,6 +1393,14 @@ export function filterInspectionHeaders(
             ) {
                 downloadable = true;
             }
+            if ( name === 'content-type' && (statusCode < 300 || statusCode >= 400) ) {
+                const type = String(header.value || '').split(';', 1)[0].trim().toLowerCase();
+                // Leave missing types to sniffing; don't hand explicit file types
+                // to Firefox's external/download handler during an inspection.
+                if ( type !== '' && /^(?:(?:text|image|audio|video)\/|application\/(?:[^/]+\+(?:json|xml)|json|xml|pdf|ogg|(?:x-)?javascript)$)/.test(type) === false ) {
+                    downloadable = true;
+                }
+            }
             if ( name === 'x-robots-tag' ) {
                 job.xRobotsTags.push(String(header.value || ''));
             }
