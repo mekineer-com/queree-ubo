@@ -39,6 +39,7 @@ import { getTrustedTokens } from './trusted-tokens.js';
 import { hostnameFromURI } from './uri-utils.js';
 import io from './assets.js';
 import logger from './logger.js';
+import { preserveAdProfileFallbacks } from './queree/ad-profile.js';
 import publicSuffixList from '../lib/publicsuffixlist/publicsuffixlist.js';
 import punycode from '../lib/punycode.js';
 import { redirectEngine } from './redirect-engine.js';
@@ -1700,6 +1701,7 @@ onBroadcast(msg => {
 
     if ( topic === 'assets.json-updated' ) {
         const { newDict, oldDict } = details;
+        preserveAdProfileFallbacks(newDict);
         if ( newDict['assets.json'] === undefined ) { return; }
         if ( oldDict['assets.json'] === undefined ) { return; }
         const newDefaultListset = new Set(newDict['assets.json'].defaultListset || []);

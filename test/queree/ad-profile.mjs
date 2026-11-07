@@ -7,6 +7,7 @@ import {
     initializeAdProfileAssets,
     popupAdsAsset,
     popupAdsAssetKey,
+    preserveAdProfileFallbacks,
     requiredLists,
 } from '../../src/js/queree/ad-profile.js';
 import { FilteringContext } from '../../src/js/filtering-context.js';
@@ -207,6 +208,7 @@ runInNewContext(
     storage.slice(storage.indexOf('µb.assetObserver =')),
     {
         µb: native,
+        preserveAdProfileFallbacks,
         io: {
             toCache: (key, content) => cached.set(key, content),
             remove: key => cached.delete(key),
@@ -278,6 +280,46 @@ assert.deepEqual(Array.from(broadcasts.at(-1).assetKeys), [ popupAdsAssetKey ]);
 assert.equal(native.selectedFilterLists, selected, 'Native observer never replaces ordinary selections');
 assert.deepEqual(selected, [ 'ordinary', 'easylist' ]);
 console.log('Passed: native asset observer preserves profile, selection, bad-list and deletion behavior');
+
+{
+    const nativeAssets = read('src/js/assets.js');
+    const registry = {
+        'assets.json': { content: 'internal' },
+        'adguard-generic': { content: 'filters', off: true,
+            contentURL: [ 'https://old.example/ads.txt', assets['adguard-generic'] ] },
+    };
+    let saves = 0;
+    const refreshRegistry = runInNewContext(
+        between(nativeAssets, 'function registerAssetSource(', 'const saveAssetSourceRegistry =') +
+        between(nativeAssets, 'function updateAssetSourceRegistry(', 'assets.registerAssetSource =') +
+        ';updateAssetSourceRegistry', {
+            assetSourceRegistry: registry,
+            reIsExternalPath: /^(?:[a-z-]+):\/\//,
+            fireNotification: (topic, details) => native.assetObserver(topic, details),
+            saveAssetSourceRegistry: () => { saves += 1; },
+            assetCacheRemove: () => assert.fail('A registry refresh must not delete these sources'),
+        });
+    for ( const contentURL of [
+        'https://new.example/ads.txt',
+        [ 'https://new.example/ads.txt', 'https://mirror.example/ads.txt' ],
+        [ 'https://new.example/ads.txt', assets['adguard-generic'] ],
+    ] ) {
+        refreshRegistry(JSON.stringify({
+            'assets.json': { content: 'internal' },
+            'adguard-generic': { content: 'filters', off: true, contentURL },
+        }));
+        const expected = [].concat(contentURL);
+        if ( expected.includes(assets['adguard-generic']) === false ) {
+            expected.push(assets['adguard-generic']);
+        }
+        assert.deepEqual(Array.from(registry['adguard-generic'].contentURL), expected);
+        assert.equal(registry['adguard-generic'].hasLocalURL, true);
+        assert.equal(registry['adguard-generic'].hasRemoteURL, true);
+    }
+    assert.equal(saves, 3);
+    assert.equal(native.selectedFilterLists, selected);
+}
+console.log('Passed: native registry updates retain the bundled AdGuard fallback and remote URL order');
 
 function deferred() {
     let resolve;
@@ -502,6 +544,7 @@ function updaterFixture({ differential = true, failWrite = false, keys = [ 'spa-
         Blob,
         Object,
         µb: ublock,
+        preserveAdProfileFallbacks,
         assets: {
             fetchFilterList: async key => { fetches.push(key); return { content: 'NEW' }; },
             registerAssetSource: async (key, details) => { Object.assign(registry[key], details); },

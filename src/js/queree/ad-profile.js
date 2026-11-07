@@ -35,6 +35,15 @@ export const popupAdsAsset = {
     updateAfter: 8 / 24,
 };
 
+export function preserveAdProfileFallbacks(sources) {
+    const adguard = sources['adguard-generic'];
+    if ( adguard === undefined ) { return; }
+    const urls = [].concat(adguard.contentURL || []);
+    const fallback = 'assets/queree/adguard-ads.txt';
+    if ( urls.includes(fallback) ) { return; }
+    adguard.contentURL = [ ...urls, fallback ];
+}
+
 export async function initializeAdProfileAssets(ublock, assets) {
     if ( ublock.quereeFilterLists.size !== 0 ) { return; }
     await assets.registerAssetSource(popupAdsAssetKey, popupAdsAsset);
