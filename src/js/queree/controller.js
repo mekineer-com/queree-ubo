@@ -1312,58 +1312,31 @@ function advertisingReason(fctxt, match) {
     };
 }
 
-export function filterInspectionRequest(fctxt, requestId) {
+export function filterInspectionRequest(fctxt, details) {
+    const { requestId } = details;
     const job = inspectionTabs.get(fctxt.tabId);
     if ( job === undefined ) { return; }
     if ( job.finished ) { return { cancel: true }; }
     if ( fctxt.isRootDocument() ) {
-        clearRecovery(job);
-        job.destinationURL = fctxt.url.split('#', 1)[0];
-        if ( job.observedURL?.split('#', 1)[0] !== job.destinationURL ) {
-            job.observedURL = undefined;
-        }
-        job.loaded = false;
-        job.contentReadyAt = undefined;
-        job.committedNavigationId = undefined;
-        job.requests.clear();
-        job.requestHosts.clear();
-        job.rootHeaders = {};
-        job.xRobotsTags = [];
-        job.setCookies = [];
+        resetDestination(job, fctxt.url);
         job.navigationId += 1;
-        job.statusCode = undefined;
-        job.localConnection = false;
-        resetScroll(job);
+        job.rootRequestId = requestId;
     }
+    const current = requestFromDestination(job, fctxt, details);
     // A persistent socket is not an unfinished document request.
-    if ( fctxt.type !== 'websocket' ) {
+    if ( current && fctxt.type !== 'websocket' ) {
         job.requests.add(requestId);
         clearTimeout(job.settleTimer);
     }
-    try {
-        job.requestHosts.add(new URL(fctxt.url).hostname);
-    } catch {
+    if ( current ) {
+        try {
+            job.requestHosts.add(new URL(fctxt.url).hostname);
+        } catch {
+        }
+        job.lastNetworkActivity = Date.now();
     }
-    job.lastNetworkActivity = Date.now();
-    if ( fctxt.isRootDocument() ) {
-        const adultReasons = listedDomainReasons(fctxt.url, adultDomainLists, 'adult_domain');
-        if ( adultReasons.length !== 0 ) {
-            finish(job, exclusionRecord(job, adultReasons));
-            return { cancel: true };
-        }
-        const source = sourceDecision(fctxt.url, job.sourceControls);
-        job.sourceCategories = source?.categories || [];
-        if ( source?.verdict !== undefined ) {
-            finish(job, exclusionRecord(job, source.reasons));
-            return { cancel: true };
-        }
-        const reasons = job.sourceCategories.includes('community_contribution')
-            ? []
-            : deterministicExclusionReasons(fctxt.url);
-        if ( reasons.length !== 0 ) {
-            finish(job, exclusionRecord(job, reasons));
-            return { cancel: true };
-        }
+    if ( fctxt.isRootDocument() && excludeDestination(job, fctxt.url) ) {
+        return { cancel: true };
     }
     let match;
     try {
@@ -1372,6 +1345,7 @@ export function filterInspectionRequest(fctxt, requestId) {
             details: contextDetails(fctxt),
         });
     } catch (reason) {
+        if ( current === false ) { return { cancel: true }; }
         finish(job, record(job, 'unresolved', [ {
             kind: 'policy_engine_error',
             detail: reason instanceof Error ? reason.message : String(reason),
@@ -1379,6 +1353,7 @@ export function filterInspectionRequest(fctxt, requestId) {
         return { cancel: true };
     }
     if ( match?.result === 1 ) {
+        if ( current === false ) { return { cancel: true }; }
         return cancelAdvertisingRequest(job, fctxt, match, requestId);
     }
     if ( match?.redirectURL !== undefined ) {
@@ -1393,13 +1368,17 @@ export function filterInspectionHeaders(
     requestHeaders,
     statusCode,
     proxyInfo,
-    requestId
+    details
 ) {
+    const { requestId } = details;
     const job = inspectionTabs.get(fctxt.tabId);
     if ( job === undefined ) { return; }
     if ( job.finished ) { return { cancel: true }; }
+    const current = requestFromDestination(job, fctxt, details) && (
+        fctxt.type === 'websocket' || job.requests.has(requestId)
+    );
     let downloadable = false;
-    if ( fctxt.isRootDocument() ) {
+    if ( current && fctxt.isRootDocument() ) {
         job.statusCode = statusCode;
         job.localConnection = (!proxyInfo || proxyInfo.type === 'direct') && fctxt.getIPAddress().toLowerCase().split(/\s+/).some(address =>
             isLANAddress(address) || /^fe[89ab][0-9a-f]:/.test(address)
@@ -1442,6 +1421,7 @@ export function filterInspectionHeaders(
             requestHeaders,
         });
     } catch (reason) {
+        if ( current === false ) { return { cancel: true }; }
         finish(job, record(job, 'unresolved', [ {
             kind: 'policy_engine_error',
             detail: reason instanceof Error ? reason.message : String(reason),
@@ -1449,9 +1429,63 @@ export function filterInspectionHeaders(
         return { cancel: true };
     }
     if ( match?.result === 1 ) {
+        if ( current === false ) { return { cancel: true }; }
         return cancelAdvertisingRequest(job, fctxt, match, requestId);
     }
     return {};
+}
+
+function resetDestination(job, url) {
+    clearRecovery(job);
+    job.destinationURL = url.split('#', 1)[0];
+    if ( job.observedURL?.split('#', 1)[0] !== job.destinationURL ) {
+        job.observedURL = undefined;
+    }
+    job.rootRequestId = undefined;
+    job.documentURLs = new Set([ job.destinationURL ]);
+    job.loaded = false;
+    job.contentReadyAt = undefined;
+    job.committedNavigationId = undefined;
+    job.requests.clear();
+    job.requestHosts.clear();
+    job.rootHeaders = {};
+    job.xRobotsTags = [];
+    job.setCookies = [];
+    job.statusCode = undefined;
+    job.localConnection = false;
+    resetScroll(job);
+}
+
+function excludeDestination(job, url) {
+    const adultReasons = listedDomainReasons(url, adultDomainLists, 'adult_domain');
+    const source = sourceDecision(url, job.sourceControls);
+    job.sourceCategories = source?.categories || [];
+    const reasons = adultReasons.length !== 0 ? adultReasons
+        : source?.verdict !== undefined ? source.reasons
+            : job.sourceCategories.includes('community_contribution') ? []
+                : deterministicExclusionReasons(url);
+    if ( reasons.length === 0 ) { return false; }
+    finish(job, exclusionRecord(job, reasons));
+    return true;
+}
+
+function requestFromDestination(job, fctxt, details) {
+    if ( fctxt.isRootDocument() ) {
+        return details.requestId === job.rootRequestId;
+    }
+    const documentId = details.frameId === 0 ? details.documentId
+        : details.parentFrameId === 0 ? details.parentDocumentId : undefined;
+    if ( documentId && job.documentId ) {
+        if ( job.committedNavigationId !== undefined ) {
+            return documentId === job.documentId;
+        }
+        if ( documentId === job.documentId ) { return false; }
+    }
+    const url = details.frameId === 0 ? details.documentUrl
+        : details.frameAncestors?.find(ancestor => ancestor.frameId === 0)?.url;
+    // Missing identity cannot prove staleness. Ancestor URLs preserve genuine
+    // subframe evidence; URLs alone cannot distinguish same-URL replacements.
+    return url === undefined || job.documentURLs.has(url.split('#', 1)[0]);
 }
 
 function cancelAdvertisingRequest(job, fctxt, match, requestId) {
@@ -1624,12 +1658,17 @@ browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
             } catch {
                 return;
             }
+            if (
+                sourceStates.get(tabId) !== source ||
+                source.generation !== sourceGeneration
+            ) { return; }
             updateSourceLocation(tabId, tab.url);
         }, 1000);
     }
     const job = inspectionTabs.get(tabId);
     if ( job === undefined ) { return; }
-    if ( typeof changeInfo.url === 'string' && /^https?:/.test(changeInfo.url) ) {
+    if ( typeof changeInfo.url === 'string' && /^https?:/.test(changeInfo.url) &&
+        changeInfo.url.split('#', 1)[0] === job.destinationURL ) {
         job.observedURL = withoutTextDirective(changeInfo.url);
     }
     if ( changeInfo.status === 'loading' ) {
@@ -1649,26 +1688,25 @@ browser.webNavigation.onCommitted.addListener(details => {
     updateSourceLocation(details.tabId, details.url);
     const job = inspectionTabs.get(details.tabId);
     if ( job === undefined ) { return; }
+    if ( /^https?:/.test(details.url) === false ) { return; }
     clearRecovery(job);
     // History restoration can commit a new document without a network request.
+    const requested = job.committedNavigationId === undefined &&
+        job.rootRequestId !== undefined &&
+        details.url.split('#', 1)[0] === job.destinationURL;
+    if ( requested === false ) {
+        // Knowing the restored URL does not supply a response status or headers.
+        resetDestination(job, details.url);
+    }
     job.observedURL = withoutTextDirective(details.url);
-    const adultReasons = listedDomainReasons(job.observedURL, adultDomainLists, 'adult_domain');
-    if ( adultReasons.length !== 0 ) {
-        finish(job, exclusionRecord(job, adultReasons));
-        return;
-    }
-    if ( job.committedNavigationId !== undefined ) {
-        job.statusCode = undefined;
-        job.requests.clear();
-    }
+    if ( excludeDestination(job, details.url) ) { return; }
     job.navigationId += 1;
-    job.committedNavigationId = undefined;
     job.contentReadyAt = undefined;
     resetScroll(job);
     job.lastNetworkActivity = Date.now();
     clearTimeout(job.settleTimer);
-    if ( details.url.split('#', 1)[0] !== job.destinationURL ) { return; }
     job.committedNavigationId = job.navigationId;
+    job.documentId = details.documentId;
     browser.tabs.executeScript(details.tabId, {
         file: '/js/queree/readiness.js',
         runAt: 'document_start',
@@ -1677,6 +1715,20 @@ browser.webNavigation.onCommitted.addListener(details => {
 
 browser.webNavigation.onHistoryStateUpdated.addListener(details => {
     if ( details.frameId !== 0 ) { return; }
+    updateSourceLocation(details.tabId, details.url);
+    const job = inspectionTabs.get(details.tabId);
+    if ( job !== undefined && job.committedNavigationId === job.navigationId ) {
+        job.observedURL = withoutTextDirective(details.url);
+        job.destinationURL = details.url.split('#', 1)[0];
+        job.documentURLs.add(job.destinationURL);
+        job.navigationId += 1;
+        job.committedNavigationId = job.navigationId;
+        job.contentReadyAt = undefined;
+        resetScroll(job);
+        if ( excludeDestination(job, details.url) === false ) {
+            scheduleCompletion(job);
+        }
+    }
     const url = new URL(details.url);
     if (
         url.pathname !== '/search' ||
@@ -1697,21 +1749,8 @@ browser.tabs.onRemoved.addListener(tabId => {
     cancelSource(tabId);
 });
 
-browser.webNavigation.onErrorOccurred.addListener(details => {
-    if ( details.frameId !== 0 ) { return; }
-    const job = inspectionTabs.get(details.tabId);
-    if ( job === undefined ) { return; }
-    if (
-        details.url === 'about:blank' ||
-        details.error === 'Error code 2152398850' // NS_BINDING_ABORTED
-    ) {
-        return;
-    }
-    recoverBeforeFailure(job, {
-        kind: 'navigation_failed',
-        detail: details.error || '',
-    });
-});
+// Root failures arrive through inspectionRequestFinished with their native
+// requestId. webNavigation errors have no requestId and can describe an old load.
 
 browser.storage.onChanged.addListener((changes, area) => {
     if ( area !== 'local' ) { return; }

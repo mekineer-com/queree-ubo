@@ -64,7 +64,7 @@ const patchLocalRedirectURL = url => url.charCodeAt(0) === 0x2F /* '/' */
 function onBeforeRequest(details) {
     const fctxt = µb.filteringContext.fromWebrequestDetails(details);
 
-    const quereeResult = filterInspectionRequest(fctxt, details.requestId);
+    const quereeResult = filterInspectionRequest(fctxt, details);
     if ( quereeResult !== undefined ) { return quereeResult; }
 
     // Special handling for root document.
@@ -378,7 +378,7 @@ function onHeadersReceived(details) {
         requestHeadersManager.lookup(details),
         details.statusCode,
         details.proxyInfo,
-        details.requestId
+        details
     );
     if ( quereeResult !== undefined ) { return quereeResult; }
     const isRootDoc = fctxt.itype === fctxt.MAIN_FRAME;

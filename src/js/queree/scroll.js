@@ -14,6 +14,7 @@
     const end = Math.max(element.scrollHeight - viewport, 0);
     if ( top >= end - 1 ) { return { moved: false, atEnd: true }; }
     const target = Math.min(top + Math.floor(viewport * 0.9), end);
-    window.scrollTo({ top: target, left: 0, behavior: 'auto' });
-    return { moved: target > top, atEnd: target >= end - 1 };
+    window.scrollTo({ top: target, left: 0, behavior: 'instant' });
+    const actual = Math.max(window.scrollY, element.scrollTop);
+    return { moved: actual > top, atEnd: actual >= end - 1 };
 })()

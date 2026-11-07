@@ -1643,6 +1643,10 @@ const committedCode = controller.slice(
     controller.indexOf('browser.webNavigation.onCommitted.addListener('),
     controller.indexOf('browser.webNavigation.onHistoryStateUpdated.addListener(')
 );
+const destinationHelpersCode = controller.slice(
+    controller.indexOf('function resetDestination('),
+    controller.indexOf('function cancelAdvertisingRequest(')
+);
 
 function recoveryClock() {
     let now = 100000;
@@ -1689,6 +1693,7 @@ function recoveryFixture(targetURL = url) {
     const target = {
         tabId: 1, started: true, finished: false, loaded: true,
         navigationId: 1, committedNavigationId: 1, destinationURL: targetURL,
+        documentURLs: new Set([ targetURL.split('#', 1)[0] ]),
         sourceCategories: communityDomainFromHostname(new URL(targetURL).hostname)
             ? [ 'community_contribution' ] : [],
         statusCode: 200, requests: new Set(), requestHosts: new Set(),
@@ -1706,8 +1711,8 @@ function recoveryFixture(targetURL = url) {
             controller.indexOf('function cancelSource(')).replace(/^export /gm, '') +
         controller.slice(controller.indexOf('browser.tabs.onUpdated.addListener('),
             controller.indexOf('browser.webNavigation.onCommitted.addListener(')) + committedCode +
-        controller.slice(controller.indexOf('browser.webNavigation.onErrorOccurred.addListener('),
-            controller.indexOf('browser.storage.onChanged.addListener(')) +
+        controller.slice(controller.indexOf('browser.webNavigation.onHistoryStateUpdated.addListener('),
+            controller.indexOf('browser.tabs.onRemoved.addListener(')) +
         ';({ clearRecovery, resumeAfterChallenge, recoverBeforeFailure, candidateRecord, finish, completed, scheduleCompletion, cancelJobs, filterInspectionRequest, filterInspectionHeaders, inspectionRequestFinished })', {
             ...clock, URL, withoutTextDirective, domainFromHostname,
             browser: {
@@ -1719,10 +1724,11 @@ function recoveryFixture(targetURL = url) {
                             ? state.capture() : state.readiness();
                     },
                     onUpdated: { addListener: callback => { handlers.updated = callback; } },
+                    sendMessage: async () => {},
                 },
                 webNavigation: {
                     onCommitted: { addListener: callback => { handlers.committed = callback; } },
-                    onErrorOccurred: { addListener: callback => { handlers.error = callback; } },
+                    onHistoryStateUpdated: { addListener: callback => { handlers.history = callback; } },
                 },
             },
             inspectionTabs: new Map([[ 1, target ]]), sourceStates: new Map(),
@@ -1732,7 +1738,9 @@ function recoveryFixture(targetURL = url) {
             detachFromSource: () => { state.detachments += 1; },
             finalizeJobResources: async () => { state.cleanups += 1; return true; },
             dispatchPaused: false, dispatch: () => {},
-            sourceDecision: () => undefined, deterministicExclusionReasons: () => [],
+            sourceDecision: rawURL => communityDomainFromHostname(new URL(rawURL).hostname)
+                ? { categories: [ 'community_contribution' ] } : undefined,
+            deterministicExclusionReasons: listedPromotionalURLReasons,
             contextDetails: () => ({}),
             policyCommand: () => ({ result: state.advertising ? 1 : 0 }),
             advertisingReason: () => ({ kind: 'advertising' }),
@@ -1756,6 +1764,292 @@ function recoveryFixture(targetURL = url) {
     return { clock, results, handlers, state, job: target, hooks, request, fail };
 }
 
+for ( const order of [ 'tabs-first', 'history-first' ] ) {
+    for ( const original of [ url, 'https://reddit.com/article' ] ) {
+        const { clock, hooks, handlers, job, results, state } = recoveryFixture(original);
+        const finalURL = new URL('/normalized?route=kept#chapter', original).href;
+        job.rootHeaders = { 'content-type': 'text/html' };
+        job.xRobotsTags = [ 'noindex' ];
+        job.setCookies = [ 'fixture=1' ];
+        job.requestHosts.add(new URL(original).hostname);
+        job.captureDocument = true;
+        state.readiness = () => [ {
+            url: state.tab.url, complete: true, content: true, quietFor: 100000,
+        } ];
+        state.capture = () => [ structuredClone({ ...capturedDocument, url: state.tab.url }) ];
+        const evidence = [ job.rootHeaders, job.xRobotsTags, job.setCookies, job.requestHosts ];
+        const previousNavigation = job.navigationId;
+        state.tab.url = finalURL;
+        const history = () => handlers.history({ tabId: 1, frameId: 0, url: finalURL });
+        const tabs = () => handlers.updated(1, { url: finalURL });
+        if ( order === 'tabs-first' ) { tabs(); history(); } else { history(); tabs(); }
+        assert.equal(job.navigationId, previousNavigation + 1);
+        assert.equal(job.committedNavigationId, job.navigationId);
+        assert.equal(job.destinationURL, finalURL.split('#', 1)[0]);
+        assert.equal(job.observedURL, finalURL);
+        assert.equal(job.statusCode, 200);
+        assert.deepEqual([ job.rootHeaders, job.xRobotsTags, job.setCookies, job.requestHosts ], evidence);
+        assert.equal(job.contentReadyAt, undefined);
+        // Firefox's loading principal can still name the document's initial URL.
+        const resource = {
+            tabId: 1, type: 'script', url: new URL('/own.js', original).href,
+            isRootDocument: () => false,
+        };
+        const details = { requestId: 'same-document', frameId: 0, documentUrl: original };
+        assert.equal(hooks.filterInspectionRequest(resource, details).cancel, false);
+        assert.equal(job.requests.has(details.requestId), true);
+        hooks.inspectionRequestFinished({ tabId: 1, type: 'script', ...details });
+        await clock.advance(25999);
+        assert.equal(results.length, 0, 'History changes restart settling and the observation window');
+        await clock.advance(1);
+        assert.equal(results[0].verdict, 'candidate');
+        assert.equal(results[0].final_url, finalURL);
+        assert.deepEqual(Array.from(results[0].document.indexing_directives.x_robots_tag), [ 'noindex' ]);
+    }
+}
+for ( const phase of [ 'completed', 'candidateRecord' ] ) {
+    const { hooks, handlers, job, state, results } = recoveryFixture();
+    let release;
+    state.lookup = () => new Promise(resolve => { release = resolve; });
+    const pending = hooks[phase](job, job.navigationId, state.tab.url);
+    assert.equal(typeof release, 'function');
+    handlers.history({ tabId: 1, frameId: 0, url: new URL('/new-route', url).href });
+    release(state.tab);
+    assert.equal(await pending, undefined, `${phase}: history changes invalidate awaited snapshots`);
+    assert.equal(results.length, 0);
+}
+{
+    const { clock, handlers, job, results } = recoveryFixture('https://slashdot.org/article');
+    handlers.history({ tabId: 1, frameId: 0, url: 'https://slashdot.org/content/sponsored-article/' });
+    assert.equal(job.finished, true);
+    await clock.advance(0);
+    assert.equal(results[0].verdict, 'exclude', 'New history routes still get deterministic URL checks');
+    assert.equal(results[0].reasons[0].kind, 'advertising');
+}
+{
+    const { clock, handlers, job, results, fail } = recoveryFixture();
+    fail();
+    const recovery = job.recovery;
+    await clock.advance(4000);
+    handlers.history({ tabId: 1, frameId: 0, url: new URL('/new-route', url).href });
+    assert.equal(job.recovery, recovery, 'A history change cannot erase a failed request in the same document');
+    await clock.advance(6000);
+    assert.equal(results[0].reasons[0].kind, 'resource_load_failed');
+}
+console.log('Passed: same-document history changes retain evidence, invalidate snapshots and settle at the final route');
+
+for ( const restoredURL of [ url, 'https://reddit.com/restored' ] ) {
+    const { clock, handlers, hooks, job, results, state } = recoveryFixture();
+    job.rootHeaders = { server: 'old-document' };
+    job.xRobotsTags = [ 'noindex' ];
+    job.requestHosts.add('old.example');
+    job.requests.add('old-request');
+    state.tab.url = restoredURL;
+    handlers.committed({ tabId: 1, frameId: 0, url: restoredURL });
+    assert.equal(job.destinationURL, restoredURL);
+    assert.equal(job.committedNavigationId, job.navigationId);
+    assert.equal(job.statusCode, undefined, 'A request-less commit must not fabricate a response');
+    assert.deepEqual(Object.keys(job.rootHeaders), []);
+    assert.equal(job.xRobotsTags.length, 0);
+    assert.equal(job.requestHosts.size, 0);
+    assert.equal(job.requests.size, 0);
+    handlers.updated(1, { url: restoredURL, status: 'complete' });
+    await hooks.completed(job, job.navigationId);
+    await clock.advance(30000);
+    assert.equal(results.length, 0, 'Restoration acceptance without observed root evidence stays deferred');
+    assert.equal(state.scrolls, 0);
+}
+console.log('Passed: request-less commits update identity but cannot borrow prior response evidence or pass');
+
+{
+    const { hooks, job, state } = recoveryFixture('https://personal.example/a');
+    const fctxt = {
+        tabId: 1, type: 'script', url: 'https://advertiser.example/ad.js',
+        isRootDocument: () => false,
+    };
+    const response = { cancel: true };
+    const forwarded = [];
+    const native = {
+        tabId: 1, type: 'script', requestId: 'native-seam', frameId: 8,
+        documentUrl: 'https://embed.example/frame',
+        frameAncestors: [ { frameId: 0, url: job.destinationURL } ],
+    };
+    const trafficHooks = vm.runInNewContext(
+        traffic.slice(traffic.indexOf('function onBeforeRequest('), traffic.indexOf('function onBeforeRootFrameRequest(')) +
+        traffic.slice(traffic.indexOf('function onHeadersReceived('), traffic.indexOf('const reMediaContentTypes')) +
+        ';({ onBeforeRequest, onHeadersReceived })', {
+            µb: { filteringContext: { fromWebrequestDetails: () => fctxt } },
+            requestHeadersManager: { lookup: () => [] },
+            filterInspectionRequest: (context, details) => {
+                forwarded.push(details);
+                return hooks.filterInspectionRequest(context, details);
+            },
+            filterInspectionHeaders: (...args) => {
+                forwarded.push(args.at(-1));
+                return hooks.filterInspectionHeaders(...args);
+            },
+        }
+    );
+    assert.equal(trafficHooks.onBeforeRequest(native).cancel, false);
+    assert.equal(job.requests.has(native.requestId), true);
+    state.advertising = true;
+    const headers = { ...native, statusCode: 200, responseHeaders: [] };
+    assert.deepEqual(JSON.parse(JSON.stringify(trafficHooks.onHeadersReceived(headers))), response);
+    assert.equal(job.finished, true, 'Genuine nested header ads still exclude the current page');
+    assert.equal(forwarded[0], native, 'The request seam preserves the original native identity object');
+    assert.equal(forwarded[1], headers, 'The header seam preserves the original native identity object');
+}
+for ( const [ from, to ] of [
+    [ 'https://personal.example/a', 'https://personal.example/b' ],
+    [ 'https://reddit.com/a', 'https://personal.example/b' ],
+    [ 'https://personal.example/a', 'https://reddit.com/b' ],
+] ) {
+    for ( const nested of [ false, true ] ) {
+        const { clock, hooks, job, state, results } = recoveryFixture(from);
+        const ad = {
+            tabId: 1, type: 'script', url: 'https://advertiser.example/ad.js',
+            isRootDocument: () => false,
+        };
+        const native = (requestId, topURL) => ({
+            tabId: 1, requestId, type: 'script', url: ad.url,
+            frameId: nested ? 8 : 0,
+            documentUrl: nested ? 'https://embed.example/frame' : topURL,
+            frameAncestors: nested ? [
+                { frameId: 4, url: 'https://embed.example/parent' },
+                { frameId: 0, url: topURL },
+            ] : [],
+        });
+        const old = native('old-ad', from);
+        hooks.filterInspectionRequest(ad, old);
+        const root = {
+            tabId: 1, type: 'main_frame', url: to,
+            isRootDocument: () => true, getIPAddress: () => '203.0.113.10',
+        };
+        const rootDetails = { tabId: 1, type: 'main_frame', requestId: 'new-root', frameId: 0 };
+        hooks.filterInspectionRequest(root, rootDetails);
+        state.advertising = true;
+        assert.equal(hooks.filterInspectionHeaders(ad, [], [], 200, undefined, old).cancel, true);
+        assert.equal(hooks.filterInspectionRequest(ad, native('late-old-ad', from)).cancel, true);
+        hooks.inspectionRequestFinished({ ...old, error: 'NS_ERROR_FAILURE' });
+        hooks.inspectionRequestFinished({ ...rootDetails, requestId: 'old-root', error: 'NS_ERROR_NET_TIMEOUT' });
+        assert.equal(job.finished, false, `${from} -> ${to}: old ads cannot exclude the new destination`);
+        assert.equal(job.recovery, undefined, 'Old native request errors cannot start new recovery');
+        assert.equal(job.requests.size, 1);
+        assert.equal(job.requests.has('new-root'), true);
+        assert.equal(job.requestHosts.has('advertiser.example'), false, 'Old hosts are not new-page evidence');
+        const current = native('current-ad', to);
+        assert.equal(hooks.filterInspectionRequest(ad, current).cancel, true);
+        if ( communityDomainFromHostname(new URL(to).hostname) ) {
+            assert.equal(job.finished, false, 'The destination platform exemption still applies to its own nested ads');
+            assert.equal(job.requests.has('current-ad'), false);
+        } else {
+            assert.equal(job.finished, true, 'Genuine current subframe ads still exclude ordinary destinations');
+            await clock.advance(0);
+            assert.equal(results[0].reasons[0].kind, 'advertising');
+        }
+    }
+}
+for ( const sameURL of [ false, true ] ) {
+    const { hooks, job, results } = recoveryFixture();
+    const root = {
+        tabId: 1, type: 'main_frame', url,
+        isRootDocument: () => true, getIPAddress: () => '203.0.113.10',
+    };
+    hooks.filterInspectionRequest(root, { requestId: 'previous-root' });
+    hooks.filterInspectionRequest({ ...root, url: sameURL ? url : new URL('/replacement', url).href },
+        { requestId: 'current-root' });
+    hooks.filterInspectionHeaders(root, [ { name: 'x-robots-tag', value: 'noindex' } ], [], 503,
+        undefined, { requestId: 'previous-root' });
+    hooks.inspectionRequestFinished({ tabId: 1, type: 'main_frame', requestId: 'previous-root', error: 'NS_ERROR_FAILURE' });
+    assert.equal(job.statusCode, undefined, 'Late prior-root headers do not replace the new response');
+    assert.equal(job.xRobotsTags.length, 0);
+    assert.equal(job.recovery, undefined);
+    hooks.inspectionRequestFinished({ tabId: 1, type: 'main_frame', requestId: 'current-root', error: 'NS_ERROR_NET_TIMEOUT' });
+    assert.equal(job.recovery.reason.kind, 'navigation_failed', 'The current root still gets normal error recovery');
+    assert.equal(results.length, 0);
+}
+{
+    const { hooks, handlers, job, state } = recoveryFixture();
+    job.documentId = 'old-document';
+    const root = { tabId: 1, type: 'main_frame', url, isRootDocument: () => true };
+    hooks.filterInspectionRequest(root, { requestId: 'same-url-root' });
+    state.advertising = true;
+    const ad = { ...root, type: 'script', isRootDocument: () => false };
+    const old = { requestId: 'old-ad', frameId: 0, documentId: 'old-document', documentUrl: url };
+    assert.equal(hooks.filterInspectionRequest(ad, old).cancel, true);
+    assert.equal(job.finished, false, 'An available UUID distinguishes an old same-URL top document during navigation');
+    handlers.committed({ tabId: 1, frameId: 0, url, documentId: 'new-document' });
+    assert.equal(hooks.filterInspectionRequest(ad, old).cancel, true);
+    assert.equal(job.finished, false, 'The prior UUID also remains stale after commit');
+    hooks.filterInspectionRequest(ad, { ...old, requestId: 'new-ad', documentId: 'new-document' });
+    assert.equal(job.finished, true, 'The committed document UUID still allows genuine ad evidence');
+}
+for ( const type of [ 'script', 'sub_frame' ] ) {
+    for ( const committed of [ false, true ] ) {
+        const { hooks, handlers, job, state } = recoveryFixture();
+        job.documentId = 'old-document';
+        const root = { tabId: 1, type: 'main_frame', url, isRootDocument: () => true };
+        hooks.filterInspectionRequest(root, { requestId: 'same-url-root' });
+        if ( committed ) {
+            handlers.committed({ tabId: 1, frameId: 0, url, documentId: 'new-document' });
+        }
+        state.advertising = true;
+        const ad = {
+            tabId: 1, type, url: 'https://advertiser.example/ad',
+            isRootDocument: () => false,
+        };
+        const details = {
+            requestId: 'old-child', frameId: 8, parentFrameId: 0,
+            parentDocumentId: 'old-document',
+            documentUrl: type === 'sub_frame' ? url : 'https://embed.example/frame',
+            frameAncestors: [ { frameId: 0, url } ],
+        };
+        assert.equal(hooks.filterInspectionRequest(ad, details).cancel, true);
+        assert.equal(hooks.filterInspectionHeaders(ad, [], [], 200, undefined, details).cancel, true);
+        assert.equal(job.finished, false, 'An old parent UUID isolates child traffic during same-URL replacement');
+        hooks.filterInspectionRequest(ad, {
+            ...details, requestId: 'new-child', parentDocumentId: 'new-document',
+        });
+        assert.equal(job.finished, true, 'Current child evidence still excludes its own destination');
+    }
+}
+assert.doesNotMatch(controller, /browser\.webNavigation\.onErrorOccurred\.addListener/);
+console.log('Passed: native paths, top ancestors, available document UUIDs and request IDs isolate old evidence without bypassing ad cancellation');
+
+for ( const replacement of [ 'identity', 'generation', 'none' ] ) {
+    const clock = recoveryClock();
+    const searchA = 'https://www.google.com/search?q=first';
+    const source = { generation: 0, pageURL: 'https://www.google.com/search?q=second', pending: true };
+    const sourceStates = new Map([[ 1, source ]]);
+    const cancelled = [];
+    let updated;
+    let resolveLookup;
+    vm.runInNewContext(
+        controller.slice(controller.indexOf('function searchPageURL('), controller.indexOf('export async function inspectResults(')) +
+        controller.slice(controller.indexOf('function cancelSource('), controller.indexOf('function releaseIdleProfile(')) +
+        controller.slice(controller.indexOf('browser.tabs.onUpdated.addListener('),
+            controller.indexOf('browser.webNavigation.onCommitted.addListener(')), {
+            ...clock, URL, sourceStates, sourceJobs: new Map([[ 1, new Set([ 'current-job' ]) ]]),
+            inspectionTabs: new Map(), maxAwaySearches: 2,
+            cancelJobs: (_jobs, reason) => cancelled.push(reason),
+            browser: { tabs: {
+                get: () => new Promise(resolve => { resolveLookup = resolve; }),
+                onUpdated: { addListener: callback => { updated = callback; } },
+            } },
+        }
+    );
+    updated(1, { url: searchA });
+    const pending = clock.advance(1000);
+    assert.equal(typeof resolveLookup, 'function');
+    if ( replacement === 'identity' ) { sourceStates.set(1, { ...source }); }
+    if ( replacement === 'generation' ) { source.generation += 1; }
+    resolveLookup({ url: searchA });
+    await pending;
+    assert.deepEqual(cancelled, replacement === 'none' ? [ 'source_changed' ] : [], replacement);
+    assert.equal(sourceStates.has(1), replacement !== 'none');
+}
+console.log('Passed: awaited source lookups recheck both identity and generation; current lookups still cancel changed searches');
+
 {
     const { hooks, job, results, state } = recoveryFixture();
     job.finished = true;
@@ -1764,8 +2058,8 @@ function recoveryFixture(targetURL = url) {
         tabId: 1, type: 'script', url: 'https://example.test/late.js',
         isRootDocument: () => false,
     };
-    assert.equal(hooks.filterInspectionRequest(request, 'late').cancel, true);
-    assert.equal(hooks.filterInspectionHeaders(request, [], [], 200, undefined, 'late').cancel, true);
+    assert.equal(hooks.filterInspectionRequest(request, { requestId: 'late' }).cancel, true);
+    assert.equal(hooks.filterInspectionHeaders(request, [], [], 200, undefined, { requestId: 'late' }).cancel, true);
     assert.equal(job.requests.size, 0);
     assert.equal(job.requestHosts.size, 0);
     assert.equal(results.length, 0, 'A retained finished tab cannot produce another verdict');
@@ -1839,10 +2133,10 @@ for ( const headerMatch of [ false, true ] ) {
         isRootDocument: () => false,
     };
     state.advertising = headerMatch === false;
-    let canceled = hooks.filterInspectionRequest(ad, 'ad').cancel;
+    let canceled = hooks.filterInspectionRequest(ad, { requestId: 'ad' }).cancel;
     if ( headerMatch ) {
         state.advertising = true;
-        canceled = hooks.filterInspectionHeaders(ad, [], [], 200, undefined, 'ad').cancel;
+        canceled = hooks.filterInspectionHeaders(ad, [], [], 200, undefined, { requestId: 'ad' }).cancel;
     }
     assert.equal(canceled, true);
     assert.equal(job.requests.size, 0);
@@ -1868,10 +2162,10 @@ console.log('Passed: canceled platform request/header ads allow completion witho
         tabId: 1, type: 'script', url: 'https://advertiser.example/ad.js',
         isRootDocument: () => false,
     };
-    hooks.filterInspectionRequest(ad, 'late-ad');
+    hooks.filterInspectionRequest(ad, { requestId: 'late-ad' });
     await clock.advance(4000);
     state.advertising = true;
-    hooks.filterInspectionHeaders(ad, [], [], 200, undefined, 'late-ad');
+    hooks.filterInspectionHeaders(ad, [], [], 200, undefined, { requestId: 'late-ad' });
     state.readiness = () => ready;
     resolveReadiness(ready);
     await inFlight;
@@ -1919,6 +2213,7 @@ const job = {
     finished: false, loaded: true, tabId: 1, navigationId: 2,
     committedNavigationId: 1, destinationURL: url, statusCode: 200,
     lastNetworkActivity: 0, requests: new Set(), scrollDone: true,
+    requestHosts: new Set(),
     sourceCategories: [],
 };
 await checkCompletion(job, 2, true);
@@ -1956,12 +2251,14 @@ browser.webNavigation = {
     onCommitted: { addListener: callback => { committed = callback; } },
     onHistoryStateUpdated: { addListener: () => {} },
 };
-vm.runInNewContext(recoveryHelpersCode + controller.slice(
+vm.runInNewContext(recoveryHelpersCode + destinationHelpersCode + controller.slice(
     controller.indexOf('browser.webNavigation.onCommitted.addListener('),
     controller.indexOf('browser.tabs.onRemoved.addListener(')
 ), {
     browser,
+    URL,
     adultDomainLists: [],
+    sourceDecision: () => undefined, deterministicExclusionReasons: () => [],
     inspectionTabs: new Map([[1, job]]),
     listedDomainReasons: () => [],
     updateSourceLocation: () => {},
@@ -2197,12 +2494,10 @@ for ( const event of [ 'onBeforeRedirect', 'onCompleted', 'onErrorOccurred' ] ) 
 console.log('Passed: native redirect/completed/error callbacks look up real request headers before deleting their records');
 
 for ( const failure of [ 'http', 'resource', 'navigation', 'completion' ] ) {
-    const { clock, hooks, handlers, job, results, state, fail } = recoveryFixture();
+    const { clock, hooks, job, results, state, fail } = recoveryFixture();
     if ( failure === 'http' ) { fail({ type: 'main_frame' }); }
     if ( failure === 'resource' ) { fail({ error: 'NS_ERROR_FAILURE' }); }
-    if ( failure === 'navigation' ) {
-        handlers.error({ tabId: 1, frameId: 0, url, error: 'NS_ERROR_NET_TIMEOUT' });
-    }
+    if ( failure === 'navigation' ) { fail({ type: 'main_frame', error: 'NS_ERROR_NET_TIMEOUT' }); }
     if ( failure === 'completion' ) {
         job.statusCode = 403;
         await hooks.completed(job, 1);
@@ -2231,13 +2526,13 @@ for ( const failure of [ 'http', 'resource', 'navigation', 'completion' ] ) {
 console.log('Passed: HTTP, resource and navigation failures wait ten seconds without passing');
 
 {
-    const { clock, hooks, handlers, job, results, fail } = recoveryFixture();
+    const { clock, hooks, job, results, fail } = recoveryFixture();
     fail({ type: 'main_frame' });
     const first = job.recovery;
     const expiry = clock.timers.get(first.timer).at;
     await clock.advance(4000);
     fail({ error: 'NS_ERROR_FAILURE' });
-    handlers.error({ tabId: 1, frameId: 0, url, error: 'NS_ERROR_NET_TIMEOUT' });
+    fail({ type: 'main_frame', error: 'NS_ERROR_NET_TIMEOUT' });
     hooks.recoverBeforeFailure(job, { kind: 'challenge_page' });
     assert.equal(job.recovery, first, 'Repeated failures retain the original recovery');
     assert.equal(clock.timers.size, 1, 'Repeated failures do not add timers');
@@ -2315,7 +2610,7 @@ for ( const navigation of [ 'request', 'commit', 'loading' ] ) {
     const staleCallback = clock.timers.get(oldTimer).callback;
     await clock.advance(4000);
     if ( navigation === 'request' ) {
-        hooks.filterInspectionRequest(request('main_frame'), 'replacement');
+        hooks.filterInspectionRequest(request('main_frame'), { requestId: 'replacement' });
     } else if ( navigation === 'commit' ) {
         handlers.committed({ tabId: 1, frameId: 0, url });
     } else {
@@ -2341,14 +2636,14 @@ console.log('Passed: root requests, commits and loading cancel recovery; stale c
 for ( const outcome of [ 'candidate', 'exclude' ] ) {
     const { clock, hooks, handlers, job, results, state, request, fail } = recoveryFixture();
     fail({ type: 'main_frame' });
-    hooks.filterInspectionRequest(request('main_frame'), 'replacement');
+    hooks.filterInspectionRequest(request('main_frame'), { requestId: 'replacement' });
     job.statusCode = 200;
     handlers.committed({ tabId: 1, frameId: 0, url });
     hooks.inspectionRequestFinished({ tabId: 1, requestId: 'replacement', type: 'main_frame', statusCode: 200 });
     job.loaded = true;
     if ( outcome === 'exclude' ) {
         state.advertising = true;
-        assert.equal(hooks.filterInspectionRequest(request(), 'ad').cancel, true);
+        assert.equal(hooks.filterInspectionRequest(request(), { requestId: 'ad' }).cancel, true);
     } else {
         await hooks.completed(job, job.navigationId);
         await clock.advance(26000);
@@ -2369,7 +2664,7 @@ for ( const outcome of [ 'exclude', 'cancel' ] ) {
     hooks.scheduleCompletion(job);
     if ( outcome === 'exclude' ) {
         state.advertising = true;
-        assert.equal(hooks.filterInspectionRequest(request(), 'ad').cancel, true);
+        assert.equal(hooks.filterInspectionRequest(request(), { requestId: 'ad' }).cancel, true);
     } else {
         hooks.cancelJobs(new Set([ job ]), 'source_closed', 'fixture cancellation');
     }
@@ -2544,7 +2839,7 @@ for ( const interruption of [ 'clear', 'replacement', 'cancel', 'resource' ] ) {
         assert.equal(job.recovery.reason, undefined);
     } else if ( interruption === 'replacement' ) {
         handlers.updated(1, { status: 'loading' });
-        hooks.filterInspectionRequest(request('main_frame'), 'replacement');
+        hooks.filterInspectionRequest(request('main_frame'), { requestId: 'replacement' });
         fail({ error: 'NS_ERROR_NET_TIMEOUT' });
     } else if ( interruption === 'cancel' ) {
         hooks.cancelJobs(new Set([ job ]), 'source_closed');
@@ -2589,15 +2884,11 @@ console.log('Passed: awaiting challenge expiry rechecks recovery identity and re
 console.log('Passed: expiry observes a last-moment challenge clearance and resumes normal inspection');
 
 {
-    const { clock, hooks, handlers, job, results, state } = recoveryFixture();
-    for ( const details of [
-        { frameId: 1, url, error: 'NS_ERROR_FAILURE' },
-        { frameId: 0, url: 'about:blank', error: 'NS_ERROR_FAILURE' },
-        { frameId: 0, url, error: 'Error code 2152398850' },
-    ] ) {
-        handlers.error({ tabId: 1, ...details });
-    }
-    assert.equal(job.recovery, undefined, 'Ignored navigation errors must not start recovery');
+    const { clock, hooks, job, results, state } = recoveryFixture();
+    hooks.inspectionRequestFinished({
+        tabId: 1, requestId: 'untracked', type: 'main_frame', error: 'NS_ERROR_FAILURE',
+    });
+    assert.equal(job.recovery, undefined, 'Untracked navigation errors must not start recovery');
     state.tab.title = 'Attention required';
     await hooks.completed(job, 1);
     await clock.advance(10000);
@@ -2605,7 +2896,7 @@ console.log('Passed: expiry observes a last-moment challenge clearance and resum
     assert.equal(results[0].reasons[0].kind, 'challenge_page');
     assert.equal(clock.timers.size, 0, 'Persistent challenge expiry also clears its polling timer');
 }
-console.log('Passed: persistent challenges expire unresolved and ignored navigation errors stay ignored');
+console.log('Passed: persistent challenges expire unresolved and untracked navigation errors stay ignored');
 
 const bundledCache = new Map();
 const bundledUploads = [];
@@ -2783,7 +3074,7 @@ assert.ok(determineExclusions('https://goodilmp.click/').some(reason =>
 assert.ok(determineExclusions('https://slashdot.org/content/sponsor/').some(reason =>
     reason.list === promotionSources[0].name && reason.kind === 'advertising'));
 assert.match(controller, /: deterministicExclusionReasons\(item\.url\)/);
-assert.match(controller, /: deterministicExclusionReasons\(fctxt\.url\)/);
+assert.match(controller, /: deterministicExclusionReasons\(url\)/);
 console.log('Passed: preflight and redirect exclusion share both website-list inputs');
 
 let redirectMode;
@@ -2853,9 +3144,9 @@ for ( const mode of [ 'adult', 'domain', 'category', 'request-ad', 'header-ad', 
         url: mode === 'original-route' ? redirectSource : blockedTarget,
         isRootDocument: () => true, getIPAddress: () => '203.0.113.10',
     };
-    redirectHooks.filterInspectionRequest(fctxt, 'root');
+    redirectHooks.filterInspectionRequest(fctxt, { requestId: 'root' });
     if ( mode === 'header-ad' ) {
-        redirectHooks.filterInspectionHeaders(fctxt, [], [], 200);
+        redirectHooks.filterInspectionHeaders(fctxt, [], [], 200, undefined, { requestId: 'root' });
     }
     if ( mode === 'subresource-ad' ) {
         assert.equal(redirectDecision, undefined);
@@ -2864,7 +3155,7 @@ for ( const mode of [ 'adult', 'domain', 'category', 'request-ad', 'header-ad', 
         redirectHooks.filterInspectionRequest({
             ...fctxt, url: 'https://advertiser.example/pixel', type: 'image',
             isRootDocument: () => false,
-        }, 'subresource');
+        }, { requestId: 'subresource' });
     }
     assert.equal(redirectDecision.url, expected, mode);
     assert.equal(redirectDecision.final_url, expected, mode);
@@ -2899,7 +3190,7 @@ for ( const host of communityDomains ) {
             tabId: 1, url: targetURL, type: 'main_frame',
             isRootDocument: () => true, getIPAddress: () => '203.0.113.10',
         };
-        let canceled = redirectHooks.filterInspectionRequest(fctxt, 'root').cancel;
+        let canceled = redirectHooks.filterInspectionRequest(fctxt, { requestId: 'root' }).cancel;
         if ( mode === 'adult' || mode === 'category' ) {
             assert.equal(redirectDecision.verdict, 'exclude');
             assert.equal(redirectDecision.reasons[0].kind,
@@ -2909,7 +3200,7 @@ for ( const host of communityDomains ) {
         assert.deepEqual(Array.from(job.sourceCategories), [ 'community_contribution' ]);
         if ( mode === 'header-ad' ) {
             canceled = redirectHooks.filterInspectionHeaders(fctxt, [], [], 200,
-                undefined, 'root').cancel;
+                undefined, { requestId: 'root' }).cancel;
         }
         if ( mode.startsWith('subresource-') ) {
             job.observedURL = targetURL;
@@ -2919,11 +3210,11 @@ for ( const host of communityDomains ) {
                 isRootDocument: () => false,
             };
             redirectMode = mode === 'subresource-ad' ? 'request-ad' : 'socket';
-            canceled = redirectHooks.filterInspectionRequest(ad, 'ad').cancel;
+            canceled = redirectHooks.filterInspectionRequest(ad, { requestId: 'ad' }).cancel;
             if ( mode === 'subresource-header-ad' ) {
                 redirectMode = 'header-ad';
                 canceled = redirectHooks.filterInspectionHeaders(ad, [], [], 200,
-                    undefined, 'ad').cancel;
+                    undefined, { requestId: 'ad' }).cancel;
             }
             assert.equal(job.requests.has('ad'), false, 'Canceled ads do not remain pending');
             assert.equal(job.requestHosts.has('advertiser.example'), true,
@@ -2955,9 +3246,9 @@ for ( const [ from, to, exempt ] of [
     const request = target => ({
         tabId: 1, url: target, type: 'main_frame', isRootDocument: () => true,
     });
-    redirectHooks.filterInspectionRequest(request(from), 'first');
+    redirectHooks.filterInspectionRequest(request(from), { requestId: 'first' });
     redirectMode = 'domain';
-    redirectHooks.filterInspectionRequest(request(to), 'redirect');
+    redirectHooks.filterInspectionRequest(request(to), { requestId: 'redirect' });
     assert.deepEqual(Array.from(job.sourceCategories), exempt ? [ 'community_contribution' ] : []);
     assert.equal(redirectDecision?.verdict, exempt ? undefined : 'exclude');
 }
@@ -2974,7 +3265,7 @@ console.log('Passed: redirects acquire and lose the social-platform exemption at
     const request = { tabId: 1, url: 'wss://personal.example/live', type: 'websocket', isRootDocument: () => false };
     redirectHooks.scheduleCompletion(job);
     const timer = job.settleTimer;
-    assert.equal(redirectHooks.filterInspectionRequest(request, 'socket').cancel, false);
+    assert.equal(redirectHooks.filterInspectionRequest(request, { requestId: 'socket' }).cancel, false);
     assert.equal(job.requestHosts.has('personal.example'), true);
     redirectHooks.inspectionRequestFinished({ tabId: 1, requestId: 'socket', type: 'websocket', statusCode: 101 });
     assert.equal(job.requests.size, 0);
@@ -2985,18 +3276,18 @@ console.log('Passed: redirects acquire and lose the social-platform exemption at
     assert.equal(redirectDecision, 'completed');
     redirectHooks.scheduleCompletion(job);
     const pendingTimer = job.settleTimer;
-    redirectHooks.filterInspectionRequest({ ...request, type: 'xmlhttprequest' }, 'fetch');
+    redirectHooks.filterInspectionRequest({ ...request, type: 'xmlhttprequest' }, { requestId: 'fetch' });
     assert.equal(redirectTimers.has(pendingTimer), false, 'Ordinary requests still cancel completion while pending');
     assert.equal(job.requests.has('fetch'), true);
     redirectHooks.inspectionRequestFinished({ tabId: 1, requestId: 'fetch', type: 'xmlhttprequest', statusCode: 200 });
     assert.equal(redirectTimers.has(job.settleTimer), true, 'Finishing an ordinary request reschedules completion');
     redirectMode = 'request-ad';
     redirectDecision = undefined;
-    assert.equal(redirectHooks.filterInspectionRequest(request, 'ad-socket').cancel, true);
+    assert.equal(redirectHooks.filterInspectionRequest(request, { requestId: 'ad-socket' }).cancel, true);
     assert.equal(redirectDecision.verdict, 'exclude', 'WebSocket advertising is still checked');
     job.sourceCategories = [ 'community_contribution' ];
     redirectDecision = undefined;
-    assert.equal(redirectHooks.filterInspectionRequest(request, 'community-ad-socket').cancel, true);
+    assert.equal(redirectHooks.filterInspectionRequest(request, { requestId: 'community-ad-socket' }).cancel, true);
     assert.equal(job.requestHosts.has('personal.example'), true,
         'The existing host collection sees even blocked external sockets');
     assert.equal(redirectDecision, undefined, 'Social platform advertising does not exclude the page');
@@ -3444,7 +3735,7 @@ for ( const blocked of [ false, true ] ) {
     const result = redirectHooks.filterInspectionRequest({
         tabId: 1, type: 'main_frame', url: redirectSource,
         isRootDocument: () => true,
-    }, 'native-root');
+    }, { requestId: 'native-root' });
     if ( blocked ) {
         assert.equal(result.cancel, true);
         assert.equal(result.redirectUrl, undefined, 'Cancellation wins over URL cleaning');

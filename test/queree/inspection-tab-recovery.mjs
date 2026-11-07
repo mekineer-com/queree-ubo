@@ -72,6 +72,12 @@ assert.equal(tabs.has(8), false, 'A later cleanup retries missed tabs');
 console.log('Passed: only abandoned tagged inspection tabs are closed');
 
 const controller = readFileSync(new URL('../../src/js/queree/controller.js', import.meta.url), 'utf8');
+const section = (from, to) => {
+    const start = controller.indexOf(from);
+    const end = controller.indexOf(to, start);
+    assert.ok(start !== -1 && end > start, `Missing controller region: ${from} to ${to}`);
+    return controller.slice(start, end);
+};
 const ownedTabs = new Map();
 let closeFails = false;
 let removeContext = true;
@@ -100,10 +106,8 @@ vm.runInContext(`
     let dispatchPaused = false;
     let dispatched = 0;
     function dispatch() { dispatched += 1; }
-    ${controller.slice(controller.indexOf('function releaseSlot('),
-        controller.indexOf('function scheduleCompletion('))}
-    ${controller.slice(controller.indexOf('browser.tabs.onRemoved.addListener('),
-        controller.indexOf('browser.webNavigation.onErrorOccurred.addListener('))}
+    ${section('function releaseSlot(', 'function scheduleCompletion(')}
+    ${section('browser.tabs.onRemoved.addListener(', 'browser.storage.onChanged.addListener(')}
 `, lifecycle);
 const drain = async () => { for ( let i = 0; i < 30; i++ ) { await Promise.resolve(); } };
 const newJob = extra => ({
@@ -171,8 +175,7 @@ console.log('Passed: cleanup failures and late tab creation retain capacity unti
 let createContext;
 lifecycle.createInspectionCookieStore = () => new Promise(resolve => { createContext = resolve; });
 lifecycle.inspectionTimeout = 5;
-vm.runInContext(controller.slice(controller.indexOf('async function start('),
-    controller.indexOf('function dispatch(')), lifecycle);
+vm.runInContext(section('async function start(', 'function dispatch('), lifecycle);
 vm.runInContext('activeJobs = 0', lifecycle);
 const stalledContext = newJob({ started: false, resolve: value => { verdict = value; } });
 delete stalledContext.cookieStoreId;
@@ -187,3 +190,54 @@ await drain();
 assert.equal(stalledContext.tabPromise, undefined, 'A late context cannot create a tab for a finished job');
 assert.equal(vm.runInContext('activeJobs', lifecycle), 0);
 console.log('Passed: stalled pre-tab context creation settles without blocking later inspections');
+
+for ( const failure of [ '', 'context', 'create', 'tag', 'hide', 'not-hidden' ] ) {
+    const calls = [];
+    const failAt = step => {
+        calls.push(step);
+        if ( failure === step ) { throw new Error(`Failed ${step}`); }
+    };
+    lifecycle.inspectionTimeout = 1000;
+    lifecycle.createInspectionCookieStore = async () => {
+        failAt('context');
+        return 'firefox-container-order';
+    };
+    lifecycle.browser.tabs.create = async options => {
+        failAt('create');
+        assert.equal(options.active, false);
+        assert.equal(options.cookieStoreId, 'firefox-container-order');
+        assert.equal(options.url, 'about:blank', 'No site loads before privacy setup');
+        tabs.set(30, { id: 30, hidden: false });
+        return tabs.get(30);
+    };
+    lifecycle.markInspectionTab = async () => failAt('tag');
+    lifecycle.browser.tabs.hide = async () => {
+        failAt('hide');
+        return failure === 'not-hidden' ? [] : [ 30 ];
+    };
+    lifecycle.beginInspectionHistory = async () => failAt('history');
+    lifecycle.browser.tabs.update = async () => failAt('navigate');
+    verdict = undefined;
+    const job = newJob({
+        started: false, cookieStoreId: undefined, url: 'https://personal.example/',
+        resolve: value => { verdict = value; },
+    });
+    await lifecycle.start(job);
+    if ( failure === '' ) {
+        assert.deepEqual(calls, [ 'context', 'create', 'tag', 'hide', 'history', 'navigate' ]);
+        lifecycle.finish(job, { verdict: 'candidate' });
+    }
+    await drain();
+    const expected = failure === 'context' ? 'inspection_context_failed'
+        : failure === 'create' ? 'navigation_failed'
+            : failure === 'tag' ? 'inspection_tag_failed' : 'inspection_hide_failed';
+    assert.equal(verdict.verdict, failure === '' ? 'candidate' : 'unresolved');
+    if ( failure !== '' ) {
+        assert.equal(verdict.reasons[0].kind, expected);
+        assert.equal(calls.includes('navigate'), false, 'A setup failure cannot open the site');
+    }
+    assert.equal(tabs.has(30), false);
+    assert.equal(ownedTabs.size, 0);
+    assert.equal(vm.runInContext('activeJobs', lifecycle), 0);
+}
+console.log('Passed: setup failures never navigate and release inspection resources');
