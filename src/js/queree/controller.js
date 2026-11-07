@@ -20,6 +20,7 @@ import {
     setInspectionHistoryEnabled,
     trackInspectionRedirect,
 } from './inspection-history.js';
+import commerceFingerprints, { commerceFingerprintsSHA256 } from './vendor/commerce-fingerprints.js';
 import {
     createDecisionCache,
     decisionPolicyFingerprint,
@@ -49,7 +50,6 @@ import {
 } from './restricted-namespaces.js';
 import assets from '../assets.js';
 import cacheStorage from '../cachestorage.js';
-import commerceFingerprints from './vendor/commerce-fingerprints.js';
 import { communityDomainFromHostname } from './community-domains.js';
 import { detect } from './vendor/opentechalyzer/detect/engine.js';
 import { domainFromHostname } from '../uri-utils.js';
@@ -94,7 +94,10 @@ const deterministicProfile = {
         byte_length: domainIndexData.byte_length,
     },
     engine: 'opentechalyzer:a3d30e479c91c06732ef88867d69b7feef8f3f35',
-    fingerprints: 'webappanalyzer:d91f7e510e93457041bea874e8a9ffb011e3e4fe',
+    fingerprints: {
+        source: 'webappanalyzer:d91f7e510e93457041bea874e8a9ffb011e3e4fe',
+        sha256: commerceFingerprintsSHA256,
+    },
     affiliate_referral_lists: affiliateReferralLists.map(item => ({
         name: item.name,
         sha256: item.sha256,
@@ -707,6 +710,8 @@ async function commerceDecision(job, navigationId, url) {
         evidence: detection.evidence.slice(0, 3).map(item => ({
             source: item.source,
             subject: item.subject,
+            match: item.match.slice(0, 256),
+            pattern: item.pattern.slice(0, 256),
         })),
     };
 }

@@ -1,6 +1,8 @@
 import { readFile, writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+import process from 'node:process';
+import { resolve } from 'node:path';
 
 const [ opentechalyzerArgument, webappanalyzerArgument, outputArgument ] =
     process.argv.slice(2);
@@ -62,8 +64,13 @@ for ( let index = 0; index < selected.length; index++ ) {
     }
 }
 
+// Hash the emitted payload, preserving detection-significant rule/array order.
+const payload = JSON.stringify(selected);
+const sha256 = createHash('sha256').update(payload).digest('hex');
 const header = `/* Generated from OpenTechalyzer a3d30e4 and WebAppAnalyzer d91f7e5.
  * Lossy imported DOM conversions are omitted; see opentechalyzer/README.md. */
 
+export const commerceFingerprintsSHA256 = '${sha256}';
+
 export default `;
-await writeFile(output, `${header}${JSON.stringify(selected)};\n`);
+await writeFile(output, `${header}${payload};\n`);

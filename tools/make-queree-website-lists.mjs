@@ -2,11 +2,11 @@
 
 /* globals process */
 
-import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { domainToASCII, pathToFileURL } from 'node:url';
-import { resolve } from 'node:path';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { parseMatchPattern } from '../src/js/queree/vendor/ublacklist/match-pattern.js';
+import { resolve } from 'node:path';
 
 const [ manifestArgument, outputArgument ] = process.argv.slice(2);
 const manifestURL = manifestArgument
@@ -66,16 +66,19 @@ function buildSource(source, kind) {
                 const slash = line.indexOf('/');
                 if ( slash < 1 ) { throw new Error('Expected a domain and path'); }
                 canonicalDomain(line.slice(0, slash));
-                // Upstream scripts/ublacklist.py's URL conversion, without path widening.
-                const pattern = `*://*.${line}/*`;
-                const parsed = parseMatchPattern(pattern);
-                if (
-                    parsed === null || parsed.allURLs ||
-                    [ '*', 'http', 'https' ].includes(parsed.scheme) === false
-                ) {
-                    throw new Error('Invalid HTTP(S) match pattern');
+                // Include the listed page as well as its existing descendant scope.
+                for ( const pattern of [
+                    `*://*.${line}`, `*://*.${line}?*`, `*://*.${line}/*`,
+                ] ) {
+                    const parsed = parseMatchPattern(pattern);
+                    if (
+                        parsed === null || parsed.allURLs ||
+                        [ '*', 'http', 'https' ].includes(parsed.scheme) === false
+                    ) {
+                        throw new Error('Invalid HTTP(S) match pattern');
+                    }
+                    entries.push(pattern);
                 }
-                entries.push(pattern);
             } catch (error) {
                 throw new Error(`${file.file}:${index + 1}: ${line}`, { cause: error });
             }

@@ -77,8 +77,11 @@
     for ( const [ name, selector ] of Object.entries(activeSelectors) ) {
         if ( document.querySelector(selector) ) { activeCommerce.push(name); }
     }
-    if ( globalThis.wc_add_to_cart_params !== undefined ) {
-        activeCommerce.push('add-to-cart-api');
+    try {
+        if ( page?.wc_add_to_cart_params !== undefined ) {
+            activeCommerce.push('add-to-cart-api');
+        }
+    } catch {
     }
 
     const hasMerchantOffer = value => {
@@ -111,10 +114,17 @@
         }
     }
 
-    const sponsoredLinks = Array.from(
-        document.querySelectorAll('a[href][rel~="sponsored"],area[href][rel~="sponsored"]'),
-        link => link.href
-    ).slice(0, 3);
+    const sponsoredLinks = [];
+    for ( const link of document.querySelectorAll(
+        'a[href][rel~="sponsored"],area[href][rel~="sponsored"]'
+    ) ) {
+        if ( link.checkVisibility({
+            opacityProperty: true,
+            visibilityProperty: true,
+        }) === false ) { continue; }
+        sponsoredLinks.push(link.href);
+        if ( sponsoredLinks.length === 3 ) { break; }
+    }
 
     const outboundURLs = new Set();
     let anchorsExamined = 0;

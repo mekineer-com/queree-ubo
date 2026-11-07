@@ -87,8 +87,14 @@ export const promotionSources = [
       }
     ],
     "rules": [
+      "*://*.frandroid.com/author/frandroidcontent",
+      "*://*.frandroid.com/author/frandroidcontent?*",
       "*://*.frandroid.com/author/frandroidcontent/*",
+      "*://*.slashdot.org/software",
+      "*://*.slashdot.org/software?*",
       "*://*.slashdot.org/software/*",
+      "*://*.slashdot.org/content",
+      "*://*.slashdot.org/content?*",
       "*://*.slashdot.org/content/*"
     ]
   }

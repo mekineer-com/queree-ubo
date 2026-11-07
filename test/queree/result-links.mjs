@@ -57,7 +57,7 @@ for ( const host of [
 }
 console.log('Passed: adult domains retain root, descendant, lookalike and tenant boundaries');
 assert.equal(storefrontSources[0].domains.length, 29);
-assert.equal(promotionSources[0].rules.length, 3);
+assert.equal(promotionSources[0].rules.length, 9);
 for ( const domain of storefrontSources[0].domains ) {
     assert.ok(listedDomainReasons(`https://${domain}/`,
         domainIndexData.categories.commercial_domain, 'commercial_domain')
@@ -71,7 +71,14 @@ for ( const [ url, expected ] of [
     [ 'https://slashdot.org/Content/example/', false ],
     [ 'https://slashdot.org.evil.test/content/example/', false ],
     [ 'https://personal.example/?next=https://slashdot.org/content/example/', false ],
-    [ 'https://www.frandroid.com/author/frandroidcontent', false ],
+    [ 'https://www.frandroid.com/author/frandroidcontent', true ],
+    [ 'https://slashdot.org/software', true ],
+    [ 'https://slashdot.org/content', true ],
+    [ 'https://slashdot.org/content?topic=web#section', true ],
+    [ 'https://www.frandroid.com/author/frandroidcontent?page=2', true ],
+    [ 'https://slashdot.org/contentious', false ],
+    [ 'https://slashdot.org/software-old', false ],
+    [ 'https://www.frandroid.com/author/frandroidcontent-other', false ],
     [ 'https://www.frandroid.com/ordinary-article', false ],
     [ 'file://slashdot.org/content/example/', false ],
     [ 'not a URL', false ],
