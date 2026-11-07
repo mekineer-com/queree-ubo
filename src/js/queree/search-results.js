@@ -14,13 +14,12 @@
 
 ((async ( ) => {
     if ( typeof vAPI !== 'object' ) { return; }
-    // Native startup reinjection does not apply the manifest's URL matches.
-    if (
-        location.protocol !== 'https:' ||
-        /^(?:www\.google\.com(?:\.pe)?\/(?:search|sorry\/)|www\.bing\.com\/(?:search|turing\/))/.test(`${location.hostname}${location.pathname}`) === false
-    ) {
-        return;
+    function isSearchPage() {
+        return location.protocol === 'https:' &&
+            /^(?:www\.google\.com(?:\.pe)?\/(?:search|sorry\/)|www\.bing\.com\/(?:search|turing\/))/.test(`${location.hostname}${location.pathname}`);
     }
+    // Native startup reinjection does not apply the manifest's URL matches.
+    if ( isSearchPage() === false ) { return; }
 
     let processed = new WeakSet();
     let shuttingDown = false;
@@ -827,7 +826,7 @@
 
     function syncSearchMode() {
         if ( shuttingDown ) { return; }
-        if ( settingEnabled && isGoogleImages() === false ) {
+        if ( settingEnabled && isSearchPage() && isGoogleImages() === false ) {
             start();
         } else {
             stop();

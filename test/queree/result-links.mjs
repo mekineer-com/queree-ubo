@@ -306,6 +306,26 @@ for ( const [ href, supported ] of [
     assert.equal(context.settingEnabled, false);
 }
 console.log('Passed: native reinjection respects supported URLs and shutdown rejects late startup replies');
+{
+    const firefoxFixture = readFileSync(root + '/test/queree/run-firefox.mjs', 'utf8');
+    const rewrite = firefoxFixture.slice(firefoxFixture.indexOf('    const fixtureScope = results.replace('),
+        firefoxFixture.indexOf('    await writeFile(resultsPath, fixtureResults);'));
+    const fixtureSource = vm.runInNewContext(rewrite + ';fixtureResults', { results: source });
+    for ( const [ href, supported ] of [
+        [ 'http://localhost:4461/search-shared?q=x', true ],
+        [ 'http://localhost:4461/search-single-domain', true ],
+        [ 'http://127.0.0.1:4461/search?q=x', true ],
+        [ 'http://localhost:4461/clean', false ],
+        [ 'https://www.google.com/search?q=x', true ],
+        [ 'https://mail.google.com/mail/u/0/', false ],
+    ] ) {
+        const context = { vAPI: {}, location: new URL(href), reached: false };
+        const prefix = fixtureSource.slice(0, fixtureSource.indexOf('    let processed ='));
+        await vm.runInNewContext(`${prefix} reached = true; })());`, context);
+        assert.equal(context.reached, supported, href);
+    }
+}
+console.log('Passed: the actual Firefox fixture rewrite admits only its local search pages');
 assert.deepEqual(
     manifest.browser_specific_settings.gecko.data_collection_permissions,
     {
@@ -365,11 +385,12 @@ const syncSearchModeCode = source.slice(
     source.indexOf('    function onMessage(')
 );
 let imageMode = false;
+let searchPage = true;
 const modeChanges = [];
 const { syncSearchMode, onPageShow: restoredPage } = vm.runInNewContext(
     syncSearchModeCode + ';({syncSearchMode,onPageShow})', {
     settingEnabled: true, enabled: true, restoreGeneration: 0, shuttingDown: false,
-    isGoogleImages: () => imageMode,
+    isGoogleImages: () => imageMode, isSearchPage: () => searchPage,
     start: () => modeChanges.push('start'),
     stop: () => modeChanges.push('stop'),
     vAPI: { messaging: { destroyPort: () => modeChanges.push('reconnect') } },
@@ -385,6 +406,12 @@ restoredPage({ persisted: false });
 assert.equal(modeChanges.length, 3, 'Ordinary page loads do not reset messaging');
 restoredPage({ persisted: true });
 assert.deepEqual(modeChanges.slice(3), [ 'reconnect', 'scan' ]);
+searchPage = false;
+syncSearchMode();
+assert.equal(modeChanges.at(-1), 'stop', 'Same-document navigation outside search stops the observer');
+searchPage = true;
+syncSearchMode();
+assert.equal(modeChanges.at(-1), 'start');
 assert.match(
     readFileSync(root + '/src/js/queree/controller.js', 'utf8'),
     /onHistoryStateUpdated\.addListener/
@@ -846,7 +873,7 @@ function resultPresentationFixture({
         },
         browser: { runtime: { onMessage: { addListener: listener => { onMessage = listener; } } } },
         window: { addEventListener() {} },
-        isGoogleImages: () => false, hasResultAnchor: () => items.length !== 0,
+        isGoogleImages: () => false, isSearchPage: () => true, hasResultAnchor: () => items.length !== 0,
         ensurePanel() {}, updateStatus() {}, startProgress() {}, stopProgress() {}, updateProgress() {},
         clearTimeout() {}, setTimeout: callback => { scheduledScans.push(callback); },
     };

@@ -1082,11 +1082,18 @@ try {
     await writeFile(backgroundPath, background.replace('autoUpdate: true', 'autoUpdate: false'));
     const resultsPath = resolve(extension, 'js/queree/search-results.js');
     const results = await readFile(resultsPath, 'utf8');
-    const fixtureResults = results.replace(
+    const fixtureScope = results.replace(
+        'function isSearchPage() {',
+        "function isSearchPage() {\n        if (['localhost', '127.0.0.1'].includes(location.hostname)) { return location.protocol === 'http:' && location.pathname.startsWith('/search'); }"
+    );
+    if ( fixtureScope === results ) {
+        throw new Error('Could not configure the fixture search scope');
+    }
+    const fixtureResults = fixtureScope.replace(
         'const adapter = searchEngineAdapter(location.hostname);',
         "const adapter = searchEngineAdapter(['localhost', '127.0.0.1'].includes(location.hostname) ? new URL(location.href).searchParams.get('engine') === 'bing' ? 'www.bing.com' : 'www.google.com' : location.hostname);"
     );
-    if ( fixtureResults === results ) {
+    if ( fixtureResults === fixtureScope ) {
         throw new Error('Could not configure the fixture search adapter');
     }
     await writeFile(resultsPath, fixtureResults);
