@@ -31,16 +31,14 @@ const onMessage = function(request, sender, callback) {
         if ( extensionPage === false ) { return vAPI.messaging.UNHANDLED; }
         return getContributionState().then(callback);
     case 'getSettings':
-        callback({
+        return µb.isReadyPromise.then(( ) => callback({
             enabled: µb.userSettings.quereeEnabled === true,
             requireSingleDomain: µb.userSettings.quereeRequireSingleDomain === true,
-        });
-        return;
+        }));
     case 'inspectResults':
         return inspectResults(
             sender.tabId,
             request.items,
-            sender.tabURL,
             request.batchId,
             {
                 captureDocuments:

@@ -14,8 +14,16 @@
 
 ((async ( ) => {
     if ( typeof vAPI !== 'object' ) { return; }
+    // Native startup reinjection does not apply the manifest's URL matches.
+    if (
+        location.protocol !== 'https:' ||
+        /^(?:www\.google\.com(?:\.pe)?\/(?:search|sorry\/)|www\.bing\.com\/(?:search|turing\/))/.test(`${location.hostname}${location.pathname}`) === false
+    ) {
+        return;
+    }
 
     let processed = new WeakSet();
+    let shuttingDown = false;
     let enabled = false;
     let settingEnabled = false;
     let requireSingleDomain = false;
@@ -50,6 +58,7 @@
     const summaryHoldDuration = 2000;
     const selectorReasons = new Map();
     const exclusionStylesheets = new Map();
+    const appliedStylesheets = new Set();
     const recorded = new Map();
 
     function isGoogleImages() {
@@ -251,11 +260,32 @@
         if ( add.length === 0 && remove.length === 0 ) {
             return stylesheetOperation;
         }
+        if ( enabled === false ) {
+            // Stop cleanup must run before native shutdown clears vAPI.
+            return new Promise(resolve => {
+                for ( const css of remove ) {
+                    vAPI.userStylesheet.remove(css);
+                    appliedStylesheets.delete(css);
+                }
+                vAPI.userStylesheet.apply(resolve);
+            });
+        }
         stylesheetOperationsPending += 1;
+        const stylesheetGeneration = generation;
         stylesheetOperation = stylesheetOperation.then(( ) =>
             new Promise(resolve => {
-                for ( const css of remove ) { vAPI.userStylesheet.remove(css); }
-                for ( const css of add ) { vAPI.userStylesheet.add(css); }
+                if ( shuttingDown || generation !== stylesheetGeneration ) {
+                    resolve();
+                    return;
+                }
+                for ( const css of remove ) {
+                    vAPI.userStylesheet.remove(css);
+                    appliedStylesheets.delete(css);
+                }
+                for ( const css of add ) {
+                    vAPI.userStylesheet.add(css);
+                    appliedStylesheets.add(css);
+                }
                 vAPI.userStylesheet.apply(resolve);
             })
         ).finally(( ) => { stylesheetOperationsPending -= 1; });
@@ -735,6 +765,7 @@
     }
 
     function scheduleScan() {
+        if ( enabled === false ) { return; }
         clearTimeout(scanTimer);
         scanTimer = setTimeout(( ) => {
             scanTimer = undefined;
@@ -757,10 +788,7 @@
         emptyStored = false;
         observer?.disconnect();
         observer = undefined;
-        changeStylesheets([], [
-            ...exclusionStylesheets.keys(),
-            ...exclusionStylesheets.values(),
-        ]);
+        changeStylesheets([], Array.from(appliedStylesheets));
         for ( const node of document.querySelectorAll('.queree-unresolved, .queree-characteristic') ) {
             node.remove();
         }
@@ -798,6 +826,7 @@
     }
 
     function syncSearchMode() {
+        if ( shuttingDown ) { return; }
         if ( settingEnabled && isGoogleImages() === false ) {
             start();
         } else {
@@ -805,15 +834,16 @@
         }
     }
 
-    window.addEventListener('pageshow', event => {
+    function onPageShow(event) {
         if ( event.persisted !== true || enabled === false ) { return; }
         restoreGeneration += 1;
         // Cached pages can retain a port whose background reply was lost.
         vAPI.messaging.destroyPort();
         scheduleScan();
-    });
+    }
 
-    browser.runtime.onMessage.addListener(message => {
+    function onMessage(message) {
+        if ( shuttingDown ) { return; }
         if ( message?.what === 'quereeInspectionProgress' ) {
             if ( running && message.batchId === activeBatchId ) {
                 const decision = message.decision;
@@ -846,11 +876,21 @@
         if ( message?.what === 'quereeSearchURLChanged' ) {
             syncSearchMode();
         }
+    }
+
+    window.addEventListener('pageshow', onPageShow);
+    browser.runtime.onMessage.addListener(onMessage);
+    vAPI.shutdown.add(( ) => {
+        shuttingDown = true;
+        stop();
+        window.removeEventListener('pageshow', onPageShow);
+        browser.runtime.onMessage.removeListener(onMessage);
     });
 
     const currentSettings = await vAPI.messaging.send('queree', {
         what: 'getSettings',
     });
+    if ( shuttingDown ) { return; }
     settingEnabled = currentSettings?.enabled === true;
     requireSingleDomain = currentSettings?.requireSingleDomain === true;
     syncSearchMode();

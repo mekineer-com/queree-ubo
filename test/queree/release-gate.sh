@@ -59,3 +59,35 @@ git -C "$work" add .
 git -C "$work" commit -qm revision
 QUEREE_PREVIOUS_RELEASE=queree-v1.0.0 "$work/tools/check-queree-policy-revision.sh"
 echo "Passed: release gate requires explicit baseline and policy revision"
+
+meta="$work/firefox-meta"
+mkdir -p "$meta/tools" "$meta/dist" "$meta/build/_locales"
+cp tools/make-firefox-meta.py "$meta/tools/"
+printf '1.2.3\n' >"$meta/dist/version"
+printf '{"sidebar_action": {}, "name": "uBlock Origin + Quer.ee"}\n' \
+    >"$meta/build/manifest.json"
+for locale in en es nb; do
+    cp -R "src/_locales/$locale" "$meta/build/_locales/"
+done
+cp -R "$meta/build/_locales/nb" "$meta/build/_locales/no"
+cp -R "$meta/build/_locales" "$meta/original-locales"
+python3 "$meta/tools/make-firefox-meta.py" "$meta/build"
+python3 - "$meta" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+meta = Path(sys.argv[1])
+identity_keys = ('extName', 'extShortDesc', 'dashboardName')
+english = json.loads((meta / 'original-locales/en/messages.json').read_text())
+for original in (meta / 'original-locales').glob('*/messages.json'):
+    expected = json.loads(original.read_text())
+    for key in identity_keys:
+        expected[key]['message'] = english[key]['message']
+    output = meta / 'build/_locales' / original.parent.name / 'messages.json'
+    assert json.loads(output.read_text()) == expected, original.parent.name
+
+manifest = json.loads((meta / 'build/manifest.json').read_text())
+assert manifest == {'name': 'uBlock Origin + Quer.ee', 'version': '1.2.3'}
+PY
+echo "Passed: Firefox locale identity preserves other upstream translations"

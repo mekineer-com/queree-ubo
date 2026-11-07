@@ -475,7 +475,11 @@ filteringBehaviorChanged();
 
 // https://github.com/uBlockOrigin/uBlock-issues/issues/974
 //   This can be used to defer filtering decision-making.
-await initializeAdProfileAssets(µb, io);
+try {
+    await initializeAdProfileAssets(µb, io);
+} catch (ex) {
+    console.trace(ex);
+}
 µb.readyToFilter = true;
 
 // Initialize internal state with maybe already existing tabs.

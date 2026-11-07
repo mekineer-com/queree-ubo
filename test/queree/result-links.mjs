@@ -97,6 +97,7 @@ for ( const url of [
 }
 console.log('Passed: upstream website lists preserve host/path scope and known allowed controls');
 const source=readFileSync(root + '/src/js/queree/search-results.js','utf8');
+const controller=readFileSync(root + '/src/js/queree/controller.js','utf8');
 const commerceProbe=readFileSync(root + '/src/js/queree/commerce-probe.js','utf8');
 const background=readFileSync(root + '/src/js/background.js','utf8');
 const firefoxManifest=readFileSync(root + '/platform/firefox/manifest.json','utf8');
@@ -116,7 +117,7 @@ const scriptletFiltering=readFileSync(root + '/src/js/scriptlet-filtering.js','u
 const inspectionContext=readFileSync(root + '/src/js/queree/inspection-context.js','utf8');
 const inspectionHistory=readFileSync(root + '/src/js/queree/inspection-history.js','utf8');
 const startup=readFileSync(root + '/src/js/start.js','utf8');
-assert.equal(decisionPolicyRevision, 'queree-policy-17');
+assert.equal(decisionPolicyRevision, 'queree-policy-18');
 assert.deepEqual(communityDomains, [
     'facebook.com', 'linkedin.com', 'reddit.com', 'twitter.com', 'x.com', 'youtube.com',
 ]);
@@ -155,7 +156,7 @@ const quereeMessagingContext = {
         messageCalls.push({ what: 'inspectResults', args });
         return messageResponse;
     },
-    µb: { userSettings: { quereeEnabled: true } },
+    µb: { userSettings: { quereeEnabled: true }, isReadyPromise: Promise.resolve() },
     vAPI: { messaging: {
         UNHANDLED: unhandledMessage,
         listen: registration => messageRegistrations.push(registration),
@@ -195,9 +196,23 @@ assert.equal(messageCalls.length, 0);
 assert.equal(messageReplies.length, 0);
 for ( const enabled of [ true, false, 'true' ] ) {
     quereeMessagingContext.µb.userSettings.quereeEnabled = enabled;
-    assert.equal(quereeMessageListener({ what: 'getSettings' }, {}, messageCallback), undefined);
+    await quereeMessageListener({ what: 'getSettings' }, {}, messageCallback);
     assert.equal(messageReplies.length, 1);
     assert.equal(messageReplies.shift().enabled, enabled === true);
+}
+{
+    let finishStartup;
+    quereeMessagingContext.µb.isReadyPromise = new Promise(resolve => { finishStartup = resolve; });
+    const pending = quereeMessageListener({ what: 'getSettings' }, {}, messageCallback);
+    await Promise.resolve();
+    assert.equal(messageReplies.length, 0, 'Do not answer with startup defaults');
+    quereeMessagingContext.µb.userSettings = { quereeEnabled: false, quereeRequireSingleDomain: true };
+    finishStartup();
+    await pending;
+    assert.deepEqual(messageReplies.splice(0).map(value => ({ ...value })), [ {
+        enabled: false, requireSingleDomain: true,
+    } ]);
+    quereeMessagingContext.µb.isReadyPromise = Promise.resolve();
 }
 for ( const privileged of [ true, false, undefined, 'true' ] ) {
     for ( const captureDocuments of [ true, false, undefined, 'true' ] ) {
@@ -211,13 +226,12 @@ for ( const privileged of [ true, false, undefined, 'true' ] ) {
         assert.equal(messageCalls.length, 1);
         const { what, args } = messageCalls.pop();
         assert.equal(what, 'inspectResults');
-        assert.equal(args.length, 5);
+        assert.equal(args.length, 4);
         assert.equal(args[0], sender.tabId);
         assert.equal(args[1], items);
-        assert.equal(args[2], sender.tabURL);
-        assert.equal(args[3], 'message-batch');
-        assert.deepEqual(Object.keys(args[4]), [ 'captureDocuments' ]);
-        assert.equal(args[4].captureDocuments, privileged === true && captureDocuments === true);
+        assert.equal(args[2], 'message-batch');
+        assert.deepEqual(Object.keys(args[3]), [ 'captureDocuments' ]);
+        assert.equal(args[3].captureDocuments, privileged === true && captureDocuments === true);
         assert.deepEqual(messageReplies.splice(0), [ messageResponse ]);
     }
 }
@@ -225,7 +239,73 @@ assert.match(inspector, /captureDocuments: true/);
 assert.match(inspector, /const simultaneousInspections = 4/);
 assert.match(inspector, /const scriptTimeout = waves \* inspectionTimeout/);
 console.log('Passed: deferred Quer.ee registration preserves native order, privileged callbacks and sender identity');
+{
+    let listener;
+    const cleanup = [];
+    vm.runInNewContext(controller.slice(
+        controller.indexOf('browser.storage.onChanged.addListener('),
+        controller.indexOf('\nonBroadcast(message =>')
+    ), {
+        browser: { storage: { onChanged: { addListener(fn) { listener = fn; } } } },
+        setInspectionHistoryEnabled: value => cleanup.push(value),
+    });
+    for ( const change of [ { newValue: true }, { newValue: false }, { oldValue: false } ] ) {
+        listener({ quereeCleanHistory: change }, 'local');
+    }
+    assert.deepEqual(cleanup, [ true, false, true ], 'Removing the stored override restores the true default');
+}
+console.log('Passed: native storage-key removal re-enables inspection-history cleanup');
 const manifest=JSON.parse(firefoxManifest);
+for ( const [ href, supported ] of [
+    [ 'https://www.google.com/search?q=test', true ],
+    [ 'https://www.google.com.pe/search?q=test', true ],
+    [ 'https://www.google.com/sorry/index', true ],
+    [ 'https://www.bing.com/search?q=test', true ],
+    [ 'https://www.bing.com/turing/captcha', true ],
+    [ 'https://mail.google.com/mail/u/0/', false ],
+    [ 'https://docs.google.com/document/d/test', false ],
+    [ 'https://www.google.com/maps', false ],
+    [ 'https://www.google.com/url?q=test', false ],
+    [ 'https://www.google.co.uk/search?q=test', false ],
+    [ 'https://www.bing.com/news', false ],
+    [ 'http://www.google.com/search?q=test', false ],
+] ) {
+    const context = { vAPI: {}, location: new URL(href), reached: false };
+    const prefix = source.slice(0, source.indexOf('    let processed ='));
+    await vm.runInNewContext(`${prefix} reached = true; })());`, context);
+    assert.equal(context.reached, supported, href);
+}
+{
+    let shutdown;
+    let reply;
+    let stopped = 0;
+    let synced = 0;
+    const removed = [];
+    const context = {
+        shuttingDown: false, settingEnabled: false, requireSingleDomain: false,
+        onPageShow() {}, onMessage() {}, stop: () => { stopped += 1; },
+        syncSearchMode: () => { synced += 1; },
+        vAPI: {
+            shutdown: { add: callback => { shutdown = callback; } },
+            messaging: { send: () => new Promise(resolve => { reply = resolve; }) },
+        },
+        window: { addEventListener() {}, removeEventListener: name => removed.push(name) },
+        browser: { runtime: { onMessage: {
+            addListener() {}, removeListener: () => removed.push('message'),
+        } } },
+    };
+    const boot = source.slice(source.indexOf("    window.addEventListener('pageshow', onPageShow);"),
+        source.lastIndexOf('})());'));
+    const pending = vm.runInNewContext(`(async () => { ${boot} })()`, context);
+    shutdown();
+    assert.equal(stopped, 1);
+    assert.deepEqual(removed, [ 'pageshow', 'message' ]);
+    reply({ enabled: true, requireSingleDomain: true });
+    await pending;
+    assert.equal(synced, 0, 'A settings reply after shutdown cannot restart scanning');
+    assert.equal(context.settingEnabled, false);
+}
+console.log('Passed: native reinjection respects supported URLs and shutdown rejects late startup replies');
 assert.deepEqual(
     manifest.browser_specific_settings.gecko.data_collection_permissions,
     {
@@ -282,20 +362,16 @@ for ( const [ href, expected ] of [
 }
 const syncSearchModeCode = source.slice(
     source.indexOf('    function syncSearchMode('),
-    source.indexOf('    browser.runtime.onMessage.addListener(')
+    source.indexOf('    function onMessage(')
 );
 let imageMode = false;
 const modeChanges = [];
-let restoredPage;
-const syncSearchMode = vm.runInNewContext(syncSearchModeCode + ';syncSearchMode', {
-    settingEnabled: true, enabled: true, restoreGeneration: 0,
+const { syncSearchMode, onPageShow: restoredPage } = vm.runInNewContext(
+    syncSearchModeCode + ';({syncSearchMode,onPageShow})', {
+    settingEnabled: true, enabled: true, restoreGeneration: 0, shuttingDown: false,
     isGoogleImages: () => imageMode,
     start: () => modeChanges.push('start'),
     stop: () => modeChanges.push('stop'),
-    window: { addEventListener: (name, listener) => {
-        assert.equal(name, 'pageshow');
-        restoredPage = listener;
-    } },
     vAPI: { messaging: { destroyPort: () => modeChanges.push('reconnect') } },
     scheduleScan: () => modeChanges.push('scan'),
 });
@@ -509,7 +585,6 @@ assert.match(firefoxManifest, /https:\/\/www\.google\.com\/sorry\/\*/);
 assert.match(firefoxManifest, /https:\/\/www\.bing\.com\/search\*/);
 assert.match(source, /const unknownSourceDeadline = 120000;/);
 console.log('Passed: delayed Google challenges replace provisional unknown markup');
-const controller=readFileSync(root + '/src/js/queree/controller.js','utf8');
 const startCode=controller.slice(
     controller.indexOf('async function start('),
     controller.indexOf('function dispatch(')
@@ -736,7 +811,7 @@ function resultPresentationFixture({
     const scheduledScans = [];
     let onMessage;
     const context = {
-        enabled: true, settingEnabled: true, requireSingleDomain,
+        enabled: true, settingEnabled: true, requireSingleDomain, shuttingDown: false,
         generation: 1, restoreGeneration: 0, running: false, rescan: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         scanTimer: undefined, summaryTimer: undefined, activeBatchId: undefined,
@@ -744,6 +819,7 @@ function resultPresentationFixture({
         recorded: new Map(), activeItems: new Map(),
         selectorReasons: new Map(oldRules ? [ [ '#old', 'Excluded by Quer.ee' ] ] : []),
         exclusionStylesheets: new Map(oldRules ? [ [ 'old hide', 'old mark' ] ] : []),
+        appliedStylesheets: new Set(styles),
         processed: new WeakSet(),
         document: {
             querySelectorAll: () => items.flatMap(item => item.heading.querySelectorAll(statusSelector)),
@@ -779,8 +855,9 @@ function resultPresentationFixture({
         source.slice(source.indexOf('    function exclusionLabel('),
             source.indexOf('    function emptySourceStatus(')) +
         source.slice(source.indexOf('    async function scan('),
-            source.indexOf('    const currentSettings = await')) +
-        ';({ scan, refreshCharacteristic, addExclusionSelectors, exclusionMarkerCSS })', context);
+            source.indexOf("    window.addEventListener('pageshow', onPageShow);")) +
+        'browser.runtime.onMessage.addListener(onMessage);' +
+        ';({ scan, stop, refreshCharacteristic, addExclusionSelectors, exclusionMarkerCSS })', context);
     return { context, items, styles, applied, replies, scheduledScans, ...lifecycle, onMessage };
 }
 {
@@ -1059,12 +1136,26 @@ for ( const refreshAlreadyRunning of [ false, true ] ) {
     assert.deepEqual(applied, [ [] ], 'Only the stop cleanup reaches the native stylesheet API');
 }
 console.log('Passed: combined disable and in-flight rejected refresh cannot resurrect CSS or tracked maps at 257 results');
+{
+    const fixture = resultPresentationFixture({ oldRules: true });
+    let release;
+    fixture.context.stylesheetOperation = new Promise(resolve => { release = resolve; });
+    const pending = fixture.addExclusionSelectors([ [ '#replacement', 'Advertising' ] ], true);
+    fixture.context.shuttingDown = true;
+    fixture.stop();
+    assert.equal(fixture.styles.size, 0, 'Shutdown removes applied CSS even if its replacement was still queued');
+    fixture.context.vAPI = undefined;
+    release();
+    await pending;
+    assert.equal(fixture.styles.size, 0, 'Queued work cannot touch a destroyed native API or restore hiding');
+}
+console.log('Passed: shutdown clears retired applied styles and prevents queued replacement CSS');
 for ( const single_domain of [ false, true ] ) {
     let onMessage;
     const refreshes = [];
     const item = { id: 'measured', url: 'https://personal.example/' };
     const context = {
-        running: true, requireSingleDomain: true, activeBatchId: 'measurement',
+        running: true, requireSingleDomain: true, activeBatchId: 'measurement', shuttingDown: false,
         activeItems: new Map([[item.id, item]]),
         recorded: new Map([[item.url, { verdict: 'candidate', cached: true }]]),
         refreshCharacteristic: remeasure => { refreshes.push(remeasure); },
@@ -1073,8 +1164,9 @@ for ( const single_domain of [ false, true ] ) {
     };
     vm.runInNewContext(source.slice(source.indexOf('    function rememberDecision('),
         source.indexOf('    async function refreshCharacteristic(')) +
-        source.slice(source.indexOf('    browser.runtime.onMessage.addListener('),
-            source.indexOf('    const currentSettings = await')), context);
+        source.slice(source.indexOf('    function onMessage('),
+            source.indexOf("    window.addEventListener('pageshow', onPageShow);")) +
+        'browser.runtime.onMessage.addListener(onMessage);', context);
     onMessage({ what: 'quereeInspectionProgress', batchId: 'measurement', completed: 1, total: 1,
         decision: { id: item.id, verdict: 'candidate', single_domain },
     });
@@ -1119,7 +1211,7 @@ for ( const restoring of [ false, true ] ) {
         source.indexOf('    function stop(')
     );
     const scanContext = {
-        enabled: true, requireSingleDomain: false, generation: 1, restoreGeneration: 0, running: false, rescan: false,
+        enabled: true, requireSingleDomain: false, generation: 1, restoreGeneration: 0, running: false, rescan: false, shuttingDown: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         activeBatchId: undefined, scanTimer: undefined,
         activeItems: new Map(), recorded, processed,
@@ -1174,14 +1266,14 @@ for ( const phase of [ 'preparation', 'reply', 'presentation' ] ) {
     let onMessage;
     let progressUpdates = 0;
     const scanContext = {
-        enabled: true, requireSingleDomain: false, generation: 1, restoreGeneration: 0, running: false, rescan: false,
+        enabled: true, requireSingleDomain: false, generation: 1, restoreGeneration: 0, running: false, rescan: false, shuttingDown: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         activeBatchId: undefined, scanTimer: undefined, summaryTimer: undefined,
         panel: undefined, status: undefined, style: undefined, toggle: undefined,
         observer: undefined, excludedVisible: false, hidingUnavailable: false,
         activeItems: new Map(), recorded: new Map(), processed: new WeakSet(),
         rememberDecision: (item, decision) => { scanContext.recorded.set(item.url, decision); return false; },
-        selectorReasons: new Map(), exclusionStylesheets: new Map(),
+        selectorReasons: new Map(), exclusionStylesheets: new Map(), appliedStylesheets: new Set(),
         isGoogleImages: () => false,
         collect: () => items.filter(item => {
             if ( scanContext.processed.has(item.anchor) ) { return false; }
@@ -1212,8 +1304,9 @@ for ( const phase of [ 'preparation', 'reply', 'presentation' ] ) {
     const lifecycle = vm.runInNewContext(
         source.slice(source.indexOf('    async function scan('),
             source.indexOf('    function syncSearchMode(')) +
-        source.slice(source.indexOf('    browser.runtime.onMessage.addListener('),
-            source.indexOf('    const currentSettings = await')) +
+        source.slice(source.indexOf('    function onMessage('),
+            source.indexOf("    window.addEventListener('pageshow', onPageShow);")) +
+        'browser.runtime.onMessage.addListener(onMessage);' +
         ';({ scan, stop, start })', scanContext
     );
     const previousScan = lifecycle.scan();
@@ -1269,8 +1362,10 @@ console.log('Passed: stale scan completions preserve the replacement across ever
             controller.indexOf('function resetProfile(')) +
         ';({ inspectResults, updateSourceLocation, cancelSource })', {
             sourceStates, sourceJobs, maxAwaySearches: 2, policyGeneration: 0,
+            inspectionTabs: new Map(), µb: { isReadyPromise: Promise.resolve() },
+            setInspectionHistoryEnabled() {},
             settings: () => ({ enabled: true }), recoverInspectionTabs() {},
-            browser: { tabs: { get: async id => ({ id }) } },
+            browser: { tabs: { get: async id => ({ id, url: searchURL }) } },
             inspectBatch: () => {
                 started += 1;
                 return new Promise(resolve => { settle = resolve; });
@@ -1280,13 +1375,13 @@ console.log('Passed: stale scan completions preserve the replacement across ever
         }
     );
     const searchURL = 'https://www.google.com/search?q=birds';
-    const first = lifecycle.inspectResults(1, [], searchURL, 'batch-1');
+    const first = lifecycle.inspectResults(1, [], 'batch-1');
     await new Promise(resolve => setTimeout(resolve, 0));
     const original = sourceStates.get(1);
     sourceJobs.set(1, new Set([ 'job-1' ]));
     lifecycle.updateSourceLocation(1, 'https://personal.example/');
     assert.notEqual(original.awayAt, undefined);
-    const reattached = lifecycle.inspectResults(1, [], searchURL, 'batch-1');
+    const reattached = lifecycle.inspectResults(1, [], 'batch-1');
     await new Promise(resolve => setTimeout(resolve, 0));
     assert.equal(started, 1, 'Back must not create a new batch or reset its deadline');
     lifecycle.updateSourceLocation(1, searchURL + '&sei=navigation-token');
@@ -1295,7 +1390,7 @@ console.log('Passed: stale scan completions preserve the replacement across ever
     settle([ { verdict: 'unresolved', reasons: [ { kind: 'batch_timeout' } ] } ]);
     const results = await first;
     assert.equal(await reattached, results);
-    assert.equal(await lifecycle.inspectResults(1, [], searchURL, 'batch-1'), results,
+    assert.equal(await lifecycle.inspectResults(1, [], 'batch-1'), results,
         'Results completed while away, including timeouts, must survive Back');
     sourceJobs.delete(1);
     for ( const id of [ 2, 3, 4 ] ) {
@@ -1633,6 +1728,22 @@ function recoveryFixture(targetURL = url) {
     };
     return { clock, results, handlers, state, job: target, hooks, request, fail };
 }
+
+{
+    const { hooks, job, results, state } = recoveryFixture();
+    job.finished = true;
+    state.advertising = true;
+    const request = {
+        tabId: 1, type: 'script', url: 'https://example.test/late.js',
+        isRootDocument: () => false,
+    };
+    assert.equal(hooks.filterInspectionRequest(request, 'late').cancel, true);
+    assert.equal(hooks.filterInspectionHeaders(request, [], [], 200, undefined, 'late').cancel, true);
+    assert.equal(job.requests.size, 0);
+    assert.equal(job.requestHosts.size, 0);
+    assert.equal(results.length, 0, 'A retained finished tab cannot produce another verdict');
+}
+console.log('Passed: retained finished inspection tabs cancel late traffic without restarting policy work');
 
 for ( const targetURL of [ url, ...communityDomains.map(host => `https://${host}/article`) ] ) {
     const { clock, hooks, job, results, state } = recoveryFixture(targetURL);
@@ -2473,8 +2584,10 @@ const bundledCache = new Map();
 const bundledUploads = [];
 let bundledFingerprint = 'first-policy';
 const bundledContext = {
+    inspectionTabs: new Map(), µb: { isReadyPromise: Promise.resolve() },
+    setInspectionHistoryEnabled() {},
     browser: { tabs: {
-        get: async id => ({ id, windowId: 1 }),
+        get: async id => ({ id, windowId: 1, url: 'https://www.google.com/search?q=tools' }),
         sendMessage: async () => {},
     } },
     recoverInspectionTabs() {},
@@ -2517,8 +2630,27 @@ const inspectBundled = vm.runInNewContext(controller.slice(
 const bundledItem = { id: 'bundled', url: 'https://store.example/item' };
 let bundledBatch = 0;
 const inspectBundledAgain = () => inspectBundled(
-    1, [bundledItem], 'https://www.google.com/search?q=tools', `bundled-batch-${++bundledBatch}`
+    1, [bundledItem], `bundled-batch-${++bundledBatch}`
 );
+{
+    const savedSettings = bundledContext.settings;
+    let finishStartup;
+    let reads = 0;
+    bundledContext.µb.isReadyPromise = new Promise(resolve => { finishStartup = resolve; });
+    bundledContext.settings = () => { reads += 1; return { enabled: false }; };
+    const pending = inspectBundledAgain();
+    await Promise.resolve();
+    assert.equal(reads, 0, 'Batch settings are captured only after native readiness');
+    finishStartup();
+    assert.deepEqual(Array.from(await pending), []);
+    assert.equal(reads, 1);
+    bundledContext.settings = savedSettings;
+    bundledContext.µb.isReadyPromise = Promise.resolve();
+    bundledContext.inspectionTabs.set(1, {});
+    assert.deepEqual(Array.from(await inspectBundledAgain()), [], 'Inspection tabs cannot start nested inspections');
+    assert.equal(bundledUploads.length, 0);
+    bundledContext.inspectionTabs.clear();
+}
 assert.equal((await inspectBundledAgain())[0].verdict, 'exclude');
 assert.equal(bundledUploads.length, 1);
 assert.equal((await inspectBundledAgain())[0].cached, true);
@@ -2575,14 +2707,13 @@ console.log('Passed: bundled exclusions contribute once per policy without losin
     const result = await pending;
     assert.equal(result[0].verdict, 'unresolved');
     assert.equal(result[0].reasons[0].kind, 'batch_timeout');
-    assert.equal(await inspectBundled(1, [bundledItem],
-        'https://www.google.com/search?q=tools', `bundled-batch-${bundledBatch}`), result);
+    assert.equal(await inspectBundled(1, [bundledItem], `bundled-batch-${bundledBatch}`), result);
     assert.equal(queued.length, 1, 'Returning to an expired search does not restart it');
 
     const tabLookups = [];
     bundledContext.browser.tabs.get = async id => {
         tabLookups.push(id);
-        return { id, windowId: 23 };
+        return { id, windowId: 23, url: 'https://www.google.com/search?q=current' };
     };
     quereeMessagingContext.inspectResults = inspectBundled;
     const sender = {
@@ -2599,7 +2730,8 @@ console.log('Passed: bundled exclusions contribute once per policy without losin
     assert.equal(queued.length, 2);
     assert.equal(queued[1].sourceTabId, sender.tabId);
     assert.equal(queued[1].sourceWindowId, 23, 'Inspection uses the source tab window, not a supplied window ID');
-    assert.equal(bundledContext.sourceStates.get(sender.tabId).pageURL, sender.tabURL);
+    assert.equal(bundledContext.sourceStates.get(sender.tabId).pageURL,
+        'https://www.google.com/search?q=current', 'Use the live tab URL, not the stale port URL');
     expire();
     await inspection;
     assert.equal(messageResult[0].id, bundledItem.id);

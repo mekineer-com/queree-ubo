@@ -195,8 +195,6 @@ function settings() {
     };
 }
 
-setInspectionHistoryEnabled(µb.userSettings.quereeCleanHistory === true);
-
 function policyFrame() {
     return document.querySelector('#quereePolicyEngine')?.contentWindow;
 }
@@ -272,15 +270,6 @@ async function loadEngine() {
     const promise = (async ( ) => {
         profileFailure = '';
         await loadDomainIndex();
-        if ( µb.readyToFilter !== true ) {
-            await new Promise(resolve => {
-                const timer = setInterval(( ) => {
-                    if ( µb.readyToFilter !== true ) { return; }
-                    clearInterval(timer);
-                    resolve();
-                }, 25);
-            });
-        }
         await initializeAdProfileAssets(µb, assets);
         const frame = await waitForPolicyEngine();
         const lists = await Promise.all(requiredLists.map(key =>
@@ -1037,12 +1026,14 @@ function searchPageURL(rawURL) {
 export async function inspectResults(
     sourceTabId,
     items,
-    sourceURL,
     batchId,
     options = {}
 ) {
+    if ( inspectionTabs.has(sourceTabId) ) { return []; }
     recoverInspectionTabs();
+    await µb.isReadyPromise;
     const currentSettings = settings();
+    setInspectionHistoryEnabled(currentSettings.cleanHistory);
     if ( currentSettings.enabled === false ) { return []; }
     const sourceTab = await browser.tabs.get(sourceTabId).catch(( ) => undefined);
     if ( sourceTab === undefined || sourceTab.incognito === true ) {
@@ -1052,7 +1043,7 @@ export async function inspectResults(
                 : 'private_window_unsupported',
         } ]));
     }
-    const pageURL = searchPageURL(sourceURL);
+    const pageURL = searchPageURL(sourceTab.url);
     const previous = sourceStates.get(sourceTabId);
     if (
         typeof batchId === 'string' && previous?.batchId === batchId &&
@@ -1311,6 +1302,7 @@ function advertisingReason(fctxt, match) {
 export function filterInspectionRequest(fctxt, requestId) {
     const job = inspectionTabs.get(fctxt.tabId);
     if ( job === undefined ) { return; }
+    if ( job.finished ) { return { cancel: true }; }
     if ( fctxt.isRootDocument() ) {
         clearRecovery(job);
         job.destinationURL = fctxt.url.split('#', 1)[0];
@@ -1389,6 +1381,7 @@ export function filterInspectionHeaders(
 ) {
     const job = inspectionTabs.get(fctxt.tabId);
     if ( job === undefined ) { return; }
+    if ( job.finished ) { return { cancel: true }; }
     let downloadable = false;
     if ( fctxt.isRootDocument() ) {
         job.statusCode = statusCode;
@@ -1708,7 +1701,7 @@ browser.storage.onChanged.addListener((changes, area) => {
         dispatch();
     }
     if ( changes.quereeCleanHistory !== undefined ) {
-        setInspectionHistoryEnabled(changes.quereeCleanHistory.newValue === true);
+        setInspectionHistoryEnabled(changes.quereeCleanHistory.newValue !== false);
     }
 });
 

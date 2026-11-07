@@ -67,18 +67,10 @@ function bindSettings(details) {
     });
 }
 
-async function setupHistoryCleanup(enabled) {
+function setupHistoryCleanup(enabled) {
     const checkbox = qs$('#quereeCleanHistory');
     const status = qs$('#quereeHistoryStatus');
-    let permitted = false;
-    try {
-        permitted = await browser.permissions.contains({ permissions: [ 'history' ] });
-    } catch {
-    }
-    checkbox.checked = enabled === true && permitted;
-    if ( enabled === true && permitted === false ) {
-        changeUserSetting('quereeCleanHistory', false);
-    }
+    checkbox.checked = enabled === true;
     const updateStatus = ( ) => {
         status.textContent = checkbox.checked
             ? 'History cleanup is on'

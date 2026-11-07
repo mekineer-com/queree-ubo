@@ -355,7 +355,21 @@ availability.resolve();
 await initializing;
 assert.deepEqual(startupEvents, [ 'register', 'native-init' ], 'Startup initialization does not compile filters');
 const startSource = read('src/js/start.js');
-assert.match(startSource, /await initializeAdProfileAssets\(µb, io\);\s*µb.readyToFilter = true;/);
+for ( const failed of [ false, true ] ) {
+    const errors = [];
+    const failure = new Error('Profile metadata unavailable');
+    const state = {
+        µb: { readyToFilter: false }, io: {},
+        initializeAdProfileAssets: async () => { if ( failed ) { throw failure; } },
+        console: { trace: error => errors.push(error) },
+    };
+    const stage = between(startSource,
+        '// Final initialization steps after all needed assets are in memory.',
+        '// Initialize internal state with maybe already existing tabs.');
+    await runInNewContext(`(async () => { ${stage} })()`, state);
+    assert.equal(state.µb.readyToFilter, true, 'A Quer.ee profile failure must not stop ordinary uBO startup');
+    assert.deepEqual(errors, failed ? [ failure ] : []);
+}
 assert.ok(startSource.indexOf('µb.readyToFilter = true') < startSource.indexOf('io.addObserver('),
     'Profile metadata is ready before native observers and the updater start');
 startup.µb.readyToFilter = true;

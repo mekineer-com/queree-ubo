@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import glob
 import os
 import json
 import re
@@ -34,3 +35,21 @@ firefox_manifest['version'] = version
 with open(firefox_manifest_file, 'w') as f2:
     json.dump(firefox_manifest, f2, indent=2, separators=(',', ': '), sort_keys=True)
     f2.write('\n')
+
+# Keep the fork's identity consistent without replacing upstream translations.
+locales_dir = os.path.join(build_dir, '_locales')
+identity_keys = ('extName', 'extShortDesc', 'dashboardName')
+with open(os.path.join(locales_dir, 'en', 'messages.json'), encoding='utf-8') as f:
+    english_messages = json.load(f)
+
+for locale_file in glob.glob(os.path.join(locales_dir, '*', 'messages.json')):
+    with open(locale_file, encoding='utf-8') as f:
+        messages = json.load(f)
+    if all(messages[key]['message'] == english_messages[key]['message']
+           for key in identity_keys):
+        continue
+    for key in identity_keys:
+        messages[key]['message'] = english_messages[key]['message']
+    with open(locale_file, 'w', encoding='utf-8') as f:
+        json.dump(messages, f, ensure_ascii=False, indent=2)
+        f.write('\n')
