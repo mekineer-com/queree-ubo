@@ -1,3 +1,4 @@
+import { communityDomainFromHostname, communityDomains } from '../../src/js/queree/community-domains.js';
 import {
     domainIndexData,
     listedDomainReasons,
@@ -7,21 +8,21 @@ import {
 } from '../../src/js/queree/domain-index.js';
 import { promotionSources, storefrontSources } from '../../src/js/queree/vendor/website-lists.js';
 import { Buffer } from 'node:buffer';
-import { communityDomainFromHostname, communityDomains } from '../../src/js/queree/community-domains.js';
 import assert from 'node:assert/strict';
 import commerceFingerprints from '../../src/js/queree/vendor/commerce-fingerprints.js';
 import { contributionObservation } from '../../src/js/queree/contribution-core.js';
-import { detect } from '../../src/js/queree/vendor/opentechalyzer/detect/engine.js';
-import { eligibilityExceptions } from '../../src/js/queree/ad-profile.js';
 import { decisionPolicyRevision } from '../../src/js/queree/policy.js';
+import { detect } from '../../src/js/queree/vendor/opentechalyzer/detect/engine.js';
+import { domainFromHostname } from '../../src/js/uri-utils.js';
+import { eligibilityExceptions } from '../../src/js/queree/ad-profile.js';
 import {fileURLToPath} from 'node:url';
 import { listedPromotionalURLReasons } from '../../src/js/queree/website-lists.js';
+import publicSuffixList from '../../src/lib/publicsuffixlist/publicsuffixlist.js';
 import {readFileSync} from 'node:fs';
 import { restrictedSourceNamespaceFromHostname } from '../../src/js/queree/restricted-namespaces.js';
+import { setImmediate } from 'node:timers';
 import vm from 'node:vm';
 import { withoutTextDirective } from '../../src/js/queree/decision-cache.js';
-import { domainFromHostname } from '../../src/js/uri-utils.js';
-import publicSuffixList from '../../src/lib/publicsuffixlist/publicsuffixlist.js';
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const domainIndex = readFileSync(root + '/src/assets/queree/domain-index.bin');
 loadDomainIndexFromBuffer(domainIndex.buffer.slice(
@@ -395,7 +396,7 @@ const { syncSearchMode, onPageShow: restoredPage } = vm.runInNewContext(
     stop: () => modeChanges.push('stop'),
     vAPI: { messaging: { destroyPort: () => modeChanges.push('reconnect') } },
     scheduleScan: () => modeChanges.push('scan'),
-});
+    });
 syncSearchMode();
 imageMode = true;
 syncSearchMode();
@@ -1214,7 +1215,6 @@ assert.ok(
     inspectionBatch.indexOf('pending = enqueue('),
     'Stale batches must be rejected after cache lookup and before tab creation'
 );
-assert.doesNotMatch(controller, /resetProfile\('filtering_disabled'/);
 console.log('Passed: tab setup and the whole batch have completion deadlines');
 assert.match(
     source,
@@ -2621,6 +2621,7 @@ const bundledContext = {
     settings: () => ({ enabled: true, simultaneousInspections: 2, sourceControls: {} }),
     sourceStates: new Map(), sourceJobs: new Map(), policyGeneration: 0,
     cancelSource() {},
+    releaseIdleProfile() {},
     searchPageURL: value => value,
     loadEngine: async () => {},
     deterministicProfile: {},
@@ -2823,8 +2824,11 @@ const redirectHooks = vm.runInNewContext(
         policyCommand: request => ({
             result: (
                 (redirectMode === 'request-ad' && request.what === 'matchRequest') ||
-                (redirectMode === 'header-ad' && request.what === 'matchHeaders')
+                (redirectMode === 'header-ad' && request.what === 'matchHeaders') ||
+                redirectMode === 'native-urlskip-block'
             ) ? 1 : 0,
+            redirectURL: redirectMode.startsWith('native-urlskip')
+                ? 'https://personal.example/cleaned' : undefined,
         }),
         contextDetails: () => ({}),
         advertisingReason: fctxt => ({ kind: 'advertising', request_url: fctxt.url }),
@@ -3373,3 +3377,80 @@ for ( const category of [ 'government_education', 'public_interest_organization'
     }), true);
 }
 console.log('Passed: generic cart evidence needs independent corroboration');
+
+{
+    const resets = [];
+    const state = {
+        engineReady: Promise.resolve(),
+        sourceStates: new Map([[1, { pending: true }]]),
+        settings: () => ({ enabled: false }),
+        resetProfile: kind => {
+            resets.push(kind);
+            state.engineReady = undefined;
+        },
+    };
+    const release = vm.runInNewContext(controller.slice(
+        controller.indexOf('function releaseIdleProfile('),
+        controller.indexOf('function resetProfile(')
+    ) + ';releaseIdleProfile', state);
+    release();
+    assert.equal(resets.length, 0, 'Disabling cannot cancel accepted work');
+    state.sourceStates.get(1).pending = false;
+    release();
+    assert.deepEqual(resets, ['filtering_disabled']);
+    release();
+    assert.equal(resets.length, 1, 'The idle engine is released only once');
+}
+
+{
+    let expire;
+    let finishLoad;
+    let loadFinished = false;
+    const sharedLoad = new Promise(resolve => { finishLoad = resolve; })
+        .then(() => { loadFinished = true; });
+    const context = {
+        ...bundledContext,
+        sourceStates: new Map(), sourceJobs: new Map(),
+        policyGeneration: 0,
+        settings: () => ({ enabled: true, simultaneousInspections: 2, sourceControls: {} }),
+        loadEngine: () => sharedLoad,
+        setTimeout: callback => { expire = callback; return 1; },
+    };
+    const inspect = vm.runInNewContext(controller.slice(
+        controller.indexOf('export async function inspectResults(') + 'export '.length,
+        controller.indexOf('export function isInspectionTab(')
+    ) + ';inspectResults', context);
+    const pending = inspect(1, [bundledItem], 'profile-deadline');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(typeof expire, 'function');
+    expire();
+    const results = await pending;
+    assert.equal(results[0].verdict, 'unresolved');
+    assert.equal(results[0].reasons[0].kind, 'profile_unavailable');
+    assert.match(results[0].reasons[0].detail, /timed out/);
+    assert.equal(loadFinished, false, 'A timed-out batch leaves the shared load intact');
+    finishLoad();
+    await sharedLoad;
+    assert.equal(loadFinished, true);
+}
+
+for ( const blocked of [ false, true ] ) {
+    redirectMode = blocked ? 'native-urlskip-block' : 'native-urlskip';
+    redirectDecision = undefined;
+    redirectTabs.set(1, {
+        id: 1, url: redirectSource, requests: new Set(), requestHosts: new Set(),
+        navigationId: 0,
+    });
+    const result = redirectHooks.filterInspectionRequest({
+        tabId: 1, type: 'main_frame', url: redirectSource,
+        isRootDocument: () => true,
+    }, 'native-root');
+    if ( blocked ) {
+        assert.equal(result.cancel, true);
+        assert.equal(result.redirectUrl, undefined, 'Cancellation wins over URL cleaning');
+    } else {
+        assert.equal(result.redirectUrl, 'https://personal.example/cleaned');
+        assert.equal(redirectDecision, undefined);
+    }
+}
+console.log('Passed: profile deadlines, drain-before-release and native root redirects');

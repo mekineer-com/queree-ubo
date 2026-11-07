@@ -1060,7 +1060,10 @@ export async function inspectResults(
     };
     sourceStates.set(sourceTabId, source);
     source.promise = inspectBatch(sourceTab, items, batchId, options, source, currentSettings)
-        .finally(( ) => { source.pending = false; });
+        .finally(( ) => {
+            source.pending = false;
+            releaseIdleProfile();
+        });
     return source.promise;
 }
 
@@ -1077,12 +1080,22 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
         }
     };
     const useDecisionCache = options.captureDocuments !== true;
+    let profileTimer;
     try {
-        await loadEngine();
-    } catch {
+        await Promise.race([
+            loadEngine(),
+            new Promise((_, reject) => {
+                profileTimer = setTimeout(() => {
+                    reject(new Error('Filter profile preparation timed out'));
+                }, inspectionTimeout);
+            }),
+        ]);
+    } catch (reason) {
         return items.map(item => record(item, 'unresolved', [
-            { kind: 'profile_unavailable', detail: profileFailure },
+            { kind: 'profile_unavailable', detail: reason instanceof Error ? reason.message : profileFailure },
         ]));
+    } finally {
+        clearTimeout(profileTimer);
     }
     const staleReason = staleBatchReason();
     if ( settings().enabled === false || staleReason !== undefined ) {
@@ -1368,6 +1381,9 @@ export function filterInspectionRequest(fctxt, requestId) {
     if ( match?.result === 1 ) {
         return cancelAdvertisingRequest(job, fctxt, match, requestId);
     }
+    if ( match?.redirectURL !== undefined ) {
+        return { redirectUrl: match.redirectURL };
+    }
     return { cancel: false };
 }
 
@@ -1540,6 +1556,14 @@ function updateSourceLocation(tabId, url) {
     }
 }
 
+function releaseIdleProfile() {
+    if ( settings().enabled || engineReady === undefined ) { return; }
+    for ( const source of sourceStates.values() ) {
+        if ( source.pending ) { return; }
+    }
+    resetProfile('filtering_disabled');
+}
+
 function resetProfile(kind, detail = '') {
     policyGeneration += 1;
     const jobs = new Set();
@@ -1696,6 +1720,7 @@ browser.storage.onChanged.addListener((changes, area) => {
             ? changes.quereeEnabled.newValue !== false
             : µb.userSettings.quereeEnabled === true;
         notifyEnabledChanged(enabled);
+        if ( enabled === false ) { releaseIdleProfile(); }
     }
     if ( changes.quereeSimultaneousInspections !== undefined ) {
         dispatch();

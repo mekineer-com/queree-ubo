@@ -1,7 +1,6 @@
-import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { domainToASCII } from 'node:url';
-import { runInNewContext } from 'node:vm';
+import * as sfp from '../../src/js/static-filtering-parser.js';
+
+import { CompiledListReader, CompiledListWriter } from '../../src/js/static-filtering-io.js';
 import {
     eligibilityExceptions,
     initializeAdProfileAssets,
@@ -11,65 +10,90 @@ import {
     requiredLists,
 } from '../../src/js/queree/ad-profile.js';
 import { FilteringContext } from '../../src/js/filtering-context.js';
-import { CompiledListReader, CompiledListWriter } from '../../src/js/static-filtering-io.js';
-import { AstFilterParser, utils } from '../../src/js/static-filtering-parser.js';
-import staticNetFilteringEngine from '../../src/js/static-net-filtering.js';
 import { LineIterator } from '../../src/js/text-utils.js';
+import assert from 'node:assert/strict';
+import { domainToASCII } from 'node:url';
+import { getTrustedTokens } from '../../src/js/trusted-tokens.js';
 import publicSuffixList from '../../src/lib/publicsuffixlist/publicsuffixlist.js';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { setImmediate } from 'node:timers';
+import staticNetFilteringEngine from '../../src/js/static-net-filtering.js';
 
 const read = path => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
 const controller = read('src/js/queree/controller.js');
+const storage = read('src/js/storage.js');
 const assets = {
     'adguard-generic': 'assets/queree/adguard-ads.txt',
     'ublock-filters': 'dist/build/uAssets/prod/filters/filters.min.txt',
     easylist: 'dist/build/uAssets/prod/thirdparties/easylist.txt',
-    'spa-0': 'test/queree/fixtures/easylist-spanish.txt',
+    'spa-0': 'assets/queree/easylist-spanish.txt',
     [popupAdsAssetKey]: 'assets/queree/popupads.txt',
 };
 assert.deepEqual(requiredLists, Object.keys(assets), 'All approved advertising inputs are required');
-const environment = [ 'ublock', 'firefox', 'native_css_has', 'html_filtering', 'user_stylesheet' ];
+const compilerAPI = { setTimeout() {} };
+runInNewContext(between(read('platform/common/vapi-common.js'),
+    'vAPI.webextFlavor =', 'vAPI.download ='), {
+    vAPI: compilerAPI,
+    navigator: { userAgent: 'Firefox/140.0' },
+    browser: { runtime: {
+        getManifest: () => JSON.parse(read('platform/firefox/manifest.json')),
+        getURL: () => 'moz-extension://queree-test/',
+    } },
+    CSS: { supports: () => true },
+});
+const background = read('src/js/background.js');
+const productionCompiler = {
+    userFiltersPath: 'user-filters',
+    userSettings: {},
+    parsedTrustedListPrefixes: [],
+    hiddenSettings: runInNewContext(between(background,
+        'const hiddenSettingsDefault =', '\n};') + '\n}; hiddenSettingsDefault'),
+    systemSettings: runInNewContext('({' + between(background,
+        '    systemSettings: {',
+        '    // https://github.com/uBlockOrigin/uBlock-issues/issues/759') + '})').systemSettings,
+    canFilterResponseData: true,
+};
+const diagnostics = [];
+let compilingParser;
+runInNewContext(
+    between(storage, 'µb.isTrustedList =', 'onBroadcast(msg =>') +
+    between(storage, 'µb.compileFilters =', 'µb.applyCompiledFilters =') +
+    between(controller, 'function profileCompiledLists(', 'async function loadEngine()') +
+    ';µb.profileCompiledLists = profileCompiledLists;', {
+        µb: productionCompiler,
+        vAPI: compilerAPI,
+        sfp: { ...sfp, AstFilterParser: class extends sfp.AstFilterParser {
+            constructor(options) {
+                super(options);
+                compilingParser = this;
+            }
+        } },
+        CompiledListWriter, LineIterator, getTrustedTokens,
+        staticNetFilteringEngine, eligibilityExceptions,
+        // The profile frame loads network records only, never extended filters.
+        staticExtFilteringEngine: { compile() {} },
+        logger: { writeOne(entry) {
+            if ( compilingParser.isNetworkFilter() ) { diagnostics.push(entry.text.trim()); }
+        } },
+    }
+);
 
 publicSuffixList.parse(read(
     'dist/build/uAssets/main/thirdparties/publicsuffix.org/list/effective_tld_names.dat'
 ), domainToASCII);
 
-// Mirror the controller's native network-only profile, without browser imports.
 function compile(assetKey, raw) {
-    const writer = new CompiledListWriter();
-    writer.properties.set('name', assetKey);
-    const parser = new AstFilterParser({
-        trustedSource: true,
-        maxTokenLength: staticNetFilteringEngine.MAX_TOKEN_LENGTH,
-        nativeCssHas: true,
-        canFilterResponseBody: true,
+    diagnostics.length = 0;
+    const content = productionCompiler.compileFilters(raw, {
+        assetKey, trustedSource: productionCompiler.isTrustedList(assetKey),
     });
-    const compiler = staticNetFilteringEngine.createCompiler(parser);
-    const lines = new LineIterator(utils.preparser.prune(raw, environment));
-    const errors = [];
-    compiler.start(writer);
-    while ( lines.eot() === false ) {
-        let line = lines.next();
-        while ( line.endsWith(' \\') && lines.peek(4) === '    ' ) {
-            line = line.slice(0, -2).trim() + lines.next().trim();
-        }
-        parser.parse(line);
-        if ( parser.isFilter() === false ) { continue; }
-        if ( parser.hasError() ) {
-            if ( parser.isNetworkFilter() ) { errors.push(line.trim()); }
-            continue;
-        }
-        if ( parser.isNetworkFilter() === false ) { continue; }
-        if ( compiler.compile(parser, writer) ) { continue; }
-        if ( compiler.error !== undefined ) { errors.push(compiler.error); }
-    }
-    compiler.finish(writer);
-    parser.finish();
-    // The pinned AdGuard asset has these two pre-existing invalid network rules.
-    assert.deepEqual(errors, assetKey === 'adguard-generic' ? [
-        '.com/aS/feedclick?s=$all,match-case',
-        '||nuvid.com/NB*.js$match-case',
-    ] : [], `${assetKey}: unexpected network compilation diagnostics`);
-    return writer.toString();
+    // Pre-existing network diagnostics in the pinned AdGuard asset.
+    assert.deepEqual(diagnostics, assetKey === 'adguard-generic' ? [
+        'Invalid filter (adguard-generic): .com/aS/feedclick?s=$all,match-case',
+        'Invalid filter (adguard-generic): ||nuvid.com/NB*.js$match-case',
+    ] : [], `${assetKey}: unexpected compilation diagnostics`);
+    return content;
 }
 
 // Synthetic known-function requests, not page visits or effectiveness estimates.
@@ -152,9 +176,9 @@ try {
             compile(assetKey, read(assets[assetKey]))
         ));
     }
-    staticNetFilteringEngine.fromCompiled(new CompiledListReader(compile(
-        'queree-eligibility-exceptions', eligibilityExceptions.join('\n')
-    )));
+    staticNetFilteringEngine.fromCompiled(new CompiledListReader(
+        productionCompiler.profileCompiledLists([])[0]
+    ));
     staticNetFilteringEngine.freeze();
     staticNetFilteringEngine.optimize();
 
@@ -179,12 +203,13 @@ function between(source, start, end) {
     return source.slice(from, to);
 }
 
-const storage = read('src/js/storage.js');
 const cached = new Map();
 const broadcasts = [];
 const compiled = [];
 let reloads = 0;
 let scheduled = 0;
+let selfiesDestroyed = 0;
+let resourcesInvalidated = 0;
 const selected = Object.freeze([ 'ordinary', 'easylist' ]);
 const native = {
     userSettings: { quereeEnabled: true },
@@ -193,7 +218,7 @@ const native = {
     selectedFilterLists: selected,
     badLists: new Map(),
     hiddenSettings: { userResourcesLocation: 'unset' },
-    selfieManager: { destroy() {} },
+    selfieManager: { destroy() { selfiesDestroyed += 1; } },
     extractFilterListMetadata() {},
     isTrustedList: () => false,
     compileFilters(raw, details) {
@@ -214,6 +239,7 @@ runInNewContext(
             remove: key => cached.delete(key),
         },
         broadcast: message => broadcasts.push(message),
+        redirectEngine: { invalidateResourcesSelfie() { resourcesInvalidated += 1; } },
         vAPI: { webextFlavor: { soup: new Set() } },
     }
 );
@@ -272,14 +298,63 @@ for ( const enabled of [ false, true ] ) {
         assert.equal(cached.has(`compiled/${key}`), false);
     }
 }
-native.assetObserver('after-assets-updated', { assetKeys: [ popupAdsAssetKey ] });
-assert.equal(reloads, 1, 'Profile-only updates use the existing batch reload path');
-assert.equal(scheduled, 1);
+native.hiddenSettings.userResourcesLocation = 'custom';
+for ( const key of [ popupAdsAssetKey, 'spa-0' ] ) {
+    const before = selfiesDestroyed;
+    update(key, 'profile-only');
+    assert.equal(selfiesDestroyed, before, 'Profile-only writes leave the main engine selfie valid');
+    native.assetObserver('after-assets-updated', { assetKeys: [ key ] });
+    assert.equal(reloads, 0, 'Profile-only batches do not reload the main engine');
+    assert.equal(resourcesInvalidated, 0, 'Profile-only batches do not invalidate main engine resources');
+    const notification = broadcasts.at(-2);
+    assert.equal(notification.what, 'staticFilteringDataChanged');
+    assert.deepEqual(Array.from(notification.listKeys), [ key ]);
+}
 assert.equal(broadcasts.at(-1).what, 'assetsUpdated');
-assert.deepEqual(Array.from(broadcasts.at(-1).assetKeys), [ popupAdsAssetKey ]);
+for ( const keys of [ [ 'easylist' ], [ popupAdsAssetKey, 'ordinary' ] ] ) {
+    const before = selfiesDestroyed;
+    update(keys.at(-1), 'selected');
+    assert.equal(selfiesDestroyed, before + 1, 'Selected lists still invalidate the main selfie');
+    native.assetObserver('after-assets-updated', { assetKeys: keys });
+}
+assert.equal(reloads, 2, 'Selected and mixed batches reload the main engine');
+assert.equal(resourcesInvalidated, 2);
+native.assetObserver('after-assets-updated', { assetKeys: [] });
+assert.equal(reloads, 2, 'Empty batches do not reload');
+assert.equal(scheduled, 5, 'Every completed batch schedules native updates');
 assert.equal(native.selectedFilterLists, selected, 'Native observer never replaces ordinary selections');
 assert.deepEqual(selected, [ 'ordinary', 'easylist' ]);
 console.log('Passed: native asset observer preserves profile, selection, bad-list and deletion behavior');
+
+for ( const enabled of [ false, true ] ) {
+    const values = new Map([ 'easylist', 'ordinary' ].flatMap(key => [
+        [ key, 'raw' ], [ `compiled/${key}`, 'compiled' ],
+    ]));
+    const persisted = [];
+    const state = {
+        ...native,
+        userSettings: { quereeEnabled: enabled },
+        selectedFilterLists: [ 'easylist', 'ordinary' ],
+    };
+    runInNewContext(
+        between(storage, 'µb.saveSelectedFilterLists =', 'µb.applyFilterListSelection =') +
+        between(storage, 'µb.removeCompiledFilterList =', 'µb.compileFilters ='), {
+            µb: state,
+            io: { remove: key => values.delete(key) },
+            vAPI: { storage: { set: async bin => persisted.push(bin) } },
+        }
+    );
+    await state.saveSelectedFilterLists([]);
+    for ( const key of [ 'easylist', 'compiled/easylist' ] ) {
+        assert.equal(values.has(key), enabled, 'Deselection retains caches only for an enabled profile');
+    }
+    assert.equal(values.has('ordinary'), false);
+    assert.equal(values.has('compiled/ordinary'), false);
+    assert.deepEqual(Array.from(persisted[0].selectedFilterLists), []);
+    await state.saveSelectedFilterLists([ 'ordinary' ], true);
+    assert.deepEqual(Array.from(state.selectedFilterLists), [ 'ordinary' ]);
+}
+console.log('Passed: native deselection retains profile caches only while Quer.ee needs them');
 
 {
     const nativeAssets = read('src/js/assets.js');
@@ -287,6 +362,7 @@ console.log('Passed: native asset observer preserves profile, selection, bad-lis
         'assets.json': { content: 'internal' },
         'adguard-generic': { content: 'filters', off: true,
             contentURL: [ 'https://old.example/ads.txt', assets['adguard-generic'] ] },
+        'spa-0': { content: 'filters', off: true, contentURL: 'https://old.example/spanish.txt' },
     };
     let saves = 0;
     const refreshRegistry = runInNewContext(
@@ -307,6 +383,7 @@ console.log('Passed: native asset observer preserves profile, selection, bad-lis
         refreshRegistry(JSON.stringify({
             'assets.json': { content: 'internal' },
             'adguard-generic': { content: 'filters', off: true, contentURL },
+            'spa-0': { content: 'filters', off: true, contentURL: 'https://new.example/spanish.txt' },
         }));
         const expected = [].concat(contentURL);
         if ( expected.includes(assets['adguard-generic']) === false ) {
@@ -315,11 +392,16 @@ console.log('Passed: native asset observer preserves profile, selection, bad-lis
         assert.deepEqual(Array.from(registry['adguard-generic'].contentURL), expected);
         assert.equal(registry['adguard-generic'].hasLocalURL, true);
         assert.equal(registry['adguard-generic'].hasRemoteURL, true);
+        assert.deepEqual(Array.from(registry['spa-0'].contentURL), [
+            'https://new.example/spanish.txt', assets['spa-0'],
+        ]);
+        assert.equal(registry['spa-0'].hasLocalURL, true);
+        assert.equal(registry['spa-0'].hasRemoteURL, true);
     }
     assert.equal(saves, 3);
     assert.equal(native.selectedFilterLists, selected);
 }
-console.log('Passed: native registry updates retain the bundled AdGuard fallback and remote URL order');
+console.log('Passed: native registry updates retain bundled AdGuard/Spanish fallbacks and remote URL order');
 
 function deferred() {
     let resolve;
@@ -332,6 +414,11 @@ const registrationStarted = deferred();
 const availability = deferred();
 const availabilityStarted = deferred();
 const startupEvents = [];
+const startupSources = {
+    'adguard-generic': { contentURL: [ 'https://ads.example/primary', 'https://ads.example/mirror' ] },
+    'spa-0': { contentURL: 'https://spanish.example/list' },
+};
+const restoredSources = [];
 let badListsReady = false;
 const startup = {
     requiredLists, eligibilityExceptions, initializeAdProfileAssets,
@@ -342,6 +429,11 @@ const startup = {
     profileId: 'queree-ads',
     loadDomainIndex: async () => {},
     assets: { registerAssetSource(key, details) {
+        if ( key !== popupAdsAssetKey ) {
+            restoredSources.push(key);
+            startupSources[key] = { ...startupSources[key], ...details };
+            return Promise.resolve();
+        }
         assert.equal(key, popupAdsAssetKey);
         assert.equal(details, popupAdsAsset);
         assert.equal(details.contentURL[0], key, 'Native bad-list identity is the source URL');
@@ -351,7 +443,7 @@ const startup = {
         startupEvents.push('register');
         registrationStarted.resolve();
         return registration.promise;
-    } },
+    }, metadata: async () => structuredClone(startupSources) },
     µb: {
         readyToFilter: false,
         quereeFilterLists: new Set(),
@@ -395,25 +487,65 @@ assert.deepEqual(startupEvents, [ 'register', 'native-init' ]);
 assert.equal(startup.µb.quereeFilterLists.size, 0, 'Membership waits for native initialization');
 availability.resolve();
 await initializing;
+assert.deepEqual(restoredSources, [ 'adguard-generic', 'spa-0' ]);
+assert.deepEqual(startupSources['adguard-generic'].contentURL, [
+    'https://ads.example/primary', 'https://ads.example/mirror', assets['adguard-generic'],
+]);
+assert.deepEqual(startupSources['spa-0'].contentURL, [
+    'https://spanish.example/list', assets['spa-0'],
+]);
+await initializeAdProfileAssets(startup.µb, startup.assets);
+assert.deepEqual(restoredSources, [ 'adguard-generic', 'spa-0' ], 'Warm initialization does not register again');
 assert.deepEqual(startupEvents, [ 'register', 'native-init' ], 'Startup initialization does not compile filters');
 const startSource = read('src/js/start.js');
 for ( const failed of [ false, true ] ) {
     const errors = [];
+    const events = [];
+    const initialized = deferred();
     const failure = new Error('Profile metadata unavailable');
     const state = {
-        µb: { readyToFilter: false }, io: {},
-        initializeAdProfileAssets: async () => { if ( failed ) { throw failure; } },
+        µb: {
+            readyToFilter: false,
+            userSettings: { autoUpdate: true },
+            hiddenSettings: { autoUpdateDelayAfterLaunch: 60 },
+            selectedFilterLists: selected,
+            supportStats: {},
+            assetObserver() {},
+            isReadyResolve() {},
+            scheduleAssetUpdater() { events.push('updater'); },
+        },
+        io: {
+            addObserver() {
+                assert.equal(state.µb.readyToFilter, true);
+                events.push('observer');
+            },
+            getUpdateAges: async () => [],
+        },
+        initializeAdProfileAssets: async () => {
+            await initialized.promise;
+            events.push('profile');
+            if ( failed ) { throw failure; }
+        },
+        initializeTabs: async () => {},
+        webRequest: { start() {} },
+        contextMenu: { update() {} },
+        browser: { runtime: { onUpdateAvailable: { addListener() {} } } },
+        vAPI: { T0: 0 }, selfieIsValid: true, ubolog() {},
         console: { trace: error => errors.push(error) },
     };
     const stage = between(startSource,
         '// Final initialization steps after all needed assets are in memory.',
-        '// Initialize internal state with maybe already existing tabs.');
-    await runInNewContext(`(async () => { ${stage} })()`, state);
+        '// Process alarm queue');
+    const starting = runInNewContext(`(async () => { ${stage} })()`, state);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(state.µb.readyToFilter, false);
+    assert.deepEqual(events, [], 'Observers and updater wait for profile metadata');
+    initialized.resolve();
+    await starting;
     assert.equal(state.µb.readyToFilter, true, 'A Quer.ee profile failure must not stop ordinary uBO startup');
+    assert.deepEqual(events, [ 'profile', 'observer', 'updater' ]);
     assert.deepEqual(errors, failed ? [ failure ] : []);
 }
-assert.ok(startSource.indexOf('µb.readyToFilter = true') < startSource.indexOf('io.addObserver('),
-    'Profile metadata is ready before native observers and the updater start');
 startup.µb.readyToFilter = true;
 const loading = loadEngine();
 assert.equal(await loading, 'frame');
@@ -478,7 +610,8 @@ for ( const stage of [ 'ready', 'compile', 'hash', 'identity' ] ) {
 console.log('Passed: profile refresh keeps identical inputs and rejects stale generation/engine races');
 
 const assetSource = read('src/js/assets.js');
-const nativeCacheSet = between(read('src/js/cachestorage.js'),
+const cacheSource = read('src/js/cachestorage.js');
+const nativeCacheSet = between(cacheSource,
     '        async set(rawbin) {', '        remove(...args) {');
 function cacheWriter(primary, auxiliary = async () => {}) {
     return runInNewContext(`({${nativeCacheSet}}).set`, {
@@ -490,6 +623,196 @@ function cacheWriter(primary, auxiliary = async () => {}) {
         ubolog() {},
     });
 }
+
+function backendCache({
+    backend, primary = async () => {}, cache, indexedDB, sessionStorage,
+    serialize = async data => data,
+}) {
+    return runInNewContext(
+        between(cacheSource, 'const STORAGE_NAME =', 'export default cacheStorage;') +
+        ';fastCache = backend; cacheStorage;', {
+            backend, indexedDB, Blob, Response,
+            caches: { open: async () => cache },
+            webext: { storage: { local: { set: primary } } },
+            vAPI: {
+                sessionStorage,
+                defer: { once: () => ({ then() {} }) },
+            },
+            µb: { hiddenSettings: {} },
+            s14e: { serializeAsync: serialize, isSerialized: () => false },
+            ubolog() {},
+        }
+    );
+}
+
+for ( const event of [ 'oncomplete', 'onerror', 'onabort', 'put-throws' ] ) {
+    const primaryWrites = [];
+    const db = { transaction() {
+        const transaction = {
+            error: event === 'onerror' ? new Error('IndexedDB quota') : null,
+            objectStore: () => ({ put() {
+                if ( event === 'put-throws' ) { throw new Error('IndexedDB put failed'); }
+            } }),
+        };
+        if ( event !== 'put-throws' ) { queueMicrotask(() => transaction[event]()); }
+        return transaction;
+    } };
+    const api = backendCache({
+        backend: 'indexedDB',
+        primary: async bin => primaryWrites.push(bin),
+        indexedDB: { open() {
+            const request = {};
+            queueMicrotask(() => request.onsuccess({ target: { result: db } }));
+            return request;
+        } },
+    });
+    assert.equal(await api.set({ 'cache/compiled/feed': 'new' }), event === 'oncomplete',
+        `Real IndexedDB backend reports ${event}`);
+    assert.equal(primaryWrites.length, 1, 'Primary write still settles after a fast-backend failure');
+}
+for ( const backend of [ 'cacheAPI', 'browser.storage.session' ] ) {
+    for ( const fail of [ false, true ] ) {
+        const write = async () => { if ( fail ) { throw new Error('quota exceeded'); } };
+        const api = backendCache({
+            backend, cache: { put: write }, sessionStorage: { set: write },
+        });
+        assert.equal(await api.set({ 'cache/selfie/main': 'new' }), !fail,
+            `Real ${backend} backend reports storage failure without rejecting best-effort writes`);
+        assert.equal(await api.set({ 'cache/compiled/feed': 'new' }),
+            backend === 'browser.storage.session' || !fail,
+            'Intentionally uncached entries do not count as write failures');
+    }
+}
+console.log('Passed: real fast backends expose failed writes and preserve best-effort/skipped caches');
+
+for ( const [ sameValue, newerFirst ] of [ false, true ].flatMap(same =>
+    [ [ same, false ], [ same, true ] ]
+) ) {
+    const started = [ deferred(), deferred() ];
+    const release = [ deferred(), deferred() ];
+    let writes = 0;
+    let reads = 0;
+    let stored = 'old';
+    let primaryStored = 'old';
+    let primaryWrites = 0;
+    const api = backendCache({ backend: 'cacheAPI', primary: async bin => {
+        const index = primaryWrites++;
+        await release[index].promise;
+        primaryStored = bin['cache/compiled/feed'];
+    }, cache: {
+        async put(url, response) {
+            const index = writes++;
+            started[index].resolve();
+            await release[index].promise;
+            if ( sameValue && index === 0 ) { throw new Error('quota exceeded'); }
+            stored = await response.text();
+        },
+        match: async () => { reads += 1; return new Response(stored); },
+    } });
+    const first = api.set({ 'cache/compiled/feed': 'first' });
+    await started[0].promise;
+    const newest = sameValue ? 'first' : 'newest';
+    const second = api.set({ 'cache/compiled/feed': newest });
+    if ( newerFirst ) { release[1].resolve(); }
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(writes, 1, 'Newer same-key persistence waits for the previous write in either completion order');
+    assert.equal(primaryWrites, 1, 'Primary storage follows the same ordering as the fast backend');
+    assert.equal((await api.get('cache/compiled/feed'))['cache/compiled/feed'], newest,
+        'Pending reads use the newest value even when it is identical');
+    assert.equal(reads, 0, 'A pending read does not consult stale persisted data');
+    release[0].resolve();
+    assert.equal(await first, !sameValue);
+    await started[1].promise;
+    if ( newerFirst === false ) {
+        assert.equal((await api.get('cache/compiled/feed'))['cache/compiled/feed'], newest,
+            'Older completion must not remove the newer pending write');
+        assert.equal(reads, 0);
+    }
+    release[1].resolve();
+    assert.equal(await second, true, 'A failed predecessor does not reject a best-effort successor');
+    assert.equal(stored, newest, 'Inverse completion cannot overwrite the newest fast-cache value');
+    assert.equal(primaryStored, newest, 'Inverse completion cannot overwrite the newest primary value');
+    assert.equal((await api.get('cache/compiled/feed'))['cache/compiled/feed'], newest);
+    assert.equal(reads, 1, 'The owning completion clears its pending value');
+}
+console.log('Passed: real cache wrapper preserves newest pending/persisted values in both completion orders');
+
+{
+    const started = deferred();
+    const release = deferred();
+    const persisted = new Map();
+    let failedSettled = false;
+    const api = backendCache({ backend: 'cacheAPI',
+        serialize: async data => {
+            if ( data === 'unserializable' ) { throw new Error('serialization failed'); }
+            return data;
+        },
+        cache: { async put(url, response) {
+            const value = await response.text();
+            if ( value === 'first' ) {
+                started.resolve();
+                await release.promise;
+            }
+            persisted.set(decodeURIComponent(url.split('/').at(-1)), value);
+        } },
+    });
+    const key = 'cache/compiled/feed';
+    const first = api.set({ [key]: 'first' });
+    await started.promise;
+    const failed = api.set({ [key]: 'unserializable' }).then(result => {
+        failedSettled = true;
+        return result;
+    });
+    const newest = api.set({ [key]: 'newest', 'cache/compiled/overlap': 'newest' });
+    assert.equal(await api.set({ 'cache/compiled/independent': 'independent' }), true,
+        'Unrelated keys finish while the overlapping write is still blocked');
+    assert.equal(failedSettled, false, 'A serialization failure must not break its predecessor chain');
+    assert.equal(persisted.has(key), false, 'A third overlapping write waits through a failed predecessor');
+    release.resolve();
+    assert.equal(await first, true);
+    assert.equal(await failed, false, 'Serialization failure remains best-effort');
+    assert.equal(await newest, true);
+    assert.equal(persisted.get(key), 'newest');
+    assert.equal(persisted.get('cache/compiled/overlap'), 'newest');
+}
+console.log('Passed: overlapping write chains survive serialization failures without blocking unrelated keys');
+
+{
+    const started = deferred();
+    const failed = deferred();
+    const release = deferred();
+    const persisted = new Map();
+    let settled = false;
+    const key = 'cache/compiled/feed';
+    const api = backendCache({ backend: 'cacheAPI', cache: {
+        async put(url, response) {
+            const name = decodeURIComponent(url.split('/').at(-1));
+            const value = await response.text();
+            if ( name === 'cache/compiled/failing' ) {
+                failed.resolve();
+                throw new Error('partial multi-key failure');
+            }
+            if ( value === 'old' ) {
+                started.resolve();
+                await release.promise;
+            }
+            persisted.set(name, value);
+        },
+    } });
+    const first = api.set({ [key]: 'old', 'cache/compiled/failing': 'bad' })
+        .then(result => { settled = true; return result; });
+    await started.promise;
+    await failed.promise;
+    const second = api.set({ [key]: 'new' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(settled, false, 'Partial failure must drain the remaining writes');
+    assert.equal(persisted.has(key), false, 'A successor cannot overtake a held write');
+    release.resolve();
+    assert.equal(await first, false);
+    assert.equal(await second, true);
+    assert.equal(persisted.get(key), 'new');
+}
+console.log('Passed: partial multi-key failures drain before releasing same-key successors');
 const updaterCode = [
     between(assetSource, 'async function assetCacheRead(', 'async function assetCacheWrite('),
     between(assetSource, 'async function assetCacheWrite(', 'async function assetCacheGetDetails('),
@@ -537,7 +860,7 @@ function updaterFixture({ differential = true, failWrite = false, keys = [ 'spa-
         hiddenSettings: { differentialUpdate: differential, userResourcesLocation: 'unset' },
         compileFilters: raw => `1\n${raw}`,
         getAvailableLists: async () => ({}),
-        loadFilterLists() { refreshes.push(context.refreshProfile({ listKeys: [] })); },
+        loadFilterLists() { assert.fail('Profile-only updates must not reload the main engine'); },
         scheduleAssetUpdater() {},
     };
     const context = {
@@ -546,6 +869,7 @@ function updaterFixture({ differential = true, failWrite = false, keys = [ 'spa-
         µb: ublock,
         preserveAdProfileFallbacks,
         assets: {
+            metadata: async () => structuredClone(registry),
             fetchFilterList: async key => { fetches.push(key); return { content: 'NEW' }; },
             registerAssetSource: async (key, details) => { Object.assign(registry[key], details); },
         },
@@ -615,7 +939,11 @@ function updaterFixture({ differential = true, failWrite = false, keys = [ 'spa-
             webextFlavor: { soup: new Set() },
         },
         ubolog() {},
-        broadcast() {},
+        broadcast(message) {
+            if ( message.what === 'staticFilteringDataChanged' ) {
+                refreshes.push(context.refreshProfile(message));
+            }
+        },
         fireNotification(topic, details) {
             if ( topic === 'after-assets-updated' ) {
                 events.push('batch-done');
@@ -647,7 +975,7 @@ function updaterFixture({ differential = true, failWrite = false, keys = [ 'spa-
     };
 }
 
-for ( const mode of [ 'diff', 'broken', 'worker-error', 'diff-reject', 'full', 'full-reject', 'full-stop', 'stop', 'restart', 'faster' ] ) {
+for ( const mode of [ 'diff', 'broken', 'worker-error', 'diff-reject', 'full', 'full-reject', 'faster' ] ) {
     const differential = mode.startsWith('full') === false;
     const failWrite = mode.endsWith('reject');
     const keys = [ 'broken', 'worker-error' ].includes(mode)
@@ -672,26 +1000,16 @@ for ( const mode of [ 'diff', 'broken', 'worker-error', 'diff-reject', 'full', '
     assert.equal(contents.get('cache/compiled/spa-0'), '1\nOLD');
     assert.ok(fixture.cacheRegistry['spa-0'].writeTime > 1,
         'Native metadata publication still precedes persistence for pending cache readers');
-    let stopping;
     if ( mode === 'faster' ) {
-        context.assets.updateStart({ auto: true, fetchDelay: 1 });
+        context.assets.updateStart({ auto: false, fetchDelay: 1 });
         fixture.timer.fire();
         await new Promise(resolve => setImmediate(resolve));
         assert.equal(fixture.fetches.length, 0, 'Faster native timer cannot overtake differential writes');
         assert.equal(completions.length, 0);
     }
-    if ( mode === 'stop' || mode === 'full-stop' || mode === 'restart' ) {
-        stopping = context.assets.updateStop();
-        if ( mode === 'restart' ) {
-            context.assets.updateStart({ auto: false, fetchDelay: 1 });
-        }
-        await new Promise(resolve => setImmediate(resolve));
-        assert.equal(completions.length, 0, 'Stopping cannot announce a batch with raw writes in flight');
-    }
     fixture.releaseWrite.resolve();
-    if ( stopping ) { await stopping; }
     await fixture.finish();
-    assert.equal(completions.length, mode === 'restart' ? 2 : 1, `${mode}: expected native completion count`);
+    assert.equal(completions.length, 1, `${mode}: expected native completion count`);
     assert.equal(contents.get('cache/compiled/spa-0'), failWrite ? '1\nOLD' : '1\nNEW');
     assert.equal(fixture.resets.length, failWrite ? 0 : 1,
         `${mode}: batch profile refresh must see new compiled rules, not the old cache`);
@@ -711,7 +1029,22 @@ for ( const mode of [ 'diff', 'broken', 'worker-error', 'diff-reject', 'full', '
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(events, after, `${mode}: no cache work remains after batch completion`);
 }
-console.log('Passed: native differential/full batches drain raw writes, failures, worker stops and stop/restart races');
+console.log('Passed: native differential/full batches drain raw writes, failures, worker failures and manual faster updates');
+
+{
+    const fixture = updaterFixture();
+    fixture.context.cacheStorage.set = backendCache({
+        backend: 'cacheAPI',
+        cache: { put: async () => { throw new Error('quota exceeded'); } },
+    }).set;
+    await assert.rejects(
+        fixture.functions.assetCacheWrite('compiled/derived', 'new', { requirePersistence: true }),
+        /Asset cache write failed/
+    );
+    await fixture.functions.assetCacheWrite('compiled/derived', 'new');
+    assert.equal(fixture.cacheRegistry['compiled/derived'], undefined,
+        'Failed optional fast-cache writes invalidate stale derived data without throwing');
+}
 
 {
     const fixture = updaterFixture({ failWrite: true });

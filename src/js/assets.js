@@ -1387,9 +1387,7 @@ function updateFirst() {
     updaterUpdated.length = 0;
     updaterPromise = diffUpdater().catch(reason => {
         ubolog(reason);
-    }).then(( ) => {
-        if ( updaterStatus === 'updating' ) { return updateNext(); }
-    }).catch(reason => { ubolog(reason); });
+    }).then(updateNext).catch(reason => { ubolog(reason); });
 }
 
 async function getUpdateCandidates() {
@@ -1429,7 +1427,6 @@ async function getUpdateCandidates() {
 
 async function updateNext() {
     const toUpdate = await getUpdateCandidates();
-    if ( updaterStatus !== 'updating' ) { return; }
     const now = Date.now();
     const toHardUpdate = [];
 
@@ -1471,9 +1468,7 @@ async function updateNext() {
         }
     }
 
-    if ( updaterStatus === 'updating' ) {
-        updaterTimer.on(updaterAssetDelay);
-    }
+    updaterTimer.on(updaterAssetDelay);
 }
 
 const updaterTimer = vAPI.defer.create(() => {
@@ -1497,12 +1492,6 @@ function updateDone() {
 }
 
 assets.updateStart = function(details) {
-    if ( updaterStatus === 'stopping' ) {
-        return updaterPromise.then(() => {
-            if ( updaterStatus === 'stopping' ) { updateDone(); }
-            assets.updateStart(details);
-        });
-    }
     const oldUpdateDelay = updaterAssetDelay;
     const newUpdateDelay = typeof details.fetchDelay === 'number'
         ? details.fetchDelay
@@ -1518,12 +1507,10 @@ assets.updateStart = function(details) {
     updateFirst();
 };
 
-assets.updateStop = async function() {
+assets.updateStop = function() {
     updaterTimer.off();
     if ( updaterStatus !== undefined ) {
-        updaterStatus = 'stopping';
-        await updaterPromise;
-        if ( updaterStatus === 'stopping' ) { updateDone(); }
+        updateDone();
     }
 };
 

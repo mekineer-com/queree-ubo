@@ -13,23 +13,39 @@
 import { CompiledListReader } from '../static-filtering-io.js';
 import { FilteringContext } from '../filtering-context.js';
 import publicSuffixList from '../../lib/publicsuffixlist/publicsuffixlist.js';
+import { shouldStrictBlock } from '../strict-blocking.js';
 import staticNetFilteringEngine from '../static-net-filtering.js';
 
 const fctxt = new FilteringContext();
 let ready = false;
 
 function matchRequest(details) {
+    fctxt.redirectURL = undefined;
     fctxt.fromDetails(details)
         .setMethod(details.method)
         .setIPAddress(details.ipaddress)
         .setTabOrigin(details.tabOriginURL || details.originURL);
-    const result = staticNetFilteringEngine.matchRequest(
-        fctxt
-    );
-    return {
-        result,
-        raw: staticNetFilteringEngine.toLogData()?.raw || '',
-    };
+    if ( fctxt.itype !== fctxt.MAIN_FRAME ) {
+        const result = staticNetFilteringEngine.matchRequest(fctxt);
+        return {
+            result,
+            raw: staticNetFilteringEngine.toLogData()?.raw || '',
+        };
+    }
+    const { result, logData } = shouldStrictBlock(fctxt, false);
+    const response = { result, raw: logData?.raw || '' };
+    if ( result === 1 ) { return response; }
+
+    // Keep native non-blocked modifier order; never skip a canceled root.
+    staticNetFilteringEngine.transformURL(fctxt);
+    if ( staticNetFilteringEngine.hasQuery(fctxt) ) {
+        staticNetFilteringEngine.filterQuery(fctxt);
+    }
+    staticNetFilteringEngine.urlSkip(fctxt, false);
+    if ( fctxt.redirectURL !== undefined ) {
+        response.redirectURL = fctxt.redirectURL;
+    }
+    return response;
 }
 
 function matchHeaders(details, responseHeaders, requestHeaders) {

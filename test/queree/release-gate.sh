@@ -2,7 +2,7 @@
 set -eu
 
 work=$(mktemp -d /tmp/queree-release-gate.XXXXXX)
-cleanup() { find "$work" -depth -delete; }
+cleanup() { chmod -R u+w "$work"; find "$work" -depth -delete; }
 trap cleanup EXIT HUP INT TERM
 
 mkdir -p "$work/tools" "$work/src/js/queree" "$work/dist"
@@ -10,55 +10,201 @@ cp tools/check-queree-policy-revision.sh "$work/tools/"
 cat >"$work/src/js/queree/policy.js" <<'EOF'
 export const decisionPolicyRevision = 'policy-1';
 EOF
-printf '1.0.0\n' >"$work/dist/version"
+printf '2.2.8\n' >"$work/dist/version"
 git -C "$work" init -q
 git -C "$work" config user.name test
 git -C "$work" config user.email test@example.invalid
 git -C "$work" add .
 git -C "$work" commit -qm baseline
 
-QUEREE_PREVIOUS_RELEASE=FIRST_RELEASE "$work/tools/check-queree-policy-revision.sh"
-git -C "$work" tag queree-v1.0.0
-printf '1.0.1\n' >"$work/dist/version"
+expect_failure() {
+    expected=$1
+    if output=$("$work/tools/check-queree-policy-revision.sh" 2>&1); then
+        echo "Gate accepted: $expected" >&2
+        exit 1
+    fi
+    printf '%s\n' "$output" | grep -q "$expected"
+}
+
+# An old environment setting must not bypass the actual release baseline.
+export QUEREE_PREVIOUS_RELEASE=FIRST_RELEASE
+expect_failure 'Missing completed release baseline'
+git -C "$work" tag queree-v2.2.8
+expect_failure 'version must increase'
+printf '2.2.9\n' >"$work/dist/version"
 printf 'documentation\n' >"$work/README.md"
 git -C "$work" add .
 git -C "$work" commit -qm documentation
-QUEREE_PREVIOUS_RELEASE=queree-v1.0.0 "$work/tools/check-queree-policy-revision.sh"
+"$work/tools/check-queree-policy-revision.sh"
 
 printf 'settings UI\n' >"$work/src/queree.html"
 git -C "$work" add .
 git -C "$work" commit -qm ui
-QUEREE_PREVIOUS_RELEASE=queree-v1.0.0 "$work/tools/check-queree-policy-revision.sh"
+"$work/tools/check-queree-policy-revision.sh"
 
-printf 'package transform\n' >"$work/tools/make-firefox.sh"
+# Exercise every watched path independently, including the omitted catalog and
+# runtime dependencies. Removing each fixture keeps later checks independent.
+for path in \
+    assets/assets.json \
+    assets/queree/adult-lists/domains.txt \
+    assets/queree/website-lists/urls.txt \
+    src/js/queree/controller.js \
+    src/js/assets.js \
+    src/js/background.js \
+    src/js/biditrie.js \
+    src/js/cachestorage.js \
+    src/js/filtering-context.js \
+    src/js/hntrie.js \
+    src/js/regex-analyzer.js \
+    src/js/static-filtering-io.js \
+    src/js/static-filtering-parser.js \
+    src/js/static-net-filtering.js \
+    src/js/strict-blocking.js \
+    src/js/start.js \
+    src/js/storage.js \
+    src/js/tasks.js \
+    src/js/text-utils.js \
+    src/js/traffic.js \
+    src/js/uri-utils.js \
+    src/js/urlskip.js \
+    src/lib/publicsuffixlist/publicsuffixlist.js \
+    src/lib/punycode.js \
+    src/lib/regexanalyzer/regex.js \
+    src/background.html \
+    src/queree-engine.html \
+    platform/firefox/manifest.json \
+    platform/common/vapi-common.js \
+    platform/firefox/vapi-background.js \
+    tools/copy-common-files.sh \
+    tools/make-assets.sh \
+    tools/make-firefox-meta.py \
+    tools/make-firefox.sh \
+    tools/queree-inspect.mjs \
+    tools/queree-webdriver.mjs \
+    tools/queree-release-sources.lock
+do
+    mkdir -p "$work/$(dirname "$path")"
+    printf 'verdict input\n' >"$work/$path"
+    git -C "$work" add .
+    git -C "$work" commit -qm "change $path"
+    expect_failure 'without a decisionPolicyRevision bump'
+    printf '%s\n' "$output" | grep -Fq "$path"
+    rm "$work/$path"
+    git -C "$work" add .
+    git -C "$work" commit -qm "remove $path fixture"
+done
+
+for snapshot in adguard-ads.txt popupads.txt easylist-spanish.txt; do
+    printf 'refreshed ad snapshot\n' >"$work/assets/queree/$snapshot"
+done
 git -C "$work" add .
-git -C "$work" commit -qm packaging
-if output=$(QUEREE_PREVIOUS_RELEASE=queree-v1.0.0 \
-    "$work/tools/check-queree-policy-revision.sh" 2>&1); then
-    echo "Gate accepted packaging changes without a revision bump" >&2
-    exit 1
-fi
-printf '%s\n' "$output" | grep -q 'without a decisionPolicyRevision bump'
-rm "$work/tools/make-firefox.sh"
-git -C "$work" add .
-git -C "$work" commit -qm remove-packaging-fixture
-QUEREE_PREVIOUS_RELEASE=queree-v1.0.0 "$work/tools/check-queree-policy-revision.sh"
+git -C "$work" commit -qm snapshots
+"$work/tools/check-queree-policy-revision.sh"
 
 printf 'verdict logic\n' >"$work/src/js/queree/controller.js"
 git -C "$work" add .
 git -C "$work" commit -qm logic
-if output=$(QUEREE_PREVIOUS_RELEASE=queree-v1.0.0 \
-    "$work/tools/check-queree-policy-revision.sh" 2>&1); then
-    echo "Gate accepted policy changes without a revision bump" >&2
-    exit 1
-fi
-printf '%s\n' "$output" | grep -q 'without a decisionPolicyRevision bump'
+expect_failure 'without a decisionPolicyRevision bump'
 
 sed -i "s/policy-1/policy-2/" "$work/src/js/queree/policy.js"
 git -C "$work" add .
 git -C "$work" commit -qm revision
-QUEREE_PREVIOUS_RELEASE=queree-v1.0.0 "$work/tools/check-queree-policy-revision.sh"
-echo "Passed: release gate requires explicit baseline and policy revision"
+"$work/tools/check-queree-policy-revision.sh"
+git -C "$work" tag queree-v2.2.9
+printf '2.2.10\n' >"$work/dist/version"
+printf 'new verdict logic\n' >>"$work/src/js/queree/controller.js"
+git -C "$work" add .
+git -C "$work" commit -qm next-release
+expect_failure 'without a decisionPolicyRevision bump'
+sed -i 's/policy-2/policy-3/' "$work/src/js/queree/policy.js"
+git -C "$work" add .
+git -C "$work" commit -qm next-revision
+"$work/tools/check-queree-policy-revision.sh"
+echo "Passed: release gate uses completed baselines, watches verdict inputs and exempts ad snapshots"
+
+# Run the release lifecycle in the disposable repo with simulated test/build
+# output, not the extension build or its dependency checkouts.
+cp tools/make-queree-private-release.sh "$work/tools/"
+deps="$work/dist/build"
+mkdir -p "$deps/uAssets/main/src/technologies" "$work/bin" \
+    "$work/src/js/queree/vendor" "$work/test/queree/fixtures"
+for path in LICENSE README.md schema.json src/categories.json src/technologies/a.json; do
+    printf '{}\n' >"$deps/uAssets/main/$path"
+done
+git -C "$deps/uAssets/main" init -q
+git -C "$deps/uAssets/main" config user.name test
+git -C "$deps/uAssets/main" config user.email test@example.invalid
+git -C "$deps/uAssets/main" add .
+git -C "$deps/uAssets/main" commit -qm dependency-fixture
+dependency_commit=$(git -C "$deps/uAssets/main" rev-parse HEAD)
+mkdir -p "$deps/queree-release-sources"
+cp -R "$deps/uAssets/main" "$deps/uAssets/prod"
+cp -R "$deps/uAssets/main" "$deps/queree-release-sources/opentechalyzer"
+cp -R "$deps/uAssets/main" "$deps/queree-release-sources/webappanalyzer"
+cat >"$work/tools/queree-release-sources.lock" <<EOF
+UASSETS_MAIN_COMMIT=$dependency_commit
+UASSETS_PROD_COMMIT=$dependency_commit
+OPENTECHALYZER_COMMIT=$dependency_commit
+WEBAPPANALYZER_COMMIT=$dependency_commit
+EOF
+printf 'dist/build/\ndist/releases/\nbin/\n' >"$work/.gitignore"
+printf '{"type":"module"}\n' >"$work/package.json"
+printf 'export default { categories: {} };\n' \
+    >"$work/src/js/queree/vendor/domain-index-data.js"
+printf 'export const promotionSources = [];\n' \
+    >"$work/src/js/queree/vendor/website-lists.js"
+mkdir -p "$work/src/js/queree/vendor/ublacklist"
+printf '// matcher fixture\n' >"$work/src/js/queree/vendor/ublacklist/match-pattern.js"
+for path in LICENSE.txt THIRD_PARTY_NOTICES.txt QUEREE_BUILDING.md \
+    QUEREE_PRIVACY.md assets/queree/easylist-spanish.txt; do
+    printf 'fixture\n' >"$work/$path"
+done
+cat >"$work/bin/npm" <<'EOF'
+#!/bin/sh
+exit "${TEST_RELEASE_FAILURE:-0}"
+EOF
+chmod +x "$work/bin/npm"
+cat >"$work/tools/make-firefox.sh" <<'EOF'
+#!/bin/sh
+python3 - <<'PY'
+import json
+from pathlib import Path
+from zipfile import ZipFile
+
+build = Path('dist/build')
+build.mkdir(parents=True, exist_ok=True)
+(build / 'uBlock0.firefox').mkdir()
+with ZipFile(build / 'uBlock0.firefox.xpi', 'w') as archive:
+    archive.writestr('manifest.json', json.dumps({
+        'name': 'uBlock Origin + Quer.ee',
+        'version': Path('dist/version').read_text().strip(),
+        'browser_specific_settings': {'gecko': {'id': 'queree@mekineer.com'}},
+    }))
+    for name in ('LICENSE.txt', 'THIRD_PARTY_NOTICES.txt'):
+        archive.write(name)
+PY
+EOF
+sed -i 's/policy-3/policy-4/' "$work/src/js/queree/policy.js"
+git -C "$work" add .
+git -C "$work" commit -qm release-fixture
+git -C "$work" branch upstream/master
+if output=$(PATH="$work/bin:$PATH" TEST_RELEASE_FAILURE=1 \
+    bash "$work/tools/make-queree-private-release.sh" 2>&1); then
+    echo "Release ignored failing tests" >&2
+    exit 1
+fi
+[ -z "$(git -C "$work" tag -l queree-v2.2.10)" ]
+PATH="$work/bin:$PATH" bash "$work/tools/make-queree-private-release.sh"
+[ "$(git -C "$work" rev-parse queree-v2.2.10)" = \
+    "$(git -C "$work" rev-parse HEAD)" ]
+release=$(find "$work/dist/releases" -name SHA256SUMS)
+(cd "$(dirname "$release")" && sha256sum -c SHA256SUMS)
+printf '2.2.11\n' >"$work/dist/version"
+printf 'later verdict logic\n' >>"$work/src/js/queree/controller.js"
+git -C "$work" add .
+git -C "$work" commit -qm after-release
+expect_failure 'without a decisionPolicyRevision bump'
+echo "Passed: only completed private releases establish the next baseline"
 
 meta="$work/firefox-meta"
 mkdir -p "$meta/tools" "$meta/dist" "$meta/build/_locales"

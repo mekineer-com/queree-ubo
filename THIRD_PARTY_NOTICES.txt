@@ -110,11 +110,12 @@ Quer.ee loads it through uBO's native asset and filtering machinery.
 
 EasyList Spanish
 ----------------
-The unchanged test fixture comes from:
+The bundled fallback snapshot comes from:
 https://easylist-downloads.adblockplus.org/easylistspanish.txt
 It retains its source header and license link. EasyList's dual GPLv3/CC-BY-SA
 licensing is documented at https://easylist.to/pages/licence.html.
-The runtime subscription uses uBO's existing EasyList Spanish asset.
+The runtime subscription uses uBO's existing EasyList Spanish asset, with the
+bundled snapshot available when the remote source is unavailable.
 
 HaGeZi NSFW
 ------------

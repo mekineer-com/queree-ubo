@@ -472,7 +472,11 @@ onBroadcast(msg => {
     const newSet = new Set(newKeys);
     // Purge unused filter lists from cache.
     for ( const oldKey of oldKeys ) {
-        if ( newSet.has(oldKey) === false ) {
+        if (
+            newSet.has(oldKey) === false &&
+            (this.userSettings.quereeEnabled !== true ||
+                this.quereeFilterLists.has(oldKey) === false)
+        ) {
             this.removeFilterList(oldKey);
         }
     }
@@ -1651,7 +1655,9 @@ onBroadcast(msg => {
         // https://github.com/gorhill/uBlock/issues/2585
         //   Whenever an asset is overwritten, the current selfie is quite
         //   likely no longer valid.
-        this.selfieManager.destroy();
+        if ( quereeProfileAsset === false || this.selectedFilterLists.includes(details.assetKey) ) {
+            this.selfieManager.destroy();
+        }
         return;
     }
 
@@ -1668,14 +1674,27 @@ onBroadcast(msg => {
     // Reload all filter lists if needed.
     if ( topic === 'after-assets-updated' ) {
         if ( details.assetKeys.length !== 0 ) {
+            const mainEngineChanged = details.assetKeys.some(key =>
+                this.quereeFilterLists.has(key) === false ||
+                this.selectedFilterLists.includes(key)
+            );
             // https://github.com/gorhill/uBlock/pull/2314#issuecomment-278716960
-            if (
-                this.hiddenSettings.userResourcesLocation !== 'unset' ||
-                vAPI.webextFlavor.soup.has('devbuild')
-            ) {
-                redirectEngine.invalidateResourcesSelfie(io);
+            if ( mainEngineChanged ) {
+                if (
+                    this.hiddenSettings.userResourcesLocation !== 'unset' ||
+                    vAPI.webextFlavor.soup.has('devbuild')
+                ) {
+                    redirectEngine.invalidateResourcesSelfie(io);
+                }
+                this.loadFilterLists();
+            } else {
+                broadcast({
+                    what: 'staticFilteringDataChanged',
+                    parseCosmeticFilters: this.userSettings.parseAllABPHideFilters,
+                    ignoreGenericCosmeticFilters: this.userSettings.ignoreGenericCosmeticFilters,
+                    listKeys: details.assetKeys,
+                });
             }
-            this.loadFilterLists();
         }
         this.scheduleAssetUpdater();
         broadcast({

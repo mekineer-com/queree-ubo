@@ -54,10 +54,10 @@ the installed build. Publish immutable signed XPI and matching-source URLs
 before replacing that update manifest. Existing private builds without this
 update URL require one manual installation of the first signed release.
 
-Release preparation requires an explicit policy baseline. Use
-`QUEREE_PREVIOUS_RELEASE=FIRST_RELEASE` only for the first signed release; later
-releases name the preceding tag, such as `queree-v2.0.0`. Verdict-relevant code
-or filter changes fail the release unless `decisionPolicyRevision` changed.
+Release preparation compares against the latest completed `queree-v<version>`
+tag. The private-release script creates the next tag only after verification.
+Verdict-relevant changes require a `decisionPolicyRevision` bump; routine ad
+snapshot refreshes do not.
 
 ## Commerce Fingerprint Provenance
 

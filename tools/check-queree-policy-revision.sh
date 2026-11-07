@@ -2,9 +2,8 @@
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-previous=${QUEREE_PREVIOUS_RELEASE:-}
-[ -n "$previous" ] || {
-    echo "Set QUEREE_PREVIOUS_RELEASE to FIRST_RELEASE or the prior queree-v* tag" >&2
+previous=$(git -C "$ROOT" describe --tags --match 'queree-v*' --abbrev=0 HEAD) || {
+    echo "Missing completed release baseline: tag the last built release queree-v<version>" >&2
     exit 1
 }
 
@@ -16,29 +15,6 @@ policy_revision() {
 current_revision=$(policy_revision HEAD)
 [ -n "$current_revision" ] || {
     echo "Current decisionPolicyRevision is missing" >&2
-    exit 1
-}
-
-if [ "$previous" = FIRST_RELEASE ]; then
-    [ -z "$(git -C "$ROOT" tag -l 'queree-v*')" ] || {
-        echo "FIRST_RELEASE is invalid after a Quer.ee release tag exists" >&2
-        exit 1
-    }
-    echo "Policy baseline accepted for first Quer.ee release: $current_revision"
-    exit 0
-fi
-
-case "$previous" in
-    queree-v*) ;;
-    *) echo "Previous release must be a queree-v* tag" >&2; exit 1 ;;
-esac
-previous_commit=$(git -C "$ROOT" rev-parse --verify --quiet \
-    "refs/tags/$previous^{commit}") || {
-    echo "Previous release tag does not exist: $previous" >&2
-    exit 1
-}
-git -C "$ROOT" merge-base --is-ancestor "$previous_commit" HEAD || {
-    echo "Previous release is not an ancestor of HEAD: $previous" >&2
     exit 1
 }
 
@@ -60,20 +36,25 @@ if new_parts + (0,) * (width - len(new_parts)) <= old_parts + (0,) * (width - le
 PY
 
 changed=$(git -C "$ROOT" diff --name-only "$previous"..HEAD -- \
-    assets/queree \
-    src/assets/queree \
+    assets/assets.json \
+    assets/queree/adult-lists \
+    assets/queree/website-lists \
     src/js/queree \
     src/js/assets.js \
     src/js/background.js \
     src/js/biditrie.js \
+    src/js/cachestorage.js \
     src/js/filtering-context.js \
     src/js/hntrie.js \
     src/js/regex-analyzer.js \
     src/js/static-filtering-io.js \
     src/js/static-filtering-parser.js \
     src/js/static-net-filtering.js \
+    src/js/strict-blocking.js \
+    src/js/start.js \
     src/js/storage.js \
     src/js/tasks.js \
+    src/js/text-utils.js \
     src/js/traffic.js \
     src/js/uri-utils.js \
     src/js/urlskip.js \
@@ -83,6 +64,7 @@ changed=$(git -C "$ROOT" diff --name-only "$previous"..HEAD -- \
     src/background.html \
     src/queree-engine.html \
     platform/firefox/manifest.json \
+    platform/common/vapi-common.js \
     platform/firefox/vapi-background.js \
     tools/copy-common-files.sh \
     tools/make-assets.sh \

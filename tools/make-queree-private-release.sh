@@ -78,7 +78,7 @@ OpenTechalyzer: $OPENTECHALYZER_COMMIT
 WebAppAnalyzer: $WEBAPPANALYZER_COMMIT
 AdGuard Base snapshot SHA-256: $(sha256sum "$source_root/assets/queree/adguard-ads.txt" | cut -d' ' -f1)
 HaGeZi Pop-Up Ads snapshot SHA-256: $(sha256sum "$source_root/assets/queree/popupads.txt" | cut -d' ' -f1)
-EasyList Spanish test fixture SHA-256: $(sha256sum "$source_root/test/queree/fixtures/easylist-spanish.txt" | cut -d' ' -f1)
+EasyList Spanish snapshot SHA-256: $(sha256sum "$source_root/assets/queree/easylist-spanish.txt" | cut -d' ' -f1)
 EOF
 SOURCE_ROOT="$source_root" node --input-type=module <<'EOF' >> "$source_root/SOURCE-MANIFEST.txt"
 import { pathToFileURL } from 'node:url';
@@ -161,4 +161,5 @@ rm "$source_root/dist/build/uBlock0.firefox.xpi"
     SOURCE-MANIFEST.txt > SHA256SUMS)
 chmod -R a-w "$release"
 
+git -C "$ROOT" tag "queree-v$version" "$commit"
 echo "Private release created: $release"

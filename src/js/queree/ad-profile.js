@@ -35,18 +35,31 @@ export const popupAdsAsset = {
     updateAfter: 8 / 24,
 };
 
+const bundledFallbacks = {
+    'adguard-generic': 'assets/queree/adguard-ads.txt',
+    'spa-0': 'assets/queree/easylist-spanish.txt',
+};
+
 export function preserveAdProfileFallbacks(sources) {
-    const adguard = sources['adguard-generic'];
-    if ( adguard === undefined ) { return; }
-    const urls = [].concat(adguard.contentURL || []);
-    const fallback = 'assets/queree/adguard-ads.txt';
-    if ( urls.includes(fallback) ) { return; }
-    adguard.contentURL = [ ...urls, fallback ];
+    const changed = [];
+    for ( const [ key, fallback ] of Object.entries(bundledFallbacks) ) {
+        const source = sources[key];
+        if ( source === undefined ) { continue; }
+        const urls = [].concat(source.contentURL || []);
+        if ( urls.includes(fallback) ) { continue; }
+        source.contentURL = [ ...urls, fallback ];
+        changed.push(key);
+    }
+    return changed;
 }
 
 export async function initializeAdProfileAssets(ublock, assets) {
     if ( ublock.quereeFilterLists.size !== 0 ) { return; }
     await assets.registerAssetSource(popupAdsAssetKey, popupAdsAsset);
+    const sources = await assets.metadata();
+    for ( const key of preserveAdProfileFallbacks(sources) ) {
+        await assets.registerAssetSource(key, { contentURL: sources[key].contentURL });
+    }
     // Also initialize native bad-list data when ordinary filters used a selfie.
     await ublock.getAvailableLists();
     for ( const key of requiredLists ) { ublock.quereeFilterLists.add(key); }
