@@ -1419,6 +1419,7 @@ export function filterInspectionHeaders(
             const name = header.name.toLowerCase();
             if (
                 name === 'content-disposition' &&
+                (statusCode < 300 || statusCode >= 400) &&
                 /(?:^|;)\s*attachment(?:;|$)/i.test(header.value || '')
             ) {
                 downloadable = true;
