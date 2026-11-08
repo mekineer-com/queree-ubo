@@ -98,7 +98,7 @@ const server = createServer((request, response) => {
         response.setHeader('content-type', 'text/html; charset=utf-8');
         const kind = request.url.slice('/shopping/'.length);
         const extra = kind === 'software'
-            ? '<script>window.Shopify = { shop: "fictional" };</script>'
+            ? '<script>window.Shopify = { shop: "fictional" }; window.ShopifyAnalytics = {};</script>'
             : kind === 'offer'
                 ? '<script type="application/ld+json">{"@type":"Product","name":"Fictional bowl","offers":{"@type":"Offer","price":"12.00"}}</script>'
                 : kind === 'ad'
