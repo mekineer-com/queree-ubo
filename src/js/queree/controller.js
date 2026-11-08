@@ -342,14 +342,6 @@ async function candidateRecord(job, navigationId, url) {
         scheduleCompletion(job);
         return;
     }
-    try {
-        const decision = malwareDecision(job, withoutTextDirective(tab.url));
-        if ( decision !== undefined ) { return decision; }
-    } catch (reason) {
-        return record(job, 'unresolved', [ {
-            kind: 'malware_profile_unavailable', detail: String(reason),
-        } ]);
-    }
     const result = record(job, 'candidate');
     result.shopping_signals = job.shoppingSignals === true;
     result.url = result.final_url = withoutTextDirective(tab.url);
@@ -1220,6 +1212,7 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
             }
             return pending.then(result => ({ ...result, id: item.id }));
         }).map(pending => Promise.resolve(pending).then(result => {
+            result = recheckMalwareResult(result);
             if ( result.cached !== true ) {
                 enqueueObservations([ result ]).catch(( ) => { });
             }
@@ -1300,6 +1293,21 @@ function malwareDecision(item, url = item.url) {
     if ( match.result === 1 ) {
         return { ...record(item, 'exclude', [ malwareReason(requestURL, match) ]), url, final_url: url };
     }
+}
+
+function recheckMalwareResult(result) {
+    if ( result.verdict !== 'candidate' ) { return result; }
+    let decision;
+    try {
+        decision = malwareDecision(result);
+        if ( decision === undefined ) { return result; }
+    } catch (reason) {
+        decision = record(result, 'unresolved', [ {
+            kind: 'malware_profile_unavailable', detail: String(reason),
+        } ]);
+    }
+    // This runs after cache/server replies and asynchronous tab cleanup.
+    return { ...decision, original_url: result.original_url, final_url: result.final_url || result.url };
 }
 
 export function filterInspectionRequest(fctxt, details, replay = false) {

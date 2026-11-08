@@ -1573,7 +1573,7 @@ const challengePatterns = vm.runInNewContext(controller.slice(
 ) + ';({ challengeTitle, challengeURL })');
 const captureCandidate = vm.runInNewContext('(' + candidateRecordCode + ')', {
     ...challengePatterns,
-    malwareDecision: () => undefined,
+    malwareDecision: () => undefined, recheckMalwareResult: result => result,
     browser: { tabs: {
         executeScript: async () => {
             captureCalls += 1;
@@ -1793,7 +1793,7 @@ function recoveryFixture(targetURL = url) {
             ...clock, URL, withoutTextDirective, domainFromHostname,
             matchMalwareRequest: () => ({ result: 0 }),
             matchMalwareHeaders: () => ({ result: 0 }),
-            malwareDecision: () => undefined,
+            malwareDecision: () => undefined, recheckMalwareResult: result => result,
             isLANAddress: () => false,
             browser: {
                 tabs: {
@@ -3129,7 +3129,7 @@ const bundledContext = {
     loadEngine: async () => {},
     loadMalwareEngine: async () => {},
     getMalwareGeneration: () => 0,
-    malwareDecision: () => undefined,
+    malwareDecision: () => undefined, recheckMalwareResult: result => result,
     deterministicProfile: {},
     safetyExclusionReasons: () => [],
     decisionPolicyFingerprint: async () => bundledFingerprint,
@@ -3342,7 +3342,7 @@ for ( const [ url, kind ] of [
     for ( const verdict of [ undefined, 'candidate', 'exclude' ] ) {
         const prepare = vm.runInNewContext(`(${safetyPrepareCode})`, {
             getContributionEpoch: () => undefined, safetyExclusionReasons: safetyExclusions,
-            malwareDecision: () => undefined,
+            malwareDecision: () => undefined, recheckMalwareResult: result => result,
             record: (item, verdict, reasons) => ({ ...item, verdict, reasons }),
             useDecisionCache: true, cacheFingerprint: 'policy-24',
             decisionCache: { getObservation: async () => verdict === undefined ? undefined : {

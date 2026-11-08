@@ -569,7 +569,7 @@ for ( const requireSingleDomain of [ false, true ] ) {
     for ( const single_domain of [ undefined, false, true ] ) {
         const observation = { verdict: 'candidate', single_domain, shopping_signals: false, observed_at: new Date(freshnessTime).toISOString() };
         const context = {
-            malwareDecision: () => undefined,
+            malwareDecision: () => undefined, recheckMalwareResult: result => result,
             getContributionEpoch: () => undefined,
             safetyExclusionReasons: () => [],
             sourceDecision: () => undefined, deterministicExclusionReasons: () => [],
@@ -597,7 +597,7 @@ for ( const previousVerdict of [ undefined, 'candidate', 'exclude' ] ) {
         } ], adultFingerprint);
     }
     const context = {
-        malwareDecision: () => undefined,
+        malwareDecision: () => undefined, recheckMalwareResult: result => result,
         getContributionEpoch: () => undefined,
         safetyExclusionReasons: () => [ { kind: 'adult_domain', list: 'hagezi_nsfw', matched_hostname: 'listed.example' } ],
         record: (item, verdict, reasons) => ({
@@ -786,6 +786,7 @@ for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled
     let dispatches = 0;
     const context = {
         batchJobs: new Set([ searchB ]), cacheFingerprint: fingerprint,
+        recheckMalwareResult: result => result,
         currentSettings: { requireSingleDomain: false },
         normalizeShareableURL: canonicalPageURL,
         staleBatchReason: () => stale, settings: () => ({ enabled }),
