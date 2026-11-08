@@ -30,18 +30,16 @@ const sourceCategories = new Set([
     'government_education', 'professional_publication', 'commercial_corporate',
 ]);
 
-function reasonCode(reasons = []) {
-    const safety = reasons.find(reason =>
-        reason?.kind === 'adult_domain' || reason?.kind === 'scam'
-    );
-    if ( safety !== undefined ) { return safety.kind; }
-    const source = reasons.find(reason =>
-        reason?.kind === 'source_category' && sourceCategories.has(reason.category)
-    );
-    if ( source !== undefined ) { return `source_category:${source.category}`; }
+function reasonCodes(reasons = []) {
+    const codes = new Set();
     for ( const reason of reasons ) {
-        if ( exclusionKinds.has(reason?.kind) ) { return reason.kind; }
+        if ( exclusionKinds.has(reason?.kind) ) {
+            codes.add(reason.kind);
+        } else if ( reason?.kind === 'source_category' && sourceCategories.has(reason.category) ) {
+            codes.add(`source_category:${reason.category}`);
+        }
     }
+    return Array.from(codes);
 }
 
 function cachedReason(code) {
@@ -110,17 +108,22 @@ export function canonicalPageURL(rawURL) {
         : `${base.href}?${kept.join('&')}${url.hash}`;
 }
 
-function liveEntry(value, day) {
+function liveEntry(value, now) {
     return Array.isArray(value) &&
         ((value[0] === 'p' && value.length === 5 &&
             [ value[3], value[4] ].every(item => item === null || typeof item === 'boolean')) ||
             (value[0] === 'x' && value.length === 6 &&
-                (value[3] === null || cachedReason(value[3]) !== undefined) &&
+                Array.isArray(value[3]) &&
+                value[3].length <= exclusionKinds.size + sourceCategories.size &&
+                new Set(value[3]).size === value[3].length &&
+                Array.from(value[3]).every(code => cachedReason(code) !== undefined) &&
                 value.slice(4).every(item => item === null || typeof item === 'boolean'))) &&
         [ 'p', 'x' ].includes(value[0]) &&
         Number.isInteger(value[1]) &&
-        value[1] > day &&
-        Number.isFinite(value[2]);
+        value[1] > Math.floor(now / millisecondsPerDay) &&
+        Number.isFinite(value[2]) &&
+        Math.abs(value[2]) <= 8.64e15 &&
+        value[2] <= now;
 }
 
 function report(onError, reason) {
@@ -222,9 +225,9 @@ class DecisionCache {
 
     prune(entries) {
         const keys = [];
-        const day = currentDay(this.now);
+        const now = this.now();
         for ( const [ key, value ] of entries ) {
-            if ( liveEntry(value, day) ) { continue; }
+            if ( liveEntry(value, now) ) { continue; }
             entries.delete(key);
             keys.push(key);
         }
@@ -250,7 +253,7 @@ class DecisionCache {
                 const entries = await this.load();
                 const value = entries.get(key);
                 if ( value === undefined ) { return; }
-                if ( value[1] <= currentDay(this.now) ) {
+                if ( liveEntry(value, this.now()) === false ) {
                     entries.delete(key);
                     await this.storage.remove(key);
                     return;
@@ -261,7 +264,7 @@ class DecisionCache {
                     ...Object.fromEntries([ 'single_domain', 'shopping_signals' ]
                         .map((field, index) => [ field, value[index + (value[0] === 'p' ? 3 : 4)] ])
                         .filter(([ , measured ]) => typeof measured === 'boolean')),
-                    ...(value[0] === 'x' && value[3] !== null ? { reasons: [ cachedReason(value[3]) ] } : {}),
+                    ...(value[0] === 'x' && value[3].length !== 0 ? { reasons: value[3].map(cachedReason) } : {}),
                 };
             });
             this.serial = run.catch(( ) => { });
@@ -285,23 +288,24 @@ class DecisionCache {
                 const key = await decisionKey(decision.url, policyFingerprint);
                 if ( key === undefined ) { continue; }
                 const parsed = Date.parse(decision.observed_at);
-                const observed = Number.isFinite(parsed) ? parsed : writtenAt;
+                const observed = Math.min(Number.isFinite(parsed) ? parsed : writtenAt, writtenAt, this.now());
                 const value = [
                     decision.verdict === 'candidate' ? 'p' : 'x',
                     Math.min(day, Math.floor(observed / millisecondsPerDay)) + lifetime,
                     observed,
                 ];
                 if ( decision.verdict === 'exclude' ) {
-                    value.push(reasonCode(decision.reasons) || null);
+                    value.push(reasonCodes(decision.reasons));
                 }
                 value.push(...[ 'single_domain', 'shopping_signals' ]
                     .map(field => typeof decision[field] === 'boolean' ? decision[field] : null));
                 if ( value[1] <= day ) { continue; }
-                const previous = entries.get(key);
+                const stored = entries.get(key);
+                const previous = liveEntry(stored, this.now()) ? stored : undefined;
                 if ( previous !== undefined && observed < previous[2] ) { continue; }
                 if ( previous !== undefined && observed === previous[2] &&
-                    value[0] === 'x' && value[3] === null && previous[0] === 'x' ) {
-                    value[3] = previous[3];
+                    value[0] === 'x' && previous[0] === 'x' ) {
+                    value[3] = Array.from(new Set([ ...previous[3], ...value[3] ]));
                 }
                 entries.set(key, value);
                 additions[key] = value;

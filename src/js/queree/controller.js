@@ -153,7 +153,6 @@ let engineReady;
 let policyGeneration = 0;
 let profile;
 let profileFailure = '';
-let sharedCompatibility;
 
 function now() {
     return new Date().toISOString();
@@ -255,7 +254,7 @@ function record(job, verdict, reasons = []) {
         result_title: job.result_title,
         result_description: job.result_description,
         contribution_epoch: job.localConnection ? undefined : job.contributionEpoch,
-        shared_compatibility: sharedCompatibility,
+        shared_compatibility: job.sharedCompatibility,
         verdict,
         reasons,
         profile: profile && { id: profile.id, version: profile.version },
@@ -865,6 +864,7 @@ function enqueue(sourceTabId, sourceWindowId, item, batchJobs) {
             cleanHistory: settings().cleanHistory,
             captureDocument: item.captureDocument === true,
             contributionEpoch: item.contributionEpoch,
+            sharedCompatibility: item.sharedCompatibility,
             sourceCategories: item.sourceCategories || [],
             navigationId: 0,
             scrollSteps: 0,
@@ -1000,6 +1000,9 @@ export async function inspectResults(
     };
     sourceStates.set(sourceTabId, source);
     source.promise = inspectBatch(sourceTab, items, batchId, options, source, currentSettings)
+        .catch(reason => items.map(item => record(item, 'unresolved', [ {
+            kind: 'inspection_failed', detail: String(reason),
+        } ])))
         .finally(( ) => {
             source.pending = false;
             releaseIdleProfile();
@@ -1052,11 +1055,17 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
             : staleReason;
         return items.map(item => record(item, 'unresolved', [ { kind } ]));
     }
+    const profileVersion = profile.version;
     const cacheFingerprint = await decisionPolicyFingerprint(
         deterministicProfile,
         currentSettings.sourceControls
     );
-    sharedCompatibility = await sharedDecisionCompatibility(deterministicProfile, profile.version);
+    const sharedCompatibility = await sharedDecisionCompatibility(deterministicProfile, profileVersion);
+    const setupStaleReason = staleBatchReason();
+    if ( settings().enabled === false || setupStaleReason !== undefined ) {
+        const kind = settings().enabled === false ? 'filtering_disabled' : setupStaleReason;
+        return items.map(item => record(item, 'unresolved', [ { kind } ]));
+    }
     const seen = new Map();
     const batchJobs = new Set();
     const waves = Math.ceil(items.length / currentSettings.simultaneousInspections);
@@ -1068,7 +1077,7 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
     let completed = 0;
     try {
         const prepared = await Promise.all(items.map(async rawItem => {
-            const item = { ...rawItem, contributionEpoch: getContributionEpoch() };
+            const item = { ...rawItem, sharedCompatibility, contributionEpoch: getContributionEpoch() };
             try {
                 const decision = malwareDecision(item);
                 if ( decision !== undefined ) { return { decision }; }
@@ -1198,7 +1207,7 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
                 seen.set(item.url, pending);
                 if ( useDecisionCache ) {
                     pending.then(result => decisionCache.put([ {
-                        url: item.url,
+                        url: result.url,
                         verdict: result.verdict,
                         observed_at: result.observed_at,
                         reasons: result.reasons,
@@ -1214,24 +1223,27 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
                 enqueueObservations([ result ]).catch(( ) => { });
             }
             completed += 1;
-            browser.tabs.sendMessage(sourceTabId, {
-                what: 'quereeInspectionProgress',
-                batchId,
-                completed,
-                total: items.length,
-                decision: {
-                    id: result.id,
-                    verdict: result.verdict,
-                    reasons: result.reasons,
-                    single_domain: result.single_domain,
-                    shopping_signals: result.shopping_signals,
-                },
-            }).catch(( ) => { });
+            if ( source.generation === sourceGeneration ) {
+                browser.tabs.sendMessage(sourceTabId, {
+                    what: 'quereeInspectionProgress',
+                    batchId,
+                    completed,
+                    total: items.length,
+                    decision: {
+                        id: result.id,
+                        verdict: result.verdict,
+                        reasons: result.reasons,
+                        single_domain: result.single_domain,
+                        shopping_signals: result.shopping_signals,
+                    },
+                }).catch(( ) => { });
+            }
             return result;
         })));
     } finally {
         clearTimeout(batchTimer);
     }
+    results = results.map(recheckMalwareResult);
     if ( options.captureDocuments === true ) { return results; }
     return results.map(result => {
         const visible = { ...result };
@@ -1293,7 +1305,7 @@ function malwareDecision(item, url = item.url) {
 }
 
 function recheckMalwareResult(result) {
-    if ( result.verdict !== 'candidate' ) { return result; }
+    if ( result.reasons?.some(reason => reason?.kind === 'malware') ) { return result; }
     let decision;
     try {
         decision = malwareDecision(result);
@@ -1811,7 +1823,10 @@ browser.storage.onChanged.addListener((changes, area) => {
             ? changes.quereeEnabled.newValue !== false
             : µb.userSettings.quereeEnabled === true;
         notifyEnabledChanged(enabled);
-        if ( enabled === false ) { releaseIdleProfile(); }
+        if ( enabled === false ) {
+            resetMalwareEngine();
+            resetProfile('filtering_disabled');
+        }
     }
     if ( changes.quereeSimultaneousInspections !== undefined ) {
         dispatch();

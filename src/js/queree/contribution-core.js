@@ -23,7 +23,7 @@ export function emptyState() {
 }
 
 export function normalizeShareableURL(raw) {
-    if ( typeof raw !== 'string' ) {
+    if ( typeof raw !== 'string' || /%(?![0-9a-f]{2})/i.test(raw) ) {
         return;
     }
     let url;
@@ -37,7 +37,7 @@ export function normalizeShareableURL(raw) {
         hostname.endsWith('.local') ||
         hostname.endsWith('.home.arpa') ||
         hostname.endsWith('.internal') ||
-        [ 'routerlogin.net', 'routerlogin.com', 'tplinkwifi.net' ].includes(hostname.replace(/^www\./, '')) ||
+        [ 'localhost.localdomain', 'routerlogin.net', 'routerlogin.com', 'tplinkwifi.net' ].includes(hostname.replace(/^www\./, '')) ||
         hostname.includes('.') === false ||
         /^\d+(?:\.\d+){3}$/.test(hostname) ||
         hostname.startsWith('[')

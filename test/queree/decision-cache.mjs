@@ -320,7 +320,7 @@ assert.equal(JSON.stringify(Array.from(adultStorage.data)).includes(adultURL), f
 assert.equal(JSON.stringify(Array.from(adultStorage.data)).includes('listed.example'), false,
     'Hashed local cache keys must not be paired with plaintext adult hostnames');
 assert.deepEqual(Array.from(adultStorage.data.values())[0].slice(3),
-    [ 'adult_domain', null, null ]);
+    [ [ 'adult_domain' ], null, null ]);
 assert.equal(JSON.stringify(Array.from(adultStorage.data)).includes('Must not persist'), false);
 assert.equal(await adultCache.get(adultURL, await decisionPolicyFingerprint(adultProfile, sourceControls)), undefined,
     'Removing or changing adult input must invalidate its cached exclusion');
@@ -371,7 +371,8 @@ console.log('Passed: adult cache retains only the reason kind and original expir
     await cache.put([ { url, verdict: 'exclude', observed_at: stamp } ], fingerprint);
     assert.deepEqual((await cache.getObservation(url, fingerprint)).reasons, [ { kind: 'advertising' } ],
         'A same-observation write without reasons must not erase known evidence');
-    await cache.put([ { url, verdict: 'exclude', observed_at: new Date(time + 1).toISOString() } ], fingerprint);
+    time += 1;
+    await cache.put([ { url, verdict: 'exclude', observed_at: new Date(time).toISOString() } ], fingerprint);
     assert.equal((await cache.getObservation(url, fingerprint)).reasons, undefined,
         'A genuinely newer observation must not inherit an older reason');
     const reloaded = createDecisionCache(storage, { now: () => time });
@@ -379,13 +380,142 @@ console.log('Passed: adult cache retains only the reason kind and original expir
         [ { kind: 'source_category', category: 'commercial_corporate' } ]);
     assert.equal((await reloaded.getObservation('https://unknown.example/', fingerprint)).reasons, undefined);
 }
-console.log('Passed: bounded reason codes, legacy entries, equal-time writes and privacy');
+console.log('Passed: bounded reason codes, equal-time writes and privacy');
+
+{
+    const storage = new MemoryStorage();
+    const cache = createDecisionCache(storage, { now: () => time });
+    const url = 'https://multi-reason.example/store';
+    const reasons = [
+        ...[ 'advertising', 'affiliate_link', 'paid_promotion', 'commercial_store',
+            'adult_domain', 'scam' ].map(kind => ({ kind })),
+        ...Object.keys(sourceControls).map(category => ({ kind: 'source_category', category })),
+    ];
+    await cache.put([ { url, verdict: 'exclude', reasons: [ ...reasons, ...reasons,
+        { kind: 'unknown' }, { kind: 'source_category', category: 'unknown' },
+    ] } ], fingerprint);
+    const restored = createDecisionCache(storage, { now: () => time });
+    assert.deepEqual((await restored.getObservation(url, fingerprint)).reasons, reasons,
+        'Every supported reason survives reload, with duplicate codes removed');
+    assert.equal([...storage.data.values()][0][3].length, 11);
+
+    const optionalURL = 'https://optional-reasons.example/store';
+    const optional = [ { kind: 'advertising' }, { kind: 'commercial_store' } ];
+    await cache.put([ { url: optionalURL, verdict: 'exclude', reasons: optional } ], fingerprint);
+    const searchResults = readFileSync(new URL('../../src/js/queree/search-results.js', import.meta.url), 'utf8');
+    const displaySource = searchResults.slice(searchResults.indexOf('    function reasonApplies('),
+        searchResults.indexOf('    function exclusionLabel('));
+    const controller = readFileSync(new URL('../../src/js/queree/controller.js', import.meta.url), 'utf8');
+    const cachedRecordSource = controller.slice(controller.indexOf('function cachedRecord('),
+        controller.indexOf('async function candidateRecord('));
+    const cachedRecord = vm.runInNewContext(`${cachedRecordSource}; cachedRecord`);
+    const replay = cachedRecord({ url: optionalURL }, await createDecisionCache(storage, {
+        now: () => time,
+    }).getObservation(optionalURL, fingerprint));
+    assert.equal(Object.hasOwn(replay, 'shopping_signals'), false,
+        'Shared exclusions may have no measured Shopping flag');
+    const settings = {
+        excludeAdvertisingSignals: true, excludeShoppingSignals: true,
+    };
+    const excluded = vm.runInNewContext(`${displaySource}; excludedBySettings`, settings);
+    for ( const [ advertising, shopping ] of [ [ true, true ], [ false, true ],
+        [ true, false ], [ false, false ], [ false, true ], [ true, false ] ] ) {
+        settings.excludeAdvertisingSignals = advertising;
+        settings.excludeShoppingSignals = shopping;
+        assert.equal(excluded(replay), advertising || shopping,
+            `Replay must respect Advertising=${advertising}, Shopping=${shopping}`);
+    }
+
+    await cache.put([ { url: optionalURL, verdict: 'exclude', reasons: [ { kind: 'affiliate_link' } ] } ], fingerprint);
+    await cache.put([ { url: optionalURL, verdict: 'exclude' } ], fingerprint);
+    assert.deepEqual((await cache.getObservation(optionalURL, fingerprint)).reasons,
+        [ ...optional, { kind: 'affiliate_link' } ],
+        'Partial equal-time writes merge reason codes without erasing existing evidence');
+}
+console.log('Passed: all reason codes survive reload and optional reasons replay through actual display settings');
 
 const freshnessTime = Date.UTC(2026, 10, 4, 12, 0, 0, 123);
 const day = Math.floor(freshnessTime / 864e5);
 for ( const verdict of [ 'candidate', 'exclude' ] ) {
+    const storage = new MemoryStorage();
+    const cache = createDecisionCache(storage, { now: () => freshnessTime });
+    const url = `https://future-${verdict}.example/`;
+    await cache.put([ { url, verdict, observed_at: new Date(freshnessTime + 30 * 864e5).toISOString() } ], fingerprint);
+    assert.deepEqual(await cache.getObservation(url, fingerprint), {
+        verdict, observed_at: new Date(freshnessTime).toISOString(),
+    }, 'Future observations are clamped to the local write time');
+    assert.equal([...storage.data.values()][0][1], day + (verdict === 'candidate' ? 90 : 180));
+    const opposite = verdict === 'candidate' ? 'exclude' : 'candidate';
+    await cache.put([ { url, verdict: opposite } ], fingerprint);
+    assert.equal(await cache.get(url, fingerprint), opposite,
+        'A future input must not prevent a subsequent local observation from replacing it');
+}
+
+{
+    const originalNow = Date.now;
+    let nativeTime;
+    try {
+        Date.now = () => nativeTime;
+        for ( const ahead of [ 1, 30 * 864e5 ] ) {
+            for ( const verdict of [ 'candidate', 'exclude' ] ) {
+                for ( const scenario of [ 'read', 'reload', 'count', 'replace', 'reload-replace', 'queued' ] ) {
+                    nativeTime = freshnessTime + ahead;
+                    const storage = new MemoryStorage();
+                    const errors = [];
+                    let cache = createDecisionCache(storage, { onError: reason => errors.push(reason) });
+                    const url = 'https://clock-correction.example/page';
+                    await cache.put([ { url, verdict } ], fingerprint);
+                    assert.equal((await cache.getObservation(url, fingerprint)).observed_at,
+                        new Date(nativeTime).toISOString());
+                    const opposite = verdict === 'candidate' ? 'exclude' : 'candidate';
+                    const queued = scenario === 'queued' ? cache.put([ { url, verdict: opposite } ], fingerprint) : undefined;
+                    nativeTime = freshnessTime;
+                    if ( scenario.startsWith('reload') ) {
+                        cache = createDecisionCache(storage, { onError: reason => errors.push(reason) });
+                    }
+                    if ( scenario.includes('replace') || scenario === 'queued' ) {
+                        await (queued || cache.put([ { url, verdict: opposite } ], fingerprint));
+                        assert.deepEqual(await cache.getObservation(url, fingerprint), {
+                            verdict: opposite, observed_at: new Date(freshnessTime).toISOString(),
+                        }, `${scenario}: corrected native clock must not leave the older decision pinned`);
+                    } else {
+                        if ( scenario === 'count' ) { assert.equal(await cache.count(), 0); }
+                        assert.equal(await cache.getObservation(url, fingerprint), undefined,
+                            `${scenario}: native clock correction invalidates future entries even after loading`);
+                        assert.equal(storage.data.size, 0, 'Invalid future entries are removed from storage');
+                    }
+                    assert.equal(errors.length, 0);
+                }
+            }
+        }
+    } finally {
+        Date.now = originalNow;
+    }
+}
+
+for ( const verdict of [ 'candidate', 'exclude' ] ) {
+    for ( const observed of [ 1e300, -1e300, 8.64e15 + 1, -8.64e15 - 1,
+        Infinity, -Infinity, NaN, null, undefined, 'invalid', String(freshnessTime), freshnessTime + 1 ] ) {
+        const storage = new MemoryStorage();
+        const url = `https://invalid-${verdict}.example/`;
+        await createDecisionCache(storage, { now: () => freshnessTime }).put([ { url, verdict } ], fingerprint);
+        const [ key, value ] = [...storage.data][0];
+        storage.data.set(key, [ ...value.slice(0, 2), observed, ...value.slice(3) ]);
+        const errors = [];
+        const cache = createDecisionCache(storage, { now: () => freshnessTime, onError: reason => errors.push(reason) });
+        assert.equal(await cache.getObservation(url, fingerprint), undefined);
+        assert.equal(await cache.getObservation(url, fingerprint), undefined);
+        assert.equal(await cache.count(), 0);
+        assert.equal(storage.data.has(key), false, `Malformed observation ${observed} must be removed`);
+        assert.equal(errors.length, 0, 'Malformed storage must be cleaned without repeated date conversion errors');
+    }
+}
+console.log('Passed: future observations are clamped; native clock corrections and malformed stored times cannot pin entries');
+
+for ( const verdict of [ 'candidate', 'exclude' ] ) {
     const freshnessStorage = new MemoryStorage();
-    let freshnessCache = createDecisionCache(freshnessStorage, { now: () => freshnessTime });
+    let observationTime = freshnessTime;
+    let freshnessCache = createDecisionCache(freshnessStorage, { now: () => observationTime });
     const url = `https://${verdict}.example/page`;
     const opposite = verdict === 'candidate' ? 'exclude' : 'candidate';
     const localWrite = freshnessCache.put([ { url, verdict } ], fingerprint);
@@ -397,8 +527,8 @@ for ( const verdict of [ 'candidate', 'exclude' ] ) {
     assert.match(key, /^quereeDecision\/1\/[a-f0-9]{64}\/[a-f0-9]{64}$/);
     assert.deepEqual(value, [ verdict === 'candidate' ? 'p' : 'x',
         day + (verdict === 'candidate' ? 90 : 180), freshnessTime,
-        ...(verdict === 'candidate' ? [ null, null ] : [ null, null, null ]) ]);
-    freshnessCache = createDecisionCache(freshnessStorage, { now: () => freshnessTime });
+        ...(verdict === 'candidate' ? [ null, null ] : [ [], null, null ]) ]);
+    freshnessCache = createDecisionCache(freshnessStorage, { now: () => observationTime });
     const writes = freshnessStorage.setCalls;
     await freshnessCache.put([ {
         url, verdict: opposite, observed_at: new Date(freshnessTime - 1).toISOString(),
@@ -414,6 +544,7 @@ for ( const verdict of [ 'candidate', 'exclude' ] ) {
             'A late shared exclusion must not overwrite a completed local pass');
     }
     const newerStamp = new Date(freshnessTime + 1).toISOString();
+    observationTime += 1;
     const newerWrite = freshnessCache.put([ {
         url, verdict: opposite, observed_at: newerStamp,
     } ], fingerprint);
@@ -455,7 +586,7 @@ for ( const single_domain of [ undefined, false, true ] ) {
         const decision = { url, verdict: 'exclude', reasons: [ { kind: 'commercial_store' } ], ...flags };
         await cache.put([ decision ], fingerprint);
         assert.deepEqual([...storage.data.values()][0], [ 'x', day + 180, freshnessTime,
-            'commercial_store', single_domain ?? null, shopping_signals ?? null ]);
+            [ 'commercial_store' ], single_domain ?? null, shopping_signals ?? null ]);
         const restored = createDecisionCache(storage, { now: () => freshnessTime });
         assert.deepEqual(await restored.getObservation(url, fingerprint), {
             verdict: 'exclude', observed_at: new Date(freshnessTime).toISOString(),
@@ -463,17 +594,23 @@ for ( const single_domain of [ undefined, false, true ] ) {
         }, 'Exclusion metadata preserves both false and unknown without conflating them');
     }
 }
-for ( const oldEntry of [ [ 'x', day + 180, freshnessTime ],
+for ( const invalidEntry of [ [ 'x', day + 180, freshnessTime ],
     [ 'x', day + 180, freshnessTime, 'commercial_store' ],
+    [ 'x', day + 180, freshnessTime, 'commercial_store', false, false ],
+    [ 'x', day + 180, freshnessTime, null, false, false ],
+    [ 'x', day + 180, freshnessTime, [ 'unknown' ], false, false ],
+    [ 'x', day + 180, freshnessTime, [ 'source_category:unknown' ], false, false ],
+    [ 'x', day + 180, freshnessTime, [ 'advertising', 'advertising' ], false, false ],
+    [ 'x', day + 180, freshnessTime, new Array(1), false, false ],
     [ 'x', day + 180, freshnessTime, 'commercial_store', false, false, true ],
     [ 'p', day + 90, freshnessTime, false, false, true ] ] ) {
     const storage = new MemoryStorage();
     const url = 'https://old.example/store';
     await createDecisionCache(storage, { now: () => freshnessTime }).put([ { url, verdict: 'exclude' } ], fingerprint);
     const [ key ] = storage.data.keys();
-    storage.data.set(key, oldEntry);
+    storage.data.set(key, invalidEntry);
     assert.equal(await createDecisionCache(storage, { now: () => freshnessTime }).getObservation(url, fingerprint), undefined,
-        'Policy 23 must not revive previous cache tuple shapes');
+        'Obsolete or malformed tuples must be discarded without decoding');
     assert.equal(storage.data.has(key), false);
 }
 {
@@ -513,7 +650,7 @@ for ( const mandatory of [ 'scam', 'adult_domain' ] ) {
         } ], fingerprint);
         const restored = createDecisionCache(storage, { now: () => freshnessTime });
         const observation = await restored.getObservation(url, fingerprint);
-        assert.equal(observation.reasons[0].kind, mandatory,
+        assert.equal(observation.reasons.some(reason => reason.kind === mandatory), true,
             'Compaction must never turn a mandatory exclusion into an optional reason');
     }
 }
@@ -571,6 +708,7 @@ for ( const requireSingleDomain of [ false, true ] ) {
         const context = {
             malwareDecision: () => undefined, recheckMalwareResult: result => result,
             getContributionEpoch: () => undefined,
+            sharedCompatibility: {},
             safetyExclusionReasons: () => [],
             sourceDecision: () => undefined, deterministicExclusionReasons: () => [],
             currentSettings: { requireSingleDomain, sourceControls: {} },
@@ -599,6 +737,7 @@ for ( const previousVerdict of [ undefined, 'candidate', 'exclude' ] ) {
     const context = {
         malwareDecision: () => undefined, recheckMalwareResult: result => result,
         getContributionEpoch: () => undefined,
+        sharedCompatibility: {},
         safetyExclusionReasons: () => [ { kind: 'adult_domain', list: 'hagezi_nsfw', matched_hostname: 'listed.example' } ],
         record: (item, verdict, reasons) => ({
             url: item.url, verdict, reasons, observed_at: new Date(freshnessTime).toISOString(),
@@ -636,14 +775,14 @@ await writeCompleted({
     url: adultURL, verdict: 'exclude', reasons: adultReasons,
     observed_at: new Date(freshnessTime).toISOString(),
 });
-assert.equal(await redirectCache.get(adultURL, adultFingerprint), undefined);
-assert.equal(await redirectCache.get('https://clean.example/original', adultFingerprint), 'exclude',
-    'Redirect exclusions reuse the existing exact-result cache key');
-assert.deepEqual(await redirectCache.getObservation('https://clean.example/original', adultFingerprint), {
+assert.equal(await redirectCache.get(adultURL, adultFingerprint), 'exclude');
+assert.equal(await redirectCache.get('https://clean.example/original', adultFingerprint), undefined,
+    'A forwarding address cannot inherit the inspected destination\'s verdict');
+assert.deepEqual(await redirectCache.getObservation(adultURL, adultFingerprint), {
     verdict: 'exclude', observed_at: new Date(freshnessTime).toISOString(),
     reasons: [ { kind: 'adult_domain' } ],
 });
-console.log('Passed: adult preparation and redirected result-alias caching retain reason kinds');
+console.log('Passed: adult preparation and destination-only caching retain reason kinds');
 
 const lookupStart = controller.indexOf('lookupSharedObservations(prepared.filter(');
 const callbackStart = controller.indexOf('.then(', lookupStart) + '.then('.length;
@@ -856,6 +995,8 @@ for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled
         assert.equal(result.server_sourced, false);
         assert.equal(result.cached, true);
         assert.equal(result.reasons.length, 0);
+        context.source = { generation: 0 };
+        context.sourceGeneration = 0;
         const completeResult = vm.runInNewContext(`(${completedResultSource})`, context);
         await completeResult(result);
         assert.equal(progress.length, 1);

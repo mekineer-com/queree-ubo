@@ -13,6 +13,7 @@ import {
     shareableDecisionURL,
 } from '../../src/js/queree/contribution-core.js';
 import assert from 'node:assert/strict';
+import { canonicalPageURL } from '../../src/js/queree/decision-cache.js';
 
 const producer = suffix => ({
     extension_release: `test-${suffix}`,
@@ -42,6 +43,10 @@ for ( const url of [
     'http://10.0.0.1/',
     'http://[fd00::1]/',
     'http://localhost/',
+    'http://localhost.localdomain/',
+    'https://LOCALHOST.LOCALDOMAIN.:8443/page',
+    'http://www.localhost.localdomain/',
+    'https://WWW.LOCALHOST.LOCALDOMAIN./',
     'http://intranet/',
     'http://router.local/',
     'http://router.home.arpa/',
@@ -51,6 +56,32 @@ for ( const url of [
 ] ) {
     assert.equal(normalizeShareableURL(url), undefined, url);
 }
+for ( const escape of [ '%', '%2', '%GG', '%2G', '%G2', '%u0041', '%20%' ] ) {
+    for ( const suffix of [
+        `/path${escape}`, `/?q=${escape}`, `/#${escape}`,
+        `/?utm_source=${escape}`, `/#:~:text=${escape}`,
+    ] ) {
+        const url = `https://example.com${suffix}`;
+        assert.equal(normalizeShareableURL(url), undefined, url);
+        assert.notEqual(canonicalPageURL(url), undefined,
+            'Contribution validation must not restrict general inspection');
+    }
+}
+for ( const url of [
+    'https://example.org/',
+    'https://localdomain.com/',
+    'https://localhost.localdomain.com/',
+    'https://notlocalhost.localdomain.com/',
+    'https://example.com/a%2Fb%2fc%20d%25?q=%26%3D%ff#part%23%00',
+    'https://example.com/%252G?q=%25GG#%252',
+] ) {
+    assert.equal(normalizeShareableURL(url), url);
+}
+assert.equal(
+    canonicalPageURL('http://localhost.localdomain/'),
+    'http://localhost.localdomain/',
+    'Local pages remain available for general inspection'
+);
 assert.equal(
     shareableDecisionURL({
         verdict: 'candidate',

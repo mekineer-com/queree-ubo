@@ -2259,6 +2259,8 @@ for ( const targetURL of [ url, ...communityDomains.map(host => `https://${host}
     assert.equal(results.length, 0, 'Every page needs the full observation period');
     await clock.advance(1);
     assert.equal(results[0].verdict, 'candidate', targetURL);
+    assert.equal(results[0].shopping_signals, false,
+        `${targetURL}: completed candidates carry the boolean required for cache reuse`);
     assert.ok(state.scripts.every(file => /\/(?:readiness|inspection-dom)\.js$/.test(file)),
         'Generic inspection needs no target-specific parser');
 
@@ -3359,6 +3361,7 @@ for ( const [ url, kind ] of [
     for ( const verdict of [ undefined, 'candidate', 'exclude' ] ) {
         const prepare = vm.runInNewContext(`(${safetyPrepareCode})`, {
             getContributionEpoch: () => undefined, safetyExclusionReasons: safetyExclusions,
+            sharedCompatibility: {},
             malwareDecision: () => undefined, recheckMalwareResult: result => result,
             record: (item, verdict, reasons) => ({ ...item, verdict, reasons }),
             useDecisionCache: true, cacheFingerprint: 'policy-24',
@@ -4009,7 +4012,7 @@ console.log('Passed: sponsored links exclude while ordinary Spotify and newslett
         controller.indexOf('function resetProfile(')
     ) + ';releaseIdleProfile', state);
     release();
-    assert.equal(resets.length, 0, 'Disabling cannot cancel accepted work');
+    assert.equal(resets.length, 0, 'Idle cleanup cannot reset an engine while a batch is pending');
     assert.equal(malwareResets, 0);
     state.sourceStates.get(1).pending = false;
     release();
