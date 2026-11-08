@@ -62,9 +62,9 @@ for ( const [ category, categorySources ] of Object.entries(groups) ) {
     sources[category] = categorySources.map(source => {
         for ( const domain of source.domains ) {
             const normalized = domain.toLowerCase().replace(/\.$/, '');
-            if ( ownershipCategories.has(category) ) {
+            if ( ownershipCategories.has(category) || category === 'shopping_domain' ) {
                 const kind = ownershipHostnameKind(normalized);
-                if ( kind === undefined ) {
+                if ( kind === undefined && ownershipCategories.has(category) ) {
                     throw new Error(`Invalid ownership domain ${domain} from ${source.name}`);
                 }
                 if ( kind === 'exact' ) { exactHosts.add(normalized); }

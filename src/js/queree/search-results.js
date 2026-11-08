@@ -569,19 +569,22 @@
         }
         // Keep status in the title's orientation when result wrappers are transformed.
         const existing = item.heading.querySelector('.queree-unresolved, .queree-characteristic');
-        if ( verdict !== 'unresolved' && characteristicMismatch === false ) {
+        const incomplete = verdict === 'unresolved' ||
+            (verdict === 'exclude' && excluded === false);
+        if ( incomplete === false && characteristicMismatch === false ) {
             existing?.remove();
             return;
         }
         const label = existing || document.createElement('span');
-        label.className = verdict === 'unresolved'
+        label.className = incomplete
             ? 'queree-unresolved' : 'queree-characteristic';
         const reason = decision?.reasons?.[0];
         label.dataset.reason = reason?.kind || 'unresolved';
         label.title = reason?.detail || '';
         const text = characteristicMismatch
             ? decision?.single_domain === false ? 'Not single-domain' : 'Single-domain unconfirmed'
-            : 'Quer.ee could not inspect this result';
+            : verdict === 'exclude' ? 'Quer.ee did not finish inspecting this result'
+                : 'Quer.ee could not inspect this result';
         if ( label.textContent !== text ) { label.textContent = text; }
         if ( existing === null ) { item.heading.append(label); }
     }

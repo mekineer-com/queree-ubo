@@ -28,11 +28,12 @@ const categories = {};
 
 function indexSource(source, category) {
     const ownership = ownershipCategories.has(category);
+    const bounded = ownership || category === 'shopping_domain';
     const nonexclusiveDomains = [];
     const inheritedDomains = [];
     for ( const domain of source.domains ) {
-        const kind = ownership ? ownershipHostnameKind(domain) : 'inherited';
-        if ( kind === undefined ) {
+        const kind = bounded ? ownershipHostnameKind(domain) : 'inherited';
+        if ( kind === undefined && ownership ) {
             throw new Error(`Invalid ownership domain ${domain} from ${source.name}`);
         }
         if ( kind === 'exact' ) {
@@ -46,7 +47,7 @@ function indexSource(source, category) {
     void domains;
     void items_by_domain;
     // Shared parents must not erase independently listed tenants in this trie.
-    return ownership
+    return bounded
         ? { ...metadata, root, nonexclusive_domains: nonexclusiveDomains.sort() }
         : { ...metadata, root };
 }

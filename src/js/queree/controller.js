@@ -932,7 +932,7 @@ function sourceDecision(rawURL, controls) {
 // Hunk-port of single_domain_search/research/website_categories.mjs.
 function deterministicExclusionReasons(rawURL) {
     return [
-        ...listedDomainReasons(rawURL, shoppingDomainLists, 'commercial_store'),
+        ...listedSourceDomainReasons(rawURL, shoppingDomainLists, 'commercial_store'),
         ...listedPromotionalURLReasons(rawURL),
     ];
 }

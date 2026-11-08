@@ -788,6 +788,20 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
     assert.deepEqual(heading.children, originalChildren);
     context.processed = new WeakSet();
     assert.equal(collect()[0].result_title, title);
+    for ( const [ kind, setting ] of [
+        [ 'advertising', 'excludeAdvertisingSignals' ],
+        [ 'commercial_store', 'excludeShoppingSignals' ],
+    ] ) {
+        context[setting] = false;
+        apply(item, { verdict: 'exclude', reasons: [ { kind } ] }, []);
+        const incomplete = heading.querySelector(statusSelector);
+        assert.equal(incomplete.className, 'queree-unresolved');
+        assert.equal(incomplete.textContent, 'Quer.ee did not finish inspecting this result');
+        assert.equal(resultTitle(heading), title, 'Inspection status never enters the contributed title');
+        apply(item, { verdict: 'candidate' }, []);
+        assert.equal(heading.querySelector(statusSelector), null, 'A completed inspection removes the warning');
+        context[setting] = true;
+    }
 }
 assert.match(source, /\.queree-unresolved, \.queree-characteristic\s*\{\s*display: block;/);
 console.log('Passed: Google and Bing statuses are heading children, update without duplicates and never pollute recollected titles');

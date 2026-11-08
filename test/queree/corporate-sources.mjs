@@ -144,9 +144,14 @@ const nonprofit = indexSource({
 const blanketLists = [ 'shopping_domain', 'scam_domain' ].map(category =>
     indexSource({ name: category, domains: [ 'squarespace.com', 'listed.squarespace.com' ] }, category)
 );
-for ( const list of blanketLists ) {
-    assert.equal(list.nonexclusive_domains, undefined, 'Blanket filterlist semantics must not change');
-}
+assert.deepEqual(Array.from(blanketLists[0].nonexclusive_domains), [
+    'squarespace.com',
+]);
+assert.equal(blanketLists[1].nonexclusive_domains, undefined,
+    'Safety filterlists retain their upstream wildcard semantics');
+const tenantShops = [ indexSource({
+    name: 'tenant_shops', domains: [ 'myshopify.com', 'listed.myshopify.com' ],
+}, 'shopping_domain') ];
 
 const selfie = fixtureContainer.toSelfie();
 const fixtureData = { byte_length: selfie.buf32.byteLength, checksum: selfie.checksum };
@@ -161,6 +166,10 @@ const fixtureIndex = runInNewContext(
 fixtureIndex.loadDomainIndexFromBuffer(selfie.buf32.buffer.slice(
     selfie.buf32.byteOffset, selfie.buf32.byteOffset + selfie.buf32.byteLength
 ));
+const truncatedHostname = `${'a'.repeat(255 - '.squarespace.com'.length)}.squarespace.com.attacker`;
+assert.equal(fixtureIndex.listedDomainReasons(
+    `https://${truncatedHostname}/`, blanketLists
+).length, 0, 'An oversized hostname cannot inherit a match from the trie\'s truncated input');
 for ( const category of ownership ) {
     const lists = fixtureCategories[category];
     const reasons = host => fixtureIndex.listedSourceDomainReasons(`https://${host}/`, lists);
@@ -205,9 +214,22 @@ assert.equal(fixtureIndex.listedSourceDomainReasons('https://charity.squarespace
     'charity.squarespace.com', 'A hosting company must not override the tenant nonprofit');
 assert.equal(fixtureIndex.listedSourceDomainReasons('https://charity.ordinary.example/', corporateLists)[0].matched_hostname,
     'ordinary.example', 'Ordinary corporate ownership must still precede nonprofit evidence');
-for ( const list of blanketLists ) {
-    assert.equal(fixtureIndex.listedDomainReasons('https://fictional-person.squarespace.com/', [ list ])[0].matched_hostname,
-        'squarespace.com');
+assert.equal(fixtureIndex.listedSourceDomainReasons(
+    'https://fictional-person.squarespace.com/', [ blanketLists[0] ]
+).length, 0, 'Shopping lists cannot inherit shared-service ownership');
+assert.equal(fixtureIndex.listedDomainReasons(
+    'https://fictional-person.squarespace.com/', [ blanketLists[1] ]
+)[0].matched_hostname, 'squarespace.com');
+for ( const [ host, matched ] of [
+    [ 'unlisted.myshopify.com', undefined ],
+    [ 'myshopify.com', 'myshopify.com' ],
+    [ 'www.myshopify.com', 'myshopify.com' ],
+    [ 'listed.myshopify.com', 'listed.myshopify.com' ],
+    [ 'child.listed.myshopify.com', 'listed.myshopify.com' ],
+] ) {
+    assert.equal(fixtureIndex.listedSourceDomainReasons(
+        `https://${host}/`, tenantShops
+    )[0]?.matched_hostname, matched, host);
 }
 console.log('Passed: synthetic ownership indexes retain same-source tenants and exact services without blanket exemptions');
 
@@ -257,12 +279,13 @@ const boundaries = JSON.parse(JSON.stringify(runInNewContext(exportCode + metada
     groups: {
         public_interest_organization: [ { name: 'university', domains: [ 'ruhr-uni-bochum.de' ] } ],
         government_education: [ { name: 'namespaces', domains: [ 'gov.uk' ] } ],
+        shopping_domain: [ { name: 'shops', domains: [ 'myshopify.com', 'listed.myshopify.com' ] } ],
     },
     rows: [], sources: {}, exactHosts: new Set(nonExclusiveHosts),
     nonExclusiveHostSuffixes, ownershipCategories, ownershipHostnameKind,
 })));
 assert.deepEqual(boundaries, {
-    nonexclusive_hosts: [ ...nonExclusiveHosts, 'ruhr-uni-bochum.de' ].sort(),
+    nonexclusive_hosts: [ ...nonExclusiveHosts, 'myshopify.com', 'ruhr-uni-bochum.de' ].sort(),
     nonexclusive_host_suffixes: [ ...nonExclusiveHostSuffixes ].sort(),
 });
 assert.throws(( ) => runInNewContext(exportCode, {

@@ -73,7 +73,7 @@ export function listedHostnameReasons(rawHostname, lists, kind) {
     } catch {
         return [];
     }
-    if ( target === '' || parsed !== target ) { return []; }
+    if ( target === '' || target.length > 253 || parsed !== target ) { return []; }
     container.setNeedle(target);
     const reasons = [];
     for ( const list of lists ) {
