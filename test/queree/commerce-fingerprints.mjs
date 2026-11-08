@@ -22,7 +22,6 @@ const signalsFrom = code => JSON.parse(JSON.stringify(vm.runInNewContext(
     code + '; globalThis.__quereeCommerceSignals'
 )));
 const signalsFor = fingerprints => ({
-    dom: [ ...new Set(fingerprints.flatMap(item => item.dom || [])) ],
     js: [ ...new Set(fingerprints.flatMap(item => Object.keys(item.js || {}))) ],
 });
 assert.deepEqual(signalsFrom(read('src/js/queree/vendor/commerce-signals.js')),
@@ -86,7 +85,7 @@ try {
         const signals = signalsFrom(readFileSync(join(temporary, name, 'commerce-signals.js'), 'utf8'));
         assert.deepEqual(signals, signalsFor(fingerprints));
         assert.deepEqual(signals, {
-            dom: [], js: [ ...Object.keys(technology.js), 'Dependency.ready' ],
+            js: [ ...Object.keys(technology.js), 'Dependency.ready' ],
         });
         assert.deepEqual(fingerprints[0].scriptSrc, technology.scriptSrc);
         assert.deepEqual(fingerprints[0].scriptContent, technology.scripts);

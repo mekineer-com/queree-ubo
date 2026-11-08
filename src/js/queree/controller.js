@@ -623,7 +623,6 @@ async function commerceDecision(job, navigationId, url) {
             metas: state.metas,
             requestHosts: [ ...job.requestHosts ],
             jsGlobals: state.jsGlobals,
-            domSelectors: new Set(state.domSelectors),
             dns: { txt: [], mx: [], cname: [], ns: [], a: [] },
             certSubdomains: [],
             npmDeps: [],

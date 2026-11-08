@@ -79,7 +79,6 @@ await writeFile(output, `${header}${payload};\n`);
 
 // Probe inputs are derived only from the hashed payload, in the same order.
 const signals = {
-    dom: [ ...new Set(selected.flatMap(fingerprint => fingerprint.dom || [])) ],
     js: [ ...new Set(selected.flatMap(fingerprint => Object.keys(fingerprint.js || {}))) ],
 };
 await writeFile(resolve(dirname(output), 'commerce-signals.js'),

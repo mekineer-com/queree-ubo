@@ -42,14 +42,6 @@
         return true;
     };
 
-    const domSelectors = [];
-    for ( const selector of signals.dom ) {
-        try {
-            if ( roots.some(root => root.querySelector(selector)) ) { domSelectors.push(selector); }
-        } catch {
-        }
-    }
-
     const jsGlobals = {};
     let purchaseAPI = false;
     for ( const root of roots ) {
@@ -172,7 +164,6 @@
         ),
         metas,
         jsGlobals,
-        domSelectors,
         activeCommerce: [ ...new Set(activeCommerce) ],
         sponsoredLinks: sponsoredLinks.map(url => url.slice(0, valueLimit)),
     };

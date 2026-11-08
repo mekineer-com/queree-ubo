@@ -22,7 +22,7 @@ const links = [ false, true, true, true, true ].map((visible, index) => ({
     },
 }));
 const context = vm.createContext({
-    __quereeCommerceSignals: { dom: [], js: [ 'wc_add_to_cart_params' ] },
+    __quereeCommerceSignals: { js: [ 'wc_add_to_cart_params' ] },
     document,
     location: { href: 'https://personal.example/article', origin: 'https://personal.example' },
     URL,
@@ -109,16 +109,14 @@ nested.elements.set('link[rel~="stylesheet"][href]', [ { href: 'https://assets.e
 const meta = content => ({ getAttribute: () => 'generator', content });
 top.elements.set('meta[name],meta[property]', [ meta('Article generator') ]);
 nested.elements.set('meta[name],meta[property]', [ meta('Frame shop generator') ]);
-nested.elements.set('.shopping-widget', [ {} ]);
 context.document = top;
-context.__quereeCommerceSignals.dom = [ '.shopping-widget' ];
 context.wrappedJSObject = {};
 result = vm.runInContext(source, context);
 assert.equal(result.url, context.location.href, 'Frame evidence retains the top document identity');
 assert.equal(Object.hasOwn(result, 'outboundURLs'), false, 'Ordinary outbound URLs are not collected');
 assert.deepEqual(Array.from(result.sponsoredLinks), [ 'https://merchant.example/sponsored' ]);
 assert.deepEqual(Array.from(result.activeCommerce), [ 'add-to-cart-api', 'merchant-offer' ]);
-assert.deepEqual(Array.from(result.domSelectors), [ '.shopping-widget' ]);
+assert.equal(Object.hasOwn(result, 'domSelectors'), false, 'Omitted fingerprint rules need no browser-side collection');
 assert.equal(result.jsGlobals.wc_add_to_cart_params, 'defined');
 assert.equal(result.metas.generator, 'Article generator\nFrame shop generator');
 assert.deepEqual(Array.from(result.scriptSrcs), [ 'https://assets.example/shadow.js' ]);
