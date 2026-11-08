@@ -50,4 +50,3 @@ export function policyCommand(command, id = 'quereePolicyEngine') {
     if ( response.error ) { throw new Error(response.error); }
     return response;
 }
-
