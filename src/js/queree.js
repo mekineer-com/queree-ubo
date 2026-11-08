@@ -21,12 +21,34 @@ const contributionDataPermissions = [
     'websiteContent',
 ];
 
-function changeUserSetting(name, value) {
-    return vAPI.messaging.send('dashboard', {
-        what: 'userSettings',
-        name,
-        value,
-    });
+let unavailable = false;
+
+function settingsUnavailable() {
+    unavailable = true;
+    for ( const control of qsa$('input, button') ) {
+        control.disabled = true;
+    }
+    for ( const id of [ '#quereeHistoryStatus', '#quereeContributionStatus' ] ) {
+        qs$(id).textContent =
+            'Settings unavailable. Changes could not be confirmed. Reload this pane to try again.';
+    }
+}
+
+async function changeUserSetting(name, value) {
+    try {
+        const reply = await vAPI.messaging.send('dashboard', {
+            what: 'userSettings', name, value,
+        });
+        // Native writes have no result (transported as null). Read back the value.
+        if ( reply !== undefined ) {
+            const saved = await vAPI.messaging.send('dashboard', {
+                what: 'userSettings', name,
+            });
+            if ( saved === value && unavailable === false ) { return saved; }
+        }
+    } catch {
+    }
+    settingsUnavailable();
 }
 
 function updateCorporateIndicator(enabled) {
@@ -47,60 +69,84 @@ function bindSettings(details) {
         if ( name === 'quereeIncludeCommercialCorporate' ) {
             updateCorporateIndicator(checkbox.checked);
         }
-        if ( name === 'quereeCleanHistory' ) { continue; }
-        dom.on(checkbox, 'change', ev => {
-            changeUserSetting(name, ev.target.checked);
+        if ( name === 'quereeCleanHistory' ) {
+            updateHistoryStatus(checkbox.checked);
+        }
+        dom.on(checkbox, 'change', async ( ) => {
+            checkbox.disabled = true;
+            const saved = await changeUserSetting(name, checkbox.checked);
+            if ( saved !== undefined ) { details[name] = saved; }
+            checkbox.checked = details[name] === true;
+            checkbox.disabled = unavailable;
             if ( name === 'quereeIncludeCommercialCorporate' ) {
-                updateCorporateIndicator(ev.target.checked);
+                updateCorporateIndicator(checkbox.checked);
+            }
+            if ( name === 'quereeCleanHistory' && unavailable === false ) {
+                updateHistoryStatus(checkbox.checked);
             }
         });
     }
     const simultaneous = qs$('[data-setting-name="quereeSimultaneousInspections"]');
     simultaneous.value = details.quereeSimultaneousInspections;
-    dom.on(simultaneous, 'change', ( ) => {
+    dom.on(simultaneous, 'change', async ( ) => {
         const value = Math.min(
-            Math.max(Math.floor(Number.parseInt(simultaneous.value, 10) || 1), 1),
+            Math.max(Math.floor(Number.parseInt(simultaneous.value, 10) || 6), 1),
             8
         );
         simultaneous.value = value;
-        changeUserSetting('quereeSimultaneousInspections', value);
+        simultaneous.disabled = true;
+        const saved = await changeUserSetting('quereeSimultaneousInspections', value);
+        if ( saved !== undefined ) { details.quereeSimultaneousInspections = saved; }
+        simultaneous.value = details.quereeSimultaneousInspections;
+        simultaneous.disabled = unavailable;
     });
 }
 
-function setupHistoryCleanup(enabled) {
-    const checkbox = qs$('#quereeCleanHistory');
-    const status = qs$('#quereeHistoryStatus');
-    checkbox.checked = enabled === true;
-    const updateStatus = ( ) => {
-        status.textContent = checkbox.checked
-            ? 'History cleanup is on'
-            : 'History cleanup is off';
-    };
-    updateStatus();
-    dom.on(checkbox, 'change', ev => {
-        changeUserSetting('quereeCleanHistory', ev.target.checked);
-        updateStatus();
-    });
+function updateHistoryStatus(enabled) {
+    qs$('#quereeHistoryStatus').textContent = enabled
+        ? 'History cleanup is on'
+        : 'History cleanup is off';
 }
 
-async function refreshContribution() {
-    const state = await vAPI.messaging.send('queree', {
-        what: 'getContributionState',
-    });
-    if ( state instanceof Object === false ) { return; }
+async function refreshContribution(message = { what: 'getContributionState' }) {
+    let state;
+    try {
+        state = await vAPI.messaging.send('queree', message);
+    } catch {
+    }
+    if (
+        typeof state?.hasKey !== 'boolean' ||
+        typeof state?.consent !== 'boolean' || unavailable
+    ) {
+        settingsUnavailable();
+        return;
+    }
     const checkbox = qs$('#quereeContribute');
     checkbox.checked = state.hasKey && state.consent === true;
     checkbox.disabled = state.hasKey === false;
     const parts = [ state.hasKey ? 'Invitation key saved' : 'Invitation key required' ];
     if ( state.queued ) { parts.push(`${state.queued} waiting to send`); }
     if ( state.discarded ) { parts.push(`${state.discarded} discarded`); }
-    if ( state.lastError ) { parts.push(`Last error: ${state.lastError}`); }
+    if ( state.lastError ) {
+        const errors = {
+            key_required: 'An invitation key is required to contribute',
+            authentication: 'The invitation key was not accepted. Check or replace it',
+            temporary: 'Quer.ee is temporarily unavailable. Contributions will retry automatically',
+            timeout: 'Quer.ee did not respond in time. Contributions will retry automatically',
+            transport: 'Could not connect to Quer.ee. Contributions will retry automatically',
+            invalid_response: 'Quer.ee returned an unreadable reply. Contributions will retry automatically',
+            'Some pages could not be contributed': 'Some pages could not be contributed',
+        };
+        parts.push(errors[state.lastError] || 'Quer.ee could not accept contributions');
+    }
     qs$('#quereeContributionStatus').textContent = parts.join(' · ');
+    return state;
 }
 
 function setupContribution() {
     dom.on('#quereeContribute', 'change', async ev => {
-        if ( ev.target.checked ) {
+        const checked = ev.target.checked;
+        if ( checked ) {
             let granted = false;
             try {
                 granted = await browser.permissions.request({
@@ -115,16 +161,19 @@ function setupContribution() {
                 return;
             }
         }
-        await vAPI.messaging.send('queree', {
+        const state = await refreshContribution({
             what: 'setContributionConsent',
-            consent: ev.target.checked,
+            consent: checked,
         });
-        if ( ev.target.checked === false ) {
+        if ( state === undefined ) {
+            ev.target.checked = !checked;
+            return;
+        }
+        if ( state.consent === false ) {
             browser.permissions.remove({
                 data_collection: contributionDataPermissions,
             }).catch(( ) => { });
         }
-        refreshContribution();
     });
     dom.on('#quereeSaveKey', 'click', async ( ) => {
         const input = qs$('#quereeInvitationKey');
@@ -133,26 +182,34 @@ function setupContribution() {
             qs$('#quereeContributionStatus').textContent = 'Invitation key is invalid';
             return;
         }
-        await vAPI.messaging.send('queree', {
+        const state = await refreshContribution({
             what: 'setContributionKey', key,
         });
-        input.value = '';
-        refreshContribution();
+        if ( state?.hasKey === true ) { input.value = ''; }
     });
     dom.on('#quereeClearKey', 'click', async ( ) => {
-        await vAPI.messaging.send('queree', {
+        const state = await refreshContribution({
             what: 'setContributionKey', key: '',
         });
-        qs$('#quereeInvitationKey').value = '';
-        refreshContribution();
+        if ( state?.hasKey === false ) { qs$('#quereeInvitationKey').value = ''; }
     });
     refreshContribution();
 }
 
 self.hasUnsavedData = ( ) => false;
 
-vAPI.messaging.send('dashboard', { what: 'userSettings' }).then(details => {
-    bindSettings(details);
-    setupHistoryCleanup(details.quereeCleanHistory);
-    setupContribution();
-});
+async function loadSettings() {
+    try {
+        const details = await vAPI.messaging.send('dashboard', { what: 'userSettings' });
+        if ( typeof details !== 'object' || details === null ) {
+            settingsUnavailable();
+            return;
+        }
+        bindSettings(details);
+        setupContribution();
+    } catch {
+        settingsUnavailable();
+    }
+}
+
+loadSettings();

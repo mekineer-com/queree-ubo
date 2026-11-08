@@ -13,13 +13,16 @@ const categoryKeys = [
     'quereeIncludeCommercialCorporate',
 ];
 
-async function dashboard(saved = {}) {
+async function dashboard(saved = {}, options = {}) {
     const nodes = new Map();
     const get = selector => {
         if (!nodes.has(selector)) {
             const classes = new Set();
             nodes.set(selector, {
                 checked: false,
+                disabled: false,
+                value: '',
+                textContent: '',
                 classList: {
                     toggle(name, enabled) { enabled ? classes.add(name) : classes.delete(name); },
                     contains(name) { return classes.has(name); },
@@ -46,11 +49,21 @@ async function dashboard(saved = {}) {
         ...saved,
     };
     const messages = [];
+    const contribution = { hasKey: false, consent: false, ...options.contribution };
+    const permissionRequests = [];
+    const permissionRemovals = [];
+    const controls = [
+        ...checkboxes,
+        ...[
+            '[data-setting-name="quereeSimultaneousInspections"]',
+            '#quereeContribute', '#quereeInvitationKey', '#quereeSaveKey', '#quereeClearKey',
+        ].map(get),
+    ];
     vm.runInNewContext(script.replace(/^import .*;$/m, ''), {
         self: {},
-        Object,
         qs$: get,
         qsa$: selector => {
+            if (selector === 'input, button') return controls;
             assert.equal(selector, '[data-setting-type="bool"]');
             return checkboxes;
         },
@@ -60,10 +73,32 @@ async function dashboard(saved = {}) {
             },
             attr(node, name, value) { node[name] = value; },
         },
-        browser: { permissions: { contains: async () => true } },
-        vAPI: { messaging: { send: async (channel, message) => {
+        browser: { permissions: {
+            request: async permissions => {
+                permissionRequests.push(permissions);
+                if (options.permissionError) throw new Error('Permission unavailable');
+                return options.granted !== false;
+            },
+            remove: async permissions => { permissionRemovals.push(permissions); },
+        } },
+        vAPI: { messaging: { send: (channel, message) => {
             messages.push({ channel, ...JSON.parse(JSON.stringify(message)) });
-            return channel === 'dashboard' ? details : { hasKey: false, consent: false };
+            const reply = () => {
+                if (channel === 'dashboard') {
+                    if (!message.name) return { ...details };
+                    if (!('value' in message)) return details[message.name];
+                    details[message.name] = message.value;
+                    // The native producer returns undefined; messaging transports it as null.
+                    return null;
+                }
+                if (message.what === 'setContributionKey') {
+                    contribution.hasKey = message.key !== '';
+                    if (!contribution.hasKey) contribution.consent = false;
+                }
+                if (message.what === 'setContributionConsent') contribution.consent = message.consent;
+                return { ...contribution };
+            };
+            return Promise.resolve(options.reply ? options.reply(channel, message, reply) : reply());
         } } },
     });
     await setImmediate();
@@ -71,9 +106,13 @@ async function dashboard(saved = {}) {
     const change = (name, value) => {
         const checkbox = setting(name);
         checkbox.checked = value;
-        checkbox.events.get('change')({ target: checkbox });
+        return checkbox.events.get('change')({ target: checkbox });
     };
-    return { get, setting, change, messages, details };
+    const fire = (selector, type = 'click') => {
+        const node = get(selector);
+        return node.events.get(type)({ target: node });
+    };
+    return { get, setting, change, fire, messages, details, controls, permissionRequests, permissionRemovals };
 }
 
 test('native settings load existing choices without writes and default single-domain off', async () => {
@@ -89,8 +128,8 @@ test('single-domain saves only its queree-prefixed native key and restores a sav
     const { setting, change, messages, details } = await dashboard({ quereeRequireSingleDomain: true });
     assert.equal(setting('quereeRequireSingleDomain').checked, true);
     for (const checked of [false, true]) {
-        change('quereeRequireSingleDomain', checked);
-        assert.deepEqual(messages.at(-1), {
+        await change('quereeRequireSingleDomain', checked);
+        assert.deepEqual(messages.at(-2), {
             channel: 'dashboard', what: 'userSettings', name: 'quereeRequireSingleDomain', value: checked,
         });
         for (const name of categoryKeys) assert.equal(setting(name).checked, details[name]);
@@ -103,10 +142,10 @@ test('corporate indicator follows loaded state and checkbox changes; category sa
     assert.equal(mark.classList.contains('enabled'), true);
     assert.equal(mark.tabIndex, 0);
     for (const checked of [false, true]) {
-        change('quereeIncludeCommercialCorporate', checked);
+        await change('quereeIncludeCommercialCorporate', checked);
         assert.equal(mark.classList.contains('enabled'), checked);
         assert.equal(mark.tabIndex, checked ? 0 : -1);
-        assert.deepEqual(messages.at(-1), {
+        assert.deepEqual(messages.at(-2), {
             channel: 'dashboard', what: 'userSettings', name: 'quereeIncludeCommercialCorporate', value: checked,
         });
     }
@@ -128,8 +167,8 @@ test('settings markup keeps category keys, no added gear, warning space and mobi
 test('Shopping signals is enabled by default and can be disabled independently', async () => {
     const { setting, change, messages } = await dashboard();
     assert.equal(setting('quereeExcludeShoppingSignals').checked, true);
-    change('quereeExcludeShoppingSignals', false);
-    assert.deepEqual(messages.at(-1), {
+    await change('quereeExcludeShoppingSignals', false);
+    assert.deepEqual(messages.at(-2), {
         channel: 'dashboard', what: 'userSettings', name: 'quereeExcludeShoppingSignals', value: false,
     });
     assert.match(html, /<span>Shopping signals<\/span>/);
@@ -139,8 +178,8 @@ test('Shopping signals is enabled by default and can be disabled independently',
 test('Advertising signals defaults on, saves independently and restores the saved choice', async () => {
     const { setting, change, messages } = await dashboard();
     assert.equal(setting('quereeExcludeAdvertisingSignals').checked, true);
-    change('quereeExcludeAdvertisingSignals', false);
-    assert.deepEqual(messages.at(-1), {
+    await change('quereeExcludeAdvertisingSignals', false);
+    assert.deepEqual(messages.at(-2), {
         channel: 'dashboard', what: 'userSettings', name: 'quereeExcludeAdvertisingSignals', value: false,
     });
     assert.equal(setting('quereeExcludeShoppingSignals').checked, true);
@@ -149,4 +188,202 @@ test('Advertising signals defaults on, saves independently and restores the save
     assert.match(html, /<span>Advertising signals<\/span>/);
     const background = readFileSync(new URL('../../src/js/background.js', import.meta.url), 'utf8');
     assert.match(background, /quereeExcludeAdvertisingSignals: true/);
+});
+
+function assertUnavailable(ui) {
+    assert.equal(ui.controls.every(control => control.disabled), true);
+    for (const id of ['#quereeHistoryStatus', '#quereeContributionStatus']) {
+        assert.match(ui.get(id).textContent, /Settings unavailable.*could not be confirmed.*Reload/);
+    }
+}
+
+test('missing and failed initial replies disable controls with accessible feedback', async () => {
+    for (const failure of [undefined, null, false, new Error('Disconnected')]) {
+        const ui = await dashboard({}, { reply: () => {
+            if (failure instanceof Error) throw failure;
+            return failure;
+        } });
+        assertUnavailable(ui);
+        assert.equal(ui.messages.length, 1);
+    }
+    for (const id of ['quereeHistoryStatus', 'quereeContributionStatus']) {
+        assert.match(html, new RegExp(`id="${id}"[^>]*role="status"`));
+    }
+});
+
+test('native writes accept null acknowledgements and false read-backs, including history', async () => {
+    const ui = await dashboard({ quereeCleanHistory: true });
+    for (const name of ['quereeEnabled', 'quereeCleanHistory', 'quereeRequireSingleDomain']) {
+        await ui.change(name, false);
+        assert.equal(ui.setting(name).checked, false);
+        assert.equal(ui.setting(name).disabled, false);
+        assert.deepEqual(ui.messages.at(-1), { channel: 'dashboard', what: 'userSettings', name });
+    }
+    assert.equal(ui.get('#quereeHistoryStatus').textContent, 'History cleanup is off');
+});
+
+test('lost writes and read-backs restore confirmed choices, indicators and concurrency', async () => {
+    for (const stage of ['write', 'read', 'throw', 'mismatch']) {
+        for (const name of ['quereeIncludeCommercialCorporate', 'quereeCleanHistory', 'quereeSimultaneousInspections']) {
+            const options = {};
+            const ui = await dashboard({
+                quereeIncludeCommercialCorporate: true, quereeCleanHistory: true,
+            }, options);
+            options.reply = (channel, message, reply) => {
+                if (channel !== 'dashboard') return reply();
+                if (stage === 'throw') throw new Error('Disconnected');
+                if (stage === 'mismatch' && 'value' in message) return null;
+                if (stage === ('value' in message ? 'write' : 'read')) return undefined;
+                return reply();
+            };
+            if (name === 'quereeSimultaneousInspections') {
+                const input = ui.get('[data-setting-name="quereeSimultaneousInspections"]');
+                input.value = '3';
+                await ui.fire('[data-setting-name="quereeSimultaneousInspections"]', 'change');
+                assert.equal(input.value, 6);
+            } else {
+                await ui.change(name, false);
+                assert.equal(ui.setting(name).checked, true);
+            }
+            assertUnavailable(ui);
+            assert.equal(ui.get('#quereeCorporateIndicator').classList.contains('enabled'), true);
+        }
+    }
+});
+
+test('delayed native replies cannot announce an unconfirmed save or clear an unavailable state', async () => {
+    const options = {};
+    const ui = await dashboard({}, options);
+    let finish;
+    options.reply = (channel, message, reply) => {
+        if (message.name !== 'quereeCleanHistory' || 'value' in message) return reply();
+        return new Promise(resolve => { finish = resolve; });
+    };
+    const pending = ui.change('quereeCleanHistory', true);
+    await setImmediate();
+    assert.equal(ui.setting('quereeCleanHistory').disabled, true);
+    assert.equal(ui.get('#quereeHistoryStatus').textContent, 'History cleanup is off');
+    options.reply = () => undefined;
+    ui.get('#quereeInvitationKey').value = `qk_${'a'.repeat(43)}`;
+    await ui.fire('#quereeSaveKey');
+    assertUnavailable(ui);
+    finish(true);
+    await pending;
+    assertUnavailable(ui);
+    assert.equal(ui.setting('quereeCleanHistory').checked, false);
+    assert.notEqual(ui.get('#quereeInvitationKey').value, '');
+});
+
+test('invalid concurrency uses the established default while valid limits still clamp', async () => {
+    const ui = await dashboard();
+    const selector = '[data-setting-name="quereeSimultaneousInspections"]';
+    for (const [input, expected] of [['', 6], ['invalid', 6], ['0', 6], ['-2', 1], ['12', 8], ['3', 3]]) {
+        ui.get(selector).value = input;
+        await ui.fire(selector, 'change');
+        assert.equal(ui.get(selector).value, expected);
+        assert.equal(ui.messages.at(-2).value, expected);
+    }
+    const background = readFileSync(new URL('../../src/js/background.js', import.meta.url), 'utf8');
+    assert.match(background, /quereeSimultaneousInspections: 6/);
+});
+
+test('contribution refresh failures use the same unavailable state', async () => {
+    for (const failure of [undefined, null, false, new Error('Disconnected')]) {
+        const ui = await dashboard({}, { reply: (channel, message, reply) => {
+            if (channel !== 'queree') return reply();
+            if (failure instanceof Error) return Promise.reject(failure);
+            return failure;
+        } });
+        assertUnavailable(ui);
+    }
+});
+
+test('unsuccessful key saves and clears retain typed keys; successful ones clear them', async () => {
+    const key = `qk_${'a'.repeat(43)}`;
+    for (const selector of ['#quereeSaveKey', '#quereeClearKey']) {
+        for (const failure of [undefined, null, false, new Error('Disconnected')]) {
+            const options = { contribution: { hasKey: true } };
+            const ui = await dashboard({}, options);
+            options.reply = (channel, message, reply) => {
+                if (message.what !== 'setContributionKey') return reply();
+                if (failure instanceof Error) throw failure;
+                return failure;
+            };
+            ui.get('#quereeInvitationKey').value = ` ${key} `;
+            await ui.fire(selector);
+            assert.equal(ui.get('#quereeInvitationKey').value, ` ${key} `);
+            assertUnavailable(ui);
+        }
+        const ui = await dashboard();
+        ui.get('#quereeInvitationKey').value = key;
+        await ui.fire(selector);
+        assert.equal(ui.get('#quereeInvitationKey').value, '');
+        assert.equal(ui.messages.at(-1).key, selector === '#quereeSaveKey' ? key : '');
+    }
+    const ui = await dashboard();
+    ui.get('#quereeInvitationKey').value = 'not a key';
+    const count = ui.messages.length;
+    await ui.fire('#quereeSaveKey');
+    assert.equal(ui.messages.length, count);
+    assert.equal(ui.get('#quereeInvitationKey').value, 'not a key');
+    assert.match(ui.get('#quereeContributionStatus').textContent, /Invitation key is invalid/);
+});
+
+test('contribution consent follows confirmed state and only removes permission after confirmation', async () => {
+    for (const enabled of [true, false]) {
+        for (const failure of [undefined, false, new Error('Disconnected')]) {
+            const options = { contribution: { hasKey: true, consent: !enabled } };
+            const ui = await dashboard({}, options);
+            options.reply = (channel, message, reply) => {
+                if (message.what !== 'setContributionConsent') return reply();
+                if (failure instanceof Error) throw failure;
+                return failure;
+            };
+            ui.get('#quereeContribute').checked = enabled;
+            await ui.fire('#quereeContribute', 'change');
+            assert.equal(ui.get('#quereeContribute').checked, !enabled);
+            assert.equal(ui.permissionRemovals.length, 0);
+            assertUnavailable(ui);
+        }
+    }
+    const ui = await dashboard({}, { contribution: { hasKey: true } });
+    for (const enabled of [true, false]) {
+        ui.get('#quereeContribute').checked = enabled;
+        await ui.fire('#quereeContribute', 'change');
+        assert.equal(ui.get('#quereeContribute').checked, enabled);
+        assert.equal(ui.get('#quereeContribute').disabled, false);
+    }
+    assert.equal(ui.permissionRequests.length, 1);
+    assert.equal(ui.permissionRemovals.length, 1);
+});
+
+test('denied or failed Firefox permissions do not save contribution consent', async () => {
+    for (const options of [{ granted: false }, { permissionError: true }]) {
+        const ui = await dashboard({}, { ...options, contribution: { hasKey: true } });
+        const count = ui.messages.length;
+        ui.get('#quereeContribute').checked = true;
+        await ui.fire('#quereeContribute', 'change');
+        assert.equal(ui.get('#quereeContribute').checked, false);
+        assert.equal(ui.messages.length, count);
+        assert.match(ui.get('#quereeContributionStatus').textContent, /Firefox data permission is required/);
+    }
+});
+
+test('contribution errors have readable explanations rather than raw codes', async () => {
+    for (const [lastError, explanation] of [
+        ['key_required', /invitation key is required/],
+        ['authentication', /key was not accepted/],
+        ['temporary', /temporarily unavailable.*retry automatically/],
+        ['timeout', /did not respond in time.*retry automatically/],
+        ['transport', /Could not connect.*retry automatically/],
+        ['invalid_response', /unreadable reply.*retry automatically/],
+        ['server_418', /could not accept contributions/],
+        ['Some pages could not be contributed', /Some pages could not be contributed/],
+    ]) {
+        const ui = await dashboard({}, { contribution: { hasKey: true, queued: 2, discarded: 3, lastError } });
+        const status = ui.get('#quereeContributionStatus').textContent;
+        assert.match(status, explanation);
+        assert.match(status, /2 waiting to send.*3 discarded/);
+        assert.doesNotMatch(status, /Last error:|key_required|authentication|server_418|invalid_response/);
+    }
 });
