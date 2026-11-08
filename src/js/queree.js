@@ -130,14 +130,17 @@ async function refreshContribution(message = { what: 'getContributionState' }) {
     if ( state.lastError ) {
         const errors = {
             key_required: 'An invitation key is required to contribute',
-            authentication: 'The invitation key was not accepted. Check or replace it',
+            authentication: 'The invitation key was not accepted. Save a valid key to resume contributions',
+            quota_exhausted: 'The invitation key quota is exhausted. Save a replacement key to resume contributions',
             temporary: 'Quer.ee is temporarily unavailable. Contributions will retry automatically',
             timeout: 'Quer.ee did not respond in time. Contributions will retry automatically',
             transport: 'Could not connect to Quer.ee. Contributions will retry automatically',
             invalid_response: 'Quer.ee returned an unreadable reply. Contributions will retry automatically',
             'Some pages could not be contributed': 'Some pages could not be contributed',
         };
-        parts.push(errors[state.lastError] || 'Quer.ee could not accept contributions');
+        parts.push(errors[state.lastError] || (state.lastError.startsWith('server_')
+            ? 'Quer.ee rejected the upload. Contributions will retry automatically'
+            : 'Quer.ee could not accept contributions'));
     }
     qs$('#quereeContributionStatus').textContent = parts.join(' · ');
     return state;

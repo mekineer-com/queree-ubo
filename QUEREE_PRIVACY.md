@@ -33,9 +33,9 @@ requests recognized by its inspection filter and attachment responses, but it
 cannot guarantee that a page will not create another side effect. Failed or
 uncertain cleanup preserves history. Unconfirmed tab closure makes the result
 unresolved; failed container removal retains the owned ID for bounded retry.
-Disabling Quer.ee prevents another result batch from starting. A batch already
-accepted while Quer.ee was enabled may finish its bounded inspections and cache
-or contribute their results.
+Disabling Quer.ee cancels active inspections and prevents new result batches.
+Completed observations already queued may still be contributed if contribution
+remains enabled.
 
 Quer.ee locally remembers page decisions using URL hashes so the same
 page can reuse a passed or excluded decision without another hidden visit.
@@ -66,7 +66,8 @@ transmit these data types:
 - **Website content:** eligible pages' titles, bounded page text and indexing
   directives, available search-result titles/descriptions, single-domain and
   shopping observations, separate shopping software, product-offer and
-  purchase evidence, and exclusion reasons.
+  purchase evidence, and exclusion reasons including filter lists, matched
+  rules and blocked request hosts.
 
 Quer.ee sends page text for eligible results and address/reason records for
 excluded results. It also asks the server about result addresses to reuse

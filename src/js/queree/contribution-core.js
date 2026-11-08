@@ -51,11 +51,6 @@ export function normalizeShareableURL(raw) {
     return normalized;
 }
 
-export function shareableDecisionURL(decision) {
-    if ( decision?.verdict !== 'candidate' ) { return; }
-    return normalizeShareableURL(decision.original_url);
-}
-
 function hasNoIndex(value) {
     return /(?:^|[\s,])(?:noindex|none)(?=$|[\s,])/i.test(value);
 }
@@ -86,11 +81,10 @@ function mayIndex(directives) {
 }
 
 export function contributionDocument(decision, producer, metadata = {}) {
-    const original = shareableDecisionURL(decision);
     const source = decision?.document;
     const url = normalizeShareableURL(source?.url);
     if (
-        (original === undefined && metadata.result === undefined) || url === undefined ||
+        url === undefined ||
         source?.schema !== 1 ||
         typeof source.title !== 'string' ||
         typeof source.body !== 'string' ||
@@ -140,8 +134,9 @@ export function contributionObservation(value, producer) {
     const observed = Date.parse(value.observed_at);
     if ( Number.isFinite(observed) === false ) { return; }
     const finalURL = normalizeShareableURL(value.verdict === 'exclude'
-        ? value.final_url || value.url
+        ? (value.final_url === undefined ? value.url : value.final_url)
         : value.document?.url || value.url);
+    if ( value.verdict === 'exclude' && value.final_url !== undefined && finalURL === undefined ) { return; }
     const resultURL = normalizeShareableURL(value.original_url) || finalURL;
     if ( resultURL === undefined ) { return; }
     const result = { url: resultURL };
@@ -227,6 +222,7 @@ export function sanitizeState(raw, now = Date.now()) {
                         entry.decision.reasons.every(reason => sharedReasonKinds.has(reason?.kind)))
                 )
             );
+            state.discarded += raw.outbox.length - state.outbox.length;
         }
     }
     const seen = new Set();

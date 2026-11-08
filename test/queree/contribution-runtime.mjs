@@ -2,6 +2,7 @@ import { adultSourceProfile, canonicalPageURL } from '../../src/js/queree/decisi
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
+import { setImmediate } from 'node:timers';
 import vm from 'node:vm';
 const root = fileURLToPath(new URL('../..', import.meta.url));
 let stored = JSON.stringify({ schema: 1, consent: false, key: 'qk_' + 'a'.repeat(43), outbox: [] });
@@ -31,7 +32,10 @@ const ctx = {
             signalDigest(); return new Promise(resolve => { releaseDigest = resolve; });
         } },
     },
-    browser: { permissions: {
+    browser: { storage: { local: {
+        get: async key => { ctx._read = JSON.stringify({ [key]: JSON.parse(stored) }); return vm.runInContext('JSON.parse(_read)', ctx); },
+        set: async value => { stored = JSON.stringify(value.quereeContributionState); },
+    } }, permissions: {
         getAll: async () => ({ data_collection: [
             'browsingActivity', 'authenticationInfo', 'technicalAndInteraction', 'websiteContent',
         ] }),
@@ -40,10 +44,6 @@ const ctx = {
     } },
     vAPI: {
         app: { version: '2.0.0' },
-        storage: {
-            get: async key => { ctx._read = JSON.stringify({ [key]: JSON.parse(stored) }); return vm.runInContext('JSON.parse(_read)', ctx); },
-            set: async value => { stored = JSON.stringify(value.quereeContributionState); },
-        },
         alarms: { create() {}, clear() {}, onAlarm: { addListener(listener) { retryAlarm = listener; } } },
     },
     µb: { isReadyPromise: new Promise(() => {}) },
@@ -73,7 +73,7 @@ const ctx = {
             });
         }
         if ( uploadStatus !== 202 ) {
-            return { ok: false, status: uploadStatus, headers: { get: () => '60' } };
+            return { ok: false, status: uploadStatus, headers: { get: () => '60' }, json: async () => ({}) };
         }
         if ( uploadReply !== undefined ) {
             return { ok: true, status: 202, json: async () => uploadReply };
@@ -87,11 +87,23 @@ const ctx = {
         return { ok: true, status: 202, json: async () => ({ schema: 2, status: 'acknowledged' }) };
     },
 };
-vm.createContext(ctx);
 const coreSource = readFileSync(root + '/src/js/queree/contribution-core.js', 'utf8').replace(/^import .*\n/gm, '').replace(/^export /gm, '');
-vm.runInContext(coreSource, ctx);
 const source = readFileSync(root + '/src/js/queree/contribution.js', 'utf8');
-vm.runInContext(source.slice(source.indexOf('const endpoint =')).replace(/^export /gm, '') + '\nthis.api = { setContributionConsent, enqueueObservations, getContributionEpoch, lookupSharedObservations };', ctx);
+// Run the real module body, replacing only its browser/background dependencies.
+function loadRuntime(context) {
+    vm.createContext(context);
+    vm.runInContext(coreSource, context);
+    vm.runInContext(source.slice(source.indexOf('const endpoint =')).replace(/^export /gm, '') +
+        '\nthis.api = { setContributionConsent, setContributionKey, enqueueObservations, getContributionEpoch, getContributionState, lookupSharedObservations };', context);
+}
+async function waitFor(predicate, message) {
+    for ( let i = 0; i < 200; i++ ) {
+        if ( predicate() ) { return; }
+        await new Promise(resolve => setTimeout(resolve, 1));
+    }
+    assert.fail(`Timed out: ${message}`);
+}
+loadRuntime(ctx);
 await ctx.api.setContributionConsent(true);
 const decision = {
     verdict: 'candidate', original_url: 'https://example.net/page',
@@ -219,7 +231,10 @@ for ( const interruption of [ 'missing', 'consent', 'permission', 'ready' ] ) {
     const permissions = ctx.browser.permissions.getAll;
     const restarted = {
         ...ctx,
-        browser: { permissions: {
+        browser: { storage: { local: {
+            get: async key => { restarted._read = JSON.stringify({ [key]: JSON.parse(restartStored) }); return vm.runInContext('JSON.parse(_read)', restarted); },
+            set: async value => { restartStored = JSON.stringify(value.quereeContributionState); },
+        } }, permissions: {
             getAll: () => new Promise(resolve => { resolvePermissions = resolve; }),
             remove: async () => true,
             onRemoved: { addListener(listener) { revokePermission = listener; } },
@@ -227,18 +242,11 @@ for ( const interruption of [ 'missing', 'consent', 'permission', 'ready' ] ) {
         vAPI: {
             ...ctx.vAPI,
             alarms: { ...ctx.vAPI.alarms, onAlarm: { addListener() {} } },
-            storage: {
-                get: async key => { restarted._read = JSON.stringify({ [key]: JSON.parse(restartStored) }); return vm.runInContext('JSON.parse(_read)', restarted); },
-                set: async value => { restartStored = JSON.stringify(value.quereeContributionState); },
-            },
         },
         µb: { isReadyPromise: Promise.resolve() },
     };
-    vm.createContext(restarted);
-    vm.runInContext(coreSource, restarted);
-    vm.runInContext(source.slice(source.indexOf('const endpoint =')).replace(/^export /gm, '') +
-        '\nthis.api = { setContributionConsent, getContributionEpoch, getContributionState };', restarted);
-    while ( resolvePermissions === undefined ) { await Promise.resolve(); }
+    loadRuntime(restarted);
+    await waitFor(() => resolvePermissions !== undefined, 'startup reaches the permission check');
     if ( interruption === 'consent' ) { await restarted.api.setContributionConsent(false); }
     if ( interruption === 'permission' ) {
         revokePermission({ data_collection: [ 'websiteContent' ] });
@@ -291,6 +299,7 @@ for ( const [ entries, replies, acknowledged ] of [
         const state = JSON.parse(stored);
         assert.equal(state.attempts, attempts);
         assert.equal(state.lastError, 'invalid_response');
+        assert.equal(state.discarded, 0, 'Malformed replies are retried, not counted as discarded');
         assert(state.retryAt > Date.now());
         assert.deepEqual(state.outbox, entries, 'Malformed or partial acknowledgements leave the entire batch queued');
     }
@@ -302,8 +311,8 @@ for ( const [ entries, replies, acknowledged ] of [
     assert.deepEqual(state.outbox, []);
     assert.equal(state.attempts, 0);
     assert.equal(state.retryAt, 0);
-    assert.equal(state.lastError, '');
-    assert.equal(state.discarded, 0);
+    assert.equal(state.lastError, entries.length === 2 ? 'Some pages could not be contributed' : '');
+    assert.equal(state.discarded, entries.length === 2 ? 1 : 0);
 }
 console.log('Passed: document/batch acknowledgement validation preserves retries and shares successful cleanup.');
 
@@ -352,3 +361,501 @@ for ( const value of [ undefined, false, true ] ) {
     }
 }
 console.log('Passed: shared store exclusions retain optional flags without manufacturing false values.');
+
+function createRuntime(initialState = {}) {
+    let saved = JSON.stringify({
+        ...restartState, outbox: [], discarded: 0, attempts: 0, retryAt: 0,
+        lastError: '', ...initialState,
+    });
+    let ready, alarm;
+    const fixture = {
+        now: Date.now(), reads: 0, writes: 0, digests: 0,
+        requests: [], alarms: [], cleared: [], removed: [], errors: [], pending: [], pendingErrors: [],
+        status: 202, body: undefined, retryAfter: null, invalidJSON: false,
+        lookupStatus: 200, holdLookups: false, holdUploads: false,
+        readError: undefined, writeError: undefined,
+        get state() { return JSON.parse(saved); },
+    };
+    const context = {
+        URL, TextEncoder, TextDecoder, AbortController, setTimeout, clearTimeout,
+        canonicalPageURL, adultSourceProfile, decisionPolicyRevision: 'policy-3',
+        Date: class extends Date { static now() { return fixture.now; } },
+        console: { error: (...args) => fixture.errors.push(args) },
+        crypto: {
+            randomUUID: () => `fixture-id-${++nextId}`,
+            subtle: { digest: async () => { fixture.digests += 1; return new ArrayBuffer(32); } },
+        },
+        browser: {
+            storage: { local: {
+                get: async key => {
+                    fixture.reads += 1;
+                    if ( fixture.readError ) { throw fixture.readError; }
+                    context._read = JSON.stringify({ [key]: JSON.parse(saved) });
+                    return vm.runInContext('JSON.parse(_read)', context);
+                },
+                set: async value => {
+                    fixture.writes += 1;
+                    if ( fixture.writeError ) { throw fixture.writeError; }
+                    saved = JSON.stringify(value.quereeContributionState);
+                },
+            } },
+            permissions: {
+                getAll: ctx.browser.permissions.getAll,
+                remove: async value => { fixture.removed.push(JSON.parse(JSON.stringify(value))); return true; },
+                onRemoved: { addListener() {} },
+            },
+        },
+        vAPI: {
+            app: ctx.vAPI.app,
+            alarms: {
+                create: (name, options) => fixture.alarms.push({ name, when: options.when }),
+                clear: name => fixture.cleared.push(name),
+                onAlarm: { addListener(listener) { alarm = listener; } },
+            },
+        },
+        µb: { isReadyPromise: new Promise(resolve => { ready = resolve; }) },
+        fetch: async (url, options) => {
+            const payload = JSON.parse(options.body);
+            fixture.requests.push({ url, payload, options });
+            if ( url.endsWith('/exclusions') ) {
+                const status = fixture.lookupStatus;
+                const response = { ok: status === 200, status,
+                    text: async () => JSON.stringify({ schema: 1, exclusions: [] }) };
+                if ( fixture.holdLookups ) {
+                    return new Promise(resolve => fixture.pending.push(() => resolve(response)));
+                }
+                return response;
+            }
+            const status = fixture.status;
+            const body = fixture.body ?? (payload.exclusions
+                ? { schema: 2, results: payload.exclusions.map((_, index) => ({ index, status: 'acknowledged' })) }
+                : { schema: 2, status: 'acknowledged' });
+            const invalidJSON = fixture.invalidJSON;
+            const response = {
+                ok: status >= 200 && status < 300, status,
+                headers: { get: () => fixture.retryAfter },
+                json: async () => {
+                    if ( invalidJSON ) { throw new SyntaxError('HTML response, not JSON'); }
+                    return body;
+                },
+            };
+            // A response can already be in flight when abort/key replacement happens.
+            if ( fixture.holdUploads ) {
+                return new Promise((resolve, reject) => {
+                    fixture.pending.push(() => resolve(response));
+                    fixture.pendingErrors.push(reject);
+                });
+            }
+            return response;
+        },
+    };
+    loadRuntime(context);
+    return Object.assign(fixture, {
+        api: context.api,
+        async settle() {
+            await new Promise(resolve => setImmediate(resolve));
+        },
+        async start() { ready(); await fixture.settle(); },
+        async fireAlarm(name = 'quereeContributionRetry') {
+            alarm({ name }); await fixture.settle();
+        },
+        async enqueue(value) {
+            context._input = JSON.stringify([value]);
+            await context.api.enqueueObservations(vm.runInContext('JSON.parse(_input)', context));
+            await fixture.settle();
+        },
+    });
+}
+
+for ( const key of [ '', 'invalid-key' ] ) {
+    const fixture = createRuntime({ key, consent: false });
+    const state = await fixture.api.setContributionConsent(true);
+    assert.equal(state.consent, false);
+    assert.equal(fixture.state.consent, false);
+    assert.equal(fixture.api.getContributionEpoch(), undefined);
+    await fixture.enqueue({ ...decision, contribution_epoch: undefined });
+    assert.equal((await fixture.api.lookupSharedObservations([decision.original_url], {})).length, 0);
+    assert.equal(fixture.state.outbox.length, 0);
+    assert.equal(fixture.digests, 0, 'No key means no document preparation');
+    assert.equal(fixture.requests.length, 0);
+}
+console.log('Passed: stale-pane consent cannot enable collection or lookup without a valid key.');
+
+const replacementKey = 'qk_' + 'b'.repeat(43);
+for ( const [ status, body, error ] of [
+    [ 401, undefined, 'authentication' ],
+    [ 403, undefined, 'authentication' ],
+    [ 429, { schema: 1, error: 'quota_exhausted' }, 'quota_exhausted' ],
+] ) {
+    const fixture = createRuntime({ outbox: restartState.outbox });
+    fixture.status = status;
+    fixture.body = body;
+    await fixture.api.setContributionConsent(true);
+    await fixture.settle();
+    assert.equal(fixture.state.lastError, error);
+    assert.equal(fixture.api.getContributionEpoch(), undefined);
+    assert.equal((await fixture.api.getContributionState()).consent, true, 'Paused consent stays checked so the user can opt out');
+    assert.equal(fixture.state.consent, true, 'Pause retains opt-in for a replacement key');
+    assert.deepEqual(fixture.state.outbox, restartState.outbox);
+    assert.equal(fixture.state.retryAt, 0);
+    assert.equal(fixture.state.attempts, 0);
+    assert.equal(fixture.alarms.length, 0, 'A permanent key failure must not schedule retries');
+    assert(fixture.cleared.includes('quereeContributionRetry'));
+    await fixture.enqueue({ ...decision, contribution_epoch: 1 });
+    assert.equal((await fixture.api.lookupSharedObservations([decision.original_url], {})).length, 0);
+    await fixture.fireAlarm();
+    await fixture.api.setContributionConsent(true);
+    await fixture.settle();
+    assert.equal(fixture.requests.length, 1, 'Alarm and repeated opt-in do not bypass the pause');
+    assert.equal(fixture.digests, 0);
+    assert.deepEqual(fixture.state.outbox, restartState.outbox);
+    fixture.status = 202;
+    fixture.body = undefined;
+    await fixture.api.setContributionKey(replacementKey);
+    await fixture.settle();
+    assert.notEqual(fixture.api.getContributionEpoch(), undefined);
+    assert.equal(fixture.state.lastError, '');
+    assert.equal(fixture.state.outbox.length, 0);
+    assert.equal(fixture.requests.length, 3, 'Replacing the key resumes both queued payloads');
+    assert(fixture.requests.slice(1).every(request =>
+        request.options.headers.Authorization === `Bearer ${replacementKey}`));
+    await fixture.enqueue({ ...decision, contribution_epoch: fixture.api.getContributionEpoch() });
+    await fixture.api.lookupSharedObservations([decision.original_url], {});
+    assert.equal(fixture.digests, 1, 'Collection resumes after replacement');
+    assert.equal(fixture.requests.length, 5, 'Fresh uploads and lookups resume after replacement');
+
+    const restarted = createRuntime({ ...restartState, lastError: error, attempts: 2 });
+    await restarted.start();
+    assert.equal(restarted.api.getContributionEpoch(), undefined);
+    const paused = await restarted.api.getContributionState();
+    assert.equal(paused.lastError, error);
+    assert.equal(paused.consent, true, 'A paused restart retains saved consent independently of the collection epoch');
+    await restarted.enqueue({ ...decision, contribution_epoch: 0 });
+    await restarted.api.lookupSharedObservations([decision.original_url], {});
+    await restarted.fireAlarm();
+    assert.equal(restarted.requests.length, 0, 'Persisted key failures stay paused at startup');
+    assert.equal(restarted.digests, 0);
+    assert.equal(restarted.writes, 0, 'Paused startup and pane reads do not rewrite the outbox');
+    assert.deepEqual(restarted.state.outbox, restartState.outbox);
+    const optedOut = await restarted.api.setContributionConsent(false);
+    assert.equal(optedOut.consent, false);
+    assert.equal(optedOut.queued, 0);
+    assert.equal(optedOut.hasKey, true, 'Opting out retains the invitation key');
+    assert.equal(optedOut.lastError, '');
+    assert.equal(restarted.state.consent, false);
+    assert.deepEqual(restarted.state.outbox, [], 'Opting out while paused removes persisted waiting text');
+    assert.equal(restarted.state.attempts, 0);
+    assert.equal(restarted.state.retryAt, 0);
+    assert.equal(restarted.state.key, restartState.key);
+    assert(restarted.cleared.includes('quereeContributionRetry'));
+    assert.equal(restarted.api.getContributionEpoch(), undefined);
+    await restarted.fireAlarm();
+    await restarted.enqueue({ ...decision, contribution_epoch: 0 });
+    await restarted.api.lookupSharedObservations([decision.original_url], {});
+    assert.equal(restarted.requests.length, 0, 'Opting out must not resume paused contribution work');
+}
+console.log('Passed: authentication/quota pauses retain visible consent; replacement resumes work and opting out clears waiting text.');
+
+const lookupURLs = Array.from({ length: 21 }, (_, index) => `https://example.net/lookup-${index}`);
+for ( const status of [ 401, 403 ] ) {
+    const fixture = createRuntime({ outbox: restartState.outbox, retryAt: Date.now() + 60e3 });
+    await fixture.start();
+    const oldEpoch = fixture.api.getContributionEpoch();
+    fixture.lookupStatus = status;
+    assert.equal((await fixture.api.lookupSharedObservations(lookupURLs, {})).length, 0);
+    assert.equal(fixture.requests.length, 1, 'A lookup key rejection stops subsequent URL groups');
+    assert.equal(fixture.requests[0].payload.urls.length, 20);
+    assert.equal(fixture.state.lastError, 'authentication');
+    assert.equal((await fixture.api.getContributionState()).consent, true);
+    assert.equal(fixture.api.getContributionEpoch(), undefined);
+    assert.equal(fixture.state.retryAt, 0);
+    assert.deepEqual(fixture.state.outbox, restartState.outbox);
+    assert(fixture.cleared.includes('quereeContributionRetry'));
+    await fixture.enqueue({ ...decision, contribution_epoch: oldEpoch });
+    await fixture.api.lookupSharedObservations(lookupURLs, {});
+    await fixture.fireAlarm();
+    assert.equal(fixture.requests.length, 1, 'Lookup-only rejection also stops future uploads/lookups');
+    assert.equal(fixture.digests, 0);
+    fixture.lookupStatus = 200;
+    await fixture.api.setContributionKey(replacementKey);
+    await fixture.settle();
+    await fixture.api.lookupSharedObservations(lookupURLs, {});
+    assert.equal(fixture.requests.length, 5, 'Replacement resumes both queued uploads and both lookup groups');
+    assert(fixture.requests.slice(1).every(request =>
+        request.options.headers.Authorization === `Bearer ${replacementKey}`));
+
+    const stale = createRuntime();
+    await stale.api.setContributionConsent(true);
+    Object.assign(stale, { lookupStatus: status, holdLookups: true });
+    const lookup = stale.api.lookupSharedObservations(lookupURLs, {});
+    await waitFor(() => stale.pending.length === 1, 'first lookup group is in flight');
+    await stale.api.setContributionKey(replacementKey);
+    stale.pending.shift()();
+    assert.equal((await lookup).length, 0);
+    assert.equal(stale.requests.length, 1, 'A stale rejected lookup must not request the next group');
+    assert.equal(stale.state.lastError, '', 'An old-key rejection cannot pause the replacement key');
+    assert.notEqual(stale.api.getContributionEpoch(), undefined);
+    Object.assign(stale, { lookupStatus: 200, holdLookups: false });
+    await stale.api.lookupSharedObservations(lookupURLs, {});
+    assert.equal(stale.requests.length, 3);
+}
+console.log('Passed: lookup-only 401/403 pauses all contribution work, stops later groups and ignores stale-key rejections.');
+
+for ( const [ status, body, invalidJSON, retryAfter, delay ] of [
+    [ 429, {}, false, null, 60e3 ],
+    [ 429, undefined, true, '1', 60e3 ],
+    [ 503, undefined, false, '999999', 2 * 60 * 60e3 ],
+    [ 400, { schema: 1, error: 'producer' }, false, null, 2 * 60 * 60e3 ],
+    [ 404, undefined, true, null, 2 * 60 * 60e3 ],
+    [ 408, undefined, false, null, 2 * 60 * 60e3 ],
+    [ 413, undefined, false, null, 2 * 60 * 60e3 ],
+    [ 415, undefined, true, null, 2 * 60 * 60e3 ],
+] ) {
+    const fixture = createRuntime({ outbox: [ restartState.outbox[0] ] });
+    Object.assign(fixture, { status, body, invalidJSON, retryAfter });
+    await fixture.api.setContributionConsent(true);
+    await fixture.settle();
+    assert.equal(fixture.state.lastError, status === 429 || status >= 500 ? 'temporary' : `server_${status}`);
+    assert.equal(fixture.state.attempts, 1);
+    assert.equal(fixture.state.retryAt, fixture.now + delay);
+    assert.deepEqual(fixture.alarms.at(-1), { name: 'quereeContributionRetry', when: fixture.state.retryAt });
+    assert.deepEqual(fixture.state.outbox, [ restartState.outbox[0] ]);
+    assert.notEqual(fixture.api.getContributionEpoch(), undefined);
+    const writes = fixture.writes;
+    await fixture.fireAlarm();
+    assert.equal(fixture.requests.length, 1, 'An early alarm must not upload before the deadline');
+    assert.equal(fixture.writes, writes, 'A waiting pump snapshot is read-only');
+    fixture.now = fixture.state.retryAt;
+    Object.assign(fixture, { status: 202, body: undefined, invalidJSON: false });
+    await fixture.fireAlarm();
+    assert.equal(fixture.requests.length, 2, 'Retryable statuses must not permanently stall the pump');
+    assert.deepEqual(fixture.requests[0].payload, fixture.requests[1].payload);
+    assert.equal(fixture.state.outbox.length, 0);
+    assert.equal(fixture.state.lastError, '');
+    assert.equal(fixture.state.attempts, 0);
+    assert.equal(fixture.state.retryAt, 0);
+}
+console.log('Passed: rate limits/HTML, Retry-After bounds and unknown HTTP errors retain data and recover at the deadline.');
+
+{
+    const retryAt = Date.now() + 5 * 60e3;
+    const fixture = createRuntime({ outbox: restartState.outbox, retryAt, attempts: 2, lastError: 'temporary' });
+    await fixture.start();
+    assert.deepEqual(fixture.alarms, [ { name: 'quereeContributionRetry', when: retryAt } ]);
+    assert.equal(fixture.requests.length, 0);
+    assert.equal(fixture.writes, 0, 'Startup and waiting pump snapshots must not write');
+    for ( let i = 0; i < 3; i++ ) { await fixture.api.getContributionState(); }
+    await fixture.api.lookupSharedObservations([decision.original_url], {});
+    assert.equal(fixture.requests.length, 1, 'A transient outage does not disable lookups');
+    assert.equal(fixture.writes, 0, 'Pane polls and shared lookup must not write');
+    await fixture.fireAlarm('unrelatedAlarm');
+    assert.equal(fixture.alarms.length, 1);
+    fixture.now = retryAt;
+    await fixture.fireAlarm();
+    assert.equal(fixture.state.outbox.length, 0, 'Restart retry uploads without a new observation');
+    assert.equal(fixture.requests.length, 3);
+}
+{
+    const fixture = createRuntime({ outbox: restartState.outbox, lastError: 'server_413', retryAt: 0 });
+    await fixture.start();
+    assert.equal(fixture.state.outbox.length, 0, 'A legacy server_* error must not stall startup');
+    assert.equal(fixture.requests.length, 2);
+}
+console.log('Passed: persisted retry deadlines re-arm on startup; read-only state access does not rewrite queued text.');
+
+{
+    const expired = { ...restartState.outbox[0], addedAt: Date.now() - 24 * 60 * 60e3 };
+    const fresh = restartState.outbox[1];
+    const fixture = createRuntime({
+        outbox: [ expired, fresh ], discarded: 4,
+        retryAt: Date.now() + 60e3, attempts: 2, lastError: 'temporary',
+    });
+    const before = fixture.state;
+    const state = await fixture.api.getContributionState();
+    assert.equal(state.queued, 1);
+    assert.equal(state.discarded, 5);
+    const cleaned = { ...before, outbox: [ fresh ], discarded: 5 };
+    assert.deepEqual(fixture.state, cleaned, 'A read persists expired-text removal without changing key, consent or retry state');
+    assert.equal(fixture.writes, 1, 'Expired cleanup is persisted even through read-only access');
+    for ( let i = 0; i < 3; i++ ) {
+        const polled = await fixture.api.getContributionState();
+        assert.equal(polled.queued, 1);
+        assert.equal(polled.discarded, 5, 'Expired entries are counted only once');
+    }
+    await fixture.start();
+    await fixture.api.lookupSharedObservations([decision.original_url], {});
+    assert.equal(fixture.writes, 1, 'Later polls, startup snapshots and lookups do not rewrite cleaned storage');
+    assert.deepEqual(fixture.state, cleaned);
+}
+console.log('Passed: read-only expiry cleanup removes persisted text and counts it once without repeated writes.');
+
+{
+    const fixture = createRuntime({ outbox: restartState.outbox, retryAt: Date.now() + 60e3 });
+    await fixture.start();
+    const saved = fixture.state;
+    const readError = new Error('native storage read failed');
+    fixture.readError = readError;
+    await assert.rejects(fixture.api.getContributionState(), error => error === readError);
+    await assert.rejects(fixture.api.lookupSharedObservations([decision.original_url], {}), error => error === readError);
+    await assert.rejects(fixture.api.setContributionConsent(false), error => error === readError);
+    assert.equal(fixture.writes, 0, 'A failed read must never write an empty replacement');
+    assert.deepEqual(fixture.state, saved);
+    fixture.readError = undefined;
+    assert.equal((await fixture.api.getContributionState()).queued, 2, 'The serial queue recovers after rejection');
+    const writeError = new Error('native storage write failed');
+    fixture.writeError = writeError;
+    await assert.rejects(fixture.api.setContributionConsent(false), error => error === writeError);
+    assert.deepEqual(fixture.state, saved, 'Failed writes must not be reported as persisted success');
+    fixture.writeError = undefined;
+    await fixture.api.setContributionConsent(true);
+    await fixture.settle();
+    assert.equal((await fixture.api.getContributionState()).consent, true);
+    assert.deepEqual(fixture.state.outbox, saved.outbox);
+    assert.equal(fixture.requests.length, 0);
+}
+console.log('Passed: native storage read/write rejections propagate without losing key, consent or queued text.');
+
+{
+    const fixture = createRuntime();
+    fixture.readError = new Error('startup storage unavailable');
+    await fixture.start();
+    assert.equal(fixture.errors.length, 1, 'Startup storage failure is logged rather than left unhandled');
+    assert.equal(fixture.writes, 0);
+    assert.equal(fixture.api.getContributionEpoch(), undefined);
+    fixture.readError = undefined;
+    await fixture.api.setContributionConsent(true);
+    await fixture.settle();
+    const saved = fixture.state;
+    const writes = fixture.writes;
+    fixture.readError = new Error('pump storage unavailable');
+    await fixture.fireAlarm();
+    assert.equal(fixture.errors.length, 2, 'A failed pump snapshot is logged');
+    assert.equal(fixture.writes, writes);
+    assert.deepEqual(fixture.state, saved);
+    fixture.readError = undefined;
+    await fixture.enqueue({ ...decision, contribution_epoch: fixture.api.getContributionEpoch() });
+    assert.equal(fixture.requests.length, 1, 'A failed snapshot must not leave the pump marked busy');
+}
+console.log('Passed: background startup/pump storage failures are bounded, logged and recoverable.');
+
+{
+    const entries = [ firstExclusion, secondExclusion ];
+    const fixture = createRuntime({ outbox: entries, discarded: 4 });
+    fixture.body = { schema: 2, results: [
+        { index: 1, status: 'invalid' }, { index: 0, status: 'invalid' },
+    ] };
+    await fixture.api.setContributionConsent(true);
+    await fixture.settle();
+    assert.equal(fixture.state.outbox.length, 0);
+    assert.equal(fixture.state.discarded, 6, 'Count every invalid entry once, retaining earlier discards');
+    assert.equal((await fixture.api.getContributionState()).discarded, 6);
+    assert.equal(fixture.state.lastError, 'Some pages could not be contributed');
+    await fixture.fireAlarm();
+    assert.equal(fixture.state.discarded, 6, 'An empty retry must not count the same entries again');
+    assert.equal(fixture.requests.length, 1);
+}
+console.log('Passed: invalid batch acknowledgments increment persisted/pane discard counts exactly once per rejected entry.');
+
+for ( const [ status, body ] of [
+    [ 202, undefined ], [ 401, undefined ],
+    [ 429, { schema: 1, error: 'quota_exhausted' } ],
+    [ 400, { schema: 1, error: 'document' } ],
+] ) {
+    const fixture = createRuntime({ outbox: [ restartState.outbox[0] ] });
+    Object.assign(fixture, { status, body, holdUploads: true });
+    await fixture.api.setContributionConsent(true);
+    await fixture.settle();
+    assert.equal(fixture.pending.length, 1);
+    const oldEpoch = fixture.api.getContributionEpoch();
+    await fixture.api.setContributionKey(replacementKey);
+    assert.equal(fixture.requests[0].options.signal.aborted, true);
+    assert.notEqual(fixture.api.getContributionEpoch(), oldEpoch);
+    Object.assign(fixture, { status: 503, body: undefined, holdUploads: false });
+    fixture.pending.shift()();
+    await fixture.settle();
+    assert.equal(fixture.requests.length, 2, 'The old response must not delete or pause the replacement-key queue');
+    assert.equal(fixture.requests[1].options.headers.Authorization, `Bearer ${replacementKey}`);
+    assert.deepEqual(fixture.state.outbox, [ restartState.outbox[0] ]);
+    assert.equal(fixture.state.lastError, 'temporary');
+    assert.equal(fixture.state.discarded, 0);
+    const digests = fixture.digests;
+    await fixture.enqueue({ ...decision, contribution_epoch: oldEpoch });
+    assert.equal(fixture.digests, digests, 'Captures from the old key epoch cannot enter the new queue');
+}
+console.log('Passed: key replacement aborts uploads and ignores stale acknowledgments/auth/quota/rejection responses.');
+
+{
+    const fixture = createRuntime({ outbox: restartState.outbox, attempts: 3, retryAt: Date.now() + 60e3, lastError: 'temporary' });
+    await fixture.start();
+    const epoch = fixture.api.getContributionEpoch();
+    const before = fixture.state;
+    await assert.rejects(fixture.api.setContributionKey('bad-key'), /Invitation key is invalid/);
+    assert.deepEqual(fixture.state, before);
+    assert.equal(fixture.api.getContributionEpoch(), epoch);
+    await fixture.api.setContributionKey('');
+    assert.equal(fixture.api.getContributionEpoch(), undefined);
+    assert.equal(fixture.state.key, '');
+    assert.equal(fixture.state.consent, false);
+    assert.deepEqual(fixture.state.outbox, []);
+    assert.equal(fixture.state.attempts, 0);
+    assert.equal(fixture.state.retryAt, 0);
+    assert.equal(fixture.state.lastError, 'key_required');
+    assert(fixture.cleared.includes('quereeContributionRetry'));
+    assert.deepEqual(fixture.removed, [ { data_collection: [
+        'browsingActivity', 'authenticationInfo', 'technicalAndInteraction', 'websiteContent',
+    ] } ]);
+    await fixture.enqueue({ ...decision, contribution_epoch: epoch });
+    await fixture.api.lookupSharedObservations([decision.original_url], {});
+    await fixture.fireAlarm();
+    await fixture.api.setContributionConsent(true);
+    assert.equal(fixture.state.consent, false, 'A stale pane cannot opt in again after key clear');
+    await fixture.api.setContributionKey(replacementKey);
+    assert.equal(fixture.api.getContributionEpoch(), undefined, 'Saving a key does not itself restore cleared consent');
+    assert.equal(fixture.requests.length, 0);
+    await fixture.api.setContributionConsent(true);
+    await fixture.enqueue({ ...decision, contribution_epoch: fixture.api.getContributionEpoch() });
+    assert.equal(fixture.requests.length, 1);
+    assert.equal(fixture.requests[0].options.headers.Authorization, `Bearer ${replacementKey}`);
+}
+console.log('Passed: invalid keys preserve state; clearing a key clears queued text, retries and permissions and requires fresh consent.');
+
+for ( const clearKey of [ false, true ] ) {
+    const fixture = createRuntime({ outbox: restartState.outbox });
+    Object.assign(fixture, { holdUploads: true, status: 401 });
+    await fixture.api.setContributionConsent(true);
+    await fixture.settle();
+    assert.equal(fixture.pending.length, 1);
+    const request = fixture.requests[0];
+    const changed = clearKey
+        ? fixture.api.setContributionKey('')
+        : fixture.api.setContributionConsent(false);
+    assert.equal(request.options.signal.aborted, true, 'Key clear/consent off aborts synchronously');
+    assert.equal(fixture.api.getContributionEpoch(), undefined);
+    await changed;
+    const saved = fixture.state;
+    fixture.pending.shift()();
+    await fixture.settle();
+    assert.deepEqual(fixture.state, saved, 'A late response cannot revive or change revoked contribution state');
+    assert.equal(fixture.state.outbox.length, 0);
+    assert.equal(fixture.state.lastError, clearKey ? 'key_required' : '');
+    await fixture.fireAlarm();
+    assert.equal(fixture.requests.length, 1);
+}
+console.log('Passed: key clear and consent off abort active uploads and ignore their late responses.');
+
+{
+    const fixture = createRuntime({ outbox: [ restartState.outbox[0] ] });
+    fixture.holdUploads = true;
+    await fixture.api.setContributionConsent(true);
+    await fixture.settle();
+    assert.equal(fixture.pendingErrors.length, 1);
+    await fixture.api.setContributionKey(replacementKey);
+    fixture.holdUploads = false;
+    fixture.pendingErrors.shift()(new TypeError('old-key network request failed'));
+    await fixture.settle();
+    assert.equal(fixture.requests.length, 2, 'An old-key transport failure must not back off the replacement key');
+    assert.equal(fixture.state.outbox.length, 0);
+    assert.equal(fixture.state.retryAt, 0);
+    assert.equal(fixture.state.lastError, '');
+}
+console.log('Passed: stale transport failures cannot impose backoff on a replacement key.');

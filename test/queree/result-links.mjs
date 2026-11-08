@@ -197,6 +197,14 @@ for ( const [ what, request, expectedArgs ] of privilegedOperations ) {
     assert.deepEqual(messageCalls.splice(0), [ { what, args: expectedArgs } ]);
     assert.deepEqual(messageReplies.splice(0), [ messageResponse ]);
 }
+for ( const what of [ 'getContributionState', 'setContributionConsent', 'setContributionKey' ] ) {
+    const operation = quereeMessagingContext[what];
+    quereeMessagingContext[what] = async () => { throw new Error('Storage unavailable'); };
+    await quereeMessageListener({ what }, { privileged: true }, messageCallback);
+    assert.deepEqual(messageReplies.splice(0), [ undefined ],
+        `${what}: failed storage must answer the dashboard instead of leaving its request hung`);
+    quereeMessagingContext[what] = operation;
+}
 assert.equal(quereeMessageListener({ what: 'unknown' }, { privileged: true }, messageCallback), unhandledMessage);
 assert.equal(messageCalls.length, 0);
 assert.equal(messageReplies.length, 0);

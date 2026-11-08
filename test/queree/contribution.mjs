@@ -10,7 +10,6 @@ import {
     nextBatch,
     normalizeShareableURL,
     sanitizeState,
-    shareableDecisionURL,
 } from '../../src/js/queree/contribution-core.js';
 import assert from 'node:assert/strict';
 import { canonicalPageURL } from '../../src/js/queree/decision-cache.js';
@@ -82,22 +81,6 @@ assert.equal(
     'http://localhost.localdomain/',
     'Local pages remain available for general inspection'
 );
-assert.equal(
-    shareableDecisionURL({
-        verdict: 'candidate',
-        original_url: 'https://example.com/article',
-        url: 'https://example.com/article;session=private',
-    }),
-    'https://example.com/article'
-);
-assert.equal(
-    shareableDecisionURL({
-        verdict: 'candidate',
-        url: 'https://example.com/redirected',
-    }),
-    undefined
-);
-
 let state = emptyState();
 state.consent = true;
 state.key = `qk_${'x'.repeat(43)}`;
@@ -113,6 +96,12 @@ assert.equal(state.outbox[0].producer.extension_release, 'test-a');
 
 state = sanitizeState(state, 1000 + maxAge + 1);
 assert.deepEqual(state.outbox.map(entry => entry.id), [ 'new' ]);
+assert.equal(state.discarded, 1, 'Expired entries count as discarded');
+state = sanitizeState(state, 2000 + maxAge);
+assert.equal(state.outbox.length, 0, 'Entries expire at the age limit');
+assert.equal(state.discarded, 2);
+assert.equal(sanitizeState(state, 2000 + maxAge).discarded, 2,
+    'Repeated sanitization must not recount expired entries');
 
 state = emptyState();
 state = enqueue(state, Array.from({ length: maxEntries + 5 }, (_, index) =>
@@ -157,13 +146,25 @@ assert.equal(document.truncated, true);
 assert(new TextEncoder().encode(JSON.stringify({
     schema: 2, producer: producer('a'), document,
 })).length <= 32 * 1024);
-assert.equal(contributionDocument({ ...capture, verdict: 'exclude' }, producer('a')), undefined);
-assert.equal(contributionDocument({ ...capture, document: {
+assert.equal(contributionObservation({ ...capture, verdict: 'exclude' }, producer('a')), undefined);
+assert.equal(contributionObservation({ ...capture, document: {
     ...capture.document, url: 'https://example.com/article?secret=1',
-} }, producer('a')).url, 'https://example.com/article?secret=1');
-assert.equal(contributionDocument({ ...capture,
+} }, producer('a')).document.url, 'https://example.com/article?secret=1');
+const redirectedCapture = contributionObservation({ ...capture,
     original_url: 'http://example.com/article',
-}, producer('a')).url, 'https://example.com/article');
+    url: 'https://example.com/previous',
+}, producer('a'));
+assert.equal(redirectedCapture.result.url, 'http://example.com/article');
+assert.equal(redirectedCapture.url, capture.document.url);
+assert.equal(redirectedCapture.document.url, capture.document.url);
+const captureWithoutOriginal = contributionObservation({ ...capture,
+    original_url: undefined,
+}, producer('a'));
+assert.equal(captureWithoutOriginal.result.url, capture.document.url);
+assert.equal(captureWithoutOriginal.document.url, capture.document.url);
+assert.equal(contributionObservation({ ...capture, document: {
+    ...capture.document, url: 'http://localhost/private',
+} }, producer('a')), undefined, 'A shareable result cannot rescue an unshareable document');
 for ( const directives of [
     undefined, null, {},
     { complete: false, meta_robots: [], x_robots_tag: [] },
@@ -260,6 +261,36 @@ for ( const verdict of [ 'candidate', 'exclude' ] ) {
 }
 assert.equal(excluded.result.url, 'https://example.com/page?id=1#/chapter');
 assert.deepEqual(excluded.decision.reasons, [{ kind: 'advertising', rule: '||ads.example^', host: 'ads.example' }]);
+const redirectExclusion = {
+    verdict: 'exclude', original_url: 'https://forwarder.example/link',
+    url: 'https://previous.example/page',
+    observed_at: new Date(5000).toISOString(),
+    reasons: [ { kind: 'advertising' } ],
+};
+for ( const final_url of [
+    'https://destination.example/%GG',
+    `https://destination.example/${'x'.repeat(2100)}`,
+    'http://intranet/', 'http://192.168.1.1/',
+    'http://localhost/', 'http://router.local/',
+    'https://user:password@destination.example/',
+    'file:///private', '', null,
+] ) {
+    assert.equal(contributionObservation({ ...redirectExclusion, final_url }, producer('a')),
+        undefined, `Unshareable destination must not exclude the result or previous URL: ${final_url}`);
+}
+const redirectedExclusion = contributionObservation({ ...redirectExclusion,
+    final_url: 'https://destination.example/current?id=1#/chapter',
+}, producer('a'));
+assert.equal(redirectedExclusion.url, 'https://destination.example/current?id=1#/chapter');
+assert.equal(redirectedExclusion.decision.final_url, redirectedExclusion.url);
+assert.deepEqual(redirectedExclusion.result, { url: redirectExclusion.original_url });
+const upfrontExclusion = contributionObservation({ ...redirectExclusion,
+    url: undefined,
+}, producer('a'));
+assert.equal(upfrontExclusion.url, redirectExclusion.original_url);
+assert.equal(Object.hasOwn(upfrontExclusion.decision, 'final_url'), false);
+const blockedExclusion = contributionObservation(redirectExclusion, producer('a'));
+assert.equal(blockedExclusion.url, redirectExclusion.url);
 const adult = contributionObservation({
     verdict: 'exclude', original_url: 'https://clean.example/article',
     url: 'https://listed.example/current?id=7', final_url: 'https://listed.example/current?id=7',
@@ -355,12 +386,16 @@ const malformed = [
 ];
 state = sanitizeState({
     consent: true, key: `qk_${'x'.repeat(43)}`,
+    discarded: 3,
     outbox: [ ...malformed, persisted, persistedExclusion ],
 }, observationTime);
 assert.deepEqual(state.outbox, [ persisted, persistedExclusion ],
     'Loading discards unsupported shapes without changing current queued source evidence');
 assert.equal(state.consent, true);
 assert.equal(state.key, `qk_${'x'.repeat(43)}`);
+assert.equal(state.discarded, 3 + malformed.length, 'Invalid entries add to the existing discard count');
+assert.equal(sanitizeState(state, observationTime).discarded, state.discarded,
+    'Retained entries must not be counted as discarded on reload');
 assert.equal(nextBatch(state).entries.length, 1, 'Documents still upload individually');
 state.outbox.reverse();
 assert.equal(nextBatch(state).payload.exclusions.length, 1, 'Exclusion batches skip captured documents');

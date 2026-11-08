@@ -373,11 +373,12 @@ test('contribution errors have readable explanations rather than raw codes', asy
     for (const [lastError, explanation] of [
         ['key_required', /invitation key is required/],
         ['authentication', /key was not accepted/],
+        ['quota_exhausted', /quota is exhausted.*replacement key/],
         ['temporary', /temporarily unavailable.*retry automatically/],
         ['timeout', /did not respond in time.*retry automatically/],
         ['transport', /Could not connect.*retry automatically/],
         ['invalid_response', /unreadable reply.*retry automatically/],
-        ['server_418', /could not accept contributions/],
+        ['server_418', /rejected the upload.*retry automatically/],
         ['Some pages could not be contributed', /Some pages could not be contributed/],
     ]) {
         const ui = await dashboard({}, { contribution: { hasKey: true, queued: 2, discarded: 3, lastError } });

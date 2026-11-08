@@ -29,7 +29,7 @@ const onMessage = function(request, sender, callback) {
         return getDecisionCacheState().then(callback);
     case 'getContributionState':
         if ( extensionPage === false ) { return vAPI.messaging.UNHANDLED; }
-        return getContributionState().then(callback);
+        return getContributionState().then(callback, ( ) => callback());
     case 'getSettings':
         return µb.isReadyPromise.then(( ) => callback({
             enabled: µb.userSettings.quereeEnabled === true,
@@ -49,10 +49,10 @@ const onMessage = function(request, sender, callback) {
         ).then(callback);
     case 'setContributionConsent':
         if ( extensionPage === false ) { return vAPI.messaging.UNHANDLED; }
-        return setContributionConsent(request.consent).then(callback);
+        return setContributionConsent(request.consent).then(callback, ( ) => callback());
     case 'setContributionKey':
         if ( extensionPage === false ) { return vAPI.messaging.UNHANDLED; }
-        return setContributionKey(request.key).then(callback);
+        return setContributionKey(request.key).then(callback, ( ) => callback());
     default:
         return vAPI.messaging.UNHANDLED;
     }
