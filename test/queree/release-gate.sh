@@ -237,3 +237,111 @@ manifest = json.loads((meta / 'build/manifest.json').read_text())
 assert manifest == {'name': 'uBlock Origin + Quer.ee', 'version': '1.2.3'}
 PY
 echo "Passed: Firefox locale identity preserves other upstream translations"
+
+# Execute only the taxonomy sorter and digest with tiny rows, not vendored data.
+node --input-type=module - <<'JS'
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import process from 'node:process';
+
+const generator = readFileSync('tools/make-queree-source-taxonomy.mjs', 'utf8');
+const code = generator.slice(
+    generator.indexOf('rows.sort('), generator.indexOf('\nmkdirSync(dirname(output)')
+);
+const expected = [
+    [ 'adult_domain', 'aa.dk' ],
+    [ 'adult_domain', 'bc.dk' ],
+    [ 'public_interest_organization', 'a-b.dk' ],
+    [ 'public_interest_organization', 'a.dk' ],
+    [ 'public_interest_organization', 'aa.dk' ],
+    [ 'public_interest_organization', 'bc.dk' ],
+];
+const script = `
+    import { createHash } from 'node:crypto';
+    import { runInNewContext } from 'node:vm';
+    const result = runInNewContext(${JSON.stringify(code)} + ';({ rows, revision })', {
+        rows: ${JSON.stringify(expected.toReversed())},
+        exactHosts: new Set(), nonExclusiveHostSuffixes: [],
+        precedence: [], sources: {}, createHash,
+    });
+    console.log(JSON.stringify({ ...result,
+        control: [ 'bc.dk', 'aa.dk' ].sort((a, b) => a.localeCompare(b)),
+    }));
+`;
+const results = [ 'en_US.UTF-8', 'da_DK.UTF-8' ].map(locale => JSON.parse(
+    execFileSync(process.execPath, [ '--input-type=module', '-e', script ], {
+        encoding: 'utf8', env: { ...process.env, LANG: locale, LC_ALL: locale },
+    })
+));
+assert.notDeepEqual(results[0].control, results[1].control,
+    'The fixture must expose the English/Danish locale ordering difference');
+for ( const result of results ) {
+    assert.deepEqual(result.rows, expected);
+}
+assert.equal(results[0].revision, results[1].revision,
+    'Identical taxonomy rows must produce the same revision across locales');
+console.log('Passed: taxonomy row order and revision are locale-independent');
+JS
+
+# Run the real packager with stubbed preparation and disposable tiny ZIPs.
+package="$work/firefox-package"
+mkdir -p "$package/tools" "$package/platform/firefox" \
+    "$package/src/assets/queree" "$package/input/js/queree/vendor" \
+    "$package/input/_locales/nb" "$package/input/img" \
+    "$package/input/assets/queree/adult-lists"
+cp tools/make-firefox.sh "$package/tools/"
+cat >"$package/tools/copy-common-files.sh" <<'EOF'
+#!/bin/sh
+set -eu
+cp -R input/. "$1/"
+EOF
+printf '# Metadata preparation is not under test.\n' >"$package/tools/make-firefox-meta.py"
+printf '{}\n' >"$package/platform/firefox/manifest.json"
+printf '// platform fixture\n' >"$package/platform/firefox/platform.js"
+printf 'tiny index\n' >"$package/src/assets/queree/domain-index.bin"
+printf '{}\n' >"$package/input/_locales/nb/messages.json"
+printf 'icon\n' >"$package/input/img/icon_128.png"
+printf 'runtime\n' >"$package/input/js/queree/runtime.js"
+printf 'packaged input\n' >"$package/input/assets/queree/adult-lists/domains.txt"
+for source in adult commercial corporate institutional public-interest; do
+    printf 'generator input\n' >"$package/input/js/queree/vendor/$source-domains.js"
+done
+for branch in all 1.2.3; do
+    # Seed exactly the stale archive an earlier all build could leave behind.
+    python3 - "$package" <<'PY'
+import sys
+from pathlib import Path
+from zipfile import ZipFile
+
+build = Path(sys.argv[1]) / 'dist/build'
+build.mkdir(parents=True, exist_ok=True)
+with ZipFile(build / 'uBlock0.firefox.xpi', 'w') as archive:
+    archive.writestr('removed-file.txt', 'obsolete')
+    for source in ('adult', 'commercial', 'corporate', 'institutional', 'public-interest'):
+        archive.writestr(f'js/queree/vendor/{source}-domains.js', 'obsolete')
+PY
+    (cd "$package" && bash tools/make-firefox.sh "$branch")
+    if [ "$branch" = all ]; then
+        xpi="$package/dist/build/uBlock0.firefox.xpi"
+    else
+        xpi="$package/dist/build/uBlock0_$branch.firefox.xpi"
+        [ ! -e "$package/dist/build/uBlock0.firefox.xpi" ]
+    fi
+    python3 - "$xpi" <<'PY'
+import sys
+from zipfile import ZipFile
+
+with ZipFile(sys.argv[1]) as archive:
+    names = set(archive.namelist())
+    assert 'removed-file.txt' not in names, sys.argv[1]
+    for source in ('adult', 'commercial', 'corporate', 'institutional', 'public-interest'):
+        assert f'js/queree/vendor/{source}-domains.js' not in names, sys.argv[1]
+    assert archive.read('js/queree/runtime.js') == b'runtime\n'
+    assert archive.read('assets/queree/domain-index.bin') == b'tiny index\n'
+    assert archive.read('assets/queree/adult-lists/domains.txt') == b'packaged input\n'
+    assert archive.read('manifest.json') == b'{}\n'
+    assert '_locales/no/messages.json' in names
+PY
+done
+echo "Passed: both Firefox packaging branches discard stale ZIP entries and retain current inputs"

@@ -33,12 +33,13 @@ python3 tools/make-firefox-meta.py $DES/
 
 if [ "$1" = all ]; then
     echo "*** uBlock0.firefox: Creating package..."
-    [ ! -e "$BLDIR/uBlock0.firefox.xpi" ] || rm "$BLDIR/uBlock0.firefox.xpi"
+    rm -f "$BLDIR/uBlock0.firefox.xpi"
     pushd $DES > /dev/null
     zip ../$(basename $DES).xpi -qr *
     popd > /dev/null
 elif [ -n "$1" ]; then
     echo "*** uBlock0.firefox: Creating versioned package..."
+    rm -f "$BLDIR/uBlock0.firefox.xpi"
     pushd $DES > /dev/null
     zip ../$(basename $DES).xpi -qr *
     popd > /dev/null

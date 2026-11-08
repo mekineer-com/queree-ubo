@@ -79,7 +79,10 @@ for ( const [ category, categorySources ] of Object.entries(groups) ) {
         return metadata;
     });
 }
-rows.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
+rows.sort((a, b) => {
+    if ( a[0] !== b[0] ) { return a[0] < b[0] ? -1 : 1; }
+    return a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0;
+});
 const sourceBoundaries = {
     nonexclusive_hosts: Array.from(exactHosts).sort(),
     nonexclusive_host_suffixes: [ ...nonExclusiveHostSuffixes ].sort(),
