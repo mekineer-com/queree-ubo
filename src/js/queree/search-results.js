@@ -481,10 +481,7 @@
             if ( anchor === undefined ) { continue; }
             if ( processed.has(anchor) ) { continue; }
             const url = resultURL(anchor);
-            if ( url === undefined ) {
-                processed.add(anchor);
-                continue;
-            }
+            if ( url === undefined ) { continue; }
             if ( url.hash.includes(':~:') ) {
                 url.hash = url.hash.split(':~:', 1)[0];
                 if ( url.hash === '#' ) { url.hash = ''; }
