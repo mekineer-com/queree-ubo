@@ -40,9 +40,9 @@ or contribute their results.
 Quer.ee locally remembers page decisions using URL hashes so the same
 page can reuse a passed or excluded decision without another hidden visit.
 Each entry stores a URL hash, verdict, observation time and expiry day. It can
-also store single-domain, Shopping signals and Referral signals observations or
-a short exclusion reason. Advertising, Shopping and Referral signals are on by
-default; disabling them changes which results are hidden, not index admission
+also store single-domain, shopping and referral-list observations or
+a short exclusion reason. Advertising signals (including referral-list matches)
+and Shopping signals are on by default; disabling them changes which results are hidden, not index admission
 or the stored observations. Adult and fake-store/scam exclusions remain mandatory.
 It stores neither
 the plaintext URL, rule details nor later access times. Someone able to read the

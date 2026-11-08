@@ -124,7 +124,7 @@ const scriptletFiltering=readFileSync(root + '/src/js/scriptlet-filtering.js','u
 const inspectionContext=readFileSync(root + '/src/js/queree/inspection-context.js','utf8');
 const inspectionHistory=readFileSync(root + '/src/js/queree/inspection-history.js','utf8');
 const startup=readFileSync(root + '/src/js/start.js','utf8');
-assert.equal(decisionPolicyRevision, 'queree-policy-21');
+assert.equal(decisionPolicyRevision, 'queree-policy-22');
 assert.deepEqual(communityDomains, [
     'facebook.com', 'linkedin.com', 'reddit.com', 'twitter.com', 'x.com', 'youtube.com',
 ]);
@@ -218,7 +218,7 @@ for ( const enabled of [ true, false, 'true' ] ) {
     await pending;
     assert.deepEqual(messageReplies.splice(0).map(value => ({ ...value })), [ {
         enabled: false, requireSingleDomain: true, excludeAdvertisingSignals: false,
-        excludeShoppingSignals: false, excludeReferralSignals: false,
+        excludeShoppingSignals: false,
     } ]);
     quereeMessagingContext.µb.isReadyPromise = Promise.resolve();
 }
@@ -290,7 +290,7 @@ for ( const [ href, supported ] of [
     let synced = 0;
     const removed = [];
     const context = {
-        shuttingDown: false, settingEnabled: false, requireSingleDomain: false, excludeAdvertisingSignals: true, excludeShoppingSignals: true, excludeReferralSignals: true,
+        shuttingDown: false, settingEnabled: false, requireSingleDomain: false, excludeAdvertisingSignals: true, excludeShoppingSignals: true,
         onPageShow() {}, onMessage() {}, stop: () => { stopped += 1; },
         syncSearchMode: () => { synced += 1; },
         vAPI: {
@@ -684,7 +684,7 @@ for ( const requireSingleDomain of [ false, true ] ) {
         const heading = resultElement('h3');
         const labels = heading.children;
         const context = {
-            requireSingleDomain, excludeAdvertisingSignals: true, excludeShoppingSignals: true, excludeReferralSignals: true,
+            requireSingleDomain, excludeAdvertisingSignals: true, excludeShoppingSignals: true,
             selectorsForExcludedResult: () => [ '#result' ],
             document: { createElement: resultElement },
         };
@@ -723,7 +723,7 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         anchor.append(titleSpan);
     }
     const context = {
-        requireSingleDomain: false, excludeAdvertisingSignals: true, excludeShoppingSignals: true, excludeReferralSignals: true,
+        requireSingleDomain: false, excludeAdvertisingSignals: true, excludeShoppingSignals: true,
         selectorsForExcludedResult: () => [],
         document: {
             createElement: resultElement,
@@ -798,7 +798,7 @@ const presentationLimits = vm.runInNewContext(source.slice(
 ) + ';({ maxExcludedSelectors, maxExclusionCSSLength })');
 const exclusionLabel = vm.runInNewContext(source.slice(
     source.indexOf('    function reasonApplies('), source.indexOf('    function apply(')
-) + ';exclusionLabel', { excludeAdvertisingSignals: true, excludeShoppingSignals: true, excludeReferralSignals: true });
+) + ';exclusionLabel', { excludeAdvertisingSignals: true, excludeShoppingSignals: true });
 for ( const [ kind, expected ] of [
     [ 'advertising', 'Advertising' ], [ 'search_advertising', 'Ad result' ],
     [ 'affiliate_link', 'Affiliate links' ],
@@ -845,7 +845,7 @@ function resultPresentationFixture({
     const scheduledScans = [];
     let onMessage;
     const context = {
-        enabled: true, settingEnabled: true, requireSingleDomain, excludeAdvertisingSignals: true, excludeShoppingSignals: true, excludeReferralSignals: true, shuttingDown: false,
+        enabled: true, settingEnabled: true, requireSingleDomain, excludeAdvertisingSignals: true, excludeShoppingSignals: true, shuttingDown: false,
         generation: 1, restoreGeneration: 0, running: false, rescan: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         scanTimer: undefined, summaryTimer: undefined, activeBatchId: undefined,
@@ -907,7 +907,7 @@ function resultPresentationFixture({
     assert.equal(context.selectorReasons.get('#offer'), 'Hidden by setting: Shopping signals');
     fixture.onMessage({
         what: 'quereeSettingsChanged', enabled: true,
-        requireSingleDomain: false, excludeShoppingSignals: false, excludeReferralSignals: false,
+        requireSingleDomain: false, excludeShoppingSignals: false,
     });
     await context.stylesheetOperation;
     assert.deepEqual([...context.selectorReasons.keys()], [ '#ad' ]);
@@ -916,7 +916,7 @@ function resultPresentationFixture({
     assert.equal(fixture.replies.length, 0, 'Turning shopping filtering off reopens no pages');
     fixture.onMessage({
         what: 'quereeSettingsChanged', enabled: true,
-        requireSingleDomain: false, excludeAdvertisingSignals: true, excludeShoppingSignals: true, excludeReferralSignals: true,
+        requireSingleDomain: false, excludeAdvertisingSignals: true, excludeShoppingSignals: true,
     });
     await context.stylesheetOperation;
     assert.deepEqual([...context.selectorReasons.keys()], [ '#software', '#offer', '#ad' ]);
@@ -949,12 +949,11 @@ console.log('Passed: Shopping signals toggles reuse software/offer observations 
             fixture.onMessage({
                 what: 'quereeSettingsChanged', enabled: true, requireSingleDomain: false,
                 excludeAdvertisingSignals: advertising, excludeShoppingSignals: shopping,
-                excludeReferralSignals: false,
             });
             await context.stylesheetOperation;
             const expected = Object.keys(reasons).filter(name =>
                 [ 'scam', 'adult', 'malware', 'bank', 'mixed', 'unknown', 'empty' ].includes(name) ||
-                (advertising && [ 'ad', 'affiliate', 'paid', 'search', 'optional' ].includes(name)) ||
+                (advertising && [ 'ad', 'affiliate', 'paid', 'search', 'optional', 'shopReferral' ].includes(name)) ||
                 (shopping && [ 'shop', 'optional', 'shopReferral' ].includes(name)));
             assert.deepEqual([...context.selectorReasons.keys()], expected.map(name => `#${name}`));
             assert.equal(context.selectorReasons.get('#mixed'), advertising ? 'Advertising' : shopping ? 'Shopping' : 'Fake store / scam');
@@ -964,10 +963,11 @@ console.log('Passed: Shopping signals toggles reuse software/offer observations 
     }
     fixture.onMessage({
         what: 'quereeSettingsChanged', enabled: true, requireSingleDomain: false,
-        excludeAdvertisingSignals: false, excludeShoppingSignals: false, excludeReferralSignals: true,
+        excludeAdvertisingSignals: true, excludeShoppingSignals: false,
     });
     await context.stylesheetOperation;
     assert.ok(context.selectorReasons.has('#shopReferral'), 'Referral must still hide a store when Shopping is off');
+    assert.equal(context.selectorReasons.get('#shopReferral'), 'Advertising: referral-list matches');
     assert.equal(fixture.replies.length, 0, 'All filter changes reuse observations without inspecting pages');
 }
 console.log('Passed: advertising and shopping controls are independent and mixed reasons cannot waive safety');
@@ -981,24 +981,24 @@ console.log('Passed: advertising and shopping controls are independent and mixed
     }
     await fixture.refreshCharacteristic(false);
     assert.deepEqual([...context.selectorReasons.keys()], [ '#referral', '#sponsored' ]);
-    assert.equal(context.selectorReasons.get('#referral'), 'Hidden by setting: Referral signals');
+    assert.equal(context.selectorReasons.get('#referral'), 'Advertising: referral-list matches');
     fixture.onMessage({
         what: 'quereeSettingsChanged', enabled: true, requireSingleDomain: false,
-        excludeShoppingSignals: true, excludeReferralSignals: false,
+        excludeShoppingSignals: true, excludeAdvertisingSignals: false,
     });
     await context.stylesheetOperation;
-    assert.deepEqual([...context.selectorReasons.keys()], [ '#sponsored' ]);
+    assert.deepEqual([...context.selectorReasons.keys()], []);
     assert.equal(context.recorded.get(items[0].url).verdict, 'candidate');
     assert.equal(context.recorded.get(items[0].url).referral_signals, true);
     fixture.onMessage({
         what: 'quereeSettingsChanged', enabled: true, requireSingleDomain: false,
-        excludeAdvertisingSignals: true, excludeShoppingSignals: true, excludeReferralSignals: true,
+        excludeAdvertisingSignals: true, excludeShoppingSignals: true,
     });
     await context.stylesheetOperation;
     assert.deepEqual([...context.selectorReasons.keys()], [ '#referral', '#sponsored' ]);
     assert.equal(fixture.replies.length, 0, 'Referral filtering reuses observations, not new inspections');
 }
-console.log('Passed: Referral signals is independent of sponsored-link advertising exclusions');
+console.log('Passed: one Advertising control governs referral observations and sponsored-link exclusions');
 {
     const fixture = resultPresentationFixture();
     const { context, styles, addExclusionSelectors } = fixture;
@@ -1349,7 +1349,7 @@ for ( const restoring of [ false, true ] ) {
         source.indexOf('    function stop(')
     );
     const scanContext = {
-        enabled: true, requireSingleDomain: false, excludeAdvertisingSignals: true, excludeShoppingSignals: true, excludeReferralSignals: true, generation: 1, restoreGeneration: 0, running: false, rescan: false, shuttingDown: false,
+        enabled: true, requireSingleDomain: false, excludeAdvertisingSignals: true, excludeShoppingSignals: true, generation: 1, restoreGeneration: 0, running: false, rescan: false, shuttingDown: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         activeBatchId: undefined, scanTimer: undefined,
         activeItems: new Map(), recorded, processed,
@@ -1404,7 +1404,7 @@ for ( const phase of [ 'preparation', 'reply', 'presentation' ] ) {
     let onMessage;
     let progressUpdates = 0;
     const scanContext = {
-        enabled: true, requireSingleDomain: false, excludeAdvertisingSignals: true, excludeShoppingSignals: true, excludeReferralSignals: true, generation: 1, restoreGeneration: 0, running: false, rescan: false, shuttingDown: false,
+        enabled: true, requireSingleDomain: false, excludeAdvertisingSignals: true, excludeShoppingSignals: true, generation: 1, restoreGeneration: 0, running: false, rescan: false, shuttingDown: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         activeBatchId: undefined, scanTimer: undefined, summaryTimer: undefined,
         panel: undefined, status: undefined, style: undefined, toggle: undefined,

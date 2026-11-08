@@ -1652,7 +1652,6 @@ async function notifyEnabledChanged(enabled) {
             requireSingleDomain: µb.userSettings.quereeRequireSingleDomain === true,
             excludeAdvertisingSignals: µb.userSettings.quereeExcludeAdvertisingSignals === true,
             excludeShoppingSignals: µb.userSettings.quereeExcludeShoppingSignals === true,
-            excludeReferralSignals: µb.userSettings.quereeExcludeReferralSignals === true,
         }).catch(( ) => { });
     }
 }
@@ -1794,8 +1793,7 @@ browser.storage.onChanged.addListener((changes, area) => {
     if ( area !== 'local' ) { return; }
     if ( changes.quereeEnabled !== undefined || changes.quereeRequireSingleDomain !== undefined ||
         changes.quereeExcludeAdvertisingSignals !== undefined ||
-        changes.quereeExcludeShoppingSignals !== undefined ||
-        changes.quereeExcludeReferralSignals !== undefined ) {
+        changes.quereeExcludeShoppingSignals !== undefined ) {
         const enabled = changes.quereeEnabled !== undefined
             ? changes.quereeEnabled.newValue !== false
             : µb.userSettings.quereeEnabled === true;

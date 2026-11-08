@@ -124,7 +124,6 @@ const userSettingsDefault = {
     quereeRequireSingleDomain: false,
     quereeExcludeAdvertisingSignals: true,
     quereeExcludeShoppingSignals: true,
-    quereeExcludeReferralSignals: true,
     quereeIncludeCommercialCorporate: false,
     quereeIncludeCommunityContributions: false,
     quereeIncludeGovernmentEducation: true,

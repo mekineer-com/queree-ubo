@@ -36,7 +36,6 @@ const onMessage = function(request, sender, callback) {
             requireSingleDomain: µb.userSettings.quereeRequireSingleDomain === true,
             excludeAdvertisingSignals: µb.userSettings.quereeExcludeAdvertisingSignals === true,
             excludeShoppingSignals: µb.userSettings.quereeExcludeShoppingSignals === true,
-            excludeReferralSignals: µb.userSettings.quereeExcludeReferralSignals === true,
         }));
     case 'inspectResults':
         return inspectResults(

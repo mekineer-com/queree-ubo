@@ -28,7 +28,6 @@
     let requireSingleDomain = false;
     let excludeAdvertisingSignals = true;
     let excludeShoppingSignals = true;
-    let excludeReferralSignals = true;
     let generation = 0;
     let restoreGeneration = 0;
     let running = false;
@@ -397,7 +396,7 @@
             excluded.some(node => getComputedStyle(node).display !== 'none');
         status.textContent = hidingUnavailable || presentationFailed
             ? `Result hiding unavailable, ${unresolved} unresolved`
-            : `${excluded.length} ${requireSingleDomain || excludeAdvertisingSignals || excludeShoppingSignals || excludeReferralSignals ? 'hidden' : 'excluded'}, ${unresolved} unresolved`;
+            : `${excluded.length} ${requireSingleDomain || excludeAdvertisingSignals || excludeShoppingSignals ? 'hidden' : 'excluded'}, ${unresolved} unresolved`;
     }
 
     function renderProgress() {
@@ -514,13 +513,13 @@
     }
 
     function exclusionLabel(decision, characteristicMismatch, item) {
-        if ( decision?.verdict !== 'exclude' && excludeShoppingSignals &&
+        if ( excludedBySettings(decision) === false && excludeShoppingSignals &&
             decision?.shopping_signals === true ) {
             return 'Hidden by setting: Shopping signals';
         }
-        if ( decision?.verdict !== 'exclude' && excludeReferralSignals &&
+        if ( excludedBySettings(decision) === false && excludeAdvertisingSignals &&
             decision?.referral_signals === true ) {
-            return 'Hidden by setting: Referral signals';
+            return 'Advertising: referral-list matches';
         }
         if ( characteristicMismatch ) {
             return decision?.single_domain === false
@@ -563,7 +562,7 @@
         const characteristicMismatch = requireSingleDomain &&
             excluded === false && decision?.single_domain !== true;
         const shoppingMismatch = excludeShoppingSignals && decision?.shopping_signals === true;
-        const referralMismatch = excludeReferralSignals && decision?.referral_signals === true;
+        const referralMismatch = excludeAdvertisingSignals && decision?.referral_signals === true;
         if ( excluded || characteristicMismatch || shoppingMismatch || referralMismatch ) {
             const selectors = selectorsForExcludedResult(item.anchor);
             if ( selectors.length === 0 ) {
@@ -599,7 +598,7 @@
             (requireSingleDomain && (decision.verdict === 'exclude' ||
                 previous?.single_domain !== decision.single_domain)) ||
             (excludeShoppingSignals && previous?.shopping_signals !== decision.shopping_signals) ||
-            (excludeReferralSignals && previous?.referral_signals !== decision.referral_signals)
+            (excludeAdvertisingSignals && previous?.referral_signals !== decision.referral_signals)
         );
     }
 
@@ -908,12 +907,10 @@
             settingEnabled = message.enabled === true;
             const changed = requireSingleDomain !== (message.requireSingleDomain === true) ||
                 excludeAdvertisingSignals !== (message.excludeAdvertisingSignals !== false) ||
-                excludeShoppingSignals !== (message.excludeShoppingSignals !== false) ||
-                excludeReferralSignals !== (message.excludeReferralSignals !== false);
+                excludeShoppingSignals !== (message.excludeShoppingSignals !== false);
             requireSingleDomain = message.requireSingleDomain === true;
             excludeAdvertisingSignals = message.excludeAdvertisingSignals !== false;
             excludeShoppingSignals = message.excludeShoppingSignals !== false;
-            excludeReferralSignals = message.excludeReferralSignals !== false;
             syncSearchMode();
             if ( changed && enabled ) { refreshCharacteristic(); }
             return;
@@ -940,6 +937,5 @@
     requireSingleDomain = currentSettings?.requireSingleDomain === true;
     excludeAdvertisingSignals = currentSettings?.excludeAdvertisingSignals !== false;
     excludeShoppingSignals = currentSettings?.excludeShoppingSignals !== false;
-    excludeReferralSignals = currentSettings?.excludeReferralSignals !== false;
     syncSearchMode();
 })());

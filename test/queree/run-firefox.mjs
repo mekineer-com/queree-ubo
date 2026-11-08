@@ -1326,8 +1326,8 @@ try {
             return document.querySelector('[data-setting-name="quereeExcludeShoppingSignals"]')?.checked;
         `);
         if ( defaultEnabled !== true ) { throw new Error('Shopping signals must default on'); }
-        if ( await execute(endpoint, session, `return document.querySelector('[data-setting-name="quereeExcludeReferralSignals"]')?.checked;`) !== true ) {
-            throw new Error('Referral signals must default on');
+        if ( await execute(endpoint, session, `return document.querySelector('[data-setting-name="quereeExcludeAdvertisingSignals"]')?.checked;`) !== true ) {
+            throw new Error('Advertising signals must default on');
         }
         await navigate(endpoint, session, `${origin}/search-shopping`);
         const stateScript = `return {
@@ -1346,12 +1346,12 @@ try {
         const unchecked = await waitForValue(endpoint, session, stateScript, state =>
             settled(state, ['referral', 'sponsored', 'ad']));
         await configureAside(endpoint, session, extensionURL, {
-            settings: { quereeExcludeReferralSignals: false },
+            settings: { quereeExcludeAdvertisingSignals: false },
         });
         const bothOff = await waitForValue(endpoint, session, stateScript, state =>
-            settled(state, ['sponsored', 'ad']));
+            settled(state, []));
         await configureAside(endpoint, session, extensionURL, {
-            settings: { quereeExcludeShoppingSignals: true, quereeExcludeReferralSignals: true },
+            settings: { quereeExcludeShoppingSignals: true, quereeExcludeAdvertisingSignals: true },
         });
         await waitForValue(endpoint, session, stateScript, state =>
             JSON.stringify(state) === JSON.stringify(checked));
