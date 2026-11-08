@@ -32,6 +32,7 @@ const historyNavigationOnly = process.argv.includes('--history-navigation-only')
 const startupOnly = process.argv.includes('--startup-only');
 const singleDomainOnly = process.argv.includes('--single-domain-only');
 const explanationsOnly = process.argv.includes('--explanations-only');
+const shoppingOnly = process.argv.includes('--shopping-only');
 const startupSettings = {
     ...(startupOnly ? { quereeEnabled: false } : {}),
     ...JSON.parse(process.env.QUEREE_TEST_STARTUP_SETTINGS || '{}'),
@@ -78,12 +79,34 @@ const upgradedSockets = new Set();
 const navigationVisits = new Map();
 const singleDomainVisits = new Map();
 const singleDomainResources = new Set();
+const shoppingVisits = new Map();
 
 function page(body, title = 'Fixture') {
     return `<!doctype html><meta charset="utf-8"><title>${title}</title>${body}`;
 }
 
 const server = createServer((request, response) => {
+    if ( request.url?.startsWith('/search-shopping') ) {
+        const origin = `http://localhost:${server.address().port}`;
+        response.end(page(`<main id="search">${['software', 'offer', 'plain', 'ad'].map(kind =>
+            `<div class="MjjYud" id="shopping-${kind}"><a href="${origin}/shopping/${kind}"><h3>${kind}</h3></a></div>`
+        ).join('')}</main>`, 'Shopping signals fixture'));
+        return;
+    }
+    if ( request.url?.startsWith('/shopping/') ) {
+        shoppingVisits.set(request.url, (shoppingVisits.get(request.url) || 0) + 1);
+        response.setHeader('content-type', 'text/html; charset=utf-8');
+        const kind = request.url.slice('/shopping/'.length);
+        const extra = kind === 'software'
+            ? '<script>window.Shopify = { shop: "fictional" };</script>'
+            : kind === 'offer'
+                ? '<script type="application/ld+json">{"@type":"Product","name":"Fictional bowl","offers":{"@type":"Offer","price":"12.00"}}</script>'
+                : kind === 'ad'
+                    ? '<script src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"></script>'
+                    : '<p>I wrote about Shopify, but do not run that software.</p>';
+        response.end(page('<p>A fictional personal notebook.</p>' + extra, `Shopping ${kind}`));
+        return;
+    }
     if ( request.url === '/search-single-domain' ) {
         // Categorized pages must use the same resource inspection as other sites.
         const origin = `http://community.localhost:${server.address().port}`;
@@ -1293,7 +1316,56 @@ try {
     await sleep(1000);
 
     const origin = `http://localhost:${server.address().port}`;
-    if ( historyNavigationOnly ) {
+    if ( shoppingOnly ) {
+        const defaultEnabled = await execute(endpoint, session, `
+            return document.querySelector('[data-setting-name="quereeExcludeShoppingSignals"]')?.checked;
+        `);
+        if ( defaultEnabled !== true ) { throw new Error('Shopping signals must default on'); }
+        await navigate(endpoint, session, `${origin}/search-shopping`);
+        const stateScript = `return {
+            status: document.querySelector('#queree-results-control span')?.textContent || '',
+            hidden: ['software', 'offer', 'plain', 'ad'].filter(kind =>
+                getComputedStyle(document.querySelector('#shopping-' + kind)).display === 'none'),
+        };`;
+        const checked = await waitForValue(endpoint, session, stateScript, state =>
+            state.status === '3 excluded, 0 unresolved' &&
+            JSON.stringify(state.hidden) === JSON.stringify(['software', 'offer', 'ad']), 100000);
+        const expectedVisits = JSON.stringify(Object.fromEntries(shoppingVisits));
+        await configureAside(endpoint, session, extensionURL, {
+            settings: { quereeExcludeShoppingSignals: false },
+        });
+        const unchecked = await waitForValue(endpoint, session, stateScript, state =>
+            state.status === '1 excluded, 0 unresolved' && JSON.stringify(state.hidden) === '["ad"]');
+        await configureAside(endpoint, session, extensionURL, {
+            settings: { quereeExcludeShoppingSignals: true },
+        });
+        await waitForValue(endpoint, session, stateScript, state =>
+            JSON.stringify(state) === JSON.stringify(checked));
+        await navigate(endpoint, session, `${origin}/search-shopping?cached=1`);
+        const cached = await waitForValue(endpoint, session, stateScript, state =>
+            JSON.stringify(state) === JSON.stringify(checked), 10000);
+        if ( JSON.stringify(Object.fromEntries(shoppingVisits)) !== expectedVisits ) {
+            throw new Error('Setting changes or cache reuse repeated page inspections');
+        }
+        for ( let attempt = 0; contributionRequests.length < 3 && attempt < 50; attempt++ ) {
+            await sleep(100);
+        }
+        for ( const [ kind, expected ] of [ ['software', true], ['offer', true], ['plain', false] ] ) {
+            const observations = contributionRequests.filter(({ body }) =>
+                body.document?.url === `${origin}/shopping/${kind}`);
+            if ( observations.length !== 1 || observations[0].body.decision.shopping_signals !== expected ||
+                observations[0].body.decision.verdict !== 'candidate' ) {
+                throw new Error(`Shopping contribution boundary failed for ${kind}`);
+            }
+        }
+        const cleanup = await readInspectionState(endpoint, session, extensionURL, []);
+        if ( cleanup.inspectionTabs !== 0 || cleanup.owned !== 0 ) {
+            throw new Error(`Shopping inspection cleanup failed: ${JSON.stringify(cleanup)}`);
+        }
+        console.log(JSON.stringify({ passed: true, shopping: {
+            checked, unchecked, cached, visits: Object.fromEntries(shoppingVisits), cleanup,
+        } }));
+    } else if ( historyNavigationOnly ) {
         for ( const timeout of [ false, true ] ) {
         navigationVisits.clear();
         await navigate(endpoint, session, `${origin}/search-history-navigation${timeout ? '?timeout=1' : ''}`);

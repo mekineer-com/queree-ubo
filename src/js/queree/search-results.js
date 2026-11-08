@@ -395,7 +395,7 @@
             excluded.some(node => getComputedStyle(node).display !== 'none');
         status.textContent = hidingUnavailable || presentationFailed
             ? `Result hiding unavailable, ${unresolved} unresolved`
-            : `${excluded.length} ${requireSingleDomain || excludeShoppingSignals ? 'hidden' : 'excluded'}, ${unresolved} unresolved`;
+            : `${excluded.length} ${requireSingleDomain ? 'hidden' : 'excluded'}, ${unresolved} unresolved`;
     }
 
     function renderProgress() {

@@ -8,8 +8,8 @@ const html = readFileSync(new URL('../../src/queree.html', import.meta.url), 'ut
 const script = readFileSync(new URL('../../src/js/queree.js', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../../src/css/queree.css', import.meta.url), 'utf8');
 const categoryKeys = [
-    'quereeIncludeCommunityContributions', 'quereeIncludePublicInterestOrganizations',
-    'quereeIncludeGovernmentEducation', 'quereeIncludeProfessionalPublications',
+    'quereeIncludePublicInterestOrganizations', 'quereeIncludeGovernmentEducation',
+    'quereeIncludeProfessionalPublications', 'quereeIncludeCommunityContributions',
     'quereeIncludeCommercialCorporate',
 ];
 
