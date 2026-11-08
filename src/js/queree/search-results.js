@@ -26,6 +26,7 @@
     let enabled = false;
     let settingEnabled = false;
     let requireSingleDomain = false;
+    let excludeShoppingSignals = true;
     let generation = 0;
     let restoreGeneration = 0;
     let running = false;
@@ -394,7 +395,7 @@
             excluded.some(node => getComputedStyle(node).display !== 'none');
         status.textContent = hidingUnavailable || presentationFailed
             ? `Result hiding unavailable, ${unresolved} unresolved`
-            : `${excluded.length} ${requireSingleDomain ? 'hidden' : 'excluded'}, ${unresolved} unresolved`;
+            : `${excluded.length} ${requireSingleDomain || excludeShoppingSignals ? 'hidden' : 'excluded'}, ${unresolved} unresolved`;
     }
 
     function renderProgress() {
@@ -491,6 +492,10 @@
     }
 
     function exclusionLabel(decision, characteristicMismatch, item) {
+        if ( decision?.verdict !== 'exclude' && excludeShoppingSignals &&
+            decision?.shopping_signals === true ) {
+            return 'Hidden by setting: Shopping signals';
+        }
         if ( characteristicMismatch ) {
             return decision?.single_domain === false
                 ? 'Not single-domain' : 'Single-domain unconfirmed';
@@ -499,7 +504,6 @@
             advertising: 'Advertising',
             search_advertising: 'Ad result',
             affiliate_link: 'Affiliate links',
-            commercial_store: 'Storefront',
             paid_promotion: 'Paid promotion',
             commercial_domain: 'Commercial site',
             adult_domain: 'Adult content',
@@ -528,7 +532,8 @@
         const verdict = decision?.verdict;
         const characteristicMismatch = requireSingleDomain &&
             verdict !== 'exclude' && decision?.single_domain !== true;
-        if ( verdict === 'exclude' || characteristicMismatch ) {
+        const shoppingMismatch = excludeShoppingSignals && decision?.shopping_signals === true;
+        if ( verdict === 'exclude' || characteristicMismatch || shoppingMismatch ) {
             const selectors = selectorsForExcludedResult(item.anchor);
             if ( selectors.length === 0 ) {
                 hidingUnavailable = true;
@@ -559,8 +564,11 @@
     function rememberDecision(item, decision) {
         const previous = recorded.get(item.url);
         recorded.set(item.url, decision);
-        return requireSingleDomain && previous?.verdict !== 'exclude' &&
-            (decision.verdict === 'exclude' || previous?.single_domain !== decision.single_domain);
+        return previous?.verdict !== 'exclude' && (
+            (requireSingleDomain && (decision.verdict === 'exclude' ||
+                previous?.single_domain !== decision.single_domain)) ||
+            (excludeShoppingSignals && previous?.shopping_signals !== decision.shopping_signals)
+        );
     }
 
     async function refreshCharacteristic(remeasure = true) {
@@ -866,8 +874,10 @@
         }
         if ( message?.what === 'quereeSettingsChanged' ) {
             settingEnabled = message.enabled === true;
-            const changed = requireSingleDomain !== (message.requireSingleDomain === true);
+            const changed = requireSingleDomain !== (message.requireSingleDomain === true) ||
+                excludeShoppingSignals !== (message.excludeShoppingSignals !== false);
             requireSingleDomain = message.requireSingleDomain === true;
+            excludeShoppingSignals = message.excludeShoppingSignals !== false;
             syncSearchMode();
             if ( changed && enabled ) { refreshCharacteristic(); }
             return;
@@ -892,5 +902,6 @@
     if ( shuttingDown ) { return; }
     settingEnabled = currentSettings?.enabled === true;
     requireSingleDomain = currentSettings?.requireSingleDomain === true;
+    excludeShoppingSignals = currentSettings?.excludeShoppingSignals !== false;
     syncSearchMode();
 })());

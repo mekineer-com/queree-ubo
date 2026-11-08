@@ -55,35 +55,6 @@
     }
 
     const activeCommerce = [];
-    const activeSelectors = {
-        'add-to-cart': [
-            '[name="add-to-cart"]',
-            '[data-product_id]',
-            '.add_to_cart_button',
-            '[class*="add-to-cart" i]',
-        ].join(','),
-        cart: [
-            'a[href*="/cart" i]',
-            'a[href*="/basket" i]',
-            'form[action*="/cart" i]',
-            '.woocommerce-cart',
-        ].join(','),
-        checkout: [
-            'a[href*="/checkout" i]',
-            'form.checkout',
-            '.woocommerce-checkout',
-        ].join(','),
-    };
-    for ( const [ name, selector ] of Object.entries(activeSelectors) ) {
-        if ( document.querySelector(selector) ) { activeCommerce.push(name); }
-    }
-    try {
-        if ( page?.wc_add_to_cart_params !== undefined ) {
-            activeCommerce.push('add-to-cart-api');
-        }
-    } catch {
-    }
-
     const hasMerchantOffer = value => {
         if ( Array.isArray(value) ) { return value.some(hasMerchantOffer); }
         if ( value === null || typeof value !== 'object' ) { return false; }

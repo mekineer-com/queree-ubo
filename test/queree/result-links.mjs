@@ -125,7 +125,7 @@ const scriptletFiltering=readFileSync(root + '/src/js/scriptlet-filtering.js','u
 const inspectionContext=readFileSync(root + '/src/js/queree/inspection-context.js','utf8');
 const inspectionHistory=readFileSync(root + '/src/js/queree/inspection-history.js','utf8');
 const startup=readFileSync(root + '/src/js/start.js','utf8');
-assert.equal(decisionPolicyRevision, 'queree-policy-18');
+assert.equal(decisionPolicyRevision, 'queree-policy-19');
 assert.deepEqual(communityDomains, [
     'facebook.com', 'linkedin.com', 'reddit.com', 'twitter.com', 'x.com', 'youtube.com',
 ]);
@@ -218,7 +218,7 @@ for ( const enabled of [ true, false, 'true' ] ) {
     finishStartup();
     await pending;
     assert.deepEqual(messageReplies.splice(0).map(value => ({ ...value })), [ {
-        enabled: false, requireSingleDomain: true,
+        enabled: false, requireSingleDomain: true, excludeShoppingSignals: false,
     } ]);
     quereeMessagingContext.µb.isReadyPromise = Promise.resolve();
 }
@@ -290,7 +290,7 @@ for ( const [ href, supported ] of [
     let synced = 0;
     const removed = [];
     const context = {
-        shuttingDown: false, settingEnabled: false, requireSingleDomain: false,
+        shuttingDown: false, settingEnabled: false, requireSingleDomain: false, excludeShoppingSignals: true,
         onPageShow() {}, onMessage() {}, stop: () => { stopped += 1; },
         syncSearchMode: () => { synced += 1; },
         vAPI: {
@@ -683,7 +683,7 @@ for ( const requireSingleDomain of [ false, true ] ) {
         const heading = resultElement('h3');
         const labels = heading.children;
         const context = {
-            requireSingleDomain,
+            requireSingleDomain, excludeShoppingSignals: true,
             selectorsForExcludedResult: () => [ '#result' ],
             document: { createElement: resultElement },
         };
@@ -722,7 +722,7 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         anchor.append(titleSpan);
     }
     const context = {
-        requireSingleDomain: false,
+        requireSingleDomain: false, excludeShoppingSignals: true,
         selectorsForExcludedResult: () => [],
         document: {
             createElement: resultElement,
@@ -797,11 +797,11 @@ const presentationLimits = vm.runInNewContext(source.slice(
 ) + ';({ maxExcludedSelectors, maxExclusionCSSLength })');
 const exclusionLabel = vm.runInNewContext(source.slice(
     source.indexOf('    function exclusionLabel('), source.indexOf('    function apply(')
-) + ';exclusionLabel');
+) + ';exclusionLabel', { excludeShoppingSignals: true });
 for ( const [ kind, expected ] of [
     [ 'advertising', 'Advertising' ], [ 'search_advertising', 'Ad result' ],
     [ 'affiliate_link', 'Affiliate links' ],
-    [ 'commercial_store', 'Storefront' ], [ 'paid_promotion', 'Paid promotion' ],
+    [ 'paid_promotion', 'Paid promotion' ],
     [ 'commercial_domain', 'Commercial site' ], [ 'adult_domain', 'Adult content' ],
 ] ) {
     const item = { sourceReasons: [ { kind: 'search_advertising' } ] };
@@ -844,7 +844,7 @@ function resultPresentationFixture({
     const scheduledScans = [];
     let onMessage;
     const context = {
-        enabled: true, settingEnabled: true, requireSingleDomain, shuttingDown: false,
+        enabled: true, settingEnabled: true, requireSingleDomain, excludeShoppingSignals: true, shuttingDown: false,
         generation: 1, restoreGeneration: 0, running: false, rescan: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         scanTimer: undefined, summaryTimer: undefined, activeBatchId: undefined,
@@ -893,6 +893,35 @@ function resultPresentationFixture({
         ';({ scan, stop, refreshCharacteristic, addExclusionSelectors, exclusionMarkerCSS })', context);
     return { context, items, styles, applied, replies, scheduledScans, ...lifecycle, onMessage };
 }
+{
+    const fixture = resultPresentationFixture({ names: [ 'software', 'offer', 'ordinary', 'ad' ] });
+    const { context, items } = fixture;
+    for ( const item of items ) {
+        context.recorded.set(item.url, item.id === 'ad'
+            ? { verdict: 'exclude', reasons: [ { kind: 'advertising' } ] }
+            : { verdict: 'candidate', shopping_signals: item.id !== 'ordinary' });
+    }
+    await fixture.refreshCharacteristic(false);
+    assert.deepEqual([...context.selectorReasons.keys()], [ '#software', '#offer', '#ad' ]);
+    assert.equal(context.selectorReasons.get('#offer'), 'Hidden by setting: Shopping signals');
+    fixture.onMessage({
+        what: 'quereeSettingsChanged', enabled: true,
+        requireSingleDomain: false, excludeShoppingSignals: false,
+    });
+    await context.stylesheetOperation;
+    assert.deepEqual([...context.selectorReasons.keys()], [ '#ad' ]);
+    assert.equal(context.recorded.get(items[0].url).shopping_signals, true,
+        'The setting changes presentation, not the reusable observation');
+    assert.equal(fixture.replies.length, 0, 'Turning shopping filtering off reopens no pages');
+    fixture.onMessage({
+        what: 'quereeSettingsChanged', enabled: true,
+        requireSingleDomain: false, excludeShoppingSignals: true,
+    });
+    await context.stylesheetOperation;
+    assert.deepEqual([...context.selectorReasons.keys()], [ '#software', '#offer', '#ad' ]);
+    assert.equal(fixture.replies.length, 0, 'Turning it back on reuses the same observations');
+}
+console.log('Passed: Shopping signals toggles reuse software/offer observations without waiving advertising');
 {
     const fixture = resultPresentationFixture();
     const { context, styles, addExclusionSelectors } = fixture;
@@ -1243,7 +1272,7 @@ for ( const restoring of [ false, true ] ) {
         source.indexOf('    function stop(')
     );
     const scanContext = {
-        enabled: true, requireSingleDomain: false, generation: 1, restoreGeneration: 0, running: false, rescan: false, shuttingDown: false,
+        enabled: true, requireSingleDomain: false, excludeShoppingSignals: true, generation: 1, restoreGeneration: 0, running: false, rescan: false, shuttingDown: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         activeBatchId: undefined, scanTimer: undefined,
         activeItems: new Map(), recorded, processed,
@@ -1298,7 +1327,7 @@ for ( const phase of [ 'preparation', 'reply', 'presentation' ] ) {
     let onMessage;
     let progressUpdates = 0;
     const scanContext = {
-        enabled: true, requireSingleDomain: false, generation: 1, restoreGeneration: 0, running: false, rescan: false, shuttingDown: false,
+        enabled: true, requireSingleDomain: false, excludeShoppingSignals: true, generation: 1, restoreGeneration: 0, running: false, rescan: false, shuttingDown: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         activeBatchId: undefined, scanTimer: undefined, summaryTimer: undefined,
         panel: undefined, status: undefined, style: undefined, toggle: undefined,
@@ -1710,8 +1739,7 @@ function recoveryFixture(targetURL = url) {
         controller.slice(controller.indexOf('const challengeTitle'), controller.indexOf('const commercialDomainLists')) +
         controller.slice(controller.indexOf('function clearRecovery('), controller.indexOf('async function advanceScroll(')) +
         candidateRecordCode +
-        controller.slice(controller.indexOf('function commerceExcludesPage('),
-            controller.indexOf('async function completed(')) + completionCode +
+        completionCode +
         controller.slice(controller.indexOf('export function filterInspectionRequest('),
             controller.indexOf('function cancelSource(')).replace(/^export /gm, '') +
         controller.slice(controller.indexOf('browser.tabs.onUpdated.addListener('),
@@ -2150,14 +2178,14 @@ for ( const targetURL of [ url, ...communityDomains.map(host => `https://${host}
     assert.equal(failed.state.scripts.length, 0, 'Failed resources cannot become clean evidence');
 
     for ( const [ kind, expected ] of [
-        [ 'affiliate_link', 'exclude' ], [ 'commercial_store', 'exclude' ],
+        [ 'affiliate_link', 'exclude' ], [ 'shopping_signals', 'candidate' ],
         [ 'commerce_probe_unavailable', 'unresolved' ],
     ] ) {
         const checked = recoveryFixture(targetURL);
         let commerceCalls = 0;
         checked.state.commerce = async () => {
             commerceCalls += 1;
-            return { kind, signals: [] };
+            return { kind, shopping_signals: true };
         };
         await checked.hooks.completed(checked.job, 1);
         await checked.clock.advance(0);
@@ -2165,7 +2193,12 @@ for ( const targetURL of [ url, ...communityDomains.map(host => `https://${host}
         assert.equal(commerceCalls, platform ? 0 : 1, targetURL);
         assert.equal(checked.results[0].verdict, platform ? 'candidate' : expected,
             `${targetURL}: ${kind}`);
-        if ( platform === false ) { assert.equal(checked.results[0].reasons[0].kind, kind); }
+        if ( platform === false && kind !== 'shopping_signals' ) {
+            assert.equal(checked.results[0].reasons[0].kind, kind);
+        }
+        if ( kind === 'shopping_signals' ) {
+            assert.equal(checked.results[0].shopping_signals, platform === false);
+        }
     }
 }
 console.log('Passed: ordinary and community pages share readiness, settling, scrolling, observation and content checks');
@@ -2964,6 +2997,7 @@ const bundledContext = {
     listedDomainReasons: () => [],
     decisionPolicyFingerprint: async () => bundledFingerprint,
     sharedDecisionCompatibility: async () => ({}), sharedCompatibility: {},
+    profile: { version: 'a'.repeat(64) },
     getContributionEpoch: () => 1,
     sourceDecision: () => undefined,
     deterministicExclusionReasons: () => [{ kind: 'commercial_domain' }],
@@ -2981,7 +3015,7 @@ const bundledContext = {
     },
     record: (item, verdict, reasons) => ({ id: item.id, url: item.url, verdict, reasons }),
     enqueueObservations: async decisions => { bundledUploads.push(...decisions); },
-    lookupSharedExclusions: async () => [],
+    lookupSharedObservations: async () => [],
     dispatchPaused: false, dispatch() {},
     setTimeout: () => 1, clearTimeout() {},
     inspectionTimeout: 90000, batchTimeoutSlack: 10000,
@@ -3607,7 +3641,10 @@ const evidenceBundle = html => ({
     timings: {},
 });
 const wooHTML = '<link href="/wp-content/plugins/woocommerce/assets/store.css">';
-const commerce = detect(commerceFingerprints, evidenceBundle(wooHTML), 50);
+const commerce = detect(commerceFingerprints, {
+    ...evidenceBundle(wooHTML), metas: { generator: 'WordPress 6.8' },
+    jsGlobals: { woocommerce_params: 'defined' },
+}, 50);
 assert.equal(commerce.some(item => item.name === 'WooCommerce'), true);
 const mention = detect(
     commerceFingerprints,
@@ -3675,43 +3712,13 @@ const selectionCode = controller.slice(
     controller.indexOf('function selectCommerceDetection('),
     controller.indexOf('async function completed(')
 );
-const commercePolicy = vm.runInNewContext(
-    selectionCode + ';({selectCommerceDetection,commerceExcludesPage})'
-);
-const selectCommerce = commercePolicy.selectCommerceDetection;
+const selectCommerce = vm.runInNewContext(selectionCode + ';selectCommerceDetection');
 const cartDetection = { name: 'Cart Functionality', categories: [ 'ecommerce' ] };
 const wooDetection = { name: 'WooCommerce', categories: [ 'ecommerce' ] };
-assert.equal(selectCommerce([ cartDetection ], [ 'cart' ]), undefined);
-assert.equal(selectCommerce([ wooDetection ], []).name, 'WooCommerce');
-assert.equal(
-    selectCommerce([ cartDetection ], [ 'merchant-offer' ]).name,
-    'Cart Functionality'
-);
-assert.equal(
-    selectCommerce([ cartDetection, wooDetection ], [ 'cart' ]).name,
-    'WooCommerce'
-);
-const storeDecision = { signals: [ 'cart' ] };
-assert.equal(
-    commercePolicy.commerceExcludesPage({ sourceCategories: [] }, storeDecision),
-    true
-);
-assert.equal(
-    commercePolicy.commerceExcludesPage(
-        { sourceCategories: [] },
-        { signals: [] }
-    ),
-    true
-);
-for ( const category of [ 'government_education', 'public_interest_organization' ] ) {
-    const job = { sourceCategories: [ category ] };
-    assert.equal(commercePolicy.commerceExcludesPage(job, storeDecision), false);
-    assert.equal(commercePolicy.commerceExcludesPage(job, { signals: [] }), false);
-    assert.equal(commercePolicy.commerceExcludesPage(job, {
-        signals: [ 'merchant-offer', 'add-to-cart' ],
-    }), true);
-}
-console.log('Passed: generic cart evidence needs independent corroboration');
+assert.equal(selectCommerce([ cartDetection ]), undefined);
+assert.equal(selectCommerce([ wooDetection ]).name, 'WooCommerce');
+assert.equal(selectCommerce([ cartDetection, wooDetection ]).name, 'WooCommerce');
+console.log('Passed: shopping software observation ignores generic cart evidence');
 
 {
     const resets = [];

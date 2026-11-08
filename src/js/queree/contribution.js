@@ -87,7 +87,7 @@ export async function enqueueObservations(decisions) {
     if ( contributionAllowed ) { pump(); }
 }
 
-export async function lookupSharedExclusions(rawURLs, compatibility) {
+export async function lookupSharedObservations(rawURLs, compatibility) {
     if ( contributionAllowed === false ) { return []; }
     const generation = permissionGeneration;
     const key = await mutate(state => state.consent ? state.key : '');
@@ -116,11 +116,28 @@ export async function lookupSharedExclusions(rawURLs, compatibility) {
                 const stamp = Date.parse(item?.observed_at);
                 if (
                     group.includes(item?.url) === false || Number.isFinite(stamp) === false ||
-                    stamp > Date.now() + 300e3 || stamp <= Date.now() - 180 * 864e5 ||
-                    Array.isArray(item.reasons) === false || item.reasons.length > 8
+                    stamp > Date.now() + 300e3
                 ) { continue; }
+                if ( item.verdict === 'candidate' ) {
+                    if ( stamp <= Date.now() - 90 * 864e5 ||
+                        typeof item.shopping_signals !== 'boolean' ||
+                        (item.single_domain !== undefined && typeof item.single_domain !== 'boolean') ) {
+                        continue;
+                    }
+                    results.push({
+                        url: item.url, observed_at: item.observed_at,
+                        verdict: 'candidate', shopping_signals: item.shopping_signals,
+                        ...(typeof item.single_domain === 'boolean'
+                            ? { single_domain: item.single_domain } : {}),
+                    });
+                    continue;
+                }
+                if ( stamp <= Date.now() - 180 * 864e5 ||
+                    Array.isArray(item.reasons) === false || item.reasons.length > 8 ) { continue; }
                 const reasons = item.reasons.filter(reason => sharedReasonKinds.has(reason?.kind));
-                if ( reasons.length ) { results.push({ ...item, reasons }); }
+                if ( reasons.length ) {
+                    results.push({ url: item.url, observed_at: item.observed_at, verdict: 'exclude', reasons });
+                }
             }
         } catch { /* A lookup miss leaves local inspection running. */ }
         finally { clearTimeout(timeout); }

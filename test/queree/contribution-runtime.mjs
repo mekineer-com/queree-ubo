@@ -10,6 +10,7 @@ let holdDigest = true;
 const digestStarted = new Promise(resolve => { signalDigest = resolve; });
 const sent = [];
 const lookupRequests = [];
+let sharedShopping;
 const sharedStamp = new Date(Date.now() - 170 * 864e5).toISOString();
 let sharedKind = 'advertising';
 let nextId = 0;
@@ -50,6 +51,12 @@ const ctx = {
         if ( _url.endsWith('/exclusions') ) {
             assert.equal(payload.schema, 1);
             lookupRequests.push(payload);
+            if ( sharedShopping !== undefined ) {
+                return { ok: true, text: async () => JSON.stringify({ schema: 1, exclusions: [{
+                    url: payload.urls[0], observed_at: new Date().toISOString(),
+                    verdict: 'candidate', shopping_signals: sharedShopping, single_domain: false,
+                }] }) };
+            }
             return { ok: true, text: async () => JSON.stringify({ schema: 1, exclusions: [{
                 url: payload.urls[0], observed_at: sharedStamp, reasons: [{ kind: sharedKind }],
             }] }) };
@@ -83,7 +90,7 @@ vm.createContext(ctx);
 const coreSource = readFileSync(root + '/src/js/queree/contribution-core.js', 'utf8').replace(/^import .*\n/gm, '').replace(/^export /gm, '');
 vm.runInContext(coreSource, ctx);
 const source = readFileSync(root + '/src/js/queree/contribution.js', 'utf8');
-vm.runInContext(source.slice(source.indexOf('const endpoint =')).replace(/^export /gm, '') + '\nthis.api = { setContributionConsent, enqueueObservations, getContributionEpoch, lookupSharedExclusions };', ctx);
+vm.runInContext(source.slice(source.indexOf('const endpoint =')).replace(/^export /gm, '') + '\nthis.api = { setContributionConsent, enqueueObservations, getContributionEpoch, lookupSharedObservations };', ctx);
 await ctx.api.setContributionConsent(true);
 const decision = {
     verdict: 'candidate', original_url: 'https://example.net/page',
@@ -126,7 +133,7 @@ assert.equal(sent.length, 3);
 assert.equal(sent[2].document.url, 'https://example.net/later');
 assert.equal(JSON.parse(stored).discarded, 1);
 console.log('Passed: queue recovery: one rejected document does not block later pages.');
-const hits = await ctx.api.lookupSharedExclusions(['https://example.net/shared?id=4#/part'], { advertising: `sha256:${'a'.repeat(64)}` });
+const hits = await ctx.api.lookupSharedObservations(['https://example.net/shared?id=4#/part'], { advertising: `sha256:${'a'.repeat(64)}` });
 assert.equal(hits.length, 1);
 assert.equal(hits[0].observed_at, sharedStamp);
 assert.equal(lookupRequests[0].urls[0], 'https://example.net/shared?id=4#/part');
@@ -151,7 +158,7 @@ assert.deepEqual(sent[3].exclusions[0].decision.sender_profile, adultDecision.de
 assert.equal(JSON.stringify(sent[3]).includes('Must not send'), false);
 assert.equal(JSON.stringify(sent[3]).includes('Private test text'), false);
 sharedKind = 'adult_domain';
-const adultHits = await ctx.api.lookupSharedExclusions([adultDecision.url], adultDecision.shared_compatibility);
+const adultHits = await ctx.api.lookupSharedObservations([adultDecision.url], adultDecision.shared_compatibility);
 assert.equal(adultHits.length, 1);
 assert.equal(adultHits[0].observed_at, sharedStamp);
 assert.equal(adultHits[0].reasons[0].kind, 'adult_domain');
@@ -189,7 +196,7 @@ assert.equal(JSON.parse(stored).key, 'qk_' + 'a'.repeat(43));
 console.log('Passed: transient failures and source-policy changes preserve queued captures and exclusions.');
 
 await ctx.api.setContributionConsent(false);
-assert.equal((await ctx.api.lookupSharedExclusions(['https://example.net/other'], {})).length, 0);
+assert.equal((await ctx.api.lookupSharedObservations(['https://example.net/other'], {})).length, 0);
 assert.equal(lookupRequests.length, 2);
 console.log('Passed: shared lookup preserves observation time and requires opt-in.');
 
@@ -313,3 +320,20 @@ assert.equal(JSON.parse(stored).attempts, 0);
 assert.equal(JSON.parse(stored).retryAt, 0);
 assert.equal(JSON.parse(stored).lastError, '');
 console.log('Passed: permission removal aborts an active upload without retrying revoked data.');
+
+holdUpload = false;
+await ctx.api.setContributionConsent(true);
+for ( const value of [ false, true ] ) {
+    sharedShopping = value;
+    const observations = await ctx.api.lookupSharedObservations(['https://example.net/shopping'], {
+        shopping_signals: `sha256:${'c'.repeat(64)}`,
+    });
+    assert.equal(observations.length, 1);
+    assert.equal(observations[0].verdict, 'candidate');
+    assert.equal(observations[0].shopping_signals, value);
+    assert.equal(observations[0].single_domain, false);
+    assert.equal(observations[0].reasons, undefined, 'Shopping facts are not intrinsic exclusion reasons');
+}
+sharedShopping = 'not a boolean';
+assert.equal((await ctx.api.lookupSharedObservations(['https://example.net/shopping'], {})).length, 0);
+console.log('Passed: shared shopping observations retain both boolean values without becoming exclusions.');

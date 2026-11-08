@@ -346,7 +346,6 @@ console.log('Passed: adult cache retains only the reason kind and original expir
     const cases = [
         [ 'advertising', { kind: 'advertising', rule: 'private rule' }, { kind: 'advertising' } ],
         [ 'affiliate_link', { kind: 'affiliate_link' }, { kind: 'affiliate_link' } ],
-        [ 'commercial_store', { kind: 'commercial_store' }, { kind: 'commercial_store' } ],
         [ 'paid_promotion', { kind: 'paid_promotion' }, { kind: 'paid_promotion' } ],
         [ 'commercial_domain', { kind: 'commercial_domain' }, { kind: 'commercial_domain' } ],
         [ 'adult_domain', { kind: 'adult_domain' }, { kind: 'adult_domain' } ],
@@ -403,7 +402,8 @@ for ( const verdict of [ 'candidate', 'exclude' ] ) {
     const [ key, value ] = Array.from(freshnessStorage.data)[0];
     assert.match(key, /^quereeDecision\/1\/[a-f0-9]{64}\/[a-f0-9]{64}$/);
     assert.deepEqual(value, [ verdict === 'candidate' ? 'p' : 'x',
-        day + (verdict === 'candidate' ? 90 : 180), freshnessTime ]);
+        day + (verdict === 'candidate' ? 90 : 180), freshnessTime,
+        ...(verdict === 'candidate' ? [ null, null ] : []) ]);
     freshnessCache = createDecisionCache(freshnessStorage, { now: () => freshnessTime });
     const writes = freshnessStorage.setCalls;
     await freshnessCache.put([ {
@@ -454,6 +454,27 @@ console.log('Passed: precise observation ordering and current cache shape');
 {
     const storage = new MemoryStorage();
     const cache = createDecisionCache(storage, { now: () => freshnessTime });
+    for ( const shopping_signals of [ false, true ] ) {
+        const url = `https://shopping.example/${shopping_signals}`;
+        await cache.put([{ url, verdict: 'candidate', single_domain: false, shopping_signals }], fingerprint);
+        const restored = createDecisionCache(storage, { now: () => freshnessTime });
+        const observation = await restored.getObservation(url, fingerprint);
+        assert.equal(observation.shopping_signals, shopping_signals);
+        assert.equal(observation.single_domain, false);
+        assert.equal(observation.verdict, 'candidate');
+        assert.equal(await restored.get(`${url}/different-page`, fingerprint), undefined);
+    }
+    const profile = { engine: 'current', fingerprints: { sha256: 'a'.repeat(64) } };
+    assert.notEqual(
+        (await sharedDecisionCompatibility(profile, 'profile-a')).shopping_signals,
+        (await sharedDecisionCompatibility(profile, 'profile-b')).shopping_signals,
+        'A shared candidate cannot bypass a different advertising profile'
+    );
+}
+
+{
+    const storage = new MemoryStorage();
+    const cache = createDecisionCache(storage, { now: () => freshnessTime });
     const url = 'https://measured.example/article';
     for ( const single_domain of [ undefined, true, false ] ) {
         await cache.put([{ url, verdict: 'candidate', single_domain }], fingerprint);
@@ -462,7 +483,7 @@ console.log('Passed: precise observation ordering and current cache shape');
         assert.equal(observation.verdict, 'candidate');
         assert.equal(observation.single_domain, single_domain);
         assert.equal(Object.hasOwn(observation, 'single_domain'), single_domain !== undefined);
-        assert.equal([...storage.data.values()][0].length, single_domain === undefined ? 3 : 4);
+        assert.equal([...storage.data.values()][0].length, 5);
     }
     await cache.put([{ url, verdict: 'unresolved' }], fingerprint);
     assert.equal((await cache.getObservation(url, fingerprint)).single_domain, false,
@@ -479,7 +500,7 @@ assert(prepareStart !== -1 && prepareEnd > prepareStart);
 const prepareSource = controller.slice(prepareStart + 'items.map('.length, prepareEnd + '\n        }'.length);
 for ( const requireSingleDomain of [ false, true ] ) {
     for ( const single_domain of [ undefined, false, true ] ) {
-        const observation = { verdict: 'candidate', single_domain, observed_at: new Date(freshnessTime).toISOString() };
+        const observation = { verdict: 'candidate', single_domain, shopping_signals: false, observed_at: new Date(freshnessTime).toISOString() };
         const context = {
             getContributionEpoch: () => undefined,
             listedDomainReasons: () => [], adultDomainLists: [],
@@ -558,7 +579,7 @@ assert.deepEqual(await redirectCache.getObservation('https://clean.example/origi
 });
 console.log('Passed: adult preparation and redirected result-alias caching retain reason kinds');
 
-const lookupStart = controller.indexOf('lookupSharedExclusions(prepared.filter(');
+const lookupStart = controller.indexOf('lookupSharedObservations(prepared.filter(');
 const callbackStart = controller.indexOf('.then(', lookupStart) + '.then('.length;
 const callbackEnd = controller.indexOf(').catch(( ) => { });', callbackStart);
 assert(lookupStart !== -1 && callbackStart > lookupStart && callbackEnd > callbackStart);
@@ -570,7 +591,7 @@ for ( const scenario of [ 'completed', 'local-excluded', 'pending-write', 'no-ca
     const searchB = { id: 'search-b', url, finished: false };
     assert.equal(await replyCache.get(searchA.url, fingerprint), undefined);
     assert.equal(await replyCache.get(searchB.url, fingerprint), undefined);
-    const local = { url, verdict: 'candidate', observed_at: new Date(freshnessTime).toISOString() };
+    const local = { url, verdict: 'candidate', shopping_signals: false, observed_at: new Date(freshnessTime).toISOString() };
     if ( scenario === 'local-excluded' ) {
         local.verdict = 'exclude';
         local.reasons = [ { kind: 'affiliate_link' } ];
@@ -630,7 +651,7 @@ for ( const scenario of [ 'completed', 'local-excluded', 'pending-write', 'no-ca
         dispatch: () => { dispatches += 1; },
     };
     const sharedReply = vm.runInNewContext(`(${sharedReplySource})`, context);
-    const hit = { url, observed_at: new Date(freshnessTime - 1).toISOString(),
+    const hit = { verdict: 'exclude', url, observed_at: new Date(freshnessTime - 1).toISOString(),
         reasons: [ { kind: 'advertising' } ],
     };
     await sharedReply([ hit ]);
@@ -729,7 +750,7 @@ for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled
         browser: { tabs: { sendMessage: async (_tabId, message) => { progress.push(message); } } },
     };
     const sharedReply = vm.runInNewContext(`(${sharedReplySource})`, context);
-    const hit = { url, observed_at: new Date(freshnessTime - 864e5).toISOString(),
+    const hit = { verdict: 'exclude', url, observed_at: new Date(freshnessTime - 864e5).toISOString(),
         reasons: [ { kind: 'advertising' } ],
     };
     const replying = sharedReply([ hit ]);
@@ -743,6 +764,7 @@ for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled
         }
     );
     const local = { url, verdict: scenario === 'exclude' ? 'exclude' : 'candidate',
+        ...(scenario === 'exclude' ? {} : { shopping_signals: false }),
         observed_at: new Date(freshnessTime).toISOString(),
     };
     const localWrite = cacheCompletedLocal(local);
@@ -752,6 +774,7 @@ for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled
     await Promise.all([ unrelatedWrite, localWrite, replying ]);
     assert.deepEqual(await replyCache.getObservation(url, fingerprint), {
         verdict: local.verdict, observed_at: local.observed_at,
+        ...(local.verdict === 'candidate' ? { shopping_signals: false } : {}),
     });
     assert.equal(replyCache.writeGeneration, 2, 'Retrying metadata must not queue cache writes');
     assert.equal(await replyCache.get(`${url}/other`, fingerprint), undefined);

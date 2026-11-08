@@ -38,7 +38,7 @@ import {
     loadDomainIndex,
 } from './domain-index.js';
 import { eligibilityExceptions, initializeAdProfileAssets, requiredLists } from './ad-profile.js';
-import { enqueueObservations, getContributionEpoch, lookupSharedExclusions } from './contribution.js';
+import { enqueueObservations, getContributionEpoch, lookupSharedObservations } from './contribution.js';
 import { listedPromotionalURLReasons, urlPatternMatcher } from './website-lists.js';
 import {
     markInspectionTab,
@@ -402,6 +402,7 @@ async function candidateRecord(job, navigationId, url) {
         return;
     }
     const result = record(job, 'candidate');
+    result.shopping_signals = job.shoppingSignals === true;
     result.url = result.final_url = withoutTextDirective(tab.url);
     const hostname = new URL(tab.url).hostname;
     const domain = domainFromHostname(hostname) || hostname;
@@ -669,6 +670,9 @@ async function commerceDecision(job, navigationId, url) {
             referrals: affiliate.referrals,
         };
     }
+    if ( state.activeCommerce.includes('merchant-offer') ) {
+        return { kind: 'shopping_signals', shopping_signals: true };
+    }
     let detections;
     try {
         detections = detect(commerceFingerprints, {
@@ -700,40 +704,16 @@ async function commerceDecision(job, navigationId, url) {
             detail: reason instanceof Error ? reason.message : String(reason),
         };
     }
-    const detection = selectCommerceDetection(detections, state.activeCommerce);
-    if ( detection === undefined ) { return; }
     return {
-        kind: 'commercial_store',
-        technology: detection.name,
-        confidence: detection.confidence,
-        signals: state.activeCommerce,
-        evidence: detection.evidence.slice(0, 3).map(item => ({
-            source: item.source,
-            subject: item.subject,
-            match: item.match.slice(0, 256),
-            pattern: item.pattern.slice(0, 256),
-        })),
+        kind: 'shopping_signals',
+        shopping_signals: selectCommerceDetection(detections) !== undefined,
     };
 }
 
-function selectCommerceDetection(detections, activeCommerce) {
-    const ecommerce = detections.filter(item =>
-        item.categories.includes('ecommerce')
+function selectCommerceDetection(detections) {
+    return detections.find(item =>
+        item.categories.includes('ecommerce') && item.name !== 'Cart Functionality'
     );
-    const specific = ecommerce.find(item => item.name !== 'Cart Functionality');
-    if ( specific !== undefined ) { return specific; }
-    if ( activeCommerce.includes('merchant-offer') ) { return ecommerce[0]; }
-}
-
-function commerceExcludesPage(job, commerce) {
-    const protectedSource = job.sourceCategories.some(category =>
-        category === 'government_education' ||
-        category === 'public_interest_organization'
-    );
-    if ( protectedSource === false ) { return true; }
-    const signals = new Set(commerce.signals);
-    return signals.has('merchant-offer') &&
-        (signals.has('add-to-cart') || signals.has('add-to-cart-api'));
 }
 
 async function completed(job, navigationId) {
@@ -825,11 +805,8 @@ async function completed(job, navigationId) {
         finish(job, record(job, 'exclude', [ commerce ]));
         return;
     }
-    if ( commerce?.kind === 'commercial_store' ) {
-        if ( commerceExcludesPage(job, commerce) ) {
-            finish(job, record(job, 'exclude', [ commerce ]));
-            return;
-        }
+    if ( commerce?.kind === 'shopping_signals' ) {
+        job.shoppingSignals = commerce.shopping_signals;
     } else if ( commerce !== undefined ) {
         finish(job, record(job, 'unresolved', [ commerce ]));
         return;
@@ -1113,7 +1090,7 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
         deterministicProfile,
         currentSettings.sourceControls
     );
-    sharedCompatibility = await sharedDecisionCompatibility(deterministicProfile);
+    sharedCompatibility = await sharedDecisionCompatibility(deterministicProfile, profile.version);
     const seen = new Map();
     const batchJobs = new Set();
     const waves = Math.ceil(items.length / currentSettings.simultaneousInspections);
@@ -1167,8 +1144,10 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
                 );
                 if ( observation !== undefined && (
                     observation.verdict === 'exclude' ||
-                    currentSettings.requireSingleDomain === false ||
-                    typeof observation.single_domain === 'boolean'
+                    (typeof observation.shopping_signals === 'boolean' && (
+                        currentSettings.requireSingleDomain === false ||
+                        typeof observation.single_domain === 'boolean'
+                    ))
                 ) ) {
                     return { decision: cachedRecord(categorizedItem, observation) };
                 }
@@ -1176,7 +1155,7 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
             return { item: categorizedItem };
         }));
         if ( useDecisionCache ) {
-            lookupSharedExclusions(prepared.filter(entry => entry.item).map(entry => entry.item.url), sharedCompatibility).then(async hits => {
+            lookupSharedObservations(prepared.filter(entry => entry.item).map(entry => entry.item.url), sharedCompatibility).then(async hits => {
                 if ( staleBatchReason() !== undefined || settings().enabled === false ) { return; }
                 const byURL = new Map(hits.map(hit => [ hit.url, hit ]));
                 for ( const job of batchJobs ) {
@@ -1195,15 +1174,18 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
                     if ( job.finished ) { continue; }
                     const newer = cached !== undefined &&
                         Date.parse(cached.observed_at) > Date.parse(hit.observed_at);
-                    if ( newer && cached.verdict === 'candidate' &&
-                        currentSettings.requireSingleDomain &&
-                        typeof cached.single_domain !== 'boolean' ) { continue; }
+                    const observation = newer ? cached : hit;
+                    if ( observation.verdict === 'candidate' && (
+                        typeof observation.shopping_signals !== 'boolean' ||
+                        (currentSettings.requireSingleDomain &&
+                            typeof observation.single_domain !== 'boolean')
+                    ) ) { continue; }
                     const wasPaused = dispatchPaused;
                     dispatchPaused = true;
                     try {
                         finish(job, {
-                            ...record(job, newer ? cached.verdict : 'exclude', newer ? [] : hit.reasons),
-                            ...(newer ? cached : {}),
+                            ...record(job, observation.verdict, observation.reasons || []),
+                            ...observation,
                             observed_at: newer ? cached.observed_at : hit.observed_at,
                             server_sourced: newer === false, cached: true,
                         });
@@ -1247,6 +1229,7 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
                         observed_at: result.observed_at,
                         reasons: result.reasons,
                         single_domain: result.single_domain,
+                        shopping_signals: result.shopping_signals,
                     } ], cacheFingerprint)).catch(( ) => { });
                 }
             }
@@ -1266,6 +1249,7 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
                     verdict: result.verdict,
                     reasons: result.reasons,
                     single_domain: result.single_domain,
+                    shopping_signals: result.shopping_signals,
                 },
             }).catch(( ) => { });
             return result;
@@ -1631,6 +1615,7 @@ async function notifyEnabledChanged(enabled) {
             what: 'quereeSettingsChanged',
             enabled,
             requireSingleDomain: µb.userSettings.quereeRequireSingleDomain === true,
+            excludeShoppingSignals: µb.userSettings.quereeExcludeShoppingSignals === true,
         }).catch(( ) => { });
     }
 }
@@ -1767,7 +1752,8 @@ browser.tabs.onRemoved.addListener(tabId => {
 
 browser.storage.onChanged.addListener((changes, area) => {
     if ( area !== 'local' ) { return; }
-    if ( changes.quereeEnabled !== undefined || changes.quereeRequireSingleDomain !== undefined ) {
+    if ( changes.quereeEnabled !== undefined || changes.quereeRequireSingleDomain !== undefined ||
+        changes.quereeExcludeShoppingSignals !== undefined ) {
         const enabled = changes.quereeEnabled !== undefined
             ? changes.quereeEnabled.newValue !== false
             : µb.userSettings.quereeEnabled === true;

@@ -131,7 +131,7 @@ export function contributionDocument(decision, producer, metadata = {}) {
 }
 
 export const sharedReasonKinds = new Set([
-    'advertising', 'affiliate_link', 'commercial_store', 'paid_promotion', 'commercial_domain',
+    'advertising', 'affiliate_link', 'paid_promotion', 'commercial_domain',
     'adult_domain',
 ]);
 
@@ -175,6 +175,9 @@ export function contributionObservation(value, producer) {
     if ( typeof value.single_domain === 'boolean' ) {
         decision.single_domain = value.single_domain;
     }
+    if ( typeof value.shopping_signals === 'boolean' ) {
+        decision.shopping_signals = value.shopping_signals;
+    }
     for ( const [name, field, limit] of [
         [ 'title', 'result_title', 512 ], [ 'description', 'result_description', 1024 ],
     ] ) {
@@ -214,11 +217,14 @@ export function sanitizeState(raw, now = Date.now()) {
                     (entry.decision.verdict === 'candidate' &&
                         (entry.decision.single_domain === undefined ||
                             typeof entry.decision.single_domain === 'boolean') &&
+                        (entry.decision.shopping_signals === undefined ||
+                            typeof entry.decision.shopping_signals === 'boolean') &&
                         entry.document?.schema === 1 && entry.document.url === entry.url &&
                         typeof entry.document.title === 'string' &&
                         typeof entry.document.body === 'string') ||
                     (entry.decision.verdict === 'exclude' && entry.document === undefined &&
                         entry.decision.single_domain === undefined &&
+                        entry.decision.shopping_signals === undefined &&
                         Array.isArray(entry.decision.reasons) &&
                         entry.decision.reasons.length > 0 && entry.decision.reasons.length <= 8 &&
                         entry.decision.reasons.every(reason => sharedReasonKinds.has(reason?.kind)))

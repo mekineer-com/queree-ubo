@@ -40,6 +40,7 @@ async function dashboard(saved = {}) {
     const details = {
         quereeEnabled: true, quereeCleanHistory: false,
         quereeSimultaneousInspections: 6, quereeRequireSingleDomain: false,
+        quereeExcludeShoppingSignals: true,
         ...Object.fromEntries(categoryKeys.map(name => [name,
             name !== 'quereeIncludeCommercialCorporate' && name !== 'quereeIncludeCommunityContributions'])),
         ...saved,
@@ -122,4 +123,14 @@ test('settings markup keeps category keys, no added gear, warning space and mobi
     assert.match(css, /\.queree-corporate-indicator\s*\{[^}]*width: 1ch;[^}]*visibility: hidden;/);
     assert.match(css, /\.queree-corporate-indicator\.enabled:focus::after/);
     assert.match(css, /@media \(max-width: 760px\)\s*\{\s*\.queree-search-options\s*\{\s*grid-template-columns: minmax\(0, 1fr\)/);
+});
+
+test('Shopping signals is enabled by default and can be disabled independently', async () => {
+    const { setting, change, messages } = await dashboard();
+    assert.equal(setting('quereeExcludeShoppingSignals').checked, true);
+    change('quereeExcludeShoppingSignals', false);
+    assert.deepEqual(messages.at(-1), {
+        channel: 'dashboard', what: 'userSettings', name: 'quereeExcludeShoppingSignals', value: false,
+    });
+    assert.match(html, /<span>Shopping signals<\/span>/);
 });
