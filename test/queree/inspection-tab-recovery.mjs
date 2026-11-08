@@ -79,11 +79,13 @@ const section = (from, to) => {
     return controller.slice(start, end);
 };
 const ownedTabs = new Map();
+const sourceLocations = new Map([[ 20, 'https://www.google.com/search?q=fixture' ]]);
 let closeFails = false;
 let removeContext = true;
 let onRemoved;
 const lifecycle = vm.createContext({
     inspectionTabs: ownedTabs,
+    sourceLocations,
     browser: { tabs: {
         remove: async id => {
             if ( closeFails ) { throw new Error('close failed'); }
@@ -128,6 +130,7 @@ assert.equal(vm.runInContext('activeJobs', lifecycle), 1,
 assert.ok(ownedTabs.has(20), 'Keep proven ownership until closure is confirmed');
 tabs.delete(20);
 onRemoved(20);
+assert.equal(sourceLocations.has(20), false, 'Tab removal also clears its remembered search location');
 await drain();
 assert.equal(vm.runInContext('activeJobs', lifecycle), 0,
     'Later recovery closure releases the held slot');

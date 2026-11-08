@@ -30,6 +30,7 @@
     let excludeShoppingSignals = true;
     let generation = 0;
     let restoreGeneration = 0;
+    let settingsGeneration = 0;
     let running = false;
     let rescan = false;
     let excludedVisible = false;
@@ -312,6 +313,7 @@
             hiddenCSS.length > maxExclusionCSSLength ||
             markerCSS.length > maxExclusionCSSLength
         ) {
+            if ( replace === false ) { return refreshCharacteristic(false); }
             hidingUnavailable = true;
             return false;
         }
@@ -319,16 +321,17 @@
             const explainedCSS = exclusionMarkerCSS(reasons);
             if ( explainedCSS.length <= maxExclusionCSSLength ) { markerCSS = explainedCSS; }
         }
-        const remove = [
-            ...exclusionStylesheets.keys(), ...exclusionStylesheets.values(),
-        ];
+        const previous = Array.from(excludedVisible
+            ? exclusionStylesheets.values() : exclusionStylesheets.keys());
+        const next = additions.length === 0 ? [] : [ excludedVisible ? markerCSS : hiddenCSS ];
         selectorReasons.clear();
         exclusionStylesheets.clear();
         for ( const [ selector, label ] of reasons ) { selectorReasons.set(selector, label); }
         if ( additions.length !== 0 ) { exclusionStylesheets.set(hiddenCSS, markerCSS); }
-        await changeStylesheets(additions.length === 0 ? [] : [
-            excludedVisible ? markerCSS : hiddenCSS,
-        ], remove);
+        await changeStylesheets(
+            next.filter(css => previous.includes(css) === false),
+            previous.filter(css => next.includes(css) === false)
+        );
     }
 
     function matchedExcludedContainers() {
@@ -345,10 +348,15 @@
     }
 
     function ensurePanel() {
-        if ( panel !== undefined ) { return; }
+        if ( panel !== undefined ) {
+            if ( panel.isConnected === false ) {
+                (document.querySelector(adapter.panelRoot) || document.body).prepend(panel);
+            }
+            return;
+        }
         panel = document.createElement('aside');
         panel.id = 'queree-results-control';
-        panel.innerHTML = '<strong>Quer.ee</strong> <span></span> <button type="button">Show excluded</button>';
+        panel.innerHTML = '<strong>Quer.ee</strong> <span role="status"></span> <button type="button">Show excluded</button>';
         status = panel.querySelector('span');
         toggle = panel.querySelector('button');
         toggle.addEventListener('click', async ( ) => {
@@ -387,16 +395,17 @@
     }
 
     function updateStatus() {
-        if ( status === undefined ) { return; }
+        if ( status === undefined || emptyStored ) { return; }
         if ( stylesheetOperationsPending !== 0 ) { return; }
         const unresolved = document.querySelectorAll('.queree-unresolved').length;
         const excluded = matchedExcludedContainers();
         const presentationFailed =
             excludedVisible === false &&
             excluded.some(node => getComputedStyle(node).display !== 'none');
-        status.textContent = hidingUnavailable || presentationFailed
+        const text = hidingUnavailable || presentationFailed
             ? `Result hiding unavailable, ${unresolved} unresolved`
-            : `${excluded.length} ${requireSingleDomain || excludeAdvertisingSignals || excludeShoppingSignals ? 'hidden' : 'excluded'}, ${unresolved} unresolved`;
+            : `${excluded.length} ${excludedVisible ? 'excluded' : 'hidden'}, ${unresolved} unresolved`;
+        if ( status.textContent !== text ) { status.textContent = text; }
     }
 
     function renderProgress() {
@@ -453,23 +462,29 @@
         return title.textContent?.trim() || '';
     }
 
+    function resultURL(anchor) {
+        let url;
+        try {
+            url = new URL(anchor.href);
+        } catch {
+            return;
+        }
+        if ( /^https?:$/.test(url.protocol) === false ) { return; }
+        url = adapter.resultURL(url);
+        if ( url !== undefined && /^https?:$/.test(url.protocol) ) { return url; }
+    }
+
     function collect() {
         const out = [];
         for ( const heading of document.querySelectorAll(adapter.headingSelector) ) {
             const anchor = resultAnchor(heading);
             if ( anchor === undefined ) { continue; }
             if ( processed.has(anchor) ) { continue; }
-            let url;
-            try {
-                url = new URL(anchor.href);
-            } catch {
+            const url = resultURL(anchor);
+            if ( url === undefined ) {
                 processed.add(anchor);
                 continue;
             }
-            if ( /^https?:$/.test(url.protocol) === false ) { continue; }
-            url = adapter.resultURL(url);
-            if ( url === undefined ) { continue; }
-            if ( /^https?:$/.test(url.protocol) === false ) { continue; }
             if ( url.hash.includes(':~:') ) {
                 url.hash = url.hash.split(':~:', 1)[0];
                 if ( url.hash === '#' ) { url.hash = ''; }
@@ -592,11 +607,12 @@
     function rememberDecision(item, decision) {
         const previous = recorded.get(item.url);
         recorded.set(item.url, decision);
-        return previous?.verdict !== 'exclude' && (
-            (requireSingleDomain && (decision.verdict === 'exclude' ||
-                previous?.single_domain !== decision.single_domain)) ||
-            (excludeShoppingSignals && previous?.shopping_signals !== decision.shopping_signals)
-        );
+        return (previous?.verdict === 'exclude' && decision.verdict !== 'exclude') ||
+            (previous?.verdict !== 'exclude' && (
+                (requireSingleDomain && (decision.verdict === 'exclude' ||
+                    previous?.single_domain !== decision.single_domain)) ||
+                (excludeShoppingSignals && previous?.shopping_signals !== decision.shopping_signals)
+            ));
     }
 
     async function refreshCharacteristic(remeasure = true) {
@@ -647,9 +663,10 @@
     }
 
     function hasResultAnchor() {
-        return Array.from(document.querySelectorAll(adapter.headingSelector)).some(heading =>
-            resultAnchor(heading) !== undefined
-        );
+        return Array.from(document.querySelectorAll(adapter.headingSelector)).some(heading => {
+            const anchor = resultAnchor(heading);
+            return anchor !== undefined && resultURL(anchor) !== undefined;
+        });
     }
 
     function scheduleEmptyResult(delay = sourceSettleDelay) {
@@ -689,6 +706,7 @@
             stop();
             return;
         }
+        if ( panel?.isConnected === false ) { ensurePanel(); }
         if ( running ) {
             rescan = true;
             if ( requireSingleDomain ) {
@@ -715,87 +733,82 @@
         emptyStored = false;
         running = true;
         const scanGeneration = generation;
-        ensurePanel();
-        const pendingSelectors = [];
-        const freshItems = [];
-        for ( const item of items ) {
-            const decision = recorded.get(item.url);
-            if ( decision === undefined || (requireSingleDomain &&
-                decision.verdict === 'candidate' && decision.cached === true &&
-                typeof decision.single_domain !== 'boolean') ) {
-                freshItems.push(item);
-            }
-            apply(item, decision, pendingSelectors);
-        }
-        await addExclusionSelectors(pendingSelectors);
-        if ( enabled === false || generation !== scanGeneration ) { return; }
-        if ( freshItems.length === 0 ) {
-            updateStatus();
-            running = false;
-            if ( rescan ) {
-                rescan = false;
-                scheduleScan();
-            }
-            return;
-        }
-        const batchId = `${scanGeneration}-${Date.now()}`;
-        activeBatchId = batchId;
-        activeItems.clear();
-        for ( const item of freshItems ) { activeItems.set(item.id, item); }
-        startProgress(freshItems.length);
-        let decisions;
         try {
-            const request = {
-                what: 'inspectResults',
-                batchId,
-                items: freshItems.map(({ id, url, sourceReasons, result_title, result_description }) => ({
-                    id,
-                    url,
-                    sourceReasons,
-                    result_title,
-                    result_description,
-                })),
-            };
-            let sentAtRestore;
-            do {
-                sentAtRestore = restoreGeneration;
-                decisions = await vAPI.messaging.send('queree', request);
-            } while (
-                decisions === undefined && sentAtRestore !== restoreGeneration &&
-                enabled && generation === scanGeneration
-            );
-        } finally {
-            if ( generation === scanGeneration ) {
-                stopProgress();
-                activeBatchId = undefined;
+            ensurePanel();
+            const pendingSelectors = [];
+            const freshItems = [];
+            for ( const item of items ) {
+                const decision = recorded.get(item.url);
+                if ( decision === undefined || (requireSingleDomain &&
+                    decision.verdict === 'candidate' && decision.cached === true &&
+                    typeof decision.single_domain !== 'boolean') ) {
+                    freshItems.push(item);
+                }
+                apply(item, decision, pendingSelectors);
             }
-        }
-        if ( enabled === false || generation !== scanGeneration ) { return; }
-        if ( Array.isArray(decisions) ) {
+            await addExclusionSelectors(pendingSelectors);
+            if ( enabled === false || generation !== scanGeneration ) { return; }
+            if ( freshItems.length === 0 ) {
+                updateStatus();
+                return;
+            }
+            const batchId = `${scanGeneration}-${Date.now()}`;
+            activeBatchId = batchId;
+            activeItems.clear();
+            for ( const item of freshItems ) { activeItems.set(item.id, item); }
+            startProgress(freshItems.length);
+            let decisions;
+            let replyError = 'Background returned no decision';
+            try {
+                const request = {
+                    what: 'inspectResults',
+                    batchId,
+                    items: freshItems.map(({ id, url, sourceReasons, result_title, result_description }) => ({
+                        id,
+                        url,
+                        sourceReasons,
+                        result_title,
+                        result_description,
+                    })),
+                };
+                let sentAtRestore;
+                do {
+                    sentAtRestore = restoreGeneration;
+                    decisions = await vAPI.messaging.send('queree', request);
+                } while (
+                    decisions === undefined && sentAtRestore !== restoreGeneration &&
+                    enabled && generation === scanGeneration
+                );
+            } catch (reason) {
+                replyError = String(reason);
+            }
+            if ( enabled === false || generation !== scanGeneration ) { return; }
             pendingSelectors.length = 0;
             let refresh = false;
-            const byId = new Map(decisions.map(decision => [ decision.id, decision ]));
+            const byId = new Map((Array.isArray(decisions) ? decisions : []).map(decision => [ decision.id, decision ]));
             for ( const item of freshItems ) {
-                const decision = byId.get(item.id);
-                if ( decision === undefined ) { continue; }
+                const decision = byId.get(item.id) || recorded.get(item.url) || {
+                    id: item.id, verdict: 'unresolved',
+                    reasons: [ { kind: 'inspection_reply_unavailable', detail: replyError } ],
+                };
                 refresh = rememberDecision(item, decision) || refresh;
                 apply(item, decision, pendingSelectors);
             }
             if ( refresh ) { await refreshCharacteristic(false); }
             else { await addExclusionSelectors(pendingSelectors); }
-        } else {
-            for ( const item of freshItems ) {
-                if ( recorded.has(item.url) ) { continue; }
-                processed.delete(item.anchor);
+            if ( enabled === false || generation !== scanGeneration ) { return; }
+            updateStatus();
+        } finally {
+            if ( generation === scanGeneration ) {
+                stopProgress();
+                activeBatchId = undefined;
+                activeItems.clear();
+                running = false;
+                if ( rescan ) {
+                    rescan = false;
+                    scheduleScan();
+                }
             }
-        }
-        if ( enabled === false || generation !== scanGeneration ) { return; }
-        activeItems.clear();
-        updateStatus();
-        running = false;
-        if ( rescan ) {
-            rescan = false;
-            scheduleScan();
         }
     }
 
@@ -869,11 +882,29 @@
         }
     }
 
-    function onPageShow(event) {
-        if ( event.persisted !== true || enabled === false ) { return; }
+    async function refreshSettings() {
+        const requestGeneration = ++settingsGeneration;
+        for ( let attempt = 0; attempt < 2; attempt++ ) {
+            let currentSettings;
+            try {
+                currentSettings = await vAPI.messaging.send('queree', {
+                    what: 'getSettings',
+                });
+            } catch {
+            }
+            if ( shuttingDown || requestGeneration !== settingsGeneration ) { return; }
+            if ( currentSettings === undefined ) { continue; }
+            onMessage({ ...currentSettings, what: 'quereeSettingsChanged' });
+            return;
+        }
+    }
+
+    async function onPageShow(event) {
+        if ( event.persisted !== true ) { return; }
         restoreGeneration += 1;
         // Cached pages can retain a port whose background reply was lost.
         vAPI.messaging.destroyPort();
+        await refreshSettings();
         scheduleScan();
     }
 
@@ -901,6 +932,7 @@
             return;
         }
         if ( message?.what === 'quereeSettingsChanged' ) {
+            settingsGeneration += 1;
             settingEnabled = message.enabled === true;
             const changed = requireSingleDomain !== (message.requireSingleDomain === true) ||
                 excludeAdvertisingSignals !== (message.excludeAdvertisingSignals !== false) ||
@@ -913,6 +945,7 @@
             return;
         }
         if ( message?.what === 'quereeSearchURLChanged' ) {
+            stop();
             syncSearchMode();
         }
     }
@@ -926,13 +959,5 @@
         browser.runtime.onMessage.removeListener(onMessage);
     });
 
-    const currentSettings = await vAPI.messaging.send('queree', {
-        what: 'getSettings',
-    });
-    if ( shuttingDown ) { return; }
-    settingEnabled = currentSettings?.enabled === true;
-    requireSingleDomain = currentSettings?.requireSingleDomain === true;
-    excludeAdvertisingSignals = currentSettings?.excludeAdvertisingSignals !== false;
-    excludeShoppingSignals = currentSettings?.excludeShoppingSignals !== false;
-    syncSearchMode();
+    await refreshSettings();
 })());

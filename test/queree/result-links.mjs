@@ -289,7 +289,7 @@ for ( const [ href, supported ] of [
     let synced = 0;
     const removed = [];
     const context = {
-        shuttingDown: false, settingEnabled: false, requireSingleDomain: false, excludeAdvertisingSignals: true, excludeShoppingSignals: true,
+        shuttingDown: false, settingsGeneration: 0, settingEnabled: false, requireSingleDomain: false, excludeAdvertisingSignals: true, excludeShoppingSignals: true,
         onPageShow() {}, onMessage() {}, stop: () => { stopped += 1; },
         syncSearchMode: () => { synced += 1; },
         vAPI: {
@@ -303,7 +303,9 @@ for ( const [ href, supported ] of [
     };
     const boot = source.slice(source.indexOf("    window.addEventListener('pageshow', onPageShow);"),
         source.lastIndexOf('})());'));
-    const pending = vm.runInNewContext(`(async () => { ${boot} })()`, context);
+    const refresh = source.slice(source.indexOf('    async function refreshSettings('),
+        source.indexOf('    async function onPageShow('));
+    const pending = vm.runInNewContext(`(async () => { ${refresh} ${boot} })()`, context);
     shutdown();
     assert.equal(stopped, 1);
     assert.deepEqual(removed, [ 'pageshow', 'message' ]);
@@ -313,6 +315,38 @@ for ( const [ href, supported ] of [
     assert.equal(context.settingEnabled, false);
 }
 console.log('Passed: native reinjection respects supported URLs and shutdown rejects late startup replies');
+{
+    const replies = [];
+    const settings = [];
+    const context = {
+        shuttingDown: false, settingsGeneration: 0,
+        vAPI: { messaging: { send: () => new Promise(resolve => replies.push(resolve)) } },
+        onMessage: message => { context.settingsGeneration += 1; settings.push(message); },
+    };
+    const refresh = vm.runInNewContext(source.slice(
+        source.indexOf('    async function refreshSettings('),
+        source.indexOf('    async function onPageShow(')
+    ) + ';refreshSettings', context);
+    const startup = refresh();
+    replies.shift()(undefined);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(replies.length, 1, 'A lost startup reply gets one retry');
+    replies.shift()({ enabled: true });
+    await startup;
+    assert.equal(settings[0].enabled, true);
+    const stale = refresh();
+    context.onMessage({ enabled: false });
+    replies.shift()({ enabled: true });
+    await stale;
+    assert.equal(settings.length, 2, 'A reply cannot overwrite a newer settings notification');
+    const unavailable = refresh();
+    replies.shift()(undefined);
+    await new Promise(resolve => setImmediate(resolve));
+    replies.shift()(undefined);
+    await unavailable;
+    assert.equal(replies.length, 0, 'Unavailable settings do not cause unbounded retries');
+}
+console.log('Passed: startup settings retry once and cannot overwrite a newer notification');
 {
     const firefoxFixture = readFileSync(root + '/test/queree/run-firefox.mjs', 'utf8');
     const rewrite = firefoxFixture.slice(firefoxFixture.indexOf('    const fixtureScope = results.replace('),
@@ -396,11 +430,15 @@ let searchPage = true;
 const modeChanges = [];
 const { syncSearchMode, onPageShow: restoredPage } = vm.runInNewContext(
     syncSearchModeCode + ';({syncSearchMode,onPageShow})', {
-    settingEnabled: true, enabled: true, restoreGeneration: 0, shuttingDown: false,
+    settingEnabled: true, enabled: true, restoreGeneration: 0, settingsGeneration: 0, shuttingDown: false,
     isGoogleImages: () => imageMode, isSearchPage: () => searchPage,
     start: () => modeChanges.push('start'),
     stop: () => modeChanges.push('stop'),
-    vAPI: { messaging: { destroyPort: () => modeChanges.push('reconnect') } },
+    vAPI: { messaging: {
+        destroyPort: () => modeChanges.push('reconnect'),
+        send: async () => { modeChanges.push('settings'); return { enabled: true }; },
+    } },
+    onMessage: () => modeChanges.push('received'),
     scheduleScan: () => modeChanges.push('scan'),
     });
 syncSearchMode();
@@ -409,10 +447,10 @@ syncSearchMode();
 imageMode = false;
 syncSearchMode();
 assert.deepEqual(modeChanges, [ 'start', 'stop', 'start' ]);
-restoredPage({ persisted: false });
+await restoredPage({ persisted: false });
 assert.equal(modeChanges.length, 3, 'Ordinary page loads do not reset messaging');
-restoredPage({ persisted: true });
-assert.deepEqual(modeChanges.slice(3), [ 'reconnect', 'scan' ]);
+await restoredPage({ persisted: true });
+assert.deepEqual(modeChanges.slice(3), [ 'reconnect', 'settings', 'received', 'scan' ]);
 searchPage = false;
 syncSearchMode();
 assert.equal(modeChanges.at(-1), 'stop', 'Same-document navigation outside search stops the observer');
@@ -501,6 +539,23 @@ assert.equal(results[1].anchor.href,'https://example.net/page');
 assert.equal(results[1].result_title,'Search title');
 assert.equal(results[1].result_description,'Search description');
 console.log('Passed: only links inside Google result containers are collected');
+for ( const [ href, expected ] of [
+    [ 'https://www.google.com/search?q=other', false ],
+    [ 'mailto:person@example.com', false ],
+    [ 'https://personal.example/article', true ],
+] ) {
+    const hasAnchor = vm.runInNewContext('(function() {' + collectCode + source.slice(
+        source.indexOf('    function hasResultAnchor('),
+        source.indexOf('    function scheduleEmptyResult(')
+    ) + ';return hasResultAnchor();})()', {
+        document: { querySelectorAll: () => [ Object.assign(resultElement('h3'), {
+            closest: () => ({ href, closest: () => ({}) }),
+        }) ], querySelector: () => null },
+        location: { hostname: 'www.google.com' }, URL,
+    });
+    assert.equal(hasAnchor, expected, href);
+}
+console.log('Passed: unusable heading links cannot suppress the empty-search status');
 const bingURLs=[
     'https://example.org/birding',
     'https://www.nps.gov/articles/birding-for-beginners.htm',
@@ -842,6 +897,43 @@ for ( const decision of [ {}, { reasons: [] }, { reasons: [ { kind: 'source_cate
 assert.equal(exclusionLabel({ single_domain: false }, true, {}), 'Not single-domain');
 assert.equal(exclusionLabel(undefined, true, {}), 'Single-domain unconfirmed');
 console.log('Passed: exclusion explanations use fixed labels and distinguish settings, ads and provisional results');
+{
+    let text = '';
+    let writes = 0;
+    const context = {
+        status: { get textContent() { return text; }, set textContent(value) { text = value; writes++; } },
+        emptyStored: false, stylesheetOperationsPending: 0, hidingUnavailable: false,
+        excludedVisible: false,
+        document: { querySelectorAll: () => [] },
+        matchedExcludedContainers: () => [ {} ],
+        getComputedStyle: () => ({ display: 'none' }),
+    };
+    const update = vm.runInNewContext(source.slice(source.indexOf('    function updateStatus('),
+        source.indexOf('    function stopProgress(')) + ';updateStatus', context);
+    update();
+    update();
+    assert.equal(writes, 1, 'Identical status must not generate another child-list mutation');
+    assert.equal(text, '1 hidden, 0 unresolved');
+    context.excludedVisible = true;
+    update();
+    assert.equal(text, '1 excluded, 0 unresolved');
+    context.emptyStored = true;
+    text = 'No Google results';
+    update();
+    assert.equal(text, 'No Google results', 'An idle scan preserves the terminal search status');
+}
+{
+    const panel = { isConnected: false };
+    let attached;
+    const ensure = vm.runInNewContext(source.slice(source.indexOf('    function ensurePanel('),
+        source.indexOf('    function updateStatus(')) + ';ensurePanel', {
+        panel, adapter: { panelRoot: '#search' },
+        document: { querySelector: () => ({ prepend: node => { attached = node; } }) },
+    });
+    ensure();
+    assert.equal(attached, panel, 'Replacing the search root reattaches the existing controls');
+}
+console.log('Passed: status updates settle, preserve empty results and reattach detached controls');
 function resultPresentationFixture({
     requireSingleDomain = false,
     maxSelectors = presentationLimits.maxExcludedSelectors,
@@ -859,7 +951,7 @@ function resultPresentationFixture({
     let onMessage;
     const context = {
         enabled: true, settingEnabled: true, requireSingleDomain, excludeAdvertisingSignals: true, excludeShoppingSignals: true, shuttingDown: false,
-        generation: 1, restoreGeneration: 0, running: false, rescan: false,
+        generation: 1, restoreGeneration: 0, settingsGeneration: 0, running: false, rescan: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         scanTimer: undefined, summaryTimer: undefined, activeBatchId: undefined,
         observer: undefined, panel: undefined, status: undefined, style: undefined, toggle: undefined,
@@ -886,12 +978,17 @@ function resultPresentationFixture({
                 add: css => styles.add(css), remove: css => styles.delete(css),
                 apply: done => { applied.push([...styles]); done(); },
             },
-            messaging: { send: (_channel, request) => new Promise(resolve => {
+            messaging: { destroyPort() {}, send: (_channel, request) => new Promise(resolve => {
+                if ( request.what === 'getSettings' ) {
+                    resolve(context.backgroundSettings);
+                    return;
+                }
                 assert.equal(request.what, 'inspectResults');
                 replies.push({ request, resolve });
             }) },
         },
         browser: { runtime: { onMessage: { addListener: listener => { onMessage = listener; } } } },
+        MutationObserver: class { observe() {} disconnect() {} },
         window: { addEventListener() {} },
         isGoogleImages: () => false, isSearchPage: () => true, hasResultAnchor: () => items.length !== 0,
         ensurePanel() {}, updateStatus() {}, startProgress() {}, stopProgress() {}, updateProgress() {},
@@ -904,9 +1001,84 @@ function resultPresentationFixture({
         source.slice(source.indexOf('    async function scan('),
             source.indexOf("    window.addEventListener('pageshow', onPageShow);")) +
         'browser.runtime.onMessage.addListener(onMessage);' +
-        ';({ scan, stop, refreshCharacteristic, addExclusionSelectors, exclusionMarkerCSS })', context);
+        ';({ scan, stop, onPageShow, refreshCharacteristic, addExclusionSelectors, exclusionMarkerCSS })', context);
     return { context, items, styles, applied, replies, scheduledScans, ...lifecycle, onMessage };
 }
+{
+    const fixture = resultPresentationFixture({ names: [ 'current' ], maxSelectors: 1 });
+    const { context, items, applied } = fixture;
+    context.recorded.set(items[0].url, { verdict: 'exclude', reasons: [ { kind: 'malware' } ] });
+    await fixture.addExclusionSelectors([ [ '#gone', 'Advertising' ] ]);
+    await fixture.addExclusionSelectors([ [ '#current', 'Malware' ] ]);
+    assert.deepEqual([...context.selectorReasons.keys()], [ '#current' ],
+        'Hitting the bound rebuilds from current results instead of discarding a new exclusion');
+    assert.equal(context.hidingUnavailable, false);
+    const previousApplies = applied.length;
+    await fixture.refreshCharacteristic(false);
+    assert.equal(applied.length, previousApplies,
+        'An unchanged replacement must not remove and add the same native stylesheet');
+}
+for ( const reply of [ undefined, [], new Error('Disconnected') ] ) {
+    const fixture = resultPresentationFixture({ names: [ 'finished', 'missing' ] });
+    const scanning = fixture.scan();
+    await new Promise(resolve => setImmediate(resolve));
+    const { request, resolve } = fixture.replies[0];
+    fixture.onMessage({ what: 'quereeInspectionProgress', batchId: request.batchId,
+        completed: 1, total: 2, decision: { id: 'finished', verdict: 'candidate' } });
+    resolve(reply instanceof Error ? Promise.reject(reply) : reply);
+    await scanning;
+    assert.equal(fixture.context.recorded.get(fixture.items[0].url).verdict, 'candidate');
+    assert.equal(fixture.context.recorded.get(fixture.items[1].url).verdict, 'unresolved');
+    assert.equal(fixture.items[1].heading.querySelector(statusSelector).className, 'queree-unresolved');
+    assert.equal(fixture.context.running, false);
+    assert.equal(fixture.context.activeItems.size, 0);
+}
+{
+    const fixture = resultPresentationFixture({ names: [ 'changed' ] });
+    const scanning = fixture.scan();
+    await new Promise(resolve => setImmediate(resolve));
+    const { request, resolve } = fixture.replies[0];
+    fixture.onMessage({ what: 'quereeInspectionProgress', batchId: request.batchId,
+        completed: 1, total: 1, decision: { id: 'changed', verdict: 'exclude', reasons: [ { kind: 'advertising' } ] } });
+    await fixture.context.stylesheetOperation;
+    assert.equal(fixture.context.selectorReasons.has('#changed'), true);
+    resolve([ { id: 'changed', verdict: 'unresolved' } ]);
+    await scanning;
+    assert.equal(fixture.styles.size, 0, 'A final unresolved result removes a provisional exclusion');
+    assert.equal(fixture.context.selectorReasons.size, 0);
+}
+console.log('Passed: stale selectors are pruned and incomplete replies remain visible as unresolved');
+{
+    const fixture = resultPresentationFixture({ names: [ 'repeated' ] });
+    const previous = fixture.scan();
+    await new Promise(resolve => setImmediate(resolve));
+    const originalGeneration = fixture.context.generation;
+    fixture.onMessage({ what: 'quereeSearchURLChanged' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(fixture.context.generation > originalGeneration);
+    assert.equal(fixture.replies.length, 2, 'A new query inspects repeated URLs in a new batch');
+    fixture.replies[0].resolve([ { id: 'repeated', verdict: 'unresolved', reasons: [ { kind: 'source_changed' } ] } ]);
+    await previous;
+    assert.equal(fixture.context.recorded.size, 0, 'Cancelled work from the old query stays retired');
+    fixture.replies[1].resolve([ { id: 'repeated', verdict: 'candidate' } ]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(fixture.context.recorded.get(fixture.items[0].url).verdict, 'candidate');
+}
+console.log('Passed: in-page search changes retire old replies and reinspect repeated results');
+for ( const previouslyEnabled of [ false, true ] ) {
+    const fixture = resultPresentationFixture({ names: [ 'restored' ] });
+    fixture.context.enabled = previouslyEnabled;
+    fixture.context.settingEnabled = previouslyEnabled;
+    fixture.context.backgroundSettings = { enabled: !previouslyEnabled };
+    await fixture.onPageShow({ persisted: true });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(fixture.context.enabled, !previouslyEnabled,
+        'Back refreshes settings even when the content script was disabled');
+    assert.equal(fixture.replies.length, previouslyEnabled ? 0 : 1);
+    fixture.replies[0]?.resolve([ { id: 'restored', verdict: 'candidate' } ]);
+    await new Promise(resolve => setImmediate(resolve));
+}
+console.log('Passed: Back applies settings changed while the page was cached, including re-enabling');
 {
     const fixture = resultPresentationFixture({ names: [ 'software', 'offer', 'ordinary', 'ad' ] });
     const { context, items } = fixture;
@@ -988,7 +1160,7 @@ console.log('Passed: advertising and shopping controls are independent and mixed
     assert.match(marker, /:is\(#second\):not\(:is\(#shared,\n#first\)\)::before/);
     assert.equal(styles.size, 1, 'Incremental updates replace the previous marker stylesheet');
     const before = [...styles];
-    await addExclusionSelectors([ [ '#' + 'x'.repeat(presentationLimits.maxExclusionCSSLength), 'Advertising' ] ]);
+    await addExclusionSelectors([ [ '#' + 'x'.repeat(presentationLimits.maxExclusionCSSLength), 'Advertising' ] ], true);
     assert.equal(context.hidingUnavailable, true);
     assert.deepEqual([...styles], before, 'Oversized marker rules leave the previous stylesheet intact');
     assert.equal(context.selectorReasons.size, 3);
@@ -1327,7 +1499,7 @@ for ( const restoring of [ false, true ] ) {
     const scanContext = {
         enabled: true, requireSingleDomain: false, excludeAdvertisingSignals: true, excludeShoppingSignals: true, generation: 1, restoreGeneration: 0, running: false, rescan: false, shuttingDown: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
-        activeBatchId: undefined, scanTimer: undefined,
+        activeBatchId: undefined, scanTimer: undefined, panel: undefined,
         activeItems: new Map(), recorded, processed,
         rememberDecision: (item, decision) => { recorded.set(item.url, decision); return false; },
         isGoogleImages: () => false,
@@ -1361,16 +1533,14 @@ for ( const restoring of [ false, true ] ) {
     }
     await interrupted;
     assert.equal(processed.has(items[0].anchor), true);
-    assert.equal(processed.has(items[1].anchor), false,
-        'Losing a reply must allow unfinished anchors to be collected again');
-    const resumed = scan();
-    await new Promise(resolve => setTimeout(resolve, 0));
-    assert.deepEqual(Array.from(requests[1].items, item => item.id), [ 'pending' ]);
-    settle([ { id: 'pending', verdict: 'candidate' } ]);
-    await resumed;
+    assert.equal(processed.has(items[1].anchor), true);
+    assert.equal(recorded.get(items[0].url).verdict, 'candidate');
+    assert.equal(recorded.get(items[1].url).verdict, 'unresolved',
+        'A lost reply must not leave an unfinished result looking accepted');
+    assert.equal(scanContext.running, false);
     assert.equal(recorded.size, 2);
 }
-console.log('Passed: interrupted inspection retries only unfinished results');
+console.log('Passed: a lost reply preserves completed progress and marks unfinished results unresolved');
 for ( const phase of [ 'preparation', 'reply', 'presentation' ] ) {
     const items = [ { id: 'first', url: 'https://personal.example/first', anchor: {} } ];
     const replies = [];
@@ -1480,7 +1650,10 @@ console.log('Passed: stale scan completions preserve the replacement across ever
             inspectionTabs: new Map(), µb: { isReadyPromise: Promise.resolve() },
             setInspectionHistoryEnabled() {},
             settings: () => ({ enabled: true }), recoverInspectionTabs() {},
-            browser: { tabs: { get: async id => ({ id, url: searchURL }) } },
+            browser: { tabs: {
+                get: async id => ({ id, url: searchURL }),
+                sendMessage: async () => {},
+            } },
             inspectBatch: () => {
                 started += 1;
                 return new Promise(resolve => { settle = resolve; });
@@ -2136,6 +2309,7 @@ for ( const replacement of [ 'identity', 'generation', 'none' ] ) {
             browser: { tabs: {
                 get: () => new Promise(resolve => { resolveLookup = resolve; }),
                 onUpdated: { addListener: callback => { updated = callback; } },
+                sendMessage: async () => {},
             } },
         }
     );

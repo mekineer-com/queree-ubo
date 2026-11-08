@@ -1098,14 +1098,23 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
                 }
                 return { decision, cacheDecision: useDecisionCache };
             }
-            if ( item.sourceReasons?.length ) {
-                return { decision: record(item, 'exclude', item.sourceReasons) };
-            }
             const source = sourceDecision(item.url, currentSettings.sourceControls);
             const categorizedItem = {
                 ...item,
                 sourceCategories: source?.categories || [],
             };
+            if ( item.sourceReasons?.length ) {
+                // An ad result is uninspected, but known destination controls still apply.
+                const reasons = [ ...item.sourceReasons ];
+                if ( source?.verdict !== undefined ) { reasons.push(...source.reasons); }
+                if ( categorizedItem.sourceCategories.includes('community_contribution') === false ) {
+                    reasons.push(...deterministicExclusionReasons(item.url));
+                    if ( listedSourceDomainReasons(item.url, shoppingDomainLists).length !== 0 ) {
+                        categorizedItem.shoppingSignals = true;
+                    }
+                }
+                return { decision: record(categorizedItem, 'exclude', reasons) };
+            }
             if ( source?.verdict !== undefined ) {
                 return { decision: record(categorizedItem, source.verdict, source.reasons) };
             }
@@ -1219,7 +1228,8 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
             return pending.then(result => ({ ...result, id: item.id }));
         }).map(pending => Promise.resolve(pending).then(result => {
             result = recheckMalwareResult(result);
-            if ( result.cached !== true ) {
+            if ( result.cached !== true &&
+                result.reasons?.some(reason => reason.kind === 'search_advertising') !== true ) {
                 enqueueObservations([ result ]).catch(( ) => { });
             }
             completed += 1;
@@ -1618,21 +1628,33 @@ function cancelSource(tabId, kind = 'source_closed', detail = '') {
     cancelJobs(jobs, kind, detail);
 }
 
+// Search modes can change before any result has been inspected.
+const sourceLocations = new Map();
+
 function updateSourceLocation(tabId, url) {
     const source = sourceStates.get(tabId);
-    if ( source === undefined ) { return; }
-    if ( searchPageURL(url) === source.pageURL ) {
-        source.awayAt = undefined;
-        return;
-    }
+    const pageURL = searchPageURL(url);
+    const previousURL = source?.pageURL ?? sourceLocations.get(tabId);
     const next = new URL(url);
-    if (
-        next.pathname === '/search' &&
-        (/(^|\.)google\./.test(next.hostname) || next.hostname === 'www.bing.com')
-    ) {
-        cancelSource(tabId, 'source_changed');
+    const isSearch = next.pathname === '/search' &&
+        (/(^|\.)google\./.test(next.hostname) || next.hostname === 'www.bing.com');
+    if ( isSearch ) {
+        sourceLocations.set(tabId, pageURL);
+    } else {
+        sourceLocations.delete(tabId);
+    }
+    if ( pageURL === previousURL ) {
+        if ( source !== undefined ) { source.awayAt = undefined; }
         return;
     }
+    if ( isSearch ) {
+        cancelSource(tabId, 'source_changed');
+        browser.tabs.sendMessage(tabId, {
+            what: 'quereeSearchURLChanged',
+        }).catch(( ) => { });
+        return;
+    }
+    if ( source === undefined ) { return; }
     source.awayAt ??= Date.now();
     const away = Array.from(sourceStates).filter(([, state]) =>
         state.pending && state.awayAt !== undefined
@@ -1723,6 +1745,8 @@ browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
             ) { return; }
             updateSourceLocation(tabId, tab.url);
         }, 1000);
+    } else if ( changeInfo.url ) {
+        updateSourceLocation(tabId, changeInfo.url);
     }
     const job = inspectionTabs.get(tabId);
     if ( job === undefined ) { return; }
@@ -1791,17 +1815,10 @@ browser.webNavigation.onHistoryStateUpdated.addListener(details => {
             scheduleCompletion(job);
         }
     }
-    const url = new URL(details.url);
-    if (
-        url.pathname !== '/search' ||
-        [ 'www.google.com', 'www.google.com.pe' ].includes(url.hostname) === false
-    ) { return; }
-    browser.tabs.sendMessage(details.tabId, {
-        what: 'quereeSearchURLChanged',
-    }).catch(( ) => { });
 });
 
 browser.tabs.onRemoved.addListener(tabId => {
+    sourceLocations.delete(tabId);
     const job = inspectionTabs.get(tabId);
     if ( job !== undefined ) {
         inspectionTabs.delete(tabId);
