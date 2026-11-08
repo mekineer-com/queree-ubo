@@ -1328,7 +1328,7 @@ try {
                 getComputedStyle(document.querySelector('#shopping-' + kind)).display === 'none'),
         };`;
         const checked = await waitForValue(endpoint, session, stateScript, state =>
-            state.status === '3 excluded, 0 unresolved' &&
+            state.status === '3 hidden, 0 unresolved' &&
             JSON.stringify(state.hidden) === JSON.stringify(['software', 'offer', 'ad']), 100000);
         const expectedVisits = JSON.stringify(Object.fromEntries(shoppingVisits));
         await configureAside(endpoint, session, extensionURL, {
