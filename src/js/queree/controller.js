@@ -646,7 +646,8 @@ async function commerceDecision(job, navigationId, url) {
     };
     return {
         kind: 'shopping_signals',
-        shopping_signals: shoppingEvidence.software || shoppingEvidence.product_offer,
+        shopping_signals: shoppingEvidence.software || shoppingEvidence.product_offer ||
+            listedSourceDomainReasons(url, shoppingDomainLists).length !== 0,
         shopping_evidence: shoppingEvidence,
     };
 }
@@ -931,10 +932,7 @@ function sourceDecision(rawURL, controls) {
 
 // Hunk-port of single_domain_search/research/website_categories.mjs.
 function deterministicExclusionReasons(rawURL) {
-    return [
-        ...listedSourceDomainReasons(rawURL, shoppingDomainLists, 'commercial_store'),
-        ...listedPromotionalURLReasons(rawURL),
-    ];
+    return listedPromotionalURLReasons(rawURL);
 }
 
 function safetyExclusionReasons(rawURL) {

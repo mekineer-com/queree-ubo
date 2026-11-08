@@ -123,7 +123,7 @@ const scriptletFiltering=readFileSync(root + '/src/js/scriptlet-filtering.js','u
 const inspectionContext=readFileSync(root + '/src/js/queree/inspection-context.js','utf8');
 const inspectionHistory=readFileSync(root + '/src/js/queree/inspection-history.js','utf8');
 const startup=readFileSync(root + '/src/js/start.js','utf8');
-assert.equal(decisionPolicyRevision, 'queree-policy-24');
+assert.equal(decisionPolicyRevision, 'queree-policy-25');
 assert.deepEqual(communityDomains, [
     'facebook.com', 'linkedin.com', 'reddit.com', 'twitter.com', 'x.com', 'youtube.com',
 ]);
@@ -3333,8 +3333,8 @@ const determineExclusions = vm.runInNewContext(
         shoppingDomainLists: domainIndexData.categories.shopping_domain,
     }
 );
-assert.ok(determineExclusions('https://amazon.com/').some(reason =>
-    reason.list === 'ut1_shopping' && reason.kind === 'commercial_store'));
+assert.equal(determineExclusions('https://amazon.com/').length, 0,
+    'Shopping-list matches never stop a page before inspection');
 assert.equal(determineExclusions('https://goodilmp.click/').length, 0,
     'Scam domains are handled by mandatory safety, not optional shopping');
 assert.ok(determineExclusions('https://slashdot.org/content/sponsor/').some(reason =>
@@ -3950,6 +3950,7 @@ console.log('Passed: shopping software observation ignores generic cart evidence
         controller.slice(controller.indexOf('async function commerceDecision('),
             controller.indexOf('async function completed(')) + ';commerceDecision', {
             commerceConfidence: 50, commerceFingerprints, detect,
+            listedSourceDomainReasons, shoppingDomainLists: domainIndexData.categories.shopping_domain,
             browser: { tabs: { executeScript: async () => [ probe ] } },
         });
     for ( const [ destination, sponsored ] of [
@@ -3969,6 +3970,23 @@ console.log('Passed: shopping software observation ignores generic cart evidence
             assert.equal(results[0].reasons[0].kind, 'affiliate_link');
             assert.equal(results[0].reasons[0].relation, 'sponsored');
         }
+    }
+    const listedURL = 'https://kristallwelten.swarovski.com/information';
+    for ( const purchase of [ false, true ] ) {
+        probe.url = listedURL;
+        probe.html = '';
+        probe.sponsoredLinks = [];
+        probe.activeCommerce = purchase ? [ 'merchant-offer', 'add-to-cart' ] : [];
+        const { hooks, job, clock, state, results } = recoveryFixture(listedURL);
+        Object.assign(job, { rootHeaders: {}, setCookies: [] });
+        state.commerce = observe;
+        await hooks.completed(job, 1);
+        await clock.advance(0);
+        assert.equal(results[0].verdict, purchase ? 'exclude' : 'candidate');
+        assert.equal(job.shoppingSignals, true);
+        assert.equal(job.shoppingEvidence.product_offer, purchase);
+        assert.equal(job.shoppingEvidence.purchase, purchase);
+        assert.equal(results[0].reasons[0]?.kind, purchase ? 'commercial_store' : undefined);
     }
 }
 console.log('Passed: sponsored links exclude while ordinary Spotify and newsletter links remain candidates');

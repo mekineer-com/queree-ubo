@@ -1,5 +1,6 @@
 import commerceFingerprints, { commerceFingerprintsSHA256 } from '../../src/js/queree/vendor/commerce-fingerprints.js';
 import { decisionPolicyFingerprint, sharedDecisionCompatibility } from '../../src/js/queree/decision-cache.js';
+import { domainIndexData, listedSourceDomainReasons, loadDomainIndexFromBuffer } from '../../src/js/queree/domain-index.js';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { contributionObservation } from '../../src/js/queree/contribution-core.js';
@@ -13,6 +14,8 @@ import vm from 'node:vm';
 
 const root = new URL('../../', import.meta.url);
 const read = path => readFileSync(new URL(path, root), 'utf8');
+const binary = readFileSync(new URL('src/assets/queree/domain-index.bin', root));
+loadDomainIndexFromBuffer(binary.buffer.slice(binary.byteOffset, binary.byteOffset + binary.byteLength));
 const digest = payload => createHash('sha256').update(payload).digest('hex');
 assert.equal(commerceFingerprintsSHA256, digest(JSON.stringify(commerceFingerprints)));
 const signalsFrom = code => JSON.parse(JSON.stringify(vm.runInNewContext(
@@ -173,6 +176,7 @@ const commerceDecision = vm.runInNewContext(controller.slice(
     browser: { tabs: { executeScript: async () => [ state ] } },
     detect: () => detections, commerceFingerprints, commerceConfidence: 50,
     selectCommerceDetection,
+    listedSourceDomainReasons, shoppingDomainLists: domainIndexData.categories.shopping_domain,
 });
 const genericCart = { name: 'Cart Functionality', categories: [ 'ecommerce' ] };
 const software = { name: 'Store', categories: [ 'ecommerce' ] };
