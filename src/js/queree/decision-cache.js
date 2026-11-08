@@ -23,7 +23,7 @@ const lifetimeDays = {
 };
 const exclusionKinds = new Set([
     'advertising', 'affiliate_link', 'paid_promotion',
-    'commercial_domain', 'adult_domain',
+    'commercial_store', 'adult_domain', 'scam',
 ]);
 const sourceCategories = new Set([
     'community_contribution', 'public_interest_organization',
@@ -31,11 +31,16 @@ const sourceCategories = new Set([
 ]);
 
 function reasonCode(reasons = []) {
+    const safety = reasons.find(reason =>
+        reason?.kind === 'adult_domain' || reason?.kind === 'scam'
+    );
+    if ( safety !== undefined ) { return safety.kind; }
+    const source = reasons.find(reason =>
+        reason?.kind === 'source_category' && sourceCategories.has(reason.category)
+    );
+    if ( source !== undefined ) { return `source_category:${source.category}`; }
     for ( const reason of reasons ) {
         if ( exclusionKinds.has(reason?.kind) ) { return reason.kind; }
-        if ( reason?.kind === 'source_category' && sourceCategories.has(reason.category) ) {
-            return `source_category:${reason.category}`;
-        }
     }
 }
 
@@ -109,8 +114,9 @@ function liveEntry(value, day) {
     return Array.isArray(value) &&
         ((value[0] === 'p' && value.length === 6 &&
             [ value[3], value[4], value[5] ].every(item => item === null || typeof item === 'boolean')) ||
-            (value[0] === 'x' && (value.length === 3 ||
-                (value.length === 4 && cachedReason(value[3]) !== undefined)))) &&
+            (value[0] === 'x' && value.length === 7 &&
+                (value[3] === null || cachedReason(value[3]) !== undefined) &&
+                value.slice(4).every(item => item === null || typeof item === 'boolean'))) &&
         [ 'p', 'x' ].includes(value[0]) &&
         Number.isInteger(value[1]) &&
         value[1] > day &&
@@ -151,7 +157,8 @@ export async function sharedDecisionCompatibility(profile, adProfileVersion) {
         affiliate_link: [],
         page_observation: [ profile, adProfileVersion ],
         paid_promotion: [],
-        commercial_domain: [ profile.domain_lists ],
+        commercial_store: [ profile.shopping_lists, profile.fingerprints ],
+        scam: [ profile.scam_lists ],
     };
     const compatibility = Object.fromEntries(await Promise.all(Object.entries(inputs).map(async ([kind, data]) =>
         [ kind, `sha256:${await sha256(JSON.stringify([ decisionPolicyRevision, kind, ...data ]))}` ]
@@ -251,10 +258,10 @@ class DecisionCache {
                 return {
                     verdict: value[0] === 'p' ? 'candidate' : 'exclude',
                     observed_at: new Date(value[2]).toISOString(),
-                    ...(value[0] === 'p' && typeof value[3] === 'boolean' ? { single_domain: value[3] } : {}),
-                    ...(value[0] === 'p' && typeof value[4] === 'boolean' ? { shopping_signals: value[4] } : {}),
-                    ...(value[0] === 'p' && typeof value[5] === 'boolean' ? { referral_signals: value[5] } : {}),
-                    ...(value.length === 4 && value[0] === 'x' ? { reasons: [ cachedReason(value[3]) ] } : {}),
+                    ...Object.fromEntries([ 'single_domain', 'shopping_signals', 'referral_signals' ]
+                        .map((field, index) => [ field, value[index + (value[0] === 'p' ? 3 : 4)] ])
+                        .filter(([ , measured ]) => typeof measured === 'boolean')),
+                    ...(value[0] === 'x' && value[3] !== null ? { reasons: [ cachedReason(value[3]) ] } : {}),
                 };
             });
             this.serial = run.catch(( ) => { });
@@ -283,24 +290,17 @@ class DecisionCache {
                     Math.min(day, Math.floor(observed / millisecondsPerDay)) + lifetime,
                     observed,
                 ];
-                if ( decision.verdict === 'candidate' ) {
-                    value.push(
-                        typeof decision.single_domain === 'boolean' ? decision.single_domain : null,
-                        typeof decision.shopping_signals === 'boolean' ? decision.shopping_signals : null,
-                        typeof decision.referral_signals === 'boolean' ? decision.referral_signals : null
-                    );
-                }
                 if ( decision.verdict === 'exclude' ) {
-                    const reason = reasonCode(decision.reasons);
-                    if ( reason !== undefined ) { value.push(reason); }
+                    value.push(reasonCode(decision.reasons) || null);
                 }
+                value.push(...[ 'single_domain', 'shopping_signals', 'referral_signals' ]
+                    .map(field => typeof decision[field] === 'boolean' ? decision[field] : null));
                 if ( value[1] <= day ) { continue; }
                 const previous = entries.get(key);
                 if ( previous !== undefined && observed < previous[2] ) { continue; }
                 if ( previous !== undefined && observed === previous[2] &&
-                    value[0] === 'x' && value.length === 3 &&
-                    previous[0] === 'x' && previous.length === 4 ) {
-                    value.push(previous[3]);
+                    value[0] === 'x' && value[3] === null && previous[0] === 'x' ) {
+                    value[3] = previous[3];
                 }
                 entries.set(key, value);
                 additions[key] = value;

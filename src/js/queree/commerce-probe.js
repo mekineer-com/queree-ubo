@@ -53,12 +53,17 @@
     }
 
     const jsGlobals = {};
+    let purchaseAPI = false;
     for ( const root of roots ) {
         if ( root.host ) { continue; }
         const page = root === document
             ? globalThis.wrappedJSObject
             : root.defaultView.wrappedJSObject;
         if ( page === undefined ) { continue; }
+        try {
+            if ( page.wc_add_to_cart_params !== undefined ) { purchaseAPI = true; }
+        } catch {
+        }
         for ( const path of signals.js ) {
             let value = page;
             try {
@@ -86,6 +91,16 @@
     }
 
     const activeCommerce = [];
+    const purchaseSelector = [
+        '[name="add-to-cart"]', '[data-product_id]',
+        '.add_to_cart_button', '[class*="add-to-cart" i]',
+    ].join(',');
+    if ( roots.some(root => root.querySelector(purchaseSelector)) ) {
+        activeCommerce.push('add-to-cart');
+    }
+    if ( purchaseAPI ) {
+        activeCommerce.push('add-to-cart-api');
+    }
     const hasMerchantOffer = value => {
         if ( Array.isArray(value) ) { return value.some(hasMerchantOffer); }
         if ( value === null || typeof value !== 'object' ) { return false; }

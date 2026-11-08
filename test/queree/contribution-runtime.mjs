@@ -11,6 +11,7 @@ const digestStarted = new Promise(resolve => { signalDigest = resolve; });
 const sent = [];
 const lookupRequests = [];
 let sharedShopping;
+let sharedFlags = {};
 const sharedStamp = new Date(Date.now() - 170 * 864e5).toISOString();
 let sharedKind = 'advertising';
 let nextId = 0;
@@ -58,7 +59,7 @@ const ctx = {
                 }] }) };
             }
             return { ok: true, text: async () => JSON.stringify({ schema: 1, exclusions: [{
-                url: payload.urls[0], observed_at: sharedStamp, reasons: [{ kind: sharedKind }],
+                url: payload.urls[0], observed_at: sharedStamp, reasons: [{ kind: sharedKind }], ...sharedFlags,
             }] }) };
         }
         assert.equal(payload.schema, 2);
@@ -338,3 +339,17 @@ for ( const value of [ false, true ] ) {
 sharedShopping = 'not a boolean';
 assert.equal((await ctx.api.lookupSharedObservations(['https://example.net/shopping'], {})).length, 0);
 console.log('Passed: shared shopping observations retain both boolean values without becoming exclusions.');
+sharedShopping = undefined;
+sharedKind = 'commercial_store';
+for ( const value of [ undefined, false, true ] ) {
+    sharedFlags = value === undefined ? {} : { single_domain: value, shopping_signals: value, referral_signals: value };
+    const observations = await ctx.api.lookupSharedObservations(['https://example.net/store'], {});
+    assert.equal(observations.length, 1);
+    assert.equal(observations[0].verdict, 'exclude');
+    assert.equal(observations[0].reasons[0].kind, 'commercial_store');
+    for ( const field of [ 'single_domain', 'shopping_signals', 'referral_signals' ] ) {
+        assert.equal(observations[0][field], value);
+        assert.equal(Object.hasOwn(observations[0], field), value !== undefined);
+    }
+}
+console.log('Passed: shared store exclusions retain optional flags without manufacturing false values.');

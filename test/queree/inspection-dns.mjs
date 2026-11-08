@@ -125,7 +125,7 @@ function harness(options = {}) {
             state.matches.push(details);
             return options.match ? options.match(details, job) : { result: 0 };
         },
-        profileId: 'test-profile', adultDomainLists: [], listedDomainReasons: () => [],
+        profileId: 'test-profile', safetyExclusionReasons: () => [],
         sourceDecision: () => undefined,
         deterministicExclusionReasons() { state.destinationChecks += 1; return []; },
         clearRecovery() {}, resetScroll() { state.rootResets += 1; }, clearTimeout() {},

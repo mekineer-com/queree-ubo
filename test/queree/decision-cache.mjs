@@ -7,6 +7,7 @@ import {
 } from '../../src/js/queree/decision-cache.js';
 import adultSources from '../../src/js/queree/vendor/adult-domains.js';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { loadAdultSources } from '../../tools/queree-adult-sources.mjs';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -147,8 +148,8 @@ adultProfile.adult_lists[0].sha256 = 'c'.repeat(64);
 assert.notEqual((await sharedDecisionCompatibility(adultProfile)).adult_domain,
     adultCompatibility.adult_domain);
 assert.notEqual(await decisionPolicyFingerprint(adultProfile, sourceControls), adultFingerprint);
-assert.equal((await sharedDecisionCompatibility(adultProfile)).commercial_domain,
-    adultCompatibility.commercial_domain, 'Adult updates must not invalidate other shared reasons');
+assert.equal((await sharedDecisionCompatibility(adultProfile)).commercial_store,
+    adultCompatibility.commercial_store, 'Adult updates must not invalidate other shared reasons');
 const taxonomyTool = readFileSync(new URL('../../tools/make-queree-source-taxonomy.mjs', import.meta.url), 'utf8');
 const precedence = vm.runInNewContext(taxonomyTool.match(/const precedence = (\[[\s\S]*?\]);/)[1]);
 assert.deepEqual(Array.from(precedence), [
@@ -186,8 +187,8 @@ const changedPromotionCompatibility = await sharedDecisionCompatibility(promotio
 assert.notEqual(changedPromotionCompatibility.advertising,
     promotionCompatibility.advertising);
 assert.notEqual(await decisionPolicyFingerprint(promotionProfile, sourceControls), promotionFingerprint);
-assert.equal((await sharedDecisionCompatibility(promotionProfile)).commercial_domain,
-    promotionCompatibility.commercial_domain, 'Promotion updates must not change domain-source compatibility');
+assert.equal((await sharedDecisionCompatibility(promotionProfile)).commercial_store,
+    promotionCompatibility.commercial_store, 'Promotion updates must not change domain-source compatibility');
 promotionProfile.url_pattern_matcher = '@ublacklist/match-pattern@next';
 assert.notEqual((await sharedDecisionCompatibility(promotionProfile)).advertising,
     changedPromotionCompatibility.advertising);
@@ -330,7 +331,8 @@ assert.deepEqual(await adultCache.getObservation(adultURL, adultFingerprint), {
 assert.equal(JSON.stringify(Array.from(adultStorage.data)).includes(adultURL), false);
 assert.equal(JSON.stringify(Array.from(adultStorage.data)).includes('listed.example'), false,
     'Hashed local cache keys must not be paired with plaintext adult hostnames');
-assert.equal(Array.from(adultStorage.data.values())[0].length, 4);
+assert.deepEqual(Array.from(adultStorage.data.values())[0].slice(3),
+    [ 'adult_domain', null, null, null ]);
 assert.equal(JSON.stringify(Array.from(adultStorage.data)).includes('Must not persist'), false);
 assert.equal(await adultCache.get(adultURL, await decisionPolicyFingerprint(adultProfile, sourceControls)), undefined,
     'Removing or changing adult input must invalidate its cached exclusion');
@@ -349,8 +351,10 @@ console.log('Passed: adult cache retains only the reason kind and original expir
         [ 'advertising', { kind: 'advertising', rule: 'private rule' }, { kind: 'advertising' } ],
         [ 'affiliate_link', { kind: 'affiliate_link' }, { kind: 'affiliate_link' } ],
         [ 'paid_promotion', { kind: 'paid_promotion' }, { kind: 'paid_promotion' } ],
-        [ 'commercial_domain', { kind: 'commercial_domain' }, { kind: 'commercial_domain' } ],
+        [ 'commercial_store', { kind: 'commercial_store' }, { kind: 'commercial_store' } ],
         [ 'adult_domain', { kind: 'adult_domain' }, { kind: 'adult_domain' } ],
+        [ 'scam', { kind: 'scam' }, { kind: 'scam' } ],
+        [ 'retired-commercial', { kind: 'commercial_domain' }, undefined ],
         [ 'source', { kind: 'source_category', category: 'commercial_corporate', list: 'private list' },
             { kind: 'source_category', category: 'commercial_corporate' } ],
         [ 'search-ad', { kind: 'search_advertising' }, undefined ],
@@ -405,7 +409,7 @@ for ( const verdict of [ 'candidate', 'exclude' ] ) {
     assert.match(key, /^quereeDecision\/1\/[a-f0-9]{64}\/[a-f0-9]{64}$/);
     assert.deepEqual(value, [ verdict === 'candidate' ? 'p' : 'x',
         day + (verdict === 'candidate' ? 90 : 180), freshnessTime,
-        ...(verdict === 'candidate' ? [ null, null, null ] : []) ]);
+        ...(verdict === 'candidate' ? [ null, null, null ] : [ null, null, null, null ]) ]);
     freshnessCache = createDecisionCache(freshnessStorage, { now: () => freshnessTime });
     const writes = freshnessStorage.setCalls;
     await freshnessCache.put([ {
@@ -453,6 +457,65 @@ for ( const verdict of [ 'candidate', 'exclude' ] ) {
 }
 console.log('Passed: precise observation ordering and current cache shape');
 
+for ( const single_domain of [ undefined, false, true ] ) {
+    for ( const shopping_signals of [ undefined, false, true ] ) {
+        for ( const referral_signals of [ undefined, false, true ] ) {
+            const storage = new MemoryStorage();
+            const cache = createDecisionCache(storage, { now: () => freshnessTime });
+            const url = 'https://museum.example/store';
+            const flags = Object.fromEntries(Object.entries({ single_domain, shopping_signals, referral_signals })
+                .filter(([, value]) => value !== undefined));
+            const decision = { url, verdict: 'exclude', reasons: [ { kind: 'commercial_store' } ], ...flags };
+            await cache.put([ decision ], fingerprint);
+            assert.deepEqual([...storage.data.values()][0], [ 'x', day + 180, freshnessTime,
+                'commercial_store', single_domain ?? null, shopping_signals ?? null, referral_signals ?? null ]);
+            const restored = createDecisionCache(storage, { now: () => freshnessTime });
+            assert.deepEqual(await restored.getObservation(url, fingerprint), {
+                verdict: 'exclude', observed_at: new Date(freshnessTime).toISOString(),
+                reasons: [ { kind: 'commercial_store' } ], ...flags,
+            }, 'Exclusion metadata preserves both false and unknown without conflating them');
+        }
+    }
+}
+for ( const oldEntry of [ [ 'x', day + 180, freshnessTime ],
+    [ 'x', day + 180, freshnessTime, 'commercial_store' ] ] ) {
+    const storage = new MemoryStorage();
+    const url = 'https://old.example/store';
+    await createDecisionCache(storage, { now: () => freshnessTime }).put([ { url, verdict: 'exclude' } ], fingerprint);
+    const [ key ] = storage.data.keys();
+    storage.data.set(key, oldEntry);
+    assert.equal(await createDecisionCache(storage, { now: () => freshnessTime }).getObservation(url, fingerprint), undefined,
+        'Policy 21 must not revive previous exclusion tuple shapes');
+    assert.equal(storage.data.has(key), false);
+}
+{
+    const profile = { shopping_lists: [ { name: 'ut1_shopping', sha256: 'a'.repeat(64) } ] };
+    const previousFingerprint = createHash('sha256')
+        .update(JSON.stringify([ 1, 'queree-policy-20', profile, sourceControls ])).digest('hex');
+    const currentFingerprint = await decisionPolicyFingerprint(profile, sourceControls);
+    assert.notEqual(previousFingerprint, currentFingerprint);
+    const storage = new MemoryStorage();
+    const cache = createDecisionCache(storage, { now: () => freshnessTime });
+    await cache.put([ { url: 'https://old.example/article', verdict: 'candidate' } ], previousFingerprint);
+    assert.equal(await cache.getObservation('https://old.example/article', currentFingerprint), undefined);
+}
+console.log('Passed: policy 21 exclusions round-trip optional flags, reject old shapes and ignore policy 20 decisions');
+
+for ( const mandatory of [ 'scam', 'adult_domain' ] ) {
+    for ( const kinds of [ [ 'commercial_store', mandatory ], [ 'advertising', mandatory ],
+        [ mandatory, 'commercial_store' ] ] ) {
+        const storage = new MemoryStorage();
+        const url = 'https://shortcut.example/redirected-store';
+        await createDecisionCache(storage, { now: () => freshnessTime }).put([ {
+            url, verdict: 'exclude', reasons: kinds.map(kind => ({ kind })),
+        } ], fingerprint);
+        const restored = createDecisionCache(storage, { now: () => freshnessTime });
+        const observation = await restored.getObservation(url, fingerprint);
+        assert.equal(observation.reasons[0].kind, mandatory,
+            'Compaction must never turn a mandatory exclusion into an optional reason');
+    }
+}
+
 {
     const storage = new MemoryStorage();
     const cache = createDecisionCache(storage, { now: () => freshnessTime });
@@ -492,8 +555,8 @@ console.log('Passed: precise observation ordering and current cache shape');
     assert.equal((await cache.getObservation(url, fingerprint)).single_domain, false,
         'Failed remeasurement does not overwrite a reusable intrinsic pass');
     await cache.put([{ url, verdict: 'exclude', single_domain: true }], fingerprint);
-    assert.equal([...storage.data.values()][0].length, 3, 'Exclusions never retain a characteristic');
-    assert.equal(Object.hasOwn(await cache.getObservation(url, fingerprint), 'single_domain'), false);
+    assert.equal([...storage.data.values()][0].length, 7, 'Exclusions retain known characteristics');
+    assert.equal((await cache.getObservation(url, fingerprint)).single_domain, true);
 }
 
 const controller = readFileSync(new URL('../../src/js/queree/controller.js', import.meta.url), 'utf8');
@@ -506,7 +569,7 @@ for ( const requireSingleDomain of [ false, true ] ) {
         const observation = { verdict: 'candidate', single_domain, shopping_signals: false, referral_signals: false, observed_at: new Date(freshnessTime).toISOString() };
         const context = {
             getContributionEpoch: () => undefined,
-            listedDomainReasons: () => [], adultDomainLists: [],
+            safetyExclusionReasons: () => [],
             sourceDecision: () => undefined, deterministicExclusionReasons: () => [],
             currentSettings: { requireSingleDomain, sourceControls: {} },
             useDecisionCache: true, cacheFingerprint: fingerprint,
@@ -533,10 +596,7 @@ for ( const previousVerdict of [ undefined, 'candidate', 'exclude' ] ) {
     }
     const context = {
         getContributionEpoch: () => undefined,
-        adultDomainLists: [ { name: 'hagezi_nsfw' } ],
-        listedDomainReasons: (_url, _lists, kind) => [ {
-            kind, list: 'hagezi_nsfw', matched_hostname: 'listed.example',
-        } ],
+        safetyExclusionReasons: () => [ { kind: 'adult_domain', list: 'hagezi_nsfw', matched_hostname: 'listed.example' } ],
         record: (item, verdict, reasons) => ({
             url: item.url, verdict, reasons, observed_at: new Date(freshnessTime).toISOString(),
         }),

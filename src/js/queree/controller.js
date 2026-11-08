@@ -82,7 +82,8 @@ const browserPolicyErrors = new Set([
     'NS_ERROR_SOCIALTRACKING_URI',
     'NS_ERROR_EMAILTRACKING_URI',
 ]);
-const commercialDomainLists = domainIndexData.categories.commercial_domain;
+const shoppingDomainLists = domainIndexData.categories.shopping_domain;
+const scamDomainLists = domainIndexData.categories.scam_domain;
 const adultDomainLists = domainIndexData.categories.adult_domain;
 const affiliateReferralLists = domainIndexData.categories.affiliate_referral;
 const corporateDomainLists = domainIndexData.categories.commercial_corporate;
@@ -104,10 +105,11 @@ const deterministicProfile = {
         retrieved_at: item.retrieved_at,
         excluded_sources: item.excluded_sources,
     })),
-    domain_lists: commercialDomainLists.map(item => ({
+    shopping_lists: shoppingDomainLists.map(item => ({
         name: item.name,
         sha256: item.sha256,
     })),
+    scam_lists: scamDomainLists.map(({ name, sha256 }) => ({ name, sha256 })),
     adult_lists: adultDomainLists.map(({ name, sha256 }) => ({ name, sha256 })),
     url_pattern_matcher: urlPatternMatcher,
     promotion_lists: promotionSources.map(({ name, sha256 }) => ({ name, sha256 })),
@@ -316,6 +318,12 @@ function record(job, verdict, reasons = []) {
         reasons,
         profile: profile && { id: profile.id, version: profile.version },
         deterministic_profile: deterministicProfile,
+        ...(job.shoppingEvidence !== undefined
+            ? { shopping_evidence: job.shoppingEvidence } : {}),
+        ...(typeof job.shoppingSignals === 'boolean'
+            ? { shopping_signals: job.shoppingSignals } : {}),
+        ...(typeof job.referralSignals === 'boolean'
+            ? { referral_signals: job.referralSignals } : {}),
         source_categories: job.sourceCategories || [],
         observed_at: now(),
     };
@@ -661,9 +669,6 @@ async function commerceDecision(job, navigationId, url) {
     }
     const affiliate = affiliateReferralEvidence(state.outboundURLs);
     const referralSignals = affiliate.count >= affiliateReferralThreshold;
-    if ( state.activeCommerce.includes('merchant-offer') ) {
-        return { kind: 'shopping_signals', shopping_signals: true, referral_signals: referralSignals };
-    }
     let detections;
     try {
         detections = detect(commerceFingerprints, {
@@ -695,10 +700,18 @@ async function commerceDecision(job, navigationId, url) {
             detail: reason instanceof Error ? reason.message : String(reason),
         };
     }
+    const shoppingEvidence = {
+        software: selectCommerceDetection(detections) !== undefined,
+        product_offer: state.activeCommerce.includes('merchant-offer'),
+        purchase: state.activeCommerce.some(signal =>
+            signal === 'add-to-cart' || signal === 'add-to-cart-api'
+        ),
+    };
     return {
         kind: 'shopping_signals',
-        shopping_signals: selectCommerceDetection(detections) !== undefined,
+        shopping_signals: shoppingEvidence.software || shoppingEvidence.product_offer,
         referral_signals: referralSignals,
+        shopping_evidence: shoppingEvidence,
     };
 }
 
@@ -727,7 +740,7 @@ async function completed(job, navigationId) {
         return;
     }
     const url = withoutTextDirective(tab.url || job.url);
-    const adultReasons = listedDomainReasons(url, adultDomainLists, 'adult_domain');
+    const adultReasons = safetyExclusionReasons(url);
     if ( adultReasons.length !== 0 ) {
         finish(job, { ...record(job, 'exclude', adultReasons), url, final_url: url });
         return;
@@ -804,6 +817,13 @@ async function completed(job, navigationId) {
     if ( commerce?.kind === 'shopping_signals' ) {
         job.shoppingSignals = commerce.shopping_signals;
         job.referralSignals = commerce.referral_signals;
+        job.shoppingEvidence = commerce.shopping_evidence;
+        if ( commerce.shopping_evidence.product_offer && commerce.shopping_evidence.purchase ) {
+            finish(job, record(job, 'exclude', [ {
+                kind: 'commercial_store', rule: 'product-offer-and-purchase',
+            } ]));
+            return;
+        }
     } else if ( commerce !== undefined ) {
         finish(job, record(job, 'unresolved', [ commerce ]));
         return;
@@ -977,8 +997,15 @@ function sourceDecision(rawURL, controls) {
 // Hunk-port of single_domain_search/research/website_categories.mjs.
 function deterministicExclusionReasons(rawURL) {
     return [
-        ...listedDomainReasons(rawURL, commercialDomainLists, 'commercial_domain'),
+        ...listedDomainReasons(rawURL, shoppingDomainLists, 'commercial_store'),
         ...listedPromotionalURLReasons(rawURL),
+    ];
+}
+
+function safetyExclusionReasons(rawURL) {
+    return [
+        ...listedDomainReasons(rawURL, adultDomainLists, 'adult_domain'),
+        ...listedDomainReasons(rawURL, scamDomainLists, 'scam'),
     ];
 }
 
@@ -1100,7 +1127,7 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
     try {
         const prepared = await Promise.all(items.map(async rawItem => {
             const item = { ...rawItem, contributionEpoch: getContributionEpoch() };
-            const adultReasons = listedDomainReasons(item.url, adultDomainLists, 'adult_domain');
+            const adultReasons = safetyExclusionReasons(item.url);
             if ( adultReasons.length !== 0 ) {
                 const decision = record(item, 'exclude', adultReasons);
                 const observation = useDecisionCache
@@ -1450,6 +1477,9 @@ function resetDestination(job, url) {
     job.requests.clear();
     job.requestHosts.clear();
     job.rootHeaders = {};
+    job.shoppingSignals = undefined;
+    job.referralSignals = undefined;
+    job.shoppingEvidence = undefined;
     job.xRobotsTags = [];
     job.setCookies = [];
     job.statusCode = undefined;
@@ -1458,7 +1488,7 @@ function resetDestination(job, url) {
 }
 
 function excludeDestination(job, url) {
-    const adultReasons = listedDomainReasons(url, adultDomainLists, 'adult_domain');
+    const adultReasons = safetyExclusionReasons(url);
     const source = sourceDecision(url, job.sourceControls);
     job.sourceCategories = source?.categories || [];
     const reasons = adultReasons.length !== 0 ? adultReasons
@@ -1620,6 +1650,7 @@ async function notifyEnabledChanged(enabled) {
             what: 'quereeSettingsChanged',
             enabled,
             requireSingleDomain: µb.userSettings.quereeRequireSingleDomain === true,
+            excludeAdvertisingSignals: µb.userSettings.quereeExcludeAdvertisingSignals === true,
             excludeShoppingSignals: µb.userSettings.quereeExcludeShoppingSignals === true,
             excludeReferralSignals: µb.userSettings.quereeExcludeReferralSignals === true,
         }).catch(( ) => { });
@@ -1762,6 +1793,7 @@ browser.tabs.onRemoved.addListener(tabId => {
 browser.storage.onChanged.addListener((changes, area) => {
     if ( area !== 'local' ) { return; }
     if ( changes.quereeEnabled !== undefined || changes.quereeRequireSingleDomain !== undefined ||
+        changes.quereeExcludeAdvertisingSignals !== undefined ||
         changes.quereeExcludeShoppingSignals !== undefined ||
         changes.quereeExcludeReferralSignals !== undefined ) {
         const enabled = changes.quereeEnabled !== undefined

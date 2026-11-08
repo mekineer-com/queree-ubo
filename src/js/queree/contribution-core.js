@@ -131,8 +131,8 @@ export function contributionDocument(decision, producer, metadata = {}) {
 }
 
 export const sharedReasonKinds = new Set([
-    'advertising', 'affiliate_link', 'paid_promotion', 'commercial_domain',
-    'adult_domain',
+    'advertising', 'affiliate_link', 'paid_promotion', 'commercial_store',
+    'adult_domain', 'scam',
 ]);
 
 export function contributionObservation(value, producer) {
@@ -149,6 +149,12 @@ export function contributionObservation(value, producer) {
         verdict: value.verdict, observed_at: value.observed_at,
         compatibility: value.shared_compatibility || {}, reasons: [],
     };
+    if ( value.shopping_evidence !== undefined ) {
+        decision.shopping_evidence = value.shopping_evidence;
+    }
+    for ( const field of [ 'single_domain', 'shopping_signals', 'referral_signals' ] ) {
+        if ( typeof value[field] === 'boolean' ) { decision[field] = value[field]; }
+    }
     if ( value.verdict === 'exclude' ) {
         for ( const reason of value.reasons || [] ) {
             if ( sharedReasonKinds.has(reason.kind) === false ) { continue; }
@@ -172,15 +178,6 @@ export function contributionObservation(value, producer) {
         return { url: finalURL || resultURL, result, decision, producer };
     }
     if ( value.verdict !== 'candidate' ) { return; }
-    if ( typeof value.single_domain === 'boolean' ) {
-        decision.single_domain = value.single_domain;
-    }
-    if ( typeof value.shopping_signals === 'boolean' ) {
-        decision.shopping_signals = value.shopping_signals;
-    }
-    if ( typeof value.referral_signals === 'boolean' ) {
-        decision.referral_signals = value.referral_signals;
-    }
     for ( const [name, field, limit] of [
         [ 'title', 'result_title', 512 ], [ 'description', 'result_description', 1024 ],
     ] ) {
@@ -216,21 +213,15 @@ export function sanitizeState(raw, now = Date.now()) {
                 typeof entry.result?.url === 'string' && entry.result.url !== '' &&
                 typeof entry.decision?.observed_at === 'string' &&
                 Number.isFinite(Date.parse(entry.decision.observed_at)) &&
+                [ 'single_domain', 'shopping_signals', 'referral_signals' ].every(field =>
+                    entry.decision[field] === undefined || typeof entry.decision[field] === 'boolean'
+                ) &&
                 (
                     (entry.decision.verdict === 'candidate' &&
-                        (entry.decision.single_domain === undefined ||
-                            typeof entry.decision.single_domain === 'boolean') &&
-                        (entry.decision.shopping_signals === undefined ||
-                            typeof entry.decision.shopping_signals === 'boolean') &&
-                        (entry.decision.referral_signals === undefined ||
-                            typeof entry.decision.referral_signals === 'boolean') &&
                         entry.document?.schema === 1 && entry.document.url === entry.url &&
                         typeof entry.document.title === 'string' &&
                         typeof entry.document.body === 'string') ||
                     (entry.decision.verdict === 'exclude' && entry.document === undefined &&
-                        entry.decision.single_domain === undefined &&
-                        entry.decision.shopping_signals === undefined &&
-                        entry.decision.referral_signals === undefined &&
                         Array.isArray(entry.decision.reasons) &&
                         entry.decision.reasons.length > 0 && entry.decision.reasons.length <= 8 &&
                         entry.decision.reasons.every(reason => sharedReasonKinds.has(reason?.kind)))

@@ -34,6 +34,7 @@ const onMessage = function(request, sender, callback) {
         return µb.isReadyPromise.then(( ) => callback({
             enabled: µb.userSettings.quereeEnabled === true,
             requireSingleDomain: µb.userSettings.quereeRequireSingleDomain === true,
+            excludeAdvertisingSignals: µb.userSettings.quereeExcludeAdvertisingSignals === true,
             excludeShoppingSignals: µb.userSettings.quereeExcludeShoppingSignals === true,
             excludeReferralSignals: µb.userSettings.quereeExcludeReferralSignals === true,
         }));

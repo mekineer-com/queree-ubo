@@ -19,8 +19,9 @@ const outputManifest = 'src/js/queree/vendor/domain-index-data.js';
 const groups = {
     adult_domain: loadAdultSources(),
     affiliate_referral: affiliateReferral,
-    commercial_domain: [ ...commercial, ...storefrontSources ],
-    commercial_corporate: corporate,
+    shopping_domain: commercial.filter(source => source.name !== 'ut1_bank'),
+    scam_domain: storefrontSources,
+    commercial_corporate: [ ...corporate, ...commercial.filter(source => source.name === 'ut1_bank') ],
     professional_publication: institutional,
     public_interest_organization: publicInterest,
 };

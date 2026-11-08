@@ -122,6 +122,7 @@ const userSettingsDefault = {
     prefetchingDisabled: true,
     quereeEnabled: true,
     quereeRequireSingleDomain: false,
+    quereeExcludeAdvertisingSignals: true,
     quereeExcludeShoppingSignals: true,
     quereeExcludeReferralSignals: true,
     quereeIncludeCommercialCorporate: false,

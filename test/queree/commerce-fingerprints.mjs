@@ -34,7 +34,7 @@ const profileCode = controller.slice(
 const profileFor = sha256 => vm.runInNewContext(profileCode, {
     commerceFingerprintsSHA256: sha256,
     domainIndexData: { sha256: 'domain-data', byte_length: 1 },
-    affiliateReferralLists: [], commercialDomainLists: [], adultDomainLists: [],
+    affiliateReferralLists: [], shoppingDomainLists: [], scamDomainLists: [], adultDomainLists: [],
     urlPatternMatcher: {}, promotionSources: [], corporateDomainLists: [],
     institutionalDomainLists: [], restrictedSourceNamespaces: [],
     publicInterestDomainLists: [],
@@ -183,18 +183,28 @@ for ( const [ softwareDetections, activeCommerce, expected ] of [
     [ [], [ 'merchant-offer' ], true ],
     [ [], [], false ],
     [ [ genericCart ], [ 'cart' ], false ],
+    [ [], [ 'add-to-cart' ], false ],
+    [ [], [ 'merchant-offer', 'add-to-cart' ], true ],
+    [ [ software ], [ 'merchant-offer', 'add-to-cart-api' ], true ],
 ] ) {
     detections = softwareDetections;
     state.activeCommerce = activeCommerce;
     const observation = await commerceDecision({
         tabId: 1, navigationId: 1, loaded: true, url, requestHosts: new Set(),
     }, 1, url);
+    const shopping_evidence = {
+        software: softwareDetections.includes(software),
+        product_offer: activeCommerce.includes('merchant-offer'),
+        purchase: activeCommerce.some(signal => [ 'add-to-cart', 'add-to-cart-api' ].includes(signal)),
+    };
     assert.deepEqual(JSON.parse(JSON.stringify(observation)), {
         kind: 'shopping_signals', shopping_signals: expected, referral_signals: false,
+        shopping_evidence,
     });
     const shared = contributionObservation({
         url, verdict: 'candidate', observed_at: new Date(1000).toISOString(),
         shopping_signals: observation.shopping_signals, referral_signals: observation.referral_signals,
+        shopping_evidence: observation.shopping_evidence,
         document: {
             schema: 1, url, title: 'Personal page', body: 'Fictional page content.',
             extraction_version: 'test', truncated: false,
@@ -203,6 +213,7 @@ for ( const [ softwareDetections, activeCommerce, expected ] of [
     }, {});
     assert.equal(shared.decision.shopping_signals, expected);
     assert.equal(shared.decision.referral_signals, false);
+    assert.deepEqual(JSON.parse(JSON.stringify(shared.decision.shopping_evidence)), shopping_evidence);
     assert.deepEqual(shared.decision.reasons, []);
 }
 console.log('Passed: software or product offers produce shareable shopping observations, not intrinsic exclusion reasons; generic cart alone does not qualify');

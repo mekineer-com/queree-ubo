@@ -195,15 +195,37 @@ const excluded = contributionObservation({
     shared_compatibility: { advertising: `sha256:${'a'.repeat(64)}` },
 }, producer('a'));
 assert.equal(excluded.document, undefined);
-assert.equal(Object.hasOwn(contributionObservation({
+assert.equal(contributionObservation({
     verdict: 'exclude', original_url: 'https://example.com/',
     observed_at: new Date().toISOString(), single_domain: true,
     reasons: [ { kind: 'advertising' } ],
-}, producer('a')).decision, 'single_domain'), false);
+}, producer('a')).decision.single_domain, true);
 const invalidExclusion = enqueue(emptyState(), [{
-    id: 'invalid', ...excluded, decision: { ...excluded.decision, single_domain: false },
+    id: 'invalid', ...excluded, decision: { ...excluded.decision, single_domain: 'false' },
 }], 5000);
 assert.equal(sanitizeState(invalidExclusion, 5000).outbox.length, 0);
+for ( const verdict of [ 'candidate', 'exclude' ] ) {
+    for ( const flag of [ undefined, false, true ] ) {
+        const shopping_evidence = { software: false, product_offer: true, purchase: verdict === 'exclude' };
+        const observation = contributionObservation({
+            ...capture, verdict, observed_at: new Date(5000).toISOString(),
+            reasons: verdict === 'exclude' ? [ { kind: 'commercial_store' } ] : [],
+            single_domain: flag, shopping_signals: flag, referral_signals: flag, shopping_evidence,
+        }, producer('a'));
+        const queued = enqueue(emptyState(), [ { id: `${verdict}-${flag}`, ...observation } ], 5000);
+        const batch = nextBatch(sanitizeState(JSON.parse(JSON.stringify(queued)), 5000));
+        const decision = verdict === 'candidate' ? batch.payload.decision : batch.payload.exclusions[0].decision;
+        assert.deepEqual(decision.shopping_evidence, shopping_evidence);
+        for ( const field of [ 'single_domain', 'shopping_signals', 'referral_signals' ] ) {
+            assert.equal(decision[field], flag);
+            assert.equal(Object.hasOwn(decision, field), flag !== undefined);
+        }
+        if ( verdict === 'exclude' ) {
+            assert.equal(batch.payload.exclusions[0].document, undefined,
+                'Known shopping flags must not admit an excluded store into the index');
+        }
+    }
+}
 assert.equal(excluded.result.url, 'https://example.com/page?id=1#/chapter');
 assert.deepEqual(excluded.decision.reasons, [{ kind: 'advertising', rule: '||ads.example^', host: 'ads.example' }]);
 const adult = contributionObservation({

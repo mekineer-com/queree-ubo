@@ -7,6 +7,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { nonExclusiveHostSuffixes, nonExclusiveHosts } from '../src/js/queree/nonexclusive-hosts.js';
 import { ownershipCategories, ownershipHostnameKind } from './queree-ownership-sources.mjs';
 import { DatabaseSync } from 'node:sqlite';
+import commercial from '../src/js/queree/vendor/commercial-domains.js';
 import { communityDomains } from '../src/js/queree/community-domains.js';
 import corporate from '../src/js/queree/vendor/corporate-domains.js';
 import { createHash } from 'node:crypto';
@@ -15,6 +16,7 @@ import institutional from '../src/js/queree/vendor/institutional-domains.js';
 import { loadAdultSources } from './queree-adult-sources.mjs';
 import publicInterest from '../src/js/queree/vendor/public-interest-domains.js';
 import { restrictedSourceNamespaces } from '../src/js/queree/restricted-namespaces.js';
+import { storefrontSources } from '../src/js/queree/vendor/website-lists.js';
 
 const output = resolve(process.argv[2] || 'dist/queree-source-taxonomy.sqlite3');
 const manifestPath = `${output}.json`;
@@ -45,14 +47,16 @@ const groups = {
         )).sort(),
     } ],
     professional_publication: institutional,
-    commercial_corporate: corporate,
+    commercial_corporate: [ ...corporate, ...commercial.filter(source => source.name === 'ut1_bank') ],
+    shopping_domain: commercial.filter(source => source.name !== 'ut1_bank'),
+    scam_domain: storefrontSources,
     public_interest_organization: publicInterest,
 };
 const rows = [];
 const sources = {};
 const exactHosts = new Set(nonExclusiveHosts);
 
-// Adult eligibility is exported alongside, never inside ownership precedence.
+// Safety and shopping lists are separate from publisher-category precedence.
 for ( const [ category, categorySources ] of Object.entries(groups) ) {
     const seen = new Set();
     sources[category] = categorySources.map(source => {

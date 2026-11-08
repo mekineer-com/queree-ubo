@@ -35,6 +35,7 @@ let result = vm.runInContext(source, context);
 assert.deepEqual(Array.from(result.sponsoredLinks), links.slice(1, 4).map(link => link.href),
     'Hidden template links do not count or displace visible sponsored evidence');
 assert.equal(result.jsGlobals.wc_add_to_cart_params, 'defined', 'Read page globals through the Xray wrapper');
+assert.deepEqual(Array.from(result.activeCommerce), [ 'add-to-cart-api' ]);
 context.wrappedJSObject = {};
 assert.equal(vm.runInContext(source, context).jsGlobals.wc_add_to_cart_params, undefined);
 Object.defineProperty(context.wrappedJSObject, 'wc_add_to_cart_params', {
@@ -47,6 +48,17 @@ links.splice(1);
 assert.equal(vm.runInContext(source, context).sponsoredLinks.length, 0,
     'A hidden link alone is not declared promotion evidence');
 console.log('Passed: commerce collection ignores hidden sponsored links and reads page globals safely');
+
+const purchaseSelectors = [
+    '[name="add-to-cart"]', '[data-product_id]',
+    '.add_to_cart_button', '[class*="add-to-cart" i]',
+];
+for ( const selector of [ ...purchaseSelectors, 'a[href="/cart"]', 'a[href="/checkout"]' ] ) {
+    context.document.querySelector = query => query.split(',').includes(selector) ? {} : null;
+    assert.deepEqual(Array.from(vm.runInContext(source, context).activeCommerce),
+        purchaseSelectors.includes(selector) ? [ 'add-to-cart' ] : [], selector);
+}
+context.document.querySelector = () => null;
 
 for ( const name of [ 'Handmade bowl', 'Cuenco artesanal', '\u624b\u4f5c\u308a\u306e\u5668' ] ) {
     const product = { '@type': 'Product', name, offers: { '@type': 'Offer', price: '12.00' } };
@@ -107,7 +119,7 @@ assert.deepEqual(Array.from(result.outboundURLs), [
     'https://referral.example/shadow', 'https://referral.example/frame',
 ]);
 assert.deepEqual(Array.from(result.sponsoredLinks), [ 'https://merchant.example/sponsored' ]);
-assert.deepEqual(Array.from(result.activeCommerce), [ 'merchant-offer' ]);
+assert.deepEqual(Array.from(result.activeCommerce), [ 'add-to-cart-api', 'merchant-offer' ]);
 assert.deepEqual(Array.from(result.domSelectors), [ '.shopping-widget' ]);
 assert.equal(result.jsGlobals.wc_add_to_cart_params, 'defined');
 assert.equal(result.metas.generator, 'Article generator\nFrame shop generator');
@@ -122,6 +134,7 @@ result = vm.runInContext(source, context);
 assert.equal(result.sponsoredLinks.length, 0, 'Links in hidden frames are not visible promotion');
 assert.deepEqual(Array.from(result.outboundURLs), [ 'https://referral.example/shadow' ]);
 frameElement.checkVisibility = () => true;
+frame.defaultView.wrappedJSObject = {};
 
 // Collection bounds apply to the aggregate, not separately to each DOM scope.
 const many = (count, create) => Array.from({ length: count }, (_, i) => create(i));

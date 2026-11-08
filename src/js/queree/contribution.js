@@ -138,7 +138,11 @@ export async function lookupSharedObservations(rawURLs, compatibility) {
                     Array.isArray(item.reasons) === false || item.reasons.length > 8 ) { continue; }
                 const reasons = item.reasons.filter(reason => sharedReasonKinds.has(reason?.kind));
                 if ( reasons.length ) {
-                    results.push({ url: item.url, observed_at: item.observed_at, verdict: 'exclude', reasons });
+                    const decision = { url: item.url, observed_at: item.observed_at, verdict: 'exclude', reasons };
+                    for ( const field of [ 'single_domain', 'shopping_signals', 'referral_signals' ] ) {
+                        if ( typeof item[field] === 'boolean' ) { decision[field] = item[field]; }
+                    }
+                    results.push(decision);
                 }
             }
         } catch { /* A lookup miss leaves local inspection running. */ }

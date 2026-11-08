@@ -141,7 +141,7 @@ for ( const category of ownership ) {
 const nonprofit = indexSource({
     name: 'nonprofit', domains: [ 'charity.squarespace.com', 'charity.ordinary.example' ],
 }, 'public_interest_organization');
-const blanketLists = [ 'commercial_domain', 'affiliate_referral' ].map(category =>
+const blanketLists = [ 'shopping_domain', 'scam_domain', 'affiliate_referral' ].map(category =>
     indexSource({ name: category, domains: [ 'squarespace.com', 'listed.squarespace.com' ] }, category)
 );
 for ( const list of blanketLists ) {
@@ -250,7 +250,7 @@ console.log('Passed: bundled Squarespace ownership boundary, vendor roots and or
 const taxonomyGenerator = readSource('tools/make-queree-source-taxonomy.mjs');
 const metadataCode = taxonomyGenerator.match(/^const sourceBoundaries = \{[\s\S]*?^\};/m)[0];
 const exportCode = taxonomyGenerator.slice(
-    taxonomyGenerator.indexOf('// Adult eligibility is exported'),
+    taxonomyGenerator.indexOf('for ( const [ category, categorySources ] of Object.entries(groups) )'),
     taxonomyGenerator.indexOf('\nrows.sort(')
 );
 const boundaries = JSON.parse(JSON.stringify(runInNewContext(exportCode + metadataCode + ';sourceBoundaries', {

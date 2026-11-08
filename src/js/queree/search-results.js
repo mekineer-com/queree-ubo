@@ -26,6 +26,7 @@
     let enabled = false;
     let settingEnabled = false;
     let requireSingleDomain = false;
+    let excludeAdvertisingSignals = true;
     let excludeShoppingSignals = true;
     let excludeReferralSignals = true;
     let generation = 0;
@@ -396,7 +397,7 @@
             excluded.some(node => getComputedStyle(node).display !== 'none');
         status.textContent = hidingUnavailable || presentationFailed
             ? `Result hiding unavailable, ${unresolved} unresolved`
-            : `${excluded.length} ${requireSingleDomain || excludeShoppingSignals || excludeReferralSignals ? 'hidden' : 'excluded'}, ${unresolved} unresolved`;
+            : `${excluded.length} ${requireSingleDomain || excludeAdvertisingSignals || excludeShoppingSignals || excludeReferralSignals ? 'hidden' : 'excluded'}, ${unresolved} unresolved`;
     }
 
     function renderProgress() {
@@ -492,6 +493,26 @@
         return out;
     }
 
+    function reasonApplies(reason) {
+        switch ( reason?.kind ) {
+        case 'advertising':
+        case 'search_advertising':
+        case 'affiliate_link':
+        case 'paid_promotion':
+            return excludeAdvertisingSignals;
+        case 'commercial_store':
+            return excludeShoppingSignals;
+        default:
+            return true;
+        }
+    }
+
+    function excludedBySettings(decision) {
+        if ( decision?.verdict !== 'exclude' ) { return false; }
+        const reasons = decision.reasons || [];
+        return reasons.length === 0 || reasons.some(reasonApplies);
+    }
+
     function exclusionLabel(decision, characteristicMismatch, item) {
         if ( decision?.verdict !== 'exclude' && excludeShoppingSignals &&
             decision?.shopping_signals === true ) {
@@ -510,8 +531,10 @@
             search_advertising: 'Ad result',
             affiliate_link: 'Affiliate links',
             paid_promotion: 'Paid promotion',
-            commercial_domain: 'Commercial site',
+            commercial_store: 'Shopping',
             adult_domain: 'Adult content',
+            scam: 'Fake store / scam',
+            malware: 'Malware',
         };
         const categories = {
             community_contribution: 'Social platforms',
@@ -521,6 +544,7 @@
             commercial_corporate: 'Corporations',
         };
         for ( const reason of decision?.reasons || [] ) {
+            if ( reasonApplies(reason) === false ) { continue; }
             if ( reason?.kind === 'search_advertising' &&
                 item.sourceReasons?.some(source => source.kind === 'search_advertising') !== true ) {
                 return 'Excluded by Quer.ee';
@@ -535,11 +559,12 @@
 
     function apply(item, decision, pendingSelectors) {
         const verdict = decision?.verdict;
+        const excluded = excludedBySettings(decision);
         const characteristicMismatch = requireSingleDomain &&
-            verdict !== 'exclude' && decision?.single_domain !== true;
+            excluded === false && decision?.single_domain !== true;
         const shoppingMismatch = excludeShoppingSignals && decision?.shopping_signals === true;
         const referralMismatch = excludeReferralSignals && decision?.referral_signals === true;
-        if ( verdict === 'exclude' || characteristicMismatch || shoppingMismatch || referralMismatch ) {
+        if ( excluded || characteristicMismatch || shoppingMismatch || referralMismatch ) {
             const selectors = selectorsForExcludedResult(item.anchor);
             if ( selectors.length === 0 ) {
                 hidingUnavailable = true;
@@ -882,9 +907,11 @@
         if ( message?.what === 'quereeSettingsChanged' ) {
             settingEnabled = message.enabled === true;
             const changed = requireSingleDomain !== (message.requireSingleDomain === true) ||
+                excludeAdvertisingSignals !== (message.excludeAdvertisingSignals !== false) ||
                 excludeShoppingSignals !== (message.excludeShoppingSignals !== false) ||
                 excludeReferralSignals !== (message.excludeReferralSignals !== false);
             requireSingleDomain = message.requireSingleDomain === true;
+            excludeAdvertisingSignals = message.excludeAdvertisingSignals !== false;
             excludeShoppingSignals = message.excludeShoppingSignals !== false;
             excludeReferralSignals = message.excludeReferralSignals !== false;
             syncSearchMode();
@@ -911,6 +938,7 @@
     if ( shuttingDown ) { return; }
     settingEnabled = currentSettings?.enabled === true;
     requireSingleDomain = currentSettings?.requireSingleDomain === true;
+    excludeAdvertisingSignals = currentSettings?.excludeAdvertisingSignals !== false;
     excludeShoppingSignals = currentSettings?.excludeShoppingSignals !== false;
     excludeReferralSignals = currentSettings?.excludeReferralSignals !== false;
     syncSearchMode();
