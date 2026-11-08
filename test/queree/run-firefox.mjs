@@ -439,11 +439,9 @@ const server = createServer((request, response) => {
         const origin = `http://localhost:${server.address().port}`;
         response.end(page(`
             <main id="search">
-                <div class="MjjYud" id="affiliate-repeated"><a href="${origin}/affiliate/repeated"><h3>Repeated referrals</h3></a></div>
+                <div class="MjjYud" id="affiliate-spotify"><a href="${origin}/affiliate/spotify"><h3>Music links</h3></a></div>
                 <div class="MjjYud" id="affiliate-sponsored"><a href="${origin}/affiliate/sponsored"><h3>Sponsored referral</h3></a></div>
-                <div class="MjjYud" id="affiliate-two"><a href="${origin}/affiliate/two"><h3>Two referrals</h3></a></div>
-                <div class="MjjYud" id="affiliate-duplicates"><a href="${origin}/affiliate/duplicates"><h3>Duplicate referrals</h3></a></div>
-                <div class="MjjYud" id="affiliate-shorteners"><a href="${origin}/affiliate/shorteners"><h3>Multipurpose redirects</h3></a></div>
+                <div class="MjjYud" id="affiliate-newsletter"><a href="${origin}/affiliate/newsletter"><h3>Newsletter links</h3></a></div>
                 <div class="MjjYud" id="affiliate-prose"><a href="${origin}/affiliate/prose"><h3>Affiliate prose</h3></a></div>
             </main>
         `, 'Affiliate fixture'));
@@ -514,28 +512,14 @@ const server = createServer((request, response) => {
     }
     if ( request.url?.startsWith('/affiliate/') ) {
         let body;
-        const referrals = count => Array.from(
-            { length: count },
-            (_, i) => `<a href="https://elehear.sjv.io/offer-${i}">Offer</a>`
-        ).join('');
-        if ( request.url === '/affiliate/repeated' ) {
-            body = referrals(3);
+        if ( request.url === '/affiliate/spotify' ) {
+            body = [ 1, 2, 3 ].map(id =>
+                `<a href="https://open.spotify.com/track/fictional-${id}">Track</a>`).join('');
+        } else if ( request.url === '/affiliate/newsletter' ) {
+            body = [ 1, 2, 3 ].map(id =>
+                `<a href="https://newsletter.example/read/fictional-${id}">Newsletter</a>`).join('');
         } else if ( request.url === '/affiliate/sponsored' ) {
             body = '<a rel="sponsored" href="https://ordinary.example/offer">Offer</a>';
-        } else if ( request.url === '/affiliate/two' ) {
-            body = referrals(2) +
-                '<div style="display:none">' +
-                '<a href="https://elehear.sjv.io/hidden">Hidden</a></div>' +
-                '<a style="visibility:hidden" ' +
-                'href="https://elehear.sjv.io/invisible">Invisible</a>' +
-                `<a href="https://elehear.sjv.io/${'x'.repeat(3000)}">Long</a>`;
-        } else if ( request.url === '/affiliate/duplicates' ) {
-            body = '<a href="https://elehear.sjv.io/same">One</a>'.repeat(3);
-        } else if ( request.url === '/affiliate/shorteners' ) {
-            body = Array.from(
-                { length: 3 },
-                (_, i) => `<a href="https://t.co/social-${i}">Social</a>`
-            ).join('');
         } else {
             body = '<p>When you buy through our links, we may earn a commission.</p>' +
                 '<a href="https://ordinary.example/">Get Pricing</a>';
@@ -1044,11 +1028,9 @@ async function waitForResults(endpoint, session, timeout = 180000) {
                 bingHidden: hidden('#bing-result'),
                 bingPrefixHidden: hidden('#bing-prefix-result'),
                 bingDirectHidden: hidden('#bing-direct-result'),
-                affiliateRepeatedHidden: hidden('#affiliate-repeated'),
+                affiliateSpotifyHidden: hidden('#affiliate-spotify'),
                 affiliateSponsoredHidden: hidden('#affiliate-sponsored'),
-                affiliateTwoHidden: hidden('#affiliate-two'),
-                affiliateDuplicatesHidden: hidden('#affiliate-duplicates'),
-                affiliateShortenersHidden: hidden('#affiliate-shorteners'),
+                affiliateNewsletterHidden: hidden('#affiliate-newsletter'),
                 affiliateProseHidden: hidden('#affiliate-prose'),
                 wafDelayedHidden: hidden('#waf-delayed-result'),
                 wafCleanHidden: hidden('#waf-clean-result'),
@@ -1338,13 +1320,13 @@ try {
         const settled = (state, hidden) => state.status.startsWith(`${hidden.length} `) &&
             state.status.endsWith(', 0 unresolved') && JSON.stringify(state.hidden) === JSON.stringify(hidden);
         const checked = await waitForValue(endpoint, session, stateScript, state =>
-            settled(state, ['software', 'offer', 'referral', 'sponsored', 'ad']), 100000);
+            settled(state, ['software', 'offer', 'sponsored', 'ad']), 100000);
         const expectedVisits = JSON.stringify(Object.fromEntries(shoppingVisits));
         await configureAside(endpoint, session, extensionURL, {
             settings: { quereeExcludeShoppingSignals: false },
         });
         const unchecked = await waitForValue(endpoint, session, stateScript, state =>
-            settled(state, ['referral', 'sponsored', 'ad']));
+            settled(state, ['sponsored', 'ad']));
         await configureAside(endpoint, session, extensionURL, {
             settings: { quereeExcludeAdvertisingSignals: false },
         });
@@ -1368,7 +1350,7 @@ try {
             const observations = contributionRequests.filter(({ body }) =>
                 body.document?.url === `${origin}/shopping/${kind}`);
             if ( observations.length !== 1 || observations[0].body.decision.shopping_signals !== expected ||
-                observations[0].body.decision.referral_signals !== (kind === 'referral') ||
+                Object.hasOwn(observations[0].body.decision, 'referral_signals') ||
                 observations[0].body.decision.verdict !== 'candidate' ) {
                 throw new Error(`Shopping contribution boundary failed for ${kind}`);
             }
@@ -1924,11 +1906,9 @@ try {
     await navigate(endpoint, session, `${origin}/search-affiliate`);
     const affiliate = await waitForResults(endpoint, session);
     if (
-        affiliate.affiliateRepeatedHidden !== true ||
+        affiliate.affiliateSpotifyHidden !== false ||
         affiliate.affiliateSponsoredHidden !== true ||
-        affiliate.affiliateTwoHidden !== false ||
-        affiliate.affiliateDuplicatesHidden !== false ||
-        affiliate.affiliateShortenersHidden !== false ||
+        affiliate.affiliateNewsletterHidden !== false ||
         affiliate.affiliateProseHidden !== false ||
         affiliate.unresolved !== 0
     ) {

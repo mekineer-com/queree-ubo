@@ -517,10 +517,6 @@
             decision?.shopping_signals === true ) {
             return 'Hidden by setting: Shopping signals';
         }
-        if ( excludedBySettings(decision) === false && excludeAdvertisingSignals &&
-            decision?.referral_signals === true ) {
-            return 'Advertising: referral-list matches';
-        }
         if ( characteristicMismatch ) {
             return decision?.single_domain === false
                 ? 'Not single-domain' : 'Single-domain unconfirmed';
@@ -562,8 +558,7 @@
         const characteristicMismatch = requireSingleDomain &&
             excluded === false && decision?.single_domain !== true;
         const shoppingMismatch = excludeShoppingSignals && decision?.shopping_signals === true;
-        const referralMismatch = excludeAdvertisingSignals && decision?.referral_signals === true;
-        if ( excluded || characteristicMismatch || shoppingMismatch || referralMismatch ) {
+        if ( excluded || characteristicMismatch || shoppingMismatch ) {
             const selectors = selectorsForExcludedResult(item.anchor);
             if ( selectors.length === 0 ) {
                 hidingUnavailable = true;
@@ -597,8 +592,7 @@
         return previous?.verdict !== 'exclude' && (
             (requireSingleDomain && (decision.verdict === 'exclude' ||
                 previous?.single_domain !== decision.single_domain)) ||
-            (excludeShoppingSignals && previous?.shopping_signals !== decision.shopping_signals) ||
-            (excludeAdvertisingSignals && previous?.referral_signals !== decision.referral_signals)
+            (excludeShoppingSignals && previous?.shopping_signals !== decision.shopping_signals)
         );
     }
 

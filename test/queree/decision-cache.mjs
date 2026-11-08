@@ -164,18 +164,6 @@ const fingerprint = await decisionPolicyFingerprint(
     sourceControls,
     'ad-profile-a'
 );
-const affiliateProfile = { referral_lists: [{
-    name: 'referral-list', sha256: 'a'.repeat(64), retrieved_at: 'old',
-    excluded_sources: [{ name: 'shorteners', sha256: 'b'.repeat(64), retrieved_at: 'old' }],
-}] };
-const affiliateCompatibility = await sharedDecisionCompatibility(affiliateProfile);
-affiliateProfile.referral_lists[0].retrieved_at = 'new';
-affiliateProfile.referral_lists[0].excluded_sources[0].retrieved_at = 'new';
-assert.equal((await sharedDecisionCompatibility(affiliateProfile)).affiliate_link, affiliateCompatibility.affiliate_link);
-affiliateProfile.referral_lists[0].excluded_sources[0].sha256 = 'c'.repeat(64);
-assert.equal((await sharedDecisionCompatibility(affiliateProfile)).affiliate_link, affiliateCompatibility.affiliate_link,
-    'Explicit sponsored-link exclusions do not depend on referral lists');
-assert.notEqual((await sharedDecisionCompatibility(affiliateProfile)).page_observation, affiliateCompatibility.page_observation);
 const promotionProfile = {
     url_pattern_matcher: '@ublacklist/match-pattern@2.0.0',
     promotion_lists: [ { name: 'advertorials', sha256: 'a'.repeat(64) } ],
@@ -332,7 +320,7 @@ assert.equal(JSON.stringify(Array.from(adultStorage.data)).includes(adultURL), f
 assert.equal(JSON.stringify(Array.from(adultStorage.data)).includes('listed.example'), false,
     'Hashed local cache keys must not be paired with plaintext adult hostnames');
 assert.deepEqual(Array.from(adultStorage.data.values())[0].slice(3),
-    [ 'adult_domain', null, null, null ]);
+    [ 'adult_domain', null, null ]);
 assert.equal(JSON.stringify(Array.from(adultStorage.data)).includes('Must not persist'), false);
 assert.equal(await adultCache.get(adultURL, await decisionPolicyFingerprint(adultProfile, sourceControls)), undefined,
     'Removing or changing adult input must invalidate its cached exclusion');
@@ -409,7 +397,7 @@ for ( const verdict of [ 'candidate', 'exclude' ] ) {
     assert.match(key, /^quereeDecision\/1\/[a-f0-9]{64}\/[a-f0-9]{64}$/);
     assert.deepEqual(value, [ verdict === 'candidate' ? 'p' : 'x',
         day + (verdict === 'candidate' ? 90 : 180), freshnessTime,
-        ...(verdict === 'candidate' ? [ null, null, null ] : [ null, null, null, null ]) ]);
+        ...(verdict === 'candidate' ? [ null, null ] : [ null, null, null ]) ]);
     freshnessCache = createDecisionCache(freshnessStorage, { now: () => freshnessTime });
     const writes = freshnessStorage.setCalls;
     await freshnessCache.put([ {
@@ -459,39 +447,39 @@ console.log('Passed: precise observation ordering and current cache shape');
 
 for ( const single_domain of [ undefined, false, true ] ) {
     for ( const shopping_signals of [ undefined, false, true ] ) {
-        for ( const referral_signals of [ undefined, false, true ] ) {
-            const storage = new MemoryStorage();
-            const cache = createDecisionCache(storage, { now: () => freshnessTime });
-            const url = 'https://museum.example/store';
-            const flags = Object.fromEntries(Object.entries({ single_domain, shopping_signals, referral_signals })
-                .filter(([, value]) => value !== undefined));
-            const decision = { url, verdict: 'exclude', reasons: [ { kind: 'commercial_store' } ], ...flags };
-            await cache.put([ decision ], fingerprint);
-            assert.deepEqual([...storage.data.values()][0], [ 'x', day + 180, freshnessTime,
-                'commercial_store', single_domain ?? null, shopping_signals ?? null, referral_signals ?? null ]);
-            const restored = createDecisionCache(storage, { now: () => freshnessTime });
-            assert.deepEqual(await restored.getObservation(url, fingerprint), {
-                verdict: 'exclude', observed_at: new Date(freshnessTime).toISOString(),
-                reasons: [ { kind: 'commercial_store' } ], ...flags,
-            }, 'Exclusion metadata preserves both false and unknown without conflating them');
-        }
+        const storage = new MemoryStorage();
+        const cache = createDecisionCache(storage, { now: () => freshnessTime });
+        const url = 'https://museum.example/store';
+        const flags = Object.fromEntries(Object.entries({ single_domain, shopping_signals })
+            .filter(([, value]) => value !== undefined));
+        const decision = { url, verdict: 'exclude', reasons: [ { kind: 'commercial_store' } ], ...flags };
+        await cache.put([ decision ], fingerprint);
+        assert.deepEqual([...storage.data.values()][0], [ 'x', day + 180, freshnessTime,
+            'commercial_store', single_domain ?? null, shopping_signals ?? null ]);
+        const restored = createDecisionCache(storage, { now: () => freshnessTime });
+        assert.deepEqual(await restored.getObservation(url, fingerprint), {
+            verdict: 'exclude', observed_at: new Date(freshnessTime).toISOString(),
+            reasons: [ { kind: 'commercial_store' } ], ...flags,
+        }, 'Exclusion metadata preserves both false and unknown without conflating them');
     }
 }
 for ( const oldEntry of [ [ 'x', day + 180, freshnessTime ],
-    [ 'x', day + 180, freshnessTime, 'commercial_store' ] ] ) {
+    [ 'x', day + 180, freshnessTime, 'commercial_store' ],
+    [ 'x', day + 180, freshnessTime, 'commercial_store', false, false, true ],
+    [ 'p', day + 90, freshnessTime, false, false, true ] ] ) {
     const storage = new MemoryStorage();
     const url = 'https://old.example/store';
     await createDecisionCache(storage, { now: () => freshnessTime }).put([ { url, verdict: 'exclude' } ], fingerprint);
     const [ key ] = storage.data.keys();
     storage.data.set(key, oldEntry);
     assert.equal(await createDecisionCache(storage, { now: () => freshnessTime }).getObservation(url, fingerprint), undefined,
-        'Policy 21 must not revive previous exclusion tuple shapes');
+        'Policy 23 must not revive previous cache tuple shapes');
     assert.equal(storage.data.has(key), false);
 }
 {
     const profile = { shopping_lists: [ { name: 'ut1_shopping', sha256: 'a'.repeat(64) } ] };
     const previousFingerprint = createHash('sha256')
-        .update(JSON.stringify([ 1, 'queree-policy-20', profile, sourceControls ])).digest('hex');
+        .update(JSON.stringify([ 1, 'queree-policy-22', profile, sourceControls ])).digest('hex');
     const currentFingerprint = await decisionPolicyFingerprint(profile, sourceControls);
     assert.notEqual(previousFingerprint, currentFingerprint);
     const storage = new MemoryStorage();
@@ -499,7 +487,7 @@ for ( const oldEntry of [ [ 'x', day + 180, freshnessTime ],
     await cache.put([ { url: 'https://old.example/article', verdict: 'candidate' } ], previousFingerprint);
     assert.equal(await cache.getObservation('https://old.example/article', currentFingerprint), undefined);
 }
-console.log('Passed: policy 21 exclusions round-trip optional flags, reject old shapes and ignore policy 20 decisions');
+console.log('Passed: policy 23 exclusions round-trip optional flags, reject old shapes and ignore policy 22 decisions');
 
 for ( const mandatory of [ 'scam', 'adult_domain' ] ) {
     for ( const kinds of [ [ 'commercial_store', mandatory ], [ 'advertising', mandatory ],
@@ -521,11 +509,10 @@ for ( const mandatory of [ 'scam', 'adult_domain' ] ) {
     const cache = createDecisionCache(storage, { now: () => freshnessTime });
     for ( const shopping_signals of [ false, true ] ) {
         const url = `https://shopping.example/${shopping_signals}`;
-        await cache.put([{ url, verdict: 'candidate', single_domain: false, shopping_signals, referral_signals: true }], fingerprint);
+        await cache.put([{ url, verdict: 'candidate', single_domain: false, shopping_signals }], fingerprint);
         const restored = createDecisionCache(storage, { now: () => freshnessTime });
         const observation = await restored.getObservation(url, fingerprint);
         assert.equal(observation.shopping_signals, shopping_signals);
-        assert.equal(observation.referral_signals, true);
         assert.equal(observation.single_domain, false);
         assert.equal(observation.verdict, 'candidate');
         assert.equal(await restored.get(`${url}/different-page`, fingerprint), undefined);
@@ -549,13 +536,13 @@ for ( const mandatory of [ 'scam', 'adult_domain' ] ) {
         assert.equal(observation.verdict, 'candidate');
         assert.equal(observation.single_domain, single_domain);
         assert.equal(Object.hasOwn(observation, 'single_domain'), single_domain !== undefined);
-        assert.equal([...storage.data.values()][0].length, 6);
+        assert.equal([...storage.data.values()][0].length, 5);
     }
     await cache.put([{ url, verdict: 'unresolved' }], fingerprint);
     assert.equal((await cache.getObservation(url, fingerprint)).single_domain, false,
         'Failed remeasurement does not overwrite a reusable intrinsic pass');
     await cache.put([{ url, verdict: 'exclude', single_domain: true }], fingerprint);
-    assert.equal([...storage.data.values()][0].length, 7, 'Exclusions retain known characteristics');
+    assert.equal([...storage.data.values()][0].length, 6, 'Exclusions retain known characteristics');
     assert.equal((await cache.getObservation(url, fingerprint)).single_domain, true);
 }
 
@@ -566,7 +553,7 @@ assert(prepareStart !== -1 && prepareEnd > prepareStart);
 const prepareSource = controller.slice(prepareStart + 'items.map('.length, prepareEnd + '\n        }'.length);
 for ( const requireSingleDomain of [ false, true ] ) {
     for ( const single_domain of [ undefined, false, true ] ) {
-        const observation = { verdict: 'candidate', single_domain, shopping_signals: false, referral_signals: false, observed_at: new Date(freshnessTime).toISOString() };
+        const observation = { verdict: 'candidate', single_domain, shopping_signals: false, observed_at: new Date(freshnessTime).toISOString() };
         const context = {
             getContributionEpoch: () => undefined,
             safetyExclusionReasons: () => [],
@@ -654,7 +641,7 @@ for ( const scenario of [ 'completed', 'local-excluded', 'pending-write', 'no-ca
     const searchB = { id: 'search-b', url, finished: false };
     assert.equal(await replyCache.get(searchA.url, fingerprint), undefined);
     assert.equal(await replyCache.get(searchB.url, fingerprint), undefined);
-    const local = { url, verdict: 'candidate', shopping_signals: false, referral_signals: false, observed_at: new Date(freshnessTime).toISOString() };
+    const local = { url, verdict: 'candidate', shopping_signals: false, observed_at: new Date(freshnessTime).toISOString() };
     if ( scenario === 'local-excluded' ) {
         local.verdict = 'exclude';
         local.reasons = [ { kind: 'affiliate_link' } ];
@@ -827,7 +814,7 @@ for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled
         }
     );
     const local = { url, verdict: scenario === 'exclude' ? 'exclude' : 'candidate',
-        ...(scenario === 'exclude' ? {} : { shopping_signals: false, referral_signals: false }),
+        ...(scenario === 'exclude' ? {} : { shopping_signals: false }),
         observed_at: new Date(freshnessTime).toISOString(),
     };
     const localWrite = cacheCompletedLocal(local);
@@ -837,7 +824,7 @@ for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled
     await Promise.all([ unrelatedWrite, localWrite, replying ]);
     assert.deepEqual(await replyCache.getObservation(url, fingerprint), {
         verdict: local.verdict, observed_at: local.observed_at,
-        ...(local.verdict === 'candidate' ? { shopping_signals: false, referral_signals: false } : {}),
+        ...(local.verdict === 'candidate' ? { shopping_signals: false } : {}),
     });
     assert.equal(replyCache.writeGeneration, 2, 'Retrying metadata must not queue cache writes');
     assert.equal(await replyCache.get(`${url}/other`, fingerprint), undefined);

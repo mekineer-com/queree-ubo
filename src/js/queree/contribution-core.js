@@ -152,7 +152,7 @@ export function contributionObservation(value, producer) {
     if ( value.shopping_evidence !== undefined ) {
         decision.shopping_evidence = value.shopping_evidence;
     }
-    for ( const field of [ 'single_domain', 'shopping_signals', 'referral_signals' ] ) {
+    for ( const field of [ 'single_domain', 'shopping_signals' ] ) {
         if ( typeof value[field] === 'boolean' ) { decision[field] = value[field]; }
     }
     if ( value.verdict === 'exclude' ) {
@@ -213,7 +213,7 @@ export function sanitizeState(raw, now = Date.now()) {
                 typeof entry.result?.url === 'string' && entry.result.url !== '' &&
                 typeof entry.decision?.observed_at === 'string' &&
                 Number.isFinite(Date.parse(entry.decision.observed_at)) &&
-                [ 'single_domain', 'shopping_signals', 'referral_signals' ].every(field =>
+                [ 'single_domain', 'shopping_signals' ].every(field =>
                     entry.decision[field] === undefined || typeof entry.decision[field] === 'boolean'
                 ) &&
                 (

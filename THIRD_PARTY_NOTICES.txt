@@ -97,7 +97,8 @@ Blocklist:
 https://github.com/hagezi/dns-blocklists
 
 The source is licensed under GPLv3; LICENSE.txt contains the GPLv3 terms.
-Quer.ee parses the list's exact hostname rules into its shared domain index.
+The snapshot and importer are retained under research/referral-lists in the
+source archive. They are not used by the Firefox extension.
 
 HaGeZi Pop-Up Ads
 ----------------
@@ -135,8 +136,8 @@ PeterDaveHello URL Shorteners
 General-purpose URL-shortener hostname data come from:
 https://github.com/PeterDaveHello/url-shorteners
 
-The source is licensed under CC-BY-SA-4.0. Quer.ee uses it to prevent
-multipurpose redirects from counting as affiliate evidence.
+The source is licensed under CC-BY-SA-4.0. Its metadata is retained with the
+archived referral-list research, not used by the Firefox extension.
 
 Commerce fingerprints
 ---------------------

@@ -34,7 +34,7 @@ const profileCode = controller.slice(
 const profileFor = sha256 => vm.runInNewContext(profileCode, {
     commerceFingerprintsSHA256: sha256,
     domainIndexData: { sha256: 'domain-data', byte_length: 1 },
-    affiliateReferralLists: [], shoppingDomainLists: [], scamDomainLists: [], adultDomainLists: [],
+    shoppingDomainLists: [], scamDomainLists: [], adultDomainLists: [],
     urlPatternMatcher: {}, promotionSources: [], corporateDomainLists: [],
     institutionalDomainLists: [], restrictedSourceNamespaces: [],
     publicInterestDomainLists: [],
@@ -160,7 +160,7 @@ assert.ok(namesFor({ jsGlobals: { amzn: 'defined' } }).includes('Amazon Webstore
 console.log('Passed: 13 brand mentions rejected; 8 genuine software controls recognized; source text, URLs and XHR hosts stay distinct');
 
 let detections = [];
-const state = { url, sponsoredLinks: [], outboundURLs: [], activeCommerce: [] };
+const state = { url, sponsoredLinks: [], activeCommerce: [] };
 const selectCommerceDetection = vm.runInNewContext(controller.slice(
     controller.indexOf('function selectCommerceDetection('),
     controller.indexOf('async function completed(')
@@ -170,7 +170,6 @@ const commerceDecision = vm.runInNewContext(controller.slice(
     controller.indexOf('function selectCommerceDetection(')
 ) + '; commerceDecision', {
     browser: { tabs: { executeScript: async () => [ state ] } },
-    affiliateReferralEvidence: () => ({ count: 0 }), affiliateReferralThreshold: 3,
     detect: () => detections, commerceFingerprints, commerceConfidence: 50,
     selectCommerceDetection,
 });
@@ -198,12 +197,12 @@ for ( const [ softwareDetections, activeCommerce, expected ] of [
         purchase: activeCommerce.some(signal => [ 'add-to-cart', 'add-to-cart-api' ].includes(signal)),
     };
     assert.deepEqual(JSON.parse(JSON.stringify(observation)), {
-        kind: 'shopping_signals', shopping_signals: expected, referral_signals: false,
+        kind: 'shopping_signals', shopping_signals: expected,
         shopping_evidence,
     });
     const shared = contributionObservation({
         url, verdict: 'candidate', observed_at: new Date(1000).toISOString(),
-        shopping_signals: observation.shopping_signals, referral_signals: observation.referral_signals,
+        shopping_signals: observation.shopping_signals,
         shopping_evidence: observation.shopping_evidence,
         document: {
             schema: 1, url, title: 'Personal page', body: 'Fictional page content.',
@@ -212,7 +211,6 @@ for ( const [ softwareDetections, activeCommerce, expected ] of [
         },
     }, {});
     assert.equal(shared.decision.shopping_signals, expected);
-    assert.equal(shared.decision.referral_signals, false);
     assert.deepEqual(JSON.parse(JSON.stringify(shared.decision.shopping_evidence)), shopping_evidence);
     assert.deepEqual(shared.decision.reasons, []);
 }

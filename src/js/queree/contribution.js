@@ -121,14 +121,12 @@ export async function lookupSharedObservations(rawURLs, compatibility) {
                 if ( item.verdict === 'candidate' ) {
                     if ( stamp <= Date.now() - 90 * 864e5 ||
                         typeof item.shopping_signals !== 'boolean' ||
-                        typeof item.referral_signals !== 'boolean' ||
                         (item.single_domain !== undefined && typeof item.single_domain !== 'boolean') ) {
                         continue;
                     }
                     results.push({
                         url: item.url, observed_at: item.observed_at,
                         verdict: 'candidate', shopping_signals: item.shopping_signals,
-                        referral_signals: item.referral_signals,
                         ...(typeof item.single_domain === 'boolean'
                             ? { single_domain: item.single_domain } : {}),
                     });
@@ -139,7 +137,7 @@ export async function lookupSharedObservations(rawURLs, compatibility) {
                 const reasons = item.reasons.filter(reason => sharedReasonKinds.has(reason?.kind));
                 if ( reasons.length ) {
                     const decision = { url: item.url, observed_at: item.observed_at, verdict: 'exclude', reasons };
-                    for ( const field of [ 'single_domain', 'shopping_signals', 'referral_signals' ] ) {
+                    for ( const field of [ 'single_domain', 'shopping_signals' ] ) {
                         if ( typeof item[field] === 'boolean' ) { decision[field] = item[field]; }
                     }
                     results.push(decision);

@@ -10,14 +10,14 @@ import { resolve } from 'node:path';
 const [ inputArgument, shortenerArgument, outputArgument ] = process.argv.slice(2);
 if ( inputArgument === undefined || shortenerArgument === undefined ) {
     throw new Error(
-        'Usage: tools/make-queree-affiliate-referral-domains.mjs ' +
+        'Usage: research/referral-lists/import.mjs ' +
         'blocklist-referral-native.txt url-shorteners.txt [output.js]'
     );
 }
 
 const inputPath = resolve(inputArgument);
 const outputPath = resolve(
-    outputArgument || 'src/js/queree/vendor/affiliate-referral-domains.js'
+    outputArgument || resolve(import.meta.dirname, 'domains.js')
 );
 const input = readFileSync(inputPath);
 const text = input.toString('utf8').replace(/^\uFEFF/, '');

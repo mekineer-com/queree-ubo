@@ -5,7 +5,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { ownershipCategories, ownershipHostnameKind } from './queree-ownership-sources.mjs';
 import HNTrieContainer from '../src/js/hntrie.js';
-import affiliateReferral from '../src/js/queree/vendor/affiliate-referral-domains.js';
 import commercial from '../src/js/queree/vendor/commercial-domains.js';
 import corporate from '../src/js/queree/vendor/corporate-domains.js';
 import { createHash } from 'node:crypto';
@@ -18,7 +17,6 @@ const outputBinary = 'src/assets/queree/domain-index.bin';
 const outputManifest = 'src/js/queree/vendor/domain-index-data.js';
 const groups = {
     adult_domain: loadAdultSources(),
-    affiliate_referral: affiliateReferral,
     shopping_domain: commercial.filter(source => source.name !== 'ut1_bank'),
     scam_domain: storefrontSources,
     commercial_corporate: [ ...corporate, ...commercial.filter(source => source.name === 'ut1_bank') ],

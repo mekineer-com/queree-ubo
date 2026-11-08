@@ -38,7 +38,7 @@ and observes it for a minute.
 contribution metadata and checkbox restoration on disposable local pages.
 `--explanations-only` checks fresh and cached exclusion labels, result replacement
 and label placement. `--shopping-only` checks software-only and product-offer-only
-signals, optional referral matches, an ordinary page, independent sponsored
+signals, ordinary reference links, an ordinary page, independent sponsored
 links and advertising, setting changes without
 reinspection, cache reuse, contribution metadata and container cleanup.
 The full suite also checks recovery after a temporary 403.
@@ -94,6 +94,9 @@ their generators:
 ```sh
 node tools/make-queree-domain-index.mjs
 ```
+
+The unused referral-list snapshot, importer and importer test are retained under
+`research/referral-lists/`, outside the extension's runtime and package.
 
 The build is deterministic. `THIRD_PARTY_NOTICES.txt` records each dataset's
 source, license, attribution, and the transformations Quer.ee applies.

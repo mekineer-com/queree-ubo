@@ -97,8 +97,8 @@ frame.elements.set('*', [ { openOrClosedShadowRoot: nested } ]);
 const link = (doc, href) => ({ ownerDocument: doc, href, checkVisibility: () => true });
 const anchorSelector = 'a[href],area[href]';
 const sponsoredSelector = 'a[href][rel~="sponsored"],area[href][rel~="sponsored"]';
-shadow.elements.set(anchorSelector, [ link(top, 'https://referral.example/shadow#fragment') ]);
-frame.elements.set(anchorSelector, [ link(frame, 'https://referral.example/frame') ]);
+shadow.elements.set(anchorSelector, [ link(top, 'https://open.spotify.com/track/fictional') ]);
+frame.elements.set(anchorSelector, [ link(frame, 'https://newsletter.example/subscribe') ]);
 nested.elements.set(sponsoredSelector, [ link(frame, 'https://merchant.example/sponsored') ]);
 nested.elements.set('script[type="application/ld+json"]', [ { textContent: JSON.stringify({
     '@type': 'Product', offers: { '@type': 'Offer', price: 12 },
@@ -115,9 +115,7 @@ context.__quereeCommerceSignals.dom = [ '.shopping-widget' ];
 context.wrappedJSObject = {};
 result = vm.runInContext(source, context);
 assert.equal(result.url, context.location.href, 'Frame evidence retains the top document identity');
-assert.deepEqual(Array.from(result.outboundURLs), [
-    'https://referral.example/shadow', 'https://referral.example/frame',
-]);
+assert.equal(Object.hasOwn(result, 'outboundURLs'), false, 'Ordinary outbound URLs are not collected');
 assert.deepEqual(Array.from(result.sponsoredLinks), [ 'https://merchant.example/sponsored' ]);
 assert.deepEqual(Array.from(result.activeCommerce), [ 'add-to-cart-api', 'merchant-offer' ]);
 assert.deepEqual(Array.from(result.domSelectors), [ '.shopping-widget' ]);
@@ -132,7 +130,6 @@ for ( const markup of [ top, shadow, frame, nested ] ) {
 frameElement.checkVisibility = () => false;
 result = vm.runInContext(source, context);
 assert.equal(result.sponsoredLinks.length, 0, 'Links in hidden frames are not visible promotion');
-assert.deepEqual(Array.from(result.outboundURLs), [ 'https://referral.example/shadow' ]);
 frameElement.checkVisibility = () => true;
 frame.defaultView.wrappedJSObject = {};
 
@@ -145,13 +142,6 @@ assert.deepEqual(Array.from(result.sponsoredLinks), [
     'https://merchant.example/top-0', 'https://merchant.example/top-1',
     'https://merchant.example/shadow',
 ], 'The sponsored-link cap is shared across scopes');
-top.elements.set(anchorSelector, many(255, i => link(top, `https://external.example/${i}`)));
-result = vm.runInContext(source, context);
-assert.equal(result.outboundURLs.length, 256);
-assert.equal(result.outboundURLs.at(-1), 'https://referral.example/shadow');
-top.elements.set(anchorSelector, many(2048, () => link(top, 'https://personal.example/internal')));
-assert.equal(vm.runInContext(source, context).outboundURLs.length, 0,
-    'The total anchor bound is not restarted at a shadow root');
 top.elements.set('script[type="application/ld+json"]', many(32, () => ({ textContent: '{}' })));
 assert.equal(vm.runInContext(source, context).activeCommerce.length, 0,
     'The total JSON-LD bound is not restarted at a frame');
@@ -179,15 +169,16 @@ assert.equal(result.html.slice(-8), '\n<a>Clos');
 const replacement = makeScope('<html>Replacement frame</html>');
 replacement.defaultView.frameElement = frameElement;
 frameElement.contentDocument = replacement;
-top.elements.delete(anchorSelector);
+top.elements.delete(sponsoredSelector);
+shadow.elements.delete(sponsoredSelector);
 result = vm.runInContext(source, context);
-assert.deepEqual(Array.from(result.outboundURLs), [ 'https://referral.example/shadow' ],
+assert.equal(result.sponsoredLinks.length, 0,
     'Frame navigation discards the previous document and its nested evidence');
 assert.equal(result.jsGlobals.wc_add_to_cart_params, undefined);
 const later = makeScope('<p>Later shadow</p>', {});
-later.elements.set(anchorSelector, [ link(replacement, 'https://referral.example/later') ]);
+later.elements.set(sponsoredSelector, [ link(replacement, 'https://merchant.example/later') ]);
 replacement.elements.set('*', [ { openOrClosedShadowRoot: later } ]);
-assert.deepEqual(Array.from(vm.runInContext(source, context).outboundURLs), [
-    'https://referral.example/shadow', 'https://referral.example/later',
+assert.deepEqual(Array.from(vm.runInContext(source, context).sponsoredLinks), [
+    'https://merchant.example/later',
 ], 'Commerce rediscovers later roots just as readiness does');
 console.log('Passed: paired shadow/frame commerce evidence retains aggregate collection limits');

@@ -72,7 +72,6 @@ const resourceCleanupTimeout = 5000;
 const maxSimultaneousInspections = 8;
 const maxAwaySearches = 2;
 const commerceConfidence = 50;
-const affiliateReferralThreshold = 3;
 const challengeTitle = /(?:just a moment|attention required|verify you are human|prove your humanity)/i;
 const challengeURL = /[?&](?:captcha|challenge)=/i;
 const browserPolicyErrors = new Set([
@@ -85,7 +84,6 @@ const browserPolicyErrors = new Set([
 const shoppingDomainLists = domainIndexData.categories.shopping_domain;
 const scamDomainLists = domainIndexData.categories.scam_domain;
 const adultDomainLists = domainIndexData.categories.adult_domain;
-const affiliateReferralLists = domainIndexData.categories.affiliate_referral;
 const corporateDomainLists = domainIndexData.categories.commercial_corporate;
 const institutionalDomainLists = domainIndexData.categories.professional_publication;
 const publicInterestDomainLists = domainIndexData.categories.public_interest_organization;
@@ -99,12 +97,6 @@ const deterministicProfile = {
         source: 'webappanalyzer:d91f7e510e93457041bea874e8a9ffb011e3e4fe',
         sha256: commerceFingerprintsSHA256,
     },
-    referral_lists: affiliateReferralLists.map(item => ({
-        name: item.name,
-        sha256: item.sha256,
-        retrieved_at: item.retrieved_at,
-        excluded_sources: item.excluded_sources,
-    })),
     shopping_lists: shoppingDomainLists.map(item => ({
         name: item.name,
         sha256: item.sha256,
@@ -134,20 +126,6 @@ const deterministicProfile = {
 const decisionCache = createDecisionCache(cacheStorage, {
     onError: reason => console.info('Quer.ee decision cache:', reason),
 });
-
-function affiliateReferralEvidence(urls) {
-    let count = 0;
-    for ( const url of urls ) {
-        const matches = listedDomainReasons(
-            url,
-            affiliateReferralLists,
-            'affiliate_referral'
-        );
-        if ( matches.length === 0 ) { continue; }
-        count += 1;
-    }
-    return { count };
-}
 
 const inspectionTabs = new Map();
 const pendingJobs = [];
@@ -322,8 +300,6 @@ function record(job, verdict, reasons = []) {
             ? { shopping_evidence: job.shoppingEvidence } : {}),
         ...(typeof job.shoppingSignals === 'boolean'
             ? { shopping_signals: job.shoppingSignals } : {}),
-        ...(typeof job.referralSignals === 'boolean'
-            ? { referral_signals: job.referralSignals } : {}),
         source_categories: job.sourceCategories || [],
         observed_at: now(),
     };
@@ -404,7 +380,6 @@ async function candidateRecord(job, navigationId, url) {
     }
     const result = record(job, 'candidate');
     result.shopping_signals = job.shoppingSignals === true;
-    result.referral_signals = job.referralSignals === true;
     result.url = result.final_url = withoutTextDirective(tab.url);
     const hostname = new URL(tab.url).hostname;
     const domain = domainFromHostname(hostname) || hostname;
@@ -667,8 +642,6 @@ async function commerceDecision(job, navigationId, url) {
             links: state.sponsoredLinks,
         };
     }
-    const affiliate = affiliateReferralEvidence(state.outboundURLs);
-    const referralSignals = affiliate.count >= affiliateReferralThreshold;
     let detections;
     try {
         detections = detect(commerceFingerprints, {
@@ -710,7 +683,6 @@ async function commerceDecision(job, navigationId, url) {
     return {
         kind: 'shopping_signals',
         shopping_signals: shoppingEvidence.software || shoppingEvidence.product_offer,
-        referral_signals: referralSignals,
         shopping_evidence: shoppingEvidence,
     };
 }
@@ -816,7 +788,6 @@ async function completed(job, navigationId) {
     }
     if ( commerce?.kind === 'shopping_signals' ) {
         job.shoppingSignals = commerce.shopping_signals;
-        job.referralSignals = commerce.referral_signals;
         job.shoppingEvidence = commerce.shopping_evidence;
         if ( commerce.shopping_evidence.product_offer && commerce.shopping_evidence.purchase ) {
             finish(job, record(job, 'exclude', [ {
@@ -1168,8 +1139,7 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
                 );
                 if ( observation !== undefined && (
                     observation.verdict === 'exclude' ||
-                    (typeof observation.shopping_signals === 'boolean' &&
-                        typeof observation.referral_signals === 'boolean' && (
+                    (typeof observation.shopping_signals === 'boolean' && (
                         currentSettings.requireSingleDomain === false ||
                         typeof observation.single_domain === 'boolean'
                     ))
@@ -1202,7 +1172,6 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
                     const observation = newer ? cached : hit;
                     if ( observation.verdict === 'candidate' && (
                         typeof observation.shopping_signals !== 'boolean' ||
-                        typeof observation.referral_signals !== 'boolean' ||
                         (currentSettings.requireSingleDomain &&
                             typeof observation.single_domain !== 'boolean')
                     ) ) { continue; }
@@ -1256,7 +1225,6 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
                         reasons: result.reasons,
                         single_domain: result.single_domain,
                         shopping_signals: result.shopping_signals,
-                        referral_signals: result.referral_signals,
                     } ], cacheFingerprint)).catch(( ) => { });
                 }
             }
@@ -1277,7 +1245,6 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
                     reasons: result.reasons,
                     single_domain: result.single_domain,
                     shopping_signals: result.shopping_signals,
-                    referral_signals: result.referral_signals,
                 },
             }).catch(( ) => { });
             return result;
@@ -1478,7 +1445,6 @@ function resetDestination(job, url) {
     job.requestHosts.clear();
     job.rootHeaders = {};
     job.shoppingSignals = undefined;
-    job.referralSignals = undefined;
     job.shoppingEvidence = undefined;
     job.xRobotsTags = [];
     job.setCookies = [];

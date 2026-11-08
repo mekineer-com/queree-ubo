@@ -141,7 +141,7 @@ for ( const category of ownership ) {
 const nonprofit = indexSource({
     name: 'nonprofit', domains: [ 'charity.squarespace.com', 'charity.ordinary.example' ],
 }, 'public_interest_organization');
-const blanketLists = [ 'shopping_domain', 'scam_domain', 'affiliate_referral' ].map(category =>
+const blanketLists = [ 'shopping_domain', 'scam_domain' ].map(category =>
     indexSource({ name: category, domains: [ 'squarespace.com', 'listed.squarespace.com' ] }, category)
 );
 for ( const list of blanketLists ) {

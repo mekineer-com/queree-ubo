@@ -55,7 +55,7 @@ const ctx = {
             if ( sharedShopping !== undefined ) {
                 return { ok: true, text: async () => JSON.stringify({ schema: 1, exclusions: [{
                     url: payload.urls[0], observed_at: new Date().toISOString(),
-                    verdict: 'candidate', shopping_signals: sharedShopping, referral_signals: false, single_domain: false,
+                    verdict: 'candidate', shopping_signals: sharedShopping, single_domain: false,
                 }] }) };
             }
             return { ok: true, text: async () => JSON.stringify({ schema: 1, exclusions: [{
@@ -332,7 +332,6 @@ for ( const value of [ false, true ] ) {
     assert.equal(observations.length, 1);
     assert.equal(observations[0].verdict, 'candidate');
     assert.equal(observations[0].shopping_signals, value);
-    assert.equal(observations[0].referral_signals, false);
     assert.equal(observations[0].single_domain, false);
     assert.equal(observations[0].reasons, undefined, 'Shopping facts are not intrinsic exclusion reasons');
 }
@@ -342,12 +341,12 @@ console.log('Passed: shared shopping observations retain both boolean values wit
 sharedShopping = undefined;
 sharedKind = 'commercial_store';
 for ( const value of [ undefined, false, true ] ) {
-    sharedFlags = value === undefined ? {} : { single_domain: value, shopping_signals: value, referral_signals: value };
+    sharedFlags = value === undefined ? {} : { single_domain: value, shopping_signals: value };
     const observations = await ctx.api.lookupSharedObservations(['https://example.net/store'], {});
     assert.equal(observations.length, 1);
     assert.equal(observations[0].verdict, 'exclude');
     assert.equal(observations[0].reasons[0].kind, 'commercial_store');
-    for ( const field of [ 'single_domain', 'shopping_signals', 'referral_signals' ] ) {
+    for ( const field of [ 'single_domain', 'shopping_signals' ] ) {
         assert.equal(observations[0][field], value);
         assert.equal(Object.hasOwn(observations[0], field), value !== undefined);
     }

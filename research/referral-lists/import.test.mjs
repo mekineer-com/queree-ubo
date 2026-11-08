@@ -7,7 +7,7 @@ import { resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 
 const root = resolve(import.meta.dirname, '../..');
-const generator = resolve(root, 'tools/make-queree-affiliate-referral-domains.mjs');
+const generator = resolve(root, 'research/referral-lists/import.mjs');
 const work = mkdtempSync(resolve(tmpdir(), 'queree-referral-source-'));
 
 try {

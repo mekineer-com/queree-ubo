@@ -13,8 +13,6 @@
     const htmlLimit = 512 * 1024;
     const itemLimit = 256;
     const valueLimit = 2048;
-    const anchorLimit = 2048;
-    const outboundURLLimit = 256;
     const queryAll = function*(selector, limit = Infinity) {
         let count = 0;
         for ( const root of roots ) {
@@ -138,22 +136,6 @@
         if ( sponsoredLinks.length === 3 ) { break; }
     }
 
-    const outboundURLs = new Set();
-    for ( const link of queryAll('a[href],area[href]', anchorLimit) ) {
-        if ( visible(link) === false ) { continue; }
-        let target;
-        try { target = new URL(link.href); } catch { continue; }
-        if ( target.protocol !== 'http:' && target.protocol !== 'https:' ) {
-            continue;
-        }
-        target.hash = '';
-        if ( target.origin === location.origin || target.href.length > valueLimit ) {
-            continue;
-        }
-        outboundURLs.add(target.href);
-        if ( outboundURLs.size === outboundURLLimit ) { break; }
-    }
-
     const scriptSrcs = [];
     const scriptContents = [];
     let scriptContentLength = 0;
@@ -193,6 +175,5 @@
         domSelectors,
         activeCommerce: [ ...new Set(activeCommerce) ],
         sponsoredLinks: sponsoredLinks.map(url => url.slice(0, valueLimit)),
-        outboundURLs: Array.from(outboundURLs),
     };
 })()

@@ -2,7 +2,6 @@ import { communityDomainFromHostname, communityDomains } from '../../src/js/quer
 import {
     domainIndexData,
     listedDomainReasons,
-    listedHostnameReasons,
     listedSourceDomainReasons,
     loadDomainIndexFromBuffer,
 } from '../../src/js/queree/domain-index.js';
@@ -124,7 +123,7 @@ const scriptletFiltering=readFileSync(root + '/src/js/scriptlet-filtering.js','u
 const inspectionContext=readFileSync(root + '/src/js/queree/inspection-context.js','utf8');
 const inspectionHistory=readFileSync(root + '/src/js/queree/inspection-history.js','utf8');
 const startup=readFileSync(root + '/src/js/start.js','utf8');
-assert.equal(decisionPolicyRevision, 'queree-policy-22');
+assert.equal(decisionPolicyRevision, 'queree-policy-23');
 assert.deepEqual(communityDomains, [
     'facebook.com', 'linkedin.com', 'reddit.com', 'twitter.com', 'x.com', 'youtube.com',
 ]);
@@ -823,7 +822,7 @@ assert.equal(exclusionLabel({ reasons: [ { kind: 'search_advertising' } ] }, fal
 assert.equal(exclusionLabel({ reasons: [ { kind: 'unknown' }, { kind: 'adult_domain' } ] }, false, {}),
     'Adult content', 'Use the first supported reason');
 for ( const decision of [ {}, { reasons: [] }, { reasons: [ { kind: 'source_category', category: 'constructor' } ] },
-    { reasons: [ { kind: 'affiliate_referral' } ] }, { reasons: [ { kind: '"; color: red' } ] } ] ) {
+    { reasons: [ { kind: '"; color: red' } ] } ] ) {
     assert.equal(exclusionLabel(decision, false, {}), 'Excluded by Quer.ee');
 }
 assert.equal(exclusionLabel({ single_domain: false }, true, {}), 'Not single-domain');
@@ -900,7 +899,7 @@ function resultPresentationFixture({
     for ( const item of items ) {
         context.recorded.set(item.url, item.id === 'ad'
             ? { verdict: 'exclude', reasons: [ { kind: 'advertising' } ] }
-            : { verdict: 'candidate', shopping_signals: item.id !== 'ordinary', referral_signals: false });
+            : { verdict: 'candidate', shopping_signals: item.id !== 'ordinary' });
     }
     await fixture.refreshCharacteristic(false);
     assert.deepEqual([...context.selectorReasons.keys()], [ '#software', '#offer', '#ad' ]);
@@ -931,14 +930,12 @@ console.log('Passed: Shopping signals toggles reuse software/offer observations 
         malware: [ 'malware' ], bank: [ 'source_category' ],
         mixed: [ 'advertising', 'commercial_store', 'scam' ],
         optional: [ 'advertising', 'commercial_store' ], unknown: [ 'unknown' ], empty: [],
-        shopReferral: [ 'commercial_store' ],
     };
     const fixture = resultPresentationFixture({ names: Object.keys(reasons) });
     const { context } = fixture;
     for ( const item of fixture.items ) {
         item.sourceReasons = reasons[item.id].map(kind => ({ kind }));
         context.recorded.set(item.url, { verdict: 'exclude', single_domain: true,
-            ...(item.id === 'shopReferral' ? { shopping_signals: true, referral_signals: true } : {}),
             reasons: reasons[item.id].map(kind => ({ kind, category: 'commercial_corporate' })) });
     }
     const snapshot = JSON.stringify([...context.recorded]);
@@ -953,52 +950,17 @@ console.log('Passed: Shopping signals toggles reuse software/offer observations 
             await context.stylesheetOperation;
             const expected = Object.keys(reasons).filter(name =>
                 [ 'scam', 'adult', 'malware', 'bank', 'mixed', 'unknown', 'empty' ].includes(name) ||
-                (advertising && [ 'ad', 'affiliate', 'paid', 'search', 'optional', 'shopReferral' ].includes(name)) ||
-                (shopping && [ 'shop', 'optional', 'shopReferral' ].includes(name)));
+                (advertising && [ 'ad', 'affiliate', 'paid', 'search', 'optional' ].includes(name)) ||
+                (shopping && [ 'shop', 'optional' ].includes(name)));
             assert.deepEqual([...context.selectorReasons.keys()], expected.map(name => `#${name}`));
             assert.equal(context.selectorReasons.get('#mixed'), advertising ? 'Advertising' : shopping ? 'Shopping' : 'Fake store / scam');
             assert.equal(JSON.stringify([...context.recorded]), snapshot,
                 'Showing an excluded result must never turn it into an indexable candidate');
         }
     }
-    fixture.onMessage({
-        what: 'quereeSettingsChanged', enabled: true, requireSingleDomain: false,
-        excludeAdvertisingSignals: true, excludeShoppingSignals: false,
-    });
-    await context.stylesheetOperation;
-    assert.ok(context.selectorReasons.has('#shopReferral'), 'Referral must still hide a store when Shopping is off');
-    assert.equal(context.selectorReasons.get('#shopReferral'), 'Advertising: referral-list matches');
     assert.equal(fixture.replies.length, 0, 'All filter changes reuse observations without inspecting pages');
 }
 console.log('Passed: advertising and shopping controls are independent and mixed reasons cannot waive safety');
-{
-    const fixture = resultPresentationFixture({ names: [ 'referral', 'ordinary', 'sponsored' ] });
-    const { context, items } = fixture;
-    for ( const item of items ) {
-        context.recorded.set(item.url, item.id === 'sponsored'
-            ? { verdict: 'exclude', reasons: [ { kind: 'affiliate_link' } ] }
-            : { verdict: 'candidate', shopping_signals: false, referral_signals: item.id === 'referral' });
-    }
-    await fixture.refreshCharacteristic(false);
-    assert.deepEqual([...context.selectorReasons.keys()], [ '#referral', '#sponsored' ]);
-    assert.equal(context.selectorReasons.get('#referral'), 'Advertising: referral-list matches');
-    fixture.onMessage({
-        what: 'quereeSettingsChanged', enabled: true, requireSingleDomain: false,
-        excludeShoppingSignals: true, excludeAdvertisingSignals: false,
-    });
-    await context.stylesheetOperation;
-    assert.deepEqual([...context.selectorReasons.keys()], []);
-    assert.equal(context.recorded.get(items[0].url).verdict, 'candidate');
-    assert.equal(context.recorded.get(items[0].url).referral_signals, true);
-    fixture.onMessage({
-        what: 'quereeSettingsChanged', enabled: true, requireSingleDomain: false,
-        excludeAdvertisingSignals: true, excludeShoppingSignals: true,
-    });
-    await context.stylesheetOperation;
-    assert.deepEqual([...context.selectorReasons.keys()], [ '#referral', '#sponsored' ]);
-    assert.equal(fixture.replies.length, 0, 'Referral filtering reuses observations, not new inspections');
-}
-console.log('Passed: one Advertising control governs referral observations and sponsored-link exclusions');
 {
     const fixture = resultPresentationFixture();
     const { context, styles, addExclusionSelectors } = fixture;
@@ -1957,7 +1919,6 @@ for ( const restoredURL of [ url, 'https://reddit.com/restored' ] ) {
     job.rootHeaders = { server: 'old-document' };
     job.xRobotsTags = [ 'noindex' ];
     job.shoppingSignals = true;
-    job.referralSignals = true;
     job.shoppingEvidence = { software: true, product_offer: true, purchase: true };
     job.requestHosts.add('old.example');
     job.requests.add('old-request');
@@ -1969,7 +1930,6 @@ for ( const restoredURL of [ url, 'https://reddit.com/restored' ] ) {
     assert.deepEqual(Object.keys(job.rootHeaders), []);
     assert.equal(job.xRobotsTags.length, 0);
     assert.equal(job.shoppingSignals, undefined);
-    assert.equal(job.referralSignals, undefined);
     assert.equal(job.shoppingEvidence, undefined, 'A new document cannot inherit a previous store observation');
     assert.equal(job.requestHosts.size, 0);
     assert.equal(job.requests.size, 0);
@@ -2296,7 +2256,7 @@ for ( const targetURL of [ url, ...communityDomains.map(host => `https://${host}
         let commerceCalls = 0;
         checked.state.commerce = async () => {
             commerceCalls += 1;
-            return { kind, shopping_signals: true, referral_signals: false,
+            return { kind, shopping_signals: true,
                 shopping_evidence: { software: true, product_offer: false, purchase: false } };
         };
         await checked.hooks.completed(checked.job, 1);
@@ -2339,7 +2299,7 @@ for ( const category of [ 'public_interest_organization', 'government_education'
         });
         state.commerce = async () => ({
             kind: 'shopping_signals', shopping_signals: shopping_evidence.software || shopping_evidence.product_offer,
-            referral_signals: true, shopping_evidence,
+            shopping_evidence,
         });
         await hooks.completed(job, 1);
         await clock.advance(0);
@@ -2357,7 +2317,6 @@ for ( const category of [ 'public_interest_organization', 'government_education'
         assert.ok(shared, 'Both candidate articles and excluded stores remain contributable');
         assert.deepEqual(shared.decision.shopping_evidence, shopping_evidence);
         assert.equal(shared.decision.shopping_signals, shopping_evidence.software || shopping_evidence.product_offer);
-        assert.equal(shared.decision.referral_signals, true);
         if ( store ) {
             assert.equal(decision.reasons[0].kind, 'commercial_store');
             assert.equal(shared.document, undefined, 'Purchase pages never contribute indexable text');
@@ -3242,9 +3201,7 @@ bundledContext.decisionCache.get = async () => { throw new Error('Non-contributo
 assert.equal((await inspectBundledAgain())[0].verdict, 'exclude');
 console.log('Passed: bundled exclusions contribute once per policy without losing corrections');
 for ( const flags of [
-    {}, { shopping_signals: false }, { referral_signals: false },
-    { shopping_signals: false, referral_signals: false },
-    { shopping_signals: false, referral_signals: true },
+    {}, { shopping_signals: false }, { shopping_signals: true },
 ] ) {
     let enqueued = 0;
     const context = {
@@ -3260,7 +3217,7 @@ for ( const flags of [
         normalizeShareableURL: () => undefined,
         enqueue: async (_sourceId, _windowId, item) => {
             enqueued += 1;
-            return { ...item, verdict: 'candidate', shopping_signals: false, referral_signals: false };
+            return { ...item, verdict: 'candidate', shopping_signals: false };
         },
         enqueueObservations: async () => {},
     };
@@ -3269,12 +3226,12 @@ for ( const flags of [
         controller.indexOf('export function isInspectionTab(')
     ) + ';inspectResults', context);
     const [ decision ] = await inspect(1, [ bundledItem ], 'candidate-flags');
-    const complete = typeof flags.shopping_signals === 'boolean' && typeof flags.referral_signals === 'boolean';
+    const complete = typeof flags.shopping_signals === 'boolean';
     assert.equal(enqueued, complete ? 0 : 1, JSON.stringify(flags));
-    assert.equal(decision.cached === true, complete, 'Full candidate reuse requires both boolean observations');
-    assert.equal(decision.verdict, 'candidate', 'Referral metadata is not an intrinsic exclusion');
+    assert.equal(decision.cached === true, complete, 'Full candidate reuse requires a boolean shopping observation');
+    assert.equal(decision.verdict, 'candidate', 'Shopping metadata is not an intrinsic exclusion');
 }
-console.log('Passed: full candidate cache reuse requires both Shopping and Referral signals observations');
+console.log('Passed: full candidate cache reuse requires a Shopping signals observation');
 {
     let expire;
     const queued = [];
@@ -3378,7 +3335,7 @@ for ( const [ url, kind ] of [
         const prepare = vm.runInNewContext(`(${safetyPrepareCode})`, {
             getContributionEpoch: () => undefined, safetyExclusionReasons: safetyExclusions,
             record: (item, verdict, reasons) => ({ ...item, verdict, reasons }),
-            useDecisionCache: true, cacheFingerprint: 'policy-21',
+            useDecisionCache: true, cacheFingerprint: 'policy-23',
             decisionCache: { getObservation: async () => verdict === undefined ? undefined : {
                 verdict, reasons: [ { kind: 'commercial_store' } ], observed_at: new Date(1000).toISOString(),
             } },
@@ -3899,15 +3856,6 @@ console.log('Passed: upstream commerce fingerprints require concrete artifacts')
 assert.match(commerceProbe, /a\[href\]\[rel~="sponsored"\]/);
 assert.match(controller, /commerce\?\.kind === 'affiliate_link'/);
 console.log('Passed: declared sponsored links are page-level affiliate evidence');
-assert.doesNotMatch(controller, /relation: 'repeated_referral_urls'/);
-assert.match(controller, /referral_signals: referralSignals/);
-assert.match(controller, /const affiliateReferralThreshold = 3/);
-assert.match(commerceProbe, /const anchorLimit = 2048/);
-assert.match(commerceProbe, /const outboundURLLimit = 256/);
-assert.match(commerceProbe, /target\.origin === location\.origin/);
-assert.match(commerceProbe, /target\.href\.length > valueLimit/);
-assert.doesNotMatch(commerceProbe, /affiliateDisclosure|affiliateCommercialCTA/);
-console.log('Passed: repeated referral evidence is bounded and language independent');
 
 const commercialDomains = url => listedDomainReasons(
     url,
@@ -3952,29 +3900,6 @@ for ( const hostname of [ 'goodilmp.click', 'sub.goodilmp.click' ] ) {
 assert.equal(listedDomainReasons('https://goodilmp.click.evil.test/',
     domainIndexData.categories.scam_domain, 'scam').length, 0);
 console.log('Passed: banks stay corporate, fake stores stay mandatory, and neither group leaks into shopping');
-const referralDomains = hostname => listedHostnameReasons(
-    hostname,
-    domainIndexData.categories.affiliate_referral,
-    'affiliate_referral'
-);
-assert.equal(
-    referralDomains('elehear.sjv.io').some(item =>
-        item.list === 'hagezi_referral_blocklist' &&
-        item.matched_hostname === 'sjv.io'
-    ),
-    true
-);
-assert.equal(referralDomains('personal.example').length, 0);
-assert.equal(referralDomains('sjv.io.evil.example').length, 0);
-assert.equal(referralDomains('t.co').length, 0);
-assert.equal(referralDomains('v.short.gy').length, 0);
-assert.equal(
-    domainIndexData.categories.affiliate_referral[0]
-        .excluded_sources[0].name,
-    'peterdavehello_url_shorteners'
-);
-console.log('Passed: attributed referral hostnames respect domain boundaries');
-console.log('Passed: maintained multipurpose redirects are removed before runtime');
 
 const selectionCode = controller.slice(
     controller.indexOf('function selectCommerceDetection('),
@@ -3989,44 +3914,36 @@ assert.equal(selectCommerce([ cartDetection, wooDetection ]).name, 'WooCommerce'
 console.log('Passed: shopping software observation ignores generic cart evidence');
 
 {
-    const probe = { url, sponsoredLinks: [], outboundURLs: [], activeCommerce: [], domSelectors: [] };
+    const probe = {
+        url, sponsoredLinks: [], activeCommerce: [], domSelectors: [], html: '',
+        scriptSrcs: [], scriptContents: [], stylesheetSrcs: [], metas: {}, jsGlobals: {},
+    };
     const observe = vm.runInNewContext(
-        controller.slice(controller.indexOf('const affiliateReferralThreshold ='),
-            controller.indexOf('\n', controller.indexOf('const affiliateReferralThreshold ='))) +
-        controller.slice(controller.indexOf('function affiliateReferralEvidence('),
-            controller.indexOf('const inspectionTabs =')) +
         controller.slice(controller.indexOf('async function commerceDecision('),
             controller.indexOf('async function completed(')) + ';commerceDecision', {
-            affiliateReferralLists: domainIndexData.categories.affiliate_referral,
-            listedDomainReasons, commerceConfidence: 50, commerceFingerprints: [], detect: () => [],
-            browser: { tabs: { executeScript: async (_tabId, details) =>
-                details.file.endsWith('commerce-probe.js') ? [ probe ] : [] } },
+            commerceConfidence: 50, commerceFingerprints, detect,
+            browser: { tabs: { executeScript: async () => [ probe ] } },
         });
-    for ( const [ count, sponsored ] of [ [ 0, false ], [ 2, false ], [ 3, false ], [ 3, true ] ] ) {
-        probe.outboundURLs = Array.from({ length: count }, (_, index) => `https://elehear.sjv.io/item-${index}`);
-        probe.sponsoredLinks = sponsored ? [ 'https://sponsor.example/offer' ] : [];
+    for ( const [ destination, sponsored ] of [
+        [ 'https://open.spotify.com/track/fictional', false ],
+        [ 'https://newsletter.example/subscribe', false ],
+        [ 'https://sponsor.example/offer', true ],
+    ] ) {
+        probe.html = `<a ${sponsored ? 'rel="sponsored" ' : ''}href="${destination}">Read more</a>`.repeat(3);
+        probe.sponsoredLinks = sponsored ? [ destination ] : [];
         const { hooks, job, clock, state, results } = recoveryFixture();
-        const observation = await observe(job, 1, url);
-        if ( sponsored ) {
-            assert.equal(observation.kind, 'affiliate_link');
-            assert.equal(observation.relation, 'sponsored');
-        } else {
-            assert.deepEqual(JSON.parse(JSON.stringify(observation)), {
-                kind: 'shopping_signals', shopping_signals: false, referral_signals: count >= 3,
-                shopping_evidence: { software: false, product_offer: false, purchase: false },
-            });
-        }
+        Object.assign(job, { url, rootHeaders: {}, setCookies: [] });
         state.commerce = observe;
         await hooks.completed(job, 1);
         await clock.advance(0);
-        assert.equal(results[0].verdict, sponsored ? 'exclude' : 'candidate');
-        if ( sponsored === false ) {
-            assert.equal(results[0].shopping_signals, false);
-            assert.equal(results[0].referral_signals, count >= 3);
+        assert.equal(results[0].verdict, sponsored ? 'exclude' : 'candidate', destination);
+        if ( sponsored ) {
+            assert.equal(results[0].reasons[0].kind, 'affiliate_link');
+            assert.equal(results[0].reasons[0].relation, 'sponsored');
         }
     }
 }
-console.log('Passed: listed referral URLs produce optional observations, never intrinsic affiliate exclusions');
+console.log('Passed: sponsored links exclude while ordinary Spotify and newsletter links remain candidates');
 
 {
     const resets = [];

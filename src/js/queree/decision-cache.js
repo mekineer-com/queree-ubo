@@ -112,9 +112,9 @@ export function canonicalPageURL(rawURL) {
 
 function liveEntry(value, day) {
     return Array.isArray(value) &&
-        ((value[0] === 'p' && value.length === 6 &&
-            [ value[3], value[4], value[5] ].every(item => item === null || typeof item === 'boolean')) ||
-            (value[0] === 'x' && value.length === 7 &&
+        ((value[0] === 'p' && value.length === 5 &&
+            [ value[3], value[4] ].every(item => item === null || typeof item === 'boolean')) ||
+            (value[0] === 'x' && value.length === 6 &&
                 (value[3] === null || cachedReason(value[3]) !== undefined) &&
                 value.slice(4).every(item => item === null || typeof item === 'boolean'))) &&
         [ 'p', 'x' ].includes(value[0]) &&
@@ -258,7 +258,7 @@ class DecisionCache {
                 return {
                     verdict: value[0] === 'p' ? 'candidate' : 'exclude',
                     observed_at: new Date(value[2]).toISOString(),
-                    ...Object.fromEntries([ 'single_domain', 'shopping_signals', 'referral_signals' ]
+                    ...Object.fromEntries([ 'single_domain', 'shopping_signals' ]
                         .map((field, index) => [ field, value[index + (value[0] === 'p' ? 3 : 4)] ])
                         .filter(([ , measured ]) => typeof measured === 'boolean')),
                     ...(value[0] === 'x' && value[3] !== null ? { reasons: [ cachedReason(value[3]) ] } : {}),
@@ -293,7 +293,7 @@ class DecisionCache {
                 if ( decision.verdict === 'exclude' ) {
                     value.push(reasonCode(decision.reasons) || null);
                 }
-                value.push(...[ 'single_domain', 'shopping_signals', 'referral_signals' ]
+                value.push(...[ 'single_domain', 'shopping_signals' ]
                     .map(field => typeof decision[field] === 'boolean' ? decision[field] : null));
                 if ( value[1] <= day ) { continue; }
                 const previous = entries.get(key);
