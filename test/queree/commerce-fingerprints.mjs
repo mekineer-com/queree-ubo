@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import assert from 'node:assert/strict';
 import { contributionObservation } from '../../src/js/queree/contribution-core.js';
 import { createHash } from 'node:crypto';
+import { detect } from '../../src/js/queree/vendor/opentechalyzer/detect/engine.js';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import process from 'node:process';
@@ -14,6 +15,16 @@ const root = new URL('../../', import.meta.url);
 const read = path => readFileSync(new URL(path, root), 'utf8');
 const digest = payload => createHash('sha256').update(payload).digest('hex');
 assert.equal(commerceFingerprintsSHA256, digest(JSON.stringify(commerceFingerprints)));
+const signalsFrom = code => JSON.parse(JSON.stringify(vm.runInNewContext(
+    code + '; globalThis.__quereeCommerceSignals'
+)));
+const signalsFor = fingerprints => ({
+    dom: [ ...new Set(fingerprints.flatMap(item => item.dom || [])) ],
+    js: [ ...new Set(fingerprints.flatMap(item => Object.keys(item.js || {}))) ],
+});
+assert.deepEqual(signalsFrom(read('src/js/queree/vendor/commerce-signals.js')),
+    signalsFor(commerceFingerprints));
+assert.ok(commerceFingerprints.every(item => item.dom === undefined && item.requestHost === undefined));
 
 const controller = read('src/js/queree/controller.js');
 const profileCode = controller.slice(
@@ -39,16 +50,26 @@ try {
     mkdirSync(technologies, { recursive: true });
     writeFileSync(join(upstream, 'package.json'), '{"type":"module"}');
     writeFileSync(join(upstream, 'dist/fingerprints/external.js'),
-        'export const convertWappalyzerTech = (name, value) => ({ name, ...value });');
-    writeFileSync(join(upstream, 'dist/fingerprints/index.js'),
-        'export const BUILTIN_FINGERPRINTS = [];');
+        'export const convertWappalyzerTech = (name, value) => ({ name, ...value, ' +
+        'scriptSrc: [...(value.scripts || []), ...(value.scriptSrc || [])], requestHost: value.xhr });');
     for ( const shard of '_abcdefghijklmnopqrstuvwxyz' ) {
         writeFileSync(join(technologies, `${shard}.json`), '{}');
     }
-    const technology = { categories: [ 'ecommerce' ], html: [ 'first', 'second' ] };
+    const technology = {
+        categories: [ 'ecommerce', 'cms' ], html: [ 'first', 'second' ],
+        scriptSrc: [ 'store-cdn' ], scripts: [ 'storeSourceMarker' ],
+        xhr: [ 'xhr.example' ], dom: { link: { text: 'store' } },
+        js: { 'Store.version': '', sharedGlobal: '' }, requires: [ 'Dependency' ],
+    };
     const generate = (name, space) => {
-        writeFileSync(join(technologies, 'a.json'), JSON.stringify({ Store: technology }, null, space));
-        const output = join(temporary, `${name}.js`);
+        writeFileSync(join(technologies, 'a.json'), JSON.stringify({
+            Store: technology,
+            Dependency: { categories: [ 'cms' ], js: { 'Dependency.ready': '', sharedGlobal: '' } },
+            Kajabi: { categories: [ 'ecommerce' ] },
+            Zapiet: { categories: [ 'ecommerce' ] },
+        }, null, space));
+        mkdirSync(join(temporary, name));
+        const output = join(temporary, name, 'commerce-fingerprints.js');
         execFileSync(process.execPath, [
             new URL('tools/make-queree-commerce-fingerprints.mjs', root).pathname,
             upstream, temporary, output,
@@ -57,24 +78,42 @@ try {
         const payload = module.split('export default ')[1].slice(0, -2);
         const sha256 = module.match(/commerceFingerprintsSHA256 = '([a-f0-9]{64})'/)[1];
         assert.equal(sha256, digest(payload));
-        return { module, payload, profile: profileFor(sha256) };
+        const fingerprints = JSON.parse(payload);
+        const signals = signalsFrom(readFileSync(join(temporary, name, 'commerce-signals.js'), 'utf8'));
+        assert.deepEqual(signals, signalsFor(fingerprints));
+        assert.deepEqual(signals, {
+            dom: [], js: [ ...Object.keys(technology.js), 'Dependency.ready' ],
+        });
+        assert.deepEqual(fingerprints[0].scriptSrc, technology.scriptSrc);
+        assert.deepEqual(fingerprints[0].scriptContent, technology.scripts);
+        assert.ok(fingerprints.every(item => item.dom === undefined && item.requestHost === undefined));
+        assert.deepEqual(fingerprints.map(item => item.name), [ 'Store', 'Kajabi', 'Zapiet', 'Dependency' ]);
+        return { module, payload, signals, profile: profileFor(sha256) };
     };
     const original = generate('original');
     const unchanged = generate('unchanged', 2);
     assert.equal(unchanged.module, original.module, 'Input formatting/output path must not affect the digest');
+    assert.deepEqual(unchanged.signals, original.signals);
     technology.html[0] = 'changed';
     const changed = generate('changed');
     technology.html.reverse();
     const reordered = generate('reordered');
+    delete technology.js['Store.version'];
+    technology.js['Store.nextVersion'] = '';
+    const differentSignals = generate('different-signals');
+    assert.notDeepEqual(differentSignals.signals, reordered.signals);
     const policy = value => decisionPolicyFingerprint(value.profile, {});
-    const compatibility = async value => (await sharedDecisionCompatibility(value.profile)).commercial_store;
+    const compatibility = async value => (await sharedDecisionCompatibility(value.profile)).shopping_signals;
+    assert.equal(typeof await compatibility(original), 'string');
     assert.equal(await policy(unchanged), await policy(original));
     assert.equal(await compatibility(unchanged), await compatibility(original));
-    for ( const next of [ changed, reordered ] ) {
+    for ( const next of [ changed, reordered, differentSignals ] ) {
         assert.notEqual(await policy(next), await policy(original));
         assert.notEqual(await compatibility(next), await compatibility(original));
     }
     assert.notEqual(await policy(reordered), await policy(changed), 'Rule order is detection-significant');
+    assert.notEqual(await compatibility(differentSignals), await compatibility(reordered),
+        'Changed probe paths must invalidate shared shopping observation compatibility');
     const legacy = { profile: { ...original.profile, fingerprints: original.profile.fingerprints.source } };
     assert.notEqual(await policy(legacy), await policy(original));
     assert.notEqual(await compatibility(legacy), await compatibility(original));
@@ -84,40 +123,85 @@ try {
 console.log('Passed: generated payload SHA256 is stable and invalidates local/shared cache compatibility on payload changes');
 
 const url = 'https://personal.example/page';
-const evidence = Array.from({ length: 5 }, (_, index) => ({
-    source: 'html', subject: 'HTML',
-    match: index === 0 ? 'store marker' : 'm'.repeat(1000),
-    pattern: index === 0 ? 'store.*marker' : 'p'.repeat(1000),
-}));
-const detection = { name: 'Store', confidence: 55, evidence };
+const bundle = {
+    url, finalUrl: url, headers: {}, setCookies: [], html: '',
+    scriptSrcs: [], scriptContents: [], stylesheetSrcs: [], cssContents: [],
+    metas: {}, requestHosts: [], jsGlobals: {}, domSelectors: new Set(),
+    dns: { txt: [], mx: [], cname: [], ns: [] }, certSubdomains: [],
+    npmDeps: [], probes: {},
+};
+const namesFor = observations => detect(commerceFingerprints, {
+    ...bundle, ...observations,
+}, 50).filter(item => item.categories.includes('ecommerce')).map(item => item.name);
+for ( const brand of [
+    'Shopify', 'WooCommerce', 'BigCommerce', 'Magento', 'PrestaShop',
+    'OpenCart', 'Squarespace', 'Wix', 'Ecwid', 'Weebly', 'Drupal Commerce',
+    'Kajabi', 'Zapiet',
+] ) {
+    assert.deepEqual(namesFor({ html: `<article>I wrote about ${brand}, not a shop.</article>` }), [], brand);
+}
+for ( const [ name, observations ] of [
+    [ 'Shopify', { scriptSrcs: [ 'https://cdn.shopify.com/storefront.js' ] } ],
+    [ 'Shopify', { scriptContents: [ 'var shopifyTag = true;' ] } ],
+    [ 'Shopify', { headers: { 'x-shopify-stage': 'production' } } ],
+    [ 'BigCommerce', { jsGlobals: { bigcommerce_config: 'defined' } } ],
+    [ 'WooCommerce', { metas: { generator: 'WordPress 6.8' }, jsGlobals: { woocommerce_params: 'defined' } } ],
+    [ '1C-Bitrix', { headers: { 'x-powered-cms': 'Bitrix Site Manager' } } ],
+    [ 'Kajabi', { jsGlobals: { Kajabi: 'defined' } } ],
+    [ 'Zapiet', { scriptSrcs: [ 'https://app.zapiet.com/widget.js' ] } ],
+] ) {
+    assert.ok(namesFor(observations).includes(name), name);
+}
+assert.deepEqual(namesFor({ scriptSrcs: [ 'https://personal.example/shopifyTag.js' ] }), []);
+assert.deepEqual(namesFor({ requestHosts: [ 'store.myshopify.com' ] }), []);
+// Known weak upstream rules remain data, not per-product exceptions.
+assert.ok(namesFor({ finalUrl: 'https://personal.example/wcs/article' }).includes('HCL Commerce'));
+assert.ok(namesFor({ jsGlobals: { amzn: 'defined' } }).includes('Amazon Webstore'));
+console.log('Passed: 13 brand mentions rejected; 8 genuine software controls recognized; source text, URLs and XHR hosts stay distinct');
+
+let detections = [];
 const state = { url, sponsoredLinks: [], outboundURLs: [], activeCommerce: [] };
+const selectCommerceDetection = vm.runInNewContext(controller.slice(
+    controller.indexOf('function selectCommerceDetection('),
+    controller.indexOf('async function completed(')
+) + '; selectCommerceDetection');
 const commerceDecision = vm.runInNewContext(controller.slice(
     controller.indexOf('async function commerceDecision('),
     controller.indexOf('function selectCommerceDetection(')
 ) + '; commerceDecision', {
     browser: { tabs: { executeScript: async () => [ state ] } },
     affiliateReferralEvidence: () => ({ count: 0 }), affiliateReferralThreshold: 3,
-    detect: () => [ detection ], commerceFingerprints, commerceConfidence: 50,
-    selectCommerceDetection: () => detection,
+    detect: () => detections, commerceFingerprints, commerceConfidence: 50,
+    selectCommerceDetection,
 });
-const reason = await commerceDecision({
-    tabId: 1, navigationId: 1, loaded: true, url, requestHosts: new Set(),
-}, 1, url);
-assert.equal(reason.evidence.length, 3);
-for ( const [ index, item ] of reason.evidence.entries() ) {
-    assert.equal(item.source, evidence[index].source);
-    assert.equal(item.subject, evidence[index].subject);
-    assert.equal(item.match, evidence[index].match.slice(0, 256));
-    assert.equal(item.pattern, evidence[index].pattern.slice(0, 256));
+const genericCart = { name: 'Cart Functionality', categories: [ 'ecommerce' ] };
+const software = { name: 'Store', categories: [ 'ecommerce' ] };
+assert.equal(selectCommerceDetection([ genericCart, software ]), software);
+assert.equal(selectCommerceDetection([ genericCart ]), undefined);
+for ( const [ softwareDetections, activeCommerce, expected ] of [
+    [ [ software ], [], true ],
+    [ [], [ 'merchant-offer' ], true ],
+    [ [], [], false ],
+    [ [ genericCart ], [ 'cart' ], false ],
+] ) {
+    detections = softwareDetections;
+    state.activeCommerce = activeCommerce;
+    const observation = await commerceDecision({
+        tabId: 1, navigationId: 1, loaded: true, url, requestHosts: new Set(),
+    }, 1, url);
+    assert.deepEqual(JSON.parse(JSON.stringify(observation)), {
+        kind: 'shopping_signals', shopping_signals: expected,
+    });
+    const shared = contributionObservation({
+        url, verdict: 'candidate', observed_at: new Date(1000).toISOString(),
+        shopping_signals: observation.shopping_signals,
+        document: {
+            schema: 1, url, title: 'Personal page', body: 'Fictional page content.',
+            extraction_version: 'test', truncated: false,
+            indexing_directives: { complete: true, meta_robots: [], x_robots_tag: [] },
+        },
+    }, {});
+    assert.equal(shared.decision.shopping_signals, expected);
+    assert.deepEqual(shared.decision.reasons, []);
 }
-const shared = contributionObservation({
-    url, verdict: 'exclude', observed_at: new Date(1000).toISOString(), reasons: [ reason ],
-}, {});
-assert.deepEqual(shared.decision.reasons, [ { kind: 'commercial_store' } ]);
-const results = read('src/js/queree/search-results.js');
-const exclusionLabel = vm.runInNewContext(results.slice(
-    results.indexOf('    function exclusionLabel('),
-    results.indexOf('    function apply(')
-) + '; exclusionLabel');
-assert.equal(exclusionLabel({ reasons: [ reason ] }, false, {}), 'Storefront');
-console.log('Passed: commerce diagnostics retain bounded match/pattern details without exposing them in shared reasons or public labels');
+console.log('Passed: software or product offers produce shareable shopping observations, not intrinsic exclusion reasons; generic cart alone does not qualify');
