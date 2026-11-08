@@ -38,6 +38,7 @@ const profileFor = sha256 => vm.runInNewContext(profileCode, {
     urlPatternMatcher: {}, promotionSources: [], corporateDomainLists: [],
     institutionalDomainLists: [], restrictedSourceNamespaces: [],
     publicInterestDomainLists: [],
+    requiredMalwareLists: [ 'ublock-badware', 'urlhaus-1' ],
 });
 assert.equal(profileFor(commerceFingerprintsSHA256).fingerprints.sha256, commerceFingerprintsSHA256);
 

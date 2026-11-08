@@ -11,6 +11,8 @@ export const requiredLists = [
     popupAdsAssetKey,
 ];
 
+export const requiredMalwareLists = [ 'ublock-badware', 'urlhaus-1' ];
+
 export const eligibilityExceptions = [
     '@@||google-analytics.com^',
     '@@||stats.g.doubleclick.net^',
@@ -62,5 +64,7 @@ export async function initializeAdProfileAssets(ublock, assets) {
     }
     // Also initialize native bad-list data when ordinary filters used a selfie.
     await ublock.getAvailableLists();
-    for ( const key of requiredLists ) { ublock.quereeFilterLists.add(key); }
+    for ( const key of [ ...requiredLists, ...requiredMalwareLists ] ) {
+        ublock.quereeFilterLists.add(key);
+    }
 }

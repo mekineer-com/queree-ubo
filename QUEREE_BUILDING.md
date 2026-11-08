@@ -41,6 +41,9 @@ and label placement. `--shopping-only` checks software-only and product-offer-on
 signals, ordinary reference links, an ordinary page, independent sponsored
 links and advertising, setting changes without
 reinspection, cache reuse, contribution metadata and container cleanup.
+`--malware-only` loads the full badware/URLhaus profile with the ordinary lists
+deselected, then checks isolated malware matches and harmless controls on local
+test pages. It does not visit real malware addresses.
 The full suite also checks recovery after a temporary 403.
 On RAM-capped hosts, URLhaus cold compilation can dominate the startup peak.
 Omit it only from the test profile's `selectedFilterLists` when testing unrelated

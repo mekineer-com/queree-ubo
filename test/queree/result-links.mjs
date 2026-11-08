@@ -123,7 +123,7 @@ const scriptletFiltering=readFileSync(root + '/src/js/scriptlet-filtering.js','u
 const inspectionContext=readFileSync(root + '/src/js/queree/inspection-context.js','utf8');
 const inspectionHistory=readFileSync(root + '/src/js/queree/inspection-history.js','utf8');
 const startup=readFileSync(root + '/src/js/start.js','utf8');
-assert.equal(decisionPolicyRevision, 'queree-policy-23');
+assert.equal(decisionPolicyRevision, 'queree-policy-24');
 assert.deepEqual(communityDomains, [
     'facebook.com', 'linkedin.com', 'reddit.com', 'twitter.com', 'x.com', 'youtube.com',
 ]);
@@ -1462,6 +1462,7 @@ console.log('Passed: stale scan completions preserve the replacement across ever
             controller.indexOf('function resetProfile(')) +
         ';({ inspectResults, updateSourceLocation, cancelSource })', {
             sourceStates, sourceJobs, maxAwaySearches: 2, policyGeneration: 0,
+            getMalwareGeneration: () => 0,
             inspectionTabs: new Map(), µb: { isReadyPromise: Promise.resolve() },
             setInspectionHistoryEnabled() {},
             settings: () => ({ enabled: true }), recoverInspectionTabs() {},
@@ -1572,6 +1573,7 @@ const challengePatterns = vm.runInNewContext(controller.slice(
 ) + ';({ challengeTitle, challengeURL })');
 const captureCandidate = vm.runInNewContext('(' + candidateRecordCode + ')', {
     ...challengePatterns,
+    malwareDecision: () => undefined,
     browser: { tabs: {
         executeScript: async () => {
             captureCalls += 1;
@@ -1789,6 +1791,9 @@ function recoveryFixture(targetURL = url) {
             controller.indexOf('browser.tabs.onRemoved.addListener(')) +
         ';({ clearRecovery, resumeAfterChallenge, recoverBeforeFailure, candidateRecord, finish, completed, scheduleCompletion, cancelJobs, filterInspectionRequest, filterInspectionHeaders, inspectionRequestFinished })', {
             ...clock, URL, withoutTextDirective, domainFromHostname,
+            matchMalwareRequest: () => ({ result: 0 }),
+            matchMalwareHeaders: () => ({ result: 0 }),
+            malwareDecision: () => undefined,
             isLANAddress: () => false,
             browser: {
                 tabs: {
@@ -3122,6 +3127,9 @@ const bundledContext = {
     releaseIdleProfile() {},
     searchPageURL: value => value,
     loadEngine: async () => {},
+    loadMalwareEngine: async () => {},
+    getMalwareGeneration: () => 0,
+    malwareDecision: () => undefined,
     deterministicProfile: {},
     safetyExclusionReasons: () => [],
     decisionPolicyFingerprint: async () => bundledFingerprint,
@@ -3334,8 +3342,9 @@ for ( const [ url, kind ] of [
     for ( const verdict of [ undefined, 'candidate', 'exclude' ] ) {
         const prepare = vm.runInNewContext(`(${safetyPrepareCode})`, {
             getContributionEpoch: () => undefined, safetyExclusionReasons: safetyExclusions,
+            malwareDecision: () => undefined,
             record: (item, verdict, reasons) => ({ ...item, verdict, reasons }),
-            useDecisionCache: true, cacheFingerprint: 'policy-23',
+            useDecisionCache: true, cacheFingerprint: 'policy-24',
             decisionCache: { getObservation: async () => verdict === undefined ? undefined : {
                 verdict, reasons: [ { kind: 'commercial_store' } ], observed_at: new Date(1000).toISOString(),
             } },
@@ -3364,6 +3373,8 @@ const redirectHooks = vm.runInNewContext(
         controller.indexOf('function cancelJobs(')).replace(/^export /gm, '') +
     ';({ filterInspectionRequest, filterInspectionHeaders, scheduleCompletion, inspectionRequestFinished })', {
         inspectionTabs: redirectTabs, Date, URL, settleDelay: 3000,
+        matchMalwareRequest: () => ({ result: 0 }),
+        matchMalwareHeaders: () => ({ result: 0 }),
         setTimeout: callback => { redirectTimers.set(++nextRedirectTimer, callback); return nextRedirectTimer; },
         clearTimeout: id => redirectTimers.delete(id),
         completed: () => { redirectDecision = 'completed'; },
@@ -3947,10 +3958,12 @@ console.log('Passed: sponsored links exclude while ordinary Spotify and newslett
 
 {
     const resets = [];
+    let malwareResets = 0;
     const state = {
         engineReady: Promise.resolve(),
         sourceStates: new Map([[1, { pending: true }]]),
         settings: () => ({ enabled: false }),
+        resetMalwareEngine: () => { malwareResets += 1; },
         resetProfile: kind => {
             resets.push(kind);
             state.engineReady = undefined;
@@ -3962,11 +3975,14 @@ console.log('Passed: sponsored links exclude while ordinary Spotify and newslett
     ) + ';releaseIdleProfile', state);
     release();
     assert.equal(resets.length, 0, 'Disabling cannot cancel accepted work');
+    assert.equal(malwareResets, 0);
     state.sourceStates.get(1).pending = false;
     release();
     assert.deepEqual(resets, ['filtering_disabled']);
+    assert.equal(malwareResets, 1, 'Idle disabling releases both isolated engines');
+    state.engineReady = undefined;
     release();
-    assert.equal(resets.length, 1, 'The idle engine is released only once');
+    assert.equal(malwareResets, 2, 'Release malware even if the advertising engine never loaded');
 }
 
 {

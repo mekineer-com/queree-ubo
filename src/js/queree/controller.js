@@ -37,9 +37,23 @@ import {
     listedSourceDomainReasons,
     loadDomainIndex,
 } from './domain-index.js';
-import { eligibilityExceptions, initializeAdProfileAssets, requiredLists } from './ad-profile.js';
+import { eligibilityExceptions, initializeAdProfileAssets, requiredLists, requiredMalwareLists } from './ad-profile.js';
 import { enqueueObservations, getContributionEpoch, lookupSharedObservations } from './contribution.js';
+import {
+    getMalwareGeneration,
+    loadMalwareEngine,
+    matchMalwareHeaders,
+    matchMalwareRequest,
+    refreshMalwareEngine,
+    resetMalwareEngine,
+} from './malware-profile.js';
 import { listedPromotionalURLReasons, urlPatternMatcher } from './website-lists.js';
+import {
+    loadPolicyFrame,
+    policyCommand,
+    policyFrame,
+    waitForPolicyEngine,
+} from './policy-frame.js';
 import {
     markInspectionTab,
     startInspectionTabRecovery,
@@ -97,6 +111,7 @@ const deterministicProfile = {
         source: 'webappanalyzer:d91f7e510e93457041bea874e8a9ffb011e3e4fe',
         sha256: commerceFingerprintsSHA256,
     },
+    malware_lists: requiredMalwareLists,
     shopping_lists: shoppingDomainLists.map(item => ({
         name: item.name,
         sha256: item.sha256,
@@ -169,57 +184,6 @@ function settings() {
             )
         ),
     };
-}
-
-function policyFrame() {
-    return document.querySelector('#quereePolicyEngine')?.contentWindow;
-}
-
-async function waitForPolicyEngine() {
-    let state = 'frame missing';
-    for ( let i = 0; i < 200; i++ ) {
-        const frame = policyFrame();
-        let bootstrap;
-        if ( frame !== undefined ) {
-            bootstrap = frame.document.documentElement.dataset.quereeBootstrap;
-            state = `${frame.location.href} (${frame.document.readyState}; ${bootstrap || 'not started'})`;
-        }
-        if ( bootstrap?.startsWith('error: ') ) {
-            throw new Error(bootstrap.slice(7));
-        }
-        if ( bootstrap === 'ready' ) { return frame; }
-        await new Promise(resolve => setTimeout(resolve, 25));
-    }
-    throw new Error(`Quer.ee policy frame did not load: ${state}`);
-}
-
-async function loadPolicyFrame(frame, details) {
-    const root = frame.document.documentElement;
-    root.dataset.quereeLoadState = '';
-    frame.postMessage({ what: 'load', ...details }, location.origin);
-    for ( let i = 0; i < 1200; i++ ) {
-        const state = root.dataset.quereeLoadState;
-        if ( state === 'ready' || state === 'error' ) {
-            const result = JSON.parse(root.dataset.quereeLoadResult || '{}');
-            if ( result.error ) { throw new Error(result.error); }
-            return result;
-        }
-        await new Promise(resolve => setTimeout(resolve, 25));
-    }
-    throw new Error('Quer.ee policy profile did not finish loading');
-}
-
-function policyCommand(command) {
-    const frame = policyFrame();
-    const root = frame.document.documentElement;
-    root.dataset.quereeCommand = JSON.stringify(command);
-    root.dataset.quereeResponse = '';
-    const event = frame.document.createEvent('Event');
-    event.initEvent('quereePolicyCommand', false, false);
-    root.dispatchEvent(event);
-    const response = JSON.parse(root.dataset.quereeResponse || '{}');
-    if ( response.error ) { throw new Error(response.error); }
-    return response;
 }
 
 async function sha256(parts) {
@@ -377,6 +341,14 @@ async function candidateRecord(job, navigationId, url) {
         job.contentReadyAt = undefined;
         scheduleCompletion(job);
         return;
+    }
+    try {
+        const decision = malwareDecision(job, withoutTextDirective(tab.url));
+        if ( decision !== undefined ) { return decision; }
+    } catch (reason) {
+        return record(job, 'unresolved', [ {
+            kind: 'malware_profile_unavailable', detail: String(reason),
+        } ]);
     }
     const result = record(job, 'candidate');
     result.shopping_signals = job.shoppingSignals === true;
@@ -1026,6 +998,7 @@ export async function inspectResults(
         typeof batchId === 'string' && previous?.batchId === batchId &&
         previous.pageURL === pageURL &&
         previous.policyGeneration === policyGeneration &&
+        previous.malwareGeneration === getMalwareGeneration() &&
         previous.captureDocuments === (options.captureDocuments === true)
     ) {
         return previous.promise;
@@ -1033,6 +1006,7 @@ export async function inspectResults(
     cancelSource(sourceTabId, 'source_changed');
     const source = {
         generation: 0, pageURL, batchId, policyGeneration, pending: true,
+        malwareGeneration: getMalwareGeneration(),
         captureDocuments: options.captureDocuments === true,
     };
     sourceStates.set(sourceTabId, source);
@@ -1048,11 +1022,13 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
     const sourceTabId = sourceTab.id;
     const sourceGeneration = source.generation;
     const expectedPolicyGeneration = policyGeneration;
+    const expectedMalwareGeneration = getMalwareGeneration();
     let timedOut = false;
     const staleBatchReason = ( ) => {
         if ( timedOut ) { return 'batch_timeout'; }
         if ( source.generation !== sourceGeneration ) { return 'source_changed'; }
-        if ( policyGeneration !== expectedPolicyGeneration ) {
+        if ( policyGeneration !== expectedPolicyGeneration ||
+            getMalwareGeneration() !== expectedMalwareGeneration ) {
             return 'profile_updated';
         }
     };
@@ -1060,7 +1036,7 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
     let profileTimer;
     try {
         await Promise.race([
-            loadEngine(),
+            loadMalwareEngine().then(() => loadEngine()),
             new Promise((_, reject) => {
                 profileTimer = setTimeout(() => {
                     reject(new Error('Filter profile preparation timed out'));
@@ -1068,9 +1044,15 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
             }),
         ]);
     } catch (reason) {
-        return items.map(item => record(item, 'unresolved', [
-            { kind: 'profile_unavailable', detail: reason instanceof Error ? reason.message : profileFailure },
-        ]));
+        return items.map(item => {
+            try {
+                const decision = malwareDecision(item);
+                if ( decision !== undefined ) { return decision; }
+            } catch { }
+            return record(item, 'unresolved', [
+                { kind: 'profile_unavailable', detail: reason instanceof Error ? reason.message : profileFailure },
+            ]);
+        });
     } finally {
         clearTimeout(profileTimer);
     }
@@ -1098,6 +1080,14 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
     try {
         const prepared = await Promise.all(items.map(async rawItem => {
             const item = { ...rawItem, contributionEpoch: getContributionEpoch() };
+            try {
+                const decision = malwareDecision(item);
+                if ( decision !== undefined ) { return { decision }; }
+            } catch (reason) {
+                return { decision: record(item, 'unresolved', [ {
+                    kind: 'malware_profile_unavailable', detail: String(reason),
+                } ]) };
+            }
             const adultReasons = safetyExclusionReasons(item.url);
             if ( adultReasons.length !== 0 ) {
                 const decision = record(item, 'exclude', adultReasons);
@@ -1296,6 +1286,22 @@ function advertisingReason(fctxt, match) {
     };
 }
 
+function malwareReason(url, match, type = 'main_frame') {
+    return { kind: 'malware', rule: match.raw, request_url: url, request_type: type };
+}
+
+function malwareDecision(item, url = item.url) {
+    const requestURL = url.split('#', 1)[0];
+    const match = matchMalwareRequest({
+        url: requestURL, type: 'main_frame', method: 'GET',
+        frameId: 0, parentFrameId: -1,
+        originURL: requestURL, tabOriginURL: requestURL,
+    });
+    if ( match.result === 1 ) {
+        return { ...record(item, 'exclude', [ malwareReason(requestURL, match) ]), url, final_url: url };
+    }
+}
+
 export function filterInspectionRequest(fctxt, details, replay = false) {
     const { requestId } = details;
     const job = inspectionTabs.get(fctxt.tabId);
@@ -1318,6 +1324,23 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
         } catch {
         }
         job.lastNetworkActivity = Date.now();
+    }
+    try {
+        const url = replay ? details.url : fctxt.url;
+        const match = matchMalwareRequest({ ...contextDetails(fctxt), url });
+        if ( match.result === 1 ) {
+            if ( current ) {
+                finish(job, exclusionRecord(job, [ malwareReason(url, match, fctxt.type) ]));
+            }
+            return { cancel: true };
+        }
+    } catch (reason) {
+        if ( current ) {
+            finish(job, record(job, 'unresolved', [ {
+                kind: 'malware_profile_unavailable', detail: String(reason),
+            } ]));
+        }
+        return { cancel: true };
     }
     if ( replay === false && fctxt.isRootDocument() && excludeDestination(job, fctxt.url) ) {
         return { cancel: true };
@@ -1343,9 +1366,6 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
     if ( details.aliasURL === undefined && match?.redirectURL !== undefined ) {
         return { redirectUrl: match.redirectURL };
     }
-    if ( match?.result === 2 && fctxt.isRootDocument() === false ) {
-        return { cancel: false };
-    }
 }
 
 export function filterInspectionHeaders(
@@ -1363,6 +1383,22 @@ export function filterInspectionHeaders(
     const current = requestFromDestination(job, fctxt, details) && (
         fctxt.type === 'websocket' || job.requests.has(requestId)
     );
+    try {
+        const match = matchMalwareHeaders(contextDetails(fctxt), responseHeaders, requestHeaders);
+        if ( match.result === 1 ) {
+            if ( current ) {
+                finish(job, exclusionRecord(job, [ malwareReason(fctxt.url, match, fctxt.type) ]));
+            }
+            return { cancel: true };
+        }
+    } catch (reason) {
+        if ( current ) {
+            finish(job, record(job, 'unresolved', [ {
+                kind: 'malware_profile_unavailable', detail: String(reason),
+            } ]));
+        }
+        return { cancel: true };
+    }
     let downloadable = false;
     if ( current && fctxt.isRootDocument() ) {
         job.statusCode = statusCode;
@@ -1589,20 +1625,25 @@ function updateSourceLocation(tabId, url) {
 }
 
 function releaseIdleProfile() {
-    if ( settings().enabled || engineReady === undefined ) { return; }
+    if ( settings().enabled ) { return; }
     for ( const source of sourceStates.values() ) {
         if ( source.pending ) { return; }
     }
+    resetMalwareEngine();
     resetProfile('filtering_disabled');
 }
 
-function resetProfile(kind, detail = '') {
-    policyGeneration += 1;
+function cancelInspectionJobs(kind, detail = '') {
     const jobs = new Set();
     for ( const source of sourceJobs.values() ) {
         for ( const job of source ) { jobs.add(job); }
     }
     cancelJobs(jobs, kind, detail);
+}
+
+function resetProfile(kind, detail = '') {
+    policyGeneration += 1;
+    cancelInspectionJobs(kind, detail);
     policyFrame()?.postMessage({ what: 'reset' }, location.origin);
     engineReady = undefined;
     profile = undefined;
@@ -1777,6 +1818,13 @@ browser.storage.onChanged.addListener((changes, area) => {
 onBroadcast(message => {
     if ( message.what === 'staticFilteringDataChanged' ) {
         refreshProfile(message);
+        refreshMalwareEngine(message).then(changed => {
+            if ( changed === false ) { return; }
+            cancelInspectionJobs('malware_profile_updated');
+        }).catch(() => {
+            resetMalwareEngine();
+            cancelInspectionJobs('malware_profile_unavailable');
+        });
     }
 });
 

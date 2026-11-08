@@ -43,7 +43,9 @@ Each entry stores a URL hash, verdict, observation time and expiry day. It can
 also store single-domain and shopping observations or
 a short exclusion reason. Advertising signals
 and Shopping signals are on by default; disabling them changes which results are hidden, not index admission
-or the stored observations. Adult and fake-store/scam exclusions remain mandatory.
+or the stored observations. Adult, fake-store/scam and malware exclusions remain mandatory.
+Malware checks run locally before cached decisions and during inspections;
+their exclusions are rechecked rather than cached or shared with Quer.ee.
 It stores neither
 the plaintext URL, rule details nor later access times. Someone able to read the
 browser profile can still test guessed URLs against their hashes. Entries expire

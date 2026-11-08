@@ -8,6 +8,7 @@ import {
     popupAdsAssetKey,
     preserveAdProfileFallbacks,
     requiredLists,
+    requiredMalwareLists,
 } from '../../src/js/queree/ad-profile.js';
 import { FilteringContext } from '../../src/js/filtering-context.js';
 import { LineIterator } from '../../src/js/text-utils.js';
@@ -31,6 +32,8 @@ const assets = {
     [popupAdsAssetKey]: 'assets/queree/popupads.txt',
 };
 assert.deepEqual(requiredLists, Object.keys(assets), 'All approved advertising inputs are required');
+assert.deepEqual(requiredMalwareLists, [ 'ublock-badware', 'urlhaus-1' ]);
+const maintainedLists = [ ...requiredLists, ...requiredMalwareLists ];
 const compilerAPI = { setTimeout() {} };
 runInNewContext(between(read('platform/common/vapi-common.js'),
     'vAPI.webextFlavor =', 'vAPI.download ='), {
@@ -213,8 +216,9 @@ let resourcesInvalidated = 0;
 const selected = Object.freeze([ 'ordinary', 'easylist' ]);
 const native = {
     userSettings: { quereeEnabled: true },
-    quereeFilterLists: new Set(requiredLists),
-    availableFilterLists: { ordinary: {}, easylist: {}, 'spa-0': { off: true }, unused: {} },
+    quereeFilterLists: new Set(maintainedLists),
+    availableFilterLists: { ordinary: {}, easylist: {}, 'spa-0': { off: true },
+        'ublock-badware': { off: true }, 'urlhaus-1': { off: true }, unused: {} },
     selectedFilterLists: selected,
     badLists: new Map(),
     hiddenSettings: { userResourcesLocation: 'unset' },
@@ -251,7 +255,7 @@ const update = (assetKey, content) => native.assetObserver('after-asset-updated'
 });
 
 // The URL asset is absent from selfie metadata; the regional list is present but off.
-for ( const key of [ popupAdsAssetKey, 'spa-0' ] ) {
+for ( const key of [ popupAdsAssetKey, 'spa-0', ...requiredMalwareLists ] ) {
     const compiledKey = `compiled/${key}`;
     cached.set(compiledKey, 'old');
     assert.equal(eligible(key), true, 'Enabled unselected profile feed is in use');
@@ -327,14 +331,14 @@ assert.deepEqual(selected, [ 'ordinary', 'easylist' ]);
 console.log('Passed: native asset observer preserves profile, selection, bad-list and deletion behavior');
 
 for ( const enabled of [ false, true ] ) {
-    const values = new Map([ 'easylist', 'ordinary' ].flatMap(key => [
+    const values = new Map([ 'easylist', 'ordinary', ...requiredMalwareLists ].flatMap(key => [
         [ key, 'raw' ], [ `compiled/${key}`, 'compiled' ],
     ]));
     const persisted = [];
     const state = {
         ...native,
         userSettings: { quereeEnabled: enabled },
-        selectedFilterLists: [ 'easylist', 'ordinary' ],
+        selectedFilterLists: [ 'easylist', 'ordinary', ...requiredMalwareLists ],
     };
     runInNewContext(
         between(storage, 'µb.saveSelectedFilterLists =', 'µb.applyFilterListSelection =') +
@@ -345,8 +349,10 @@ for ( const enabled of [ false, true ] ) {
         }
     );
     await state.saveSelectedFilterLists([]);
-    for ( const key of [ 'easylist', 'compiled/easylist' ] ) {
-        assert.equal(values.has(key), enabled, 'Deselection retains caches only for an enabled profile');
+    for ( const assetKey of [ 'easylist', ...requiredMalwareLists ] ) {
+        for ( const key of [ assetKey, `compiled/${assetKey}` ] ) {
+            assert.equal(values.has(key), enabled, 'Deselection retains caches only for an enabled profile');
+        }
     }
     assert.equal(values.has('ordinary'), false);
     assert.equal(values.has('compiled/ordinary'), false);
@@ -455,7 +461,7 @@ const startup = {
         },
         getCompiledFilterList: async key => {
             assert.equal(badListsReady, true, 'Selfie startup must initialize native bad lists first');
-            assert.deepEqual(Array.from(startup.µb.quereeFilterLists), requiredLists);
+            assert.deepEqual(Array.from(startup.µb.quereeFilterLists), maintainedLists);
             startupEvents.push(key);
             return { assetKey: key, content: 'NETWORK_FILTERS:GOOD' };
         },
@@ -487,6 +493,8 @@ assert.deepEqual(startupEvents, [ 'register', 'native-init' ]);
 assert.equal(startup.µb.quereeFilterLists.size, 0, 'Membership waits for native initialization');
 availability.resolve();
 await initializing;
+assert.deepEqual(Array.from(startup.µb.quereeFilterLists), maintainedLists,
+    'Malware maintenance stays enabled even when its lists are deselected');
 assert.deepEqual(restoredSources, [ 'adguard-generic', 'spa-0' ]);
 assert.deepEqual(startupSources['adguard-generic'].contentURL, [
     'https://ads.example/primary', 'https://ads.example/mirror', assets['adguard-generic'],
@@ -850,7 +858,7 @@ function updaterFixture({ differential = true, failWrite = false, keys = [ 'spa-
     const ublock = {
         ...native,
         userSettings: { quereeEnabled: true },
-        quereeFilterLists: new Set(requiredLists),
+        quereeFilterLists: new Set(maintainedLists),
         availableFilterLists: {},
         selectedFilterLists: Object.freeze([]),
         badLists: new Map(),
@@ -1090,7 +1098,7 @@ console.log('Passed: actual cache wrapper reports backend failures without chang
 console.log('Passed: failed derived cache writes fall back to compiling the saved source');
 
 {
-    const keys = [ 'spa-0', popupAdsAssetKey ];
+    const keys = [ 'spa-0', popupAdsAssetKey, ...requiredMalwareLists ];
     const fixture = updaterFixture({ keys });
     fixture.context.µb.quereeFilterLists.clear();
     fixture.context.engineReady = undefined;

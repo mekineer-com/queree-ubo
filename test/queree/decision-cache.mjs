@@ -479,7 +479,7 @@ for ( const oldEntry of [ [ 'x', day + 180, freshnessTime ],
 {
     const profile = { shopping_lists: [ { name: 'ut1_shopping', sha256: 'a'.repeat(64) } ] };
     const previousFingerprint = createHash('sha256')
-        .update(JSON.stringify([ 1, 'queree-policy-22', profile, sourceControls ])).digest('hex');
+        .update(JSON.stringify([ 1, 'queree-policy-23', profile, sourceControls ])).digest('hex');
     const currentFingerprint = await decisionPolicyFingerprint(profile, sourceControls);
     assert.notEqual(previousFingerprint, currentFingerprint);
     const storage = new MemoryStorage();
@@ -487,7 +487,21 @@ for ( const oldEntry of [ [ 'x', day + 180, freshnessTime ],
     await cache.put([ { url: 'https://old.example/article', verdict: 'candidate' } ], previousFingerprint);
     assert.equal(await cache.getObservation('https://old.example/article', currentFingerprint), undefined);
 }
-console.log('Passed: policy 23 exclusions round-trip optional flags, reject old shapes and ignore policy 22 decisions');
+console.log('Passed: policy 24 exclusions round-trip optional flags, reject old shapes and ignore policy 23 decisions');
+
+for ( const verdict of [ 'candidate', 'exclude' ] ) {
+    for ( const kinds of [ [ 'malware' ], [ 'advertising', 'malware' ],
+        [ 'malware', 'adult_domain' ], [ 'source_category', 'malware' ] ] ) {
+        const storage = new MemoryStorage();
+        const cache = createDecisionCache(storage, { now: () => freshnessTime });
+        const url = 'https://synthetic.example/malware';
+        await cache.put([ { url, verdict, reasons: kinds.map(kind => ({ kind })) } ], fingerprint);
+        assert.equal(await cache.getObservation(url, fingerprint), undefined,
+            'No malware-bearing decision may become a reusable cached observation');
+        assert.equal(await createDecisionCache(storage).count(), 0);
+    }
+}
+console.log('Passed: malware-bearing decisions never enter persistent cache, including mixed reasons');
 
 for ( const mandatory of [ 'scam', 'adult_domain' ] ) {
     for ( const kinds of [ [ 'commercial_store', mandatory ], [ 'advertising', mandatory ],
@@ -555,6 +569,7 @@ for ( const requireSingleDomain of [ false, true ] ) {
     for ( const single_domain of [ undefined, false, true ] ) {
         const observation = { verdict: 'candidate', single_domain, shopping_signals: false, observed_at: new Date(freshnessTime).toISOString() };
         const context = {
+            malwareDecision: () => undefined,
             getContributionEpoch: () => undefined,
             safetyExclusionReasons: () => [],
             sourceDecision: () => undefined, deterministicExclusionReasons: () => [],
@@ -582,6 +597,7 @@ for ( const previousVerdict of [ undefined, 'candidate', 'exclude' ] ) {
         } ], adultFingerprint);
     }
     const context = {
+        malwareDecision: () => undefined,
         getContributionEpoch: () => undefined,
         safetyExclusionReasons: () => [ { kind: 'adult_domain', list: 'hagezi_nsfw', matched_hostname: 'listed.example' } ],
         record: (item, verdict, reasons) => ({

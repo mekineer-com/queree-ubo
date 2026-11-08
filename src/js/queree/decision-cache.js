@@ -279,6 +279,7 @@ class DecisionCache {
             const day = currentDay(this.now);
             const additions = {};
             for ( const decision of decisions ) {
+                if ( decision.reasons?.some(reason => reason.kind === 'malware') ) { continue; }
                 const lifetime = lifetimeDays[decision.verdict];
                 if ( lifetime === undefined ) { continue; }
                 const key = await decisionKey(decision.url, policyFingerprint);

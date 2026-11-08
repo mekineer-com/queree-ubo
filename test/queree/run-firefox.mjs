@@ -33,9 +33,11 @@ const startupOnly = process.argv.includes('--startup-only');
 const singleDomainOnly = process.argv.includes('--single-domain-only');
 const explanationsOnly = process.argv.includes('--explanations-only');
 const shoppingOnly = process.argv.includes('--shopping-only');
+const malwareOnly = process.argv.includes('--malware-only');
 const startupSettings = {
     ...(startupOnly ? { quereeEnabled: false } : {}),
     ...JSON.parse(process.env.QUEREE_TEST_STARTUP_SETTINGS || '{}'),
+    ...(malwareOnly ? { selectedFilterLists: [], autoUpdate: false } : {}),
 };
 const batchTimeoutSlack = 10000;
 
@@ -81,12 +83,32 @@ const singleDomainVisits = new Map();
 const singleDomainResources = new Set();
 const shoppingVisits = new Map();
 const shoppingKinds = [ 'software', 'offer', 'plain', 'referral', 'sponsored', 'ad' ];
+const malwareVisits = new Map();
 
 function page(body, title = 'Fixture') {
     return `<!doctype html><meta charset="utf-8"><title>${title}</title>${body}`;
 }
 
 const server = createServer((request, response) => {
+    if ( request.url?.startsWith('/malware/') ) {
+        malwareVisits.set(request.url, (malwareVisits.get(request.url) || 0) + 1);
+        response.setHeader('content-type', 'text/html; charset=utf-8');
+        if ( request.url === '/malware/redirect' ) {
+            response.writeHead(302, { location: '/malware/root/payload' });
+            response.end();
+        } else if ( request.url === '/malware/header' ) {
+            response.setHeader('x-queree-malware', 'payload');
+            response.end(page('<p>Local header fixture.</p>'));
+        } else if ( request.url === '/malware/script.js' ) {
+            response.setHeader('content-type', 'application/javascript');
+            response.end('window.quereeMalwareScriptExecuted = true;');
+        } else {
+            response.end(page('<p>A fictional personal garden notebook.</p>' +
+                (request.url === '/malware/subresource'
+                    ? '<script src="/malware/script.js"></script>' : ''), 'Local malware control'));
+        }
+        return;
+    }
     if ( request.url?.startsWith('/search-shopping') ) {
         const origin = `http://localhost:${server.address().port}`;
         response.end(page(`<main id="search">${shoppingKinds.map(kind =>
@@ -1065,6 +1087,70 @@ async function waitForValue(endpoint, session, script, accept, timeout = 5000) {
     throw new Error(`Timed out waiting for browser value: ${JSON.stringify(value)}`);
 }
 
+async function runMalwareMode(endpoint, session, extensionURL, origin) {
+    await navigate(endpoint, session, `${extensionURL}/queree.html`);
+    const message = (channel, request) => webdriverRequest(endpoint, `/session/${session}/execute/async`, {
+        script: `const done = arguments[arguments.length - 1];
+            vAPI.messaging.send(${JSON.stringify(channel)}, ${JSON.stringify(request)})
+                .then(done).catch(reason => done({ error: reason.message }));`,
+        args: [],
+    }).then(result => {
+        if ( result?.error ) { throw new Error(result.error); }
+        return result;
+    });
+    const assert = (condition, detail) => { if ( !condition ) { throw new Error(detail); } };
+    const profile = await message('quereeMalwareFixture', { what: 'load' });
+    assert(profile.realLists.map(list => list.key).sort().join(',') === 'ublock-badware,urlhaus-1' &&
+        profile.realLists.every(list => list.filters > 100) && profile.loadedFilters > 100,
+        `Full malware profiles not loaded: ${JSON.stringify(profile)}`);
+    assert(profile.selected.length === 0 && profile.framesReady && profile.framesDistinct,
+        `Independent frames or deselected startup failed: ${JSON.stringify(profile)}`);
+    assert(profile.adException.result === 2 && profile.malwareException.result === 1,
+        `Advertising exception leaked into malware frame: ${JSON.stringify(profile)}`);
+    assert(profile.adLocal.result !== 1 && profile.malwareLocal.result === 1,
+        `Fixture leaked into advertising frame: ${JSON.stringify(profile)}`);
+    let batch = 0;
+    const inspect = async urls => {
+        const results = await message('queree', {
+            what: 'inspectResults', batchId: `malware-native-${++batch}`,
+            items: urls.map((url, id) => ({ id: String(id), url })),
+        });
+        assert(results.length === urls.length, `Incomplete native malware results: ${JSON.stringify(results)}`);
+        return results;
+    };
+    const socialOrigin = origin.replace('localhost', 'community.localhost');
+    const excludedURLs = [ `${origin}/malware/root/payload`, `${origin}/malware/redirect`,
+        `${socialOrigin}/malware/subresource`, `${origin}/malware/header` ];
+    const exclusions = await inspect(excludedURLs);
+    assert(exclusions.every(result => result.verdict === 'exclude' &&
+        result.reasons?.some(reason => reason.kind === 'malware' && reason.rule)),
+    `Native malware enforcement failed: ${JSON.stringify(exclusions)}`);
+    assert((malwareVisits.get('/malware/root/payload') || 0) === 0 &&
+        (malwareVisits.get('/malware/script.js') || 0) === 0,
+    `Blocked local fixture reached the server: ${JSON.stringify([...malwareVisits])}`);
+    const allowedURLs = [ `${origin}/malware/good`, `${origin}/malware/root/payload-clean`, `${origin}/malware/cache` ];
+    const allowed = await inspect(allowedURLs);
+    assert(allowed.every(result => result.verdict === 'candidate'),
+        `Ordinary/path-precision controls failed: ${JSON.stringify(allowed)}`);
+    const accepted = await inspect([ allowedURLs[2] ]);
+    assert(accepted[0].verdict === 'candidate' && accepted[0].cached === true,
+        `Positive cache setup failed: ${JSON.stringify(accepted)}`);
+    const cacheVisits = malwareVisits.get('/malware/cache');
+    const refreshed = await message('quereeMalwareFixture', { what: 'block-cache' });
+    assert(JSON.stringify(refreshed.selected) === JSON.stringify(profile.selected),
+        'Malware profile loading changed ordinary selected lists');
+    const fresh = await inspect([ allowedURLs[2] ]);
+    assert(fresh[0].verdict === 'exclude' && fresh[0].cached !== true &&
+        fresh[0].reasons?.[0]?.kind === 'malware',
+    `Positive cache bypassed fresh root malware check: ${JSON.stringify(fresh)}`);
+    assert(malwareVisits.get('/malware/cache') === cacheVisits, 'Cached malware root was fetched before rejection');
+    const state = await readInspectionState(endpoint, session, extensionURL, [ ...excludedURLs, ...allowedURLs ]);
+    assert(state.inspectionTabs === 0 && state.containers === 0 && state.owned === 0 &&
+        state.cookies === 0 && state.scriptletRegistrations === 0 && state.visits.every(count => count === 0),
+    `Malware fixture leaked inspection resources: ${JSON.stringify(state)}`);
+    console.log(JSON.stringify({ passed: true, malware: { profile, exclusions, allowed, accepted, fresh, cleanup: state } }, null, 2));
+}
+
 await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', resolve);
@@ -1075,7 +1161,7 @@ let session;
 console.error('Firefox fixture: work directory', work);
 try {
     execFileSync('unzip', [ '-q', sourceXPI, '-d', extension ]);
-    if ( startupOnly || process.env.QUEREE_TEST_STARTUP_SETTINGS !== undefined ) {
+    if ( startupOnly || malwareOnly || process.env.QUEREE_TEST_STARTUP_SETTINGS !== undefined ) {
         const startupPath = resolve(extension, 'js/start.js');
         const startup = await readFile(startupPath, 'utf8');
         await writeFile(startupPath,
@@ -1133,6 +1219,60 @@ try {
             .replace('const settleDelay = 3000;', 'const settleDelay = 250;')
             .replace('const scrollInterval = 750;', 'const scrollInterval = 100;')
             .replace('const scrollLimit = 20;', 'const scrollLimit = 3;');
+    }
+    if ( malwareOnly ) {
+        // Test-only channel in the disposable XPI. Keep both complete real feeds;
+        // append small local rules only to the isolated malware frame.
+        fixtureController += `
+const malwareFixtureOrigin = ${JSON.stringify(`http://localhost:${server.address().port}`)};
+const malwareFixtureRules = [
+    '|'+malwareFixtureOrigin+'/malware/root/payload|$all',
+    '|'+malwareFixtureOrigin.replace('localhost', 'community.localhost')+'/malware/script.js|$script',
+    '|'+malwareFixtureOrigin+'/malware/header|$all,header=x-queree-malware:payload',
+    '||googletagmanager.com/queree-malware-fixture$all',
+];
+vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, callback) {
+    if ( sender.privileged !== true ) { return vAPI.messaging.UNHANDLED; }
+    return (async () => {
+        await loadMalwareEngine();
+        await loadEngine();
+        if ( request.what === 'block-cache' ) {
+            malwareFixtureRules.push('|'+malwareFixtureOrigin+'/malware/cache|$all');
+        }
+        const lists = await Promise.all(requiredMalwareLists.map(key => µb.getCompiledFilterList(key)));
+        const before = JSON.stringify(µb.selectedFilterLists);
+        const realLists = lists.map(list => {
+            const block = list.content.match(/#block-start-NETWORK_FILTERS:GOOD\\n([\\s\\S]*?)#block-end-NETWORK_FILTERS:GOOD/);
+            if ( !block ) { throw new Error('Missing full malware feed: '+list.assetKey); }
+            let filters = 0;
+            for ( let i = 0; i < block[1].length; i++ ) {
+                if ( block[1].charCodeAt(i) === 10 ) { filters += 1; }
+            }
+            return { key: list.assetKey, filters };
+        });
+        const malwareFrame = policyFrame('quereeMalwareEngine');
+        const loaded = await loadPolicyFrame(malwareFrame, {
+            compiledLists: [ ...lists.map(list => list.content),
+                µb.compileFilters(malwareFixtureRules.join('\\n'), { assetKey: 'queree-malware-fixture' }) ],
+            pslSelfie: publicSuffixList.toSelfie(),
+        });
+        if ( before !== JSON.stringify(µb.selectedFilterLists) ) { throw new Error('Selected lists changed'); }
+        const details = url => ({ url, method: 'GET', type: 'main_frame', originURL: url, tabOriginURL: url });
+        const exception = { ...details('https://www.googletagmanager.com/queree-malware-fixture'), type: 'script' };
+        const local = details(malwareFixtureOrigin+'/malware/root/payload');
+        return {
+            selected: µb.selectedFilterLists.slice(), realLists, loadedFilters: loaded.filterCount,
+            framesDistinct: malwareFrame !== policyFrame(),
+            framesReady: [ malwareFrame, policyFrame() ].every(frame =>
+                frame.document.documentElement.dataset.quereeLoadState === 'ready'),
+            adException: policyCommand({ what: 'matchRequest', details: exception }),
+            malwareException: matchMalwareRequest(exception),
+            adLocal: policyCommand({ what: 'matchRequest', details: local }),
+            malwareLocal: matchMalwareRequest(local),
+        };
+    })().then(callback).catch(reason => callback({ error: reason.message }));
+} });
+`;
     }
     await writeFile(controllerPath, fixtureController);
     const contributionCorePath = resolve(
@@ -1289,9 +1429,10 @@ try {
         console.log(JSON.stringify({ passed: true, startup: { initial, final, observedSeconds: 60 } }));
     } else {
     await configure(endpoint, session, extensionURL, {
-        userFilters: 'localhost##+js(set-constant, quereePersonalScriptlet, 1)\n',
+        ...(malwareOnly ? {} : { userFilters: 'localhost##+js(set-constant, quereePersonalScriptlet, 1)\n' }),
         settings: {
             autoUpdate: false,
+            ...(malwareOnly ? { quereeIncludeCommunityContributions: true } : {}),
             ...(historyNavigationOnly ? { quereeSimultaneousInspections: 2 } : {}),
             ...(singleDomainOnly ? { quereeSimultaneousInspections: 4 } : {}),
         },
@@ -1303,7 +1444,9 @@ try {
     await sleep(1000);
 
     const origin = `http://localhost:${server.address().port}`;
-    if ( shoppingOnly ) {
+    if ( malwareOnly ) {
+        await runMalwareMode(endpoint, session, extensionURL, origin);
+    } else if ( shoppingOnly ) {
         const defaultEnabled = await execute(endpoint, session, `
             return document.querySelector('[data-setting-name="quereeExcludeShoppingSignals"]')?.checked;
         `);

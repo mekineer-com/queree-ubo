@@ -49,7 +49,7 @@ function harness(options = {}) {
     };
     const inspectionTabs = new Map(options.ordinary ? [] : [[ 1, job ]]);
     const state = {
-        matches: [], pushes: [], ordinary: [], resolutions: [], finishes: [],
+        matches: [], malwareMatches: [], pushes: [], ordinary: [], resolutions: [], finishes: [],
         rootResets: 0, destinationChecks: 0, completions: 0,
     };
     const tabContexts = new Map();
@@ -121,6 +121,10 @@ function harness(options = {}) {
             },
         },
         isInspectionTab: id => inspectionTabs.has(id),
+        matchMalwareRequest(details) {
+            state.malwareMatches.push(details);
+            return options.malwareMatch ? options.malwareMatch(details, job) : { result: 0 };
+        },
         policyCommand({ details }) {
             state.matches.push(details);
             return options.match ? options.match(details, job) : { result: 0 };
@@ -202,18 +206,47 @@ for ( const cname of [ false, true ] ) {
     }
 }
 
-// An explicit profile exception stops DNS just like an ordinary native exception.
+// Advertising exceptions cannot waive malware checks on resolved CNAME/IP data.
 for ( const cached of [ false, true ] ) {
     const excepted = harness({ record: dnsRecord(true), match: () => ({ result: 2 }) });
     const details = request('script');
     if ( cached ) { excepted.cache(details, dnsRecord(true)); }
-    assert.equal((await excepted.dispatch(details)).cancel, false);
-    assert.equal(excepted.state.matches.length, 1);
-    assert.deepEqual(excepted.state.resolutions, []);
+    assert.equal(await excepted.dispatch(details), undefined,
+        'Safe advertising exceptions allow native DNS replay instead of an early explicit return');
+    assert.equal(excepted.state.malwareMatches.at(-1).url, `https://${aliasHost}/`);
+    assert.equal(excepted.state.malwareMatches.at(-1).ipaddress, ip);
+    assert.equal(excepted.state.resolutions.length, cached ? 0 : 1);
+    assert.equal(excepted.job.requests.size, 1);
+    assert.equal(excepted.state.finishes.length, 0, 'A safe excepted resource must not exclude its page');
+    assert.deepEqual(excepted.state.ordinary, [], 'Safe explicit allows never fall through to ordinary uBO');
 }
 const rootException = harness({ record: dnsRecord(true), match: () => ({ result: 2 }) });
 assert.equal(await rootException.dispatch(request()), undefined);
 assert.equal(rootException.state.matches.length, 2);
+
+for ( const cname of [ false, true ] ) {
+    for ( const cached of [ false, true ] ) {
+        for ( const type of [ 'main_frame', 'script', 'sub_frame' ] ) {
+            const h = harness({
+                record: dnsRecord(cname),
+                match: () => ({ result: 2 }),
+                malwareMatch: details => ({
+                    result: Number(cname ? details.url.includes(aliasHost) : details.ipaddress === ip),
+                    raw: 'synthetic-malware-dns-rule',
+                }),
+            });
+            const details = request(type);
+            if ( cached ) { h.cache(details, dnsRecord(cname)); }
+            assert.equal((await h.dispatch(details)).cancel, true,
+                `Malware ${cname ? 'CNAME' : 'IP'} survives advertising exception; ${type}, cached=${cached}`);
+            assert.equal(h.state.finishes.length, 1);
+            assert.equal(h.state.finishes[0].verdict, 'exclude');
+            assert.equal(h.state.finishes[0].reasons[0].kind, 'malware');
+            assert.equal(h.state.finishes[0].reasons[0].rule, 'synthetic-malware-dns-rule');
+            assert.deepEqual(h.state.ordinary, []);
+        }
+    }
+}
 
 const cleanedURL = 'https://publisher.example/clean';
 const cleaned = harness({ match: () => ({ result: 0, redirectURL: cleanedURL }) });
@@ -227,10 +260,10 @@ assert.equal(aliasRedirect.job.destinationURL, pageURL);
 assert.deepEqual(aliasRedirect.state.pushes, [ pageURL ]);
 
 // Resolve an old root only after a new document overwrites the shared context.
-for ( const ownershipRemoved of [ false, true ] ) {
+for ( const [ malware, ownershipRemoved ] of [ [ false, false ], [ false, true ], [ true, false ], [ true, true ] ] ) {
     let resolveDNS;
     const pendingDNS = new Promise(resolve => { resolveDNS = resolve; });
-    const h = harness({ resolveDNS: () => pendingDNS, match: details => ({
+    const h = harness({ resolveDNS: () => pendingDNS, [malware ? 'malwareMatch' : 'match']: details => ({
         result: Number(details.url.includes(aliasHost)), raw: 'late-alias',
     }) });
     const old = request();
@@ -254,7 +287,7 @@ for ( const ownershipRemoved of [ false, true ] ) {
     assert.deepEqual(h.state.ordinary, []);
     assert.deepEqual(h.state.finishes, []);
     if ( ownershipRemoved === false ) {
-        assert.equal(h.state.matches.at(-1).originURL, originFromURI(pageURL));
+        assert.equal(h.state[malware ? 'malwareMatches' : 'matches'].at(-1).originURL, originFromURI(pageURL));
     }
 }
 
