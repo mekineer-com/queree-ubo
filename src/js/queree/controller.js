@@ -98,7 +98,7 @@ const deterministicProfile = {
         source: 'webappanalyzer:d91f7e510e93457041bea874e8a9ffb011e3e4fe',
         sha256: commerceFingerprintsSHA256,
     },
-    affiliate_referral_lists: affiliateReferralLists.map(item => ({
+    referral_lists: affiliateReferralLists.map(item => ({
         name: item.name,
         sha256: item.sha256,
         retrieved_at: item.retrieved_at,
@@ -134,7 +134,6 @@ const decisionCache = createDecisionCache(cacheStorage, {
 });
 
 function affiliateReferralEvidence(urls) {
-    const reasons = new Map();
     let count = 0;
     for ( const url of urls ) {
         const matches = listedDomainReasons(
@@ -144,14 +143,8 @@ function affiliateReferralEvidence(urls) {
         );
         if ( matches.length === 0 ) { continue; }
         count += 1;
-        for ( const reason of matches ) {
-            reasons.set(`${reason.list}:${reason.matched_hostname}`, reason);
-        }
     }
-    return {
-        count,
-        referrals: Array.from(reasons.values()).slice(0, 3),
-    };
+    return { count };
 }
 
 const inspectionTabs = new Map();
@@ -403,6 +396,7 @@ async function candidateRecord(job, navigationId, url) {
     }
     const result = record(job, 'candidate');
     result.shopping_signals = job.shoppingSignals === true;
+    result.referral_signals = job.referralSignals === true;
     result.url = result.final_url = withoutTextDirective(tab.url);
     const hostname = new URL(tab.url).hostname;
     const domain = domainFromHostname(hostname) || hostname;
@@ -639,6 +633,10 @@ async function commerceDecision(job, navigationId, url) {
     let state;
     try {
         await browser.tabs.executeScript(job.tabId, {
+            file: '/js/queree/inspection-dom.js',
+            runAt: 'document_idle',
+        });
+        await browser.tabs.executeScript(job.tabId, {
             file: '/js/queree/vendor/commerce-signals.js',
             runAt: 'document_idle',
         });
@@ -662,16 +660,9 @@ async function commerceDecision(job, navigationId, url) {
         };
     }
     const affiliate = affiliateReferralEvidence(state.outboundURLs);
-    if ( affiliate.count >= affiliateReferralThreshold ) {
-        return {
-            kind: 'affiliate_link',
-            relation: 'repeated_referral_urls',
-            count: affiliate.count,
-            referrals: affiliate.referrals,
-        };
-    }
+    const referralSignals = affiliate.count >= affiliateReferralThreshold;
     if ( state.activeCommerce.includes('merchant-offer') ) {
-        return { kind: 'shopping_signals', shopping_signals: true };
+        return { kind: 'shopping_signals', shopping_signals: true, referral_signals: referralSignals };
     }
     let detections;
     try {
@@ -707,6 +698,7 @@ async function commerceDecision(job, navigationId, url) {
     return {
         kind: 'shopping_signals',
         shopping_signals: selectCommerceDetection(detections) !== undefined,
+        referral_signals: referralSignals,
     };
 }
 
@@ -759,6 +751,10 @@ async function completed(job, navigationId) {
     if ( job.recovery?.reason !== undefined ) { return; }
     let state;
     try {
+        await browser.tabs.executeScript(job.tabId, {
+            file: '/js/queree/inspection-dom.js',
+            runAt: 'document_start',
+        });
         [ state ] = await browser.tabs.executeScript(job.tabId, {
             file: '/js/queree/readiness.js',
             runAt: 'document_start',
@@ -807,6 +803,7 @@ async function completed(job, navigationId) {
     }
     if ( commerce?.kind === 'shopping_signals' ) {
         job.shoppingSignals = commerce.shopping_signals;
+        job.referralSignals = commerce.referral_signals;
     } else if ( commerce !== undefined ) {
         finish(job, record(job, 'unresolved', [ commerce ]));
         return;
@@ -1144,7 +1141,8 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
                 );
                 if ( observation !== undefined && (
                     observation.verdict === 'exclude' ||
-                    (typeof observation.shopping_signals === 'boolean' && (
+                    (typeof observation.shopping_signals === 'boolean' &&
+                        typeof observation.referral_signals === 'boolean' && (
                         currentSettings.requireSingleDomain === false ||
                         typeof observation.single_domain === 'boolean'
                     ))
@@ -1177,6 +1175,7 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
                     const observation = newer ? cached : hit;
                     if ( observation.verdict === 'candidate' && (
                         typeof observation.shopping_signals !== 'boolean' ||
+                        typeof observation.referral_signals !== 'boolean' ||
                         (currentSettings.requireSingleDomain &&
                             typeof observation.single_domain !== 'boolean')
                     ) ) { continue; }
@@ -1230,6 +1229,7 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
                         reasons: result.reasons,
                         single_domain: result.single_domain,
                         shopping_signals: result.shopping_signals,
+                        referral_signals: result.referral_signals,
                     } ], cacheFingerprint)).catch(( ) => { });
                 }
             }
@@ -1250,6 +1250,7 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
                     reasons: result.reasons,
                     single_domain: result.single_domain,
                     shopping_signals: result.shopping_signals,
+                    referral_signals: result.referral_signals,
                 },
             }).catch(( ) => { });
             return result;
@@ -1301,37 +1302,37 @@ function advertisingReason(fctxt, match) {
     };
 }
 
-export function filterInspectionRequest(fctxt, details) {
+export function filterInspectionRequest(fctxt, details, replay = false) {
     const { requestId } = details;
     const job = inspectionTabs.get(fctxt.tabId);
     if ( job === undefined ) { return; }
     if ( job.finished ) { return { cancel: true }; }
-    if ( fctxt.isRootDocument() ) {
+    if ( replay === false && fctxt.isRootDocument() ) {
         resetDestination(job, fctxt.url);
         job.navigationId += 1;
         job.rootRequestId = requestId;
     }
     const current = requestFromDestination(job, fctxt, details);
     // A persistent socket is not an unfinished document request.
-    if ( current && fctxt.type !== 'websocket' ) {
+    if ( replay === false && current && fctxt.type !== 'websocket' ) {
         job.requests.add(requestId);
         clearTimeout(job.settleTimer);
     }
-    if ( current ) {
+    if ( replay === false && current ) {
         try {
             job.requestHosts.add(new URL(fctxt.url).hostname);
         } catch {
         }
         job.lastNetworkActivity = Date.now();
     }
-    if ( fctxt.isRootDocument() && excludeDestination(job, fctxt.url) ) {
+    if ( replay === false && fctxt.isRootDocument() && excludeDestination(job, fctxt.url) ) {
         return { cancel: true };
     }
     let match;
     try {
         match = policyCommand({
             what: 'matchRequest',
-            details: contextDetails(fctxt),
+            details: { ...contextDetails(fctxt), url: replay ? details.url : fctxt.url },
         });
     } catch (reason) {
         if ( current === false ) { return { cancel: true }; }
@@ -1345,10 +1346,12 @@ export function filterInspectionRequest(fctxt, details) {
         if ( current === false ) { return { cancel: true }; }
         return cancelAdvertisingRequest(job, fctxt, match, requestId);
     }
-    if ( match?.redirectURL !== undefined ) {
+    if ( details.aliasURL === undefined && match?.redirectURL !== undefined ) {
         return { redirectUrl: match.redirectURL };
     }
-    return { cancel: false };
+    if ( match?.result === 2 && fctxt.isRootDocument() === false ) {
+        return { cancel: false };
+    }
 }
 
 export function filterInspectionHeaders(
@@ -1394,7 +1397,8 @@ export function filterInspectionHeaders(
                 job.xRobotsTags.push(String(header.value || ''));
             }
             if ( name === 'set-cookie' ) {
-                job.setCookies.push(header.value || '');
+                job.setCookies.push(...String(header.value || '').split(/\r?\n/).filter(Boolean));
+                job.rootHeaders[name] = job.setCookies.join('\n');
                 continue;
             }
             const value = header.value || '';
@@ -1468,7 +1472,8 @@ function excludeDestination(job, url) {
 
 function requestFromDestination(job, fctxt, details) {
     if ( fctxt.isRootDocument() ) {
-        return details.requestId === job.rootRequestId;
+        return details.requestId === job.rootRequestId &&
+            job.documentURLs.has(fctxt.url.split('#', 1)[0]);
     }
     const documentId = details.frameId === 0 ? details.documentId
         : details.parentFrameId === 0 ? details.parentDocumentId : undefined;
@@ -1616,6 +1621,7 @@ async function notifyEnabledChanged(enabled) {
             enabled,
             requireSingleDomain: µb.userSettings.quereeRequireSingleDomain === true,
             excludeShoppingSignals: µb.userSettings.quereeExcludeShoppingSignals === true,
+            excludeReferralSignals: µb.userSettings.quereeExcludeReferralSignals === true,
         }).catch(( ) => { });
     }
 }
@@ -1706,9 +1712,12 @@ browser.webNavigation.onCommitted.addListener(details => {
     job.committedNavigationId = job.navigationId;
     job.documentId = details.documentId;
     browser.tabs.executeScript(details.tabId, {
+        file: '/js/queree/inspection-dom.js',
+        runAt: 'document_start',
+    }).then(( ) => browser.tabs.executeScript(details.tabId, {
         file: '/js/queree/readiness.js',
         runAt: 'document_start',
-    }).catch(( ) => { });
+    })).catch(( ) => { });
 });
 
 browser.webNavigation.onHistoryStateUpdated.addListener(details => {
@@ -1753,7 +1762,8 @@ browser.tabs.onRemoved.addListener(tabId => {
 browser.storage.onChanged.addListener((changes, area) => {
     if ( area !== 'local' ) { return; }
     if ( changes.quereeEnabled !== undefined || changes.quereeRequireSingleDomain !== undefined ||
-        changes.quereeExcludeShoppingSignals !== undefined ) {
+        changes.quereeExcludeShoppingSignals !== undefined ||
+        changes.quereeExcludeReferralSignals !== undefined ) {
         const enabled = changes.quereeEnabled !== undefined
             ? changes.quereeEnabled.newValue !== false
             : µb.userSettings.quereeEnabled === true;

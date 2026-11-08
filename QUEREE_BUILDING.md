@@ -38,7 +38,8 @@ and observes it for a minute.
 contribution metadata and checkbox restoration on disposable local pages.
 `--explanations-only` checks fresh and cached exclusion labels, result replacement
 and label placement. `--shopping-only` checks software-only and product-offer-only
-signals, an ordinary page and independent advertising, setting changes without
+signals, optional referral matches, an ordinary page, independent sponsored
+links and advertising, setting changes without
 reinspection, cache reuse, contribution metadata and container cleanup.
 The full suite also checks recovery after a temporary 403.
 On RAM-capped hosts, URLhaus cold compilation can dominate the startup peak.

@@ -103,7 +103,7 @@ try {
     const differentSignals = generate('different-signals');
     assert.notDeepEqual(differentSignals.signals, reordered.signals);
     const policy = value => decisionPolicyFingerprint(value.profile, {});
-    const compatibility = async value => (await sharedDecisionCompatibility(value.profile)).shopping_signals;
+    const compatibility = async value => (await sharedDecisionCompatibility(value.profile)).page_observation;
     assert.equal(typeof await compatibility(original), 'string');
     assert.equal(await policy(unchanged), await policy(original));
     assert.equal(await compatibility(unchanged), await compatibility(original));
@@ -190,11 +190,11 @@ for ( const [ softwareDetections, activeCommerce, expected ] of [
         tabId: 1, navigationId: 1, loaded: true, url, requestHosts: new Set(),
     }, 1, url);
     assert.deepEqual(JSON.parse(JSON.stringify(observation)), {
-        kind: 'shopping_signals', shopping_signals: expected,
+        kind: 'shopping_signals', shopping_signals: expected, referral_signals: false,
     });
     const shared = contributionObservation({
         url, verdict: 'candidate', observed_at: new Date(1000).toISOString(),
-        shopping_signals: observation.shopping_signals,
+        shopping_signals: observation.shopping_signals, referral_signals: observation.referral_signals,
         document: {
             schema: 1, url, title: 'Personal page', body: 'Fictional page content.',
             extraction_version: 'test', truncated: false,
@@ -202,6 +202,7 @@ for ( const [ softwareDetections, activeCommerce, expected ] of [
         },
     }, {});
     assert.equal(shared.decision.shopping_signals, expected);
+    assert.equal(shared.decision.referral_signals, false);
     assert.deepEqual(shared.decision.reasons, []);
 }
 console.log('Passed: software or product offers produce shareable shopping observations, not intrinsic exclusion reasons; generic cart alone does not qualify');

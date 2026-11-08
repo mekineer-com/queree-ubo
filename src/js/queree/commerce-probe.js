@@ -7,6 +7,7 @@
 */
 
 (( ) => {
+    const roots = globalThis.__quereeInspectionRoots();
     const signals = globalThis.__quereeCommerceSignals;
     if ( signals === undefined ) { return; }
     const htmlLimit = 512 * 1024;
@@ -14,18 +15,50 @@
     const valueLimit = 2048;
     const anchorLimit = 2048;
     const outboundURLLimit = 256;
+    const queryAll = function*(selector, limit = Infinity) {
+        let count = 0;
+        for ( const root of roots ) {
+            for ( const element of root.querySelectorAll(selector) ) {
+                if ( count++ === limit ) { return; }
+                yield element;
+            }
+        }
+    };
+    const appendValue = (values, key, value) => {
+        values[key] = values[key] === undefined
+            ? value
+            : `${values[key]}\n${value}`.slice(0, valueLimit);
+    };
+    const visible = element => {
+        if ( element.checkVisibility({
+            opacityProperty: true,
+            visibilityProperty: true,
+        }) === false ) { return false; }
+        for ( let frame = element.ownerDocument.defaultView.frameElement; frame;
+            frame = frame.ownerDocument.defaultView.frameElement ) {
+            if ( frame.checkVisibility({
+                opacityProperty: true,
+                visibilityProperty: true,
+            }) === false ) { return false; }
+        }
+        return true;
+    };
 
     const domSelectors = [];
     for ( const selector of signals.dom ) {
         try {
-            if ( document.querySelector(selector) ) { domSelectors.push(selector); }
+            if ( roots.some(root => root.querySelector(selector)) ) { domSelectors.push(selector); }
         } catch {
         }
     }
 
     const jsGlobals = {};
-    const page = globalThis.wrappedJSObject;
-    if ( page !== undefined ) {
+    for ( const root of roots ) {
+        if ( root.host ) { continue; }
+        const page = root === document
+            ? globalThis.wrappedJSObject
+            : root.defaultView.wrappedJSObject;
+        if ( page === undefined ) { continue; }
         for ( const path of signals.js ) {
             let value = page;
             try {
@@ -37,20 +70,18 @@
                 value = undefined;
             }
             if ( value === undefined ) { continue; }
-            jsGlobals[path] = typeof value === 'object' || typeof value === 'function'
+            appendValue(jsGlobals, path, typeof value === 'object' || typeof value === 'function'
                 ? 'defined'
-                : String(value).slice(0, valueLimit);
+                : String(value).slice(0, valueLimit));
         }
     }
 
     const metas = {};
-    for ( const meta of Array.from(
-        document.querySelectorAll('meta[name],meta[property]')
-    ).slice(0, itemLimit) ) {
+    for ( const meta of queryAll('meta[name],meta[property]', itemLimit) ) {
         const name = meta.getAttribute('name') || meta.getAttribute('property');
         if ( name ) {
-            metas[name.toLowerCase().slice(0, valueLimit)] =
-                String(meta.content || '').slice(0, valueLimit);
+            appendValue(metas, name.toLowerCase().slice(0, valueLimit),
+                String(meta.content || '').slice(0, valueLimit));
         }
     }
 
@@ -72,9 +103,7 @@
         }
         return Object.values(value).some(hasMerchantOffer);
     };
-    for ( const script of Array.from(
-        document.querySelectorAll('script[type="application/ld+json"]')
-    ).slice(0, 32) ) {
+    for ( const script of queryAll('script[type="application/ld+json"]', 32) ) {
         if ( script.textContent.length > 256 * 1024 ) { continue; }
         try {
             if ( hasMerchantOffer(JSON.parse(script.textContent)) ) {
@@ -86,25 +115,17 @@
     }
 
     const sponsoredLinks = [];
-    for ( const link of document.querySelectorAll(
+    for ( const link of queryAll(
         'a[href][rel~="sponsored"],area[href][rel~="sponsored"]'
     ) ) {
-        if ( link.checkVisibility({
-            opacityProperty: true,
-            visibilityProperty: true,
-        }) === false ) { continue; }
+        if ( visible(link) === false ) { continue; }
         sponsoredLinks.push(link.href);
         if ( sponsoredLinks.length === 3 ) { break; }
     }
 
     const outboundURLs = new Set();
-    let anchorsExamined = 0;
-    for ( const link of document.querySelectorAll('a[href],area[href]') ) {
-        if ( anchorsExamined++ === anchorLimit ) { break; }
-        if ( link.checkVisibility({
-            opacityProperty: true,
-            visibilityProperty: true,
-        }) === false ) { continue; }
+    for ( const link of queryAll('a[href],area[href]', anchorLimit) ) {
+        if ( visible(link) === false ) { continue; }
         let target;
         try { target = new URL(link.href); } catch { continue; }
         if ( target.protocol !== 'http:' && target.protocol !== 'https:' ) {
@@ -121,7 +142,7 @@
     const scriptSrcs = [];
     const scriptContents = [];
     let scriptContentLength = 0;
-    for ( const script of Array.from(document.scripts).slice(0, itemLimit) ) {
+    for ( const script of queryAll('script', itemLimit) ) {
         if ( script.src ) {
             scriptSrcs.push(script.src.slice(0, valueLimit));
             continue;
@@ -136,15 +157,22 @@
         scriptContentLength += content.length;
     }
 
+    let html = '';
+    for ( const root of roots ) {
+        if ( html.length === htmlLimit ) { break; }
+        const markup = root.host ? root.innerHTML : root.documentElement.outerHTML;
+        html += (html === '' ? markup : `\n${markup}`).slice(0, htmlLimit - html.length);
+    }
+
     return {
         url: location.href,
-        html: document.documentElement.outerHTML.slice(0, htmlLimit),
+        html,
         scriptSrcs,
         scriptContents,
         stylesheetSrcs: Array.from(
-            document.querySelectorAll('link[rel~="stylesheet"][href]'),
+            queryAll('link[rel~="stylesheet"][href]', itemLimit),
             link => link.href.slice(0, valueLimit)
-        ).slice(0, itemLimit),
+        ),
         metas,
         jsGlobals,
         domSelectors,

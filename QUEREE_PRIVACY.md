@@ -40,8 +40,8 @@ or contribute their results.
 Quer.ee locally remembers page decisions using URL hashes so the same
 page can reuse a passed or excluded decision without another hidden visit.
 Each entry stores a URL hash, verdict, observation time and expiry day. It can
-also store single-domain and Shopping signals observations or a short exclusion
-reason. Shopping signals filtering is on by default; disabling it changes which
+also store single-domain, Shopping signals and Referral signals observations or
+a short exclusion reason. The two signal filters are on by default; disabling them changes which
 results are hidden, not the stored observations. It stores neither
 the plaintext URL, rule details nor later access times. Someone able to read the
 browser profile can still test guessed URLs against their hashes. Entries expire
@@ -61,11 +61,11 @@ transmit these data types:
   filter/profile digests needed to identify which policy produced a candidate.
 - **Website content:** eligible pages' titles, bounded page text and indexing
   directives, available search-result titles/descriptions, single-domain and
-  shopping observations, and exclusion reasons.
+  shopping/referral observations, and exclusion reasons.
 
 Quer.ee sends page text for eligible results and address/reason records for
 excluded results. It also asks the server about result addresses to reuse
-compatible page observations and exclusions. Shopping observations are reusable
+compatible page observations and exclusions. Shopping/referral observations are reusable
 whether signals were present or absent; each user's setting controls hiding.
 Addresses retain parameters needed to identify the page.
 This feature does not intentionally send Google/Bing search terms, clicks,

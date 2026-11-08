@@ -1,0 +1,294 @@
+import { domainFromHostname, hostnameFromNetworkURL, hostnameFromURI, originFromURI } from '../../src/js/uri-utils.js';
+import { FilteringContext } from '../../src/js/filtering-context.js';
+import assert from 'node:assert/strict';
+import { domainToASCII } from 'node:url';
+import publicSuffixList from '../../src/lib/publicsuffixlist/publicsuffixlist.js';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+
+const read = path => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
+const section = (source, start, end) => {
+    const from = source.indexOf(start);
+    const to = source.indexOf(end, from);
+    assert.ok(from !== -1 && to > from, start);
+    return source.slice(from, to);
+};
+const common = read('platform/common/vapi-background.js');
+const firefox = read('platform/firefox/vapi-background-ext.js');
+const background = read('src/js/background.js');
+const traffic = read('src/js/traffic.js');
+const controller = read('src/js/queree/controller.js');
+publicSuffixList.parse('example\ntest\n', domainToASCII);
+
+const pageURL = 'https://publisher.example/article?keep=1';
+const aliasHost = 'ads.vendor.test';
+const ip = '192.0.2.6';
+const dnsRecord = cname => ({
+    addresses: [ ip ],
+    ...(cname ? { canonicalName: aliasHost } : {}),
+});
+const request = (type = 'main_frame', extra = {}) => ({
+    tabId: 1, requestId: 'request', method: 'GET', type,
+    url: type === 'main_frame' ? pageURL : 'https://metrics.publisher.example/asset?q=1',
+    frameId: type === 'sub_frame' ? 2 : 0,
+    parentFrameId: type === 'sub_frame' ? 0 : -1,
+    ...(type === 'main_frame' ? {} : { documentUrl: pageURL }),
+    ...extra,
+});
+
+class CountedSet extends Set {
+    adds = 0;
+    add(value) { this.adds += 1; return super.add(value); }
+}
+
+function harness(options = {}) {
+    const job = {
+        finished: false, navigationId: 0, destinationURL: pageURL,
+        documentURLs: new Set([ pageURL ]), sourceCategories: [],
+        requests: new CountedSet(), requestHosts: new CountedSet(),
+    };
+    const inspectionTabs = new Map(options.ordinary ? [] : [[ 1, job ]]);
+    const state = {
+        matches: [], pushes: [], ordinary: [], resolutions: [], finishes: [],
+        rootResets: 0, destinationChecks: 0, completions: 0,
+    };
+    const tabContexts = new Map();
+    const tabContext = tabId => {
+        if ( tabContexts.has(tabId) === false ) {
+            tabContexts.set(tabId, {
+                tabId, origin: originFromURI(pageURL), rawURL: pageURL,
+                rootHostname: hostnameFromURI(pageURL),
+                rootDomain: domainFromHostname(hostnameFromURI(pageURL)),
+            });
+        }
+        return tabContexts.get(tabId);
+    };
+    const ordinary = (kind, context) => {
+        assert.equal(inspectionTabs.has(context.tabId), false, 'Inspection reached ordinary uBO');
+        state.ordinary.push([ kind, context.url ]);
+    };
+    const pageStore = {
+        filterRequest(context) {
+            ordinary('filter', context);
+            context.redirectURL = options.redirectURL;
+            return options.result || 0;
+        },
+        journalAddRequest(context, result) { ordinary(`journal:${result}`, context); },
+        setFrameURL(details) { ordinary('frame', details); },
+    };
+    const ub = {
+        normalizeTabURL: (_id, url) => url,
+        tabContextManager: {
+            mustLookup: tabContext,
+            push(tabId, url) {
+                state.pushes.push(url);
+                tabContexts.set(tabId, {
+                    tabId, rawURL: url, origin: originFromURI(url),
+                    rootHostname: hostnameFromURI(url),
+                    rootDomain: domainFromHostname(hostnameFromURI(url)),
+                });
+            },
+        },
+        pageStoreFromTabId: () => pageStore,
+    };
+    let listener;
+    let now = 0;
+    const api = { setDefaultIcon() {}, getURL: path => `moz-extension://test${path}` };
+    const hooks = runInNewContext([
+        section(common, 'vAPI.Net = class {', 'vAPI.scriptletsInjector ='),
+        section(firefox, 'const dnsAPI =', 'vAPI.scriptletsInjector ='),
+        section(background, 'µBlock.FilteringContext =', 'self.µBlock ='),
+        section(controller, 'function contextDetails(', 'export function filterInspectionHeaders('),
+        section(controller, 'function resetDestination(', 'function cancelJobs('),
+        section(traffic, 'function onBeforeRequest(', 'function onBeforeRootFrameRequest('),
+        'const net = new vAPI.Net();',
+        'net.cnameIgnoreRootDocument = false;',
+        'net.setSuspendableListener(onBeforeRequest);',
+        '({ net, inspectionRequestFinished });',
+    ].join('\n').replace(/^export /gm, ''), {
+        FilteringContext, URL, Promise, domainFromHostname, hostnameFromURI,
+        hostnameFromNetworkURL, originFromURI,
+        Date: class extends Date { static now() { return ++now; } },
+        vAPI: api, µBlock: ub, µb: ub, inspectionTabs,
+        browser: {
+            dns: { resolve(hostname) {
+                state.resolutions.push(hostname);
+                return options.resolveDNS ? options.resolveDNS() : Promise.resolve(options.record || {});
+            } },
+            webRequest: {
+                ResourceType: { main_frame: 'main_frame', script: 'script', sub_frame: 'sub_frame' },
+                onBeforeRequest: { addListener(callback) { listener = callback; } },
+            },
+        },
+        isInspectionTab: id => inspectionTabs.has(id),
+        policyCommand({ details }) {
+            state.matches.push(details);
+            return options.match ? options.match(details, job) : { result: 0 };
+        },
+        profileId: 'test-profile', adultDomainLists: [], listedDomainReasons: () => [],
+        sourceDecision: () => undefined,
+        deterministicExclusionReasons() { state.destinationChecks += 1; return []; },
+        clearRecovery() {}, resetScroll() { state.rootResets += 1; }, clearTimeout() {},
+        scheduleCompletion() { state.completions += 1; },
+        record: (_job, verdict, reasons) => ({ verdict, reasons }),
+        exclusionRecord: (_job, reasons) => ({ verdict: 'exclude', reasons }),
+        finish(target, result) { target.finished = true; state.finishes.push(result); },
+        browserPolicyErrors: new Set(),
+        logger: { enabled: false },
+        patchLocalRedirectURL: url => url.startsWith('/') ? api.getURL(url) : url,
+        onBeforeRootFrameRequest(context) { ordinary('root', context); return { cancel: false }; },
+        onBeforeBehindTheSceneRequest(context) { ordinary('background', context); return { cancel: false }; },
+    });
+    return {
+        ...hooks, job, state, inspectionTabs, context: ub.filteringContext,
+        dispatch: details => listener(details),
+        cache(details, record) { hooks.net.dnsToCache(hostnameFromNetworkURL(details.url), record, details); },
+    };
+}
+
+// Real native listener -> Firefox DNS dispatch -> traffic -> controller/context.
+for ( const type of [ 'main_frame', 'script', 'sub_frame' ] ) {
+    for ( const cname of [ false, true ] ) {
+        for ( const cached of [ false, true ] ) {
+            const h = harness({ record: dnsRecord(cname) });
+            const details = request(type);
+            const originalURL = details.url;
+            if ( cached ) { h.cache(details, dnsRecord(cname)); }
+            assert.equal(await h.dispatch(details), undefined);
+            const { job, state } = h;
+            assert.equal(state.matches.length, cname || cached === false ? 2 : 1);
+            assert.equal(state.resolutions.length, cached ? 0 : 1);
+            assert.equal(state.matches.at(-1).url, cname ? `https://${aliasHost}/` : originalURL);
+            assert.equal(state.matches.at(-1).ipaddress, ip);
+            assert.equal(state.matches.at(-1).originURL, originFromURI(pageURL));
+            assert.equal(state.matches.at(-1).tabOriginURL, originFromURI(pageURL));
+            assert.equal(job.destinationURL, pageURL);
+            assert.equal(job.navigationId, type === 'main_frame' ? 1 : 0);
+            assert.equal(state.rootResets, type === 'main_frame' ? 1 : 0);
+            assert.equal(state.destinationChecks, type === 'main_frame' ? 1 : 0);
+            assert.deepEqual(state.pushes, type === 'main_frame' ? [ originalURL ] : []);
+            assert.equal(job.requests.size, 1);
+            assert.equal(job.requests.adds, 1, 'DNS replay must not insert another request');
+            assert.equal(job.requestHosts.adds, 1);
+            assert.deepEqual([ ...job.requestHosts ], [ hostnameFromURI(originalURL) ]);
+            assert.deepEqual(state.ordinary, []);
+            assert.equal(details.quereeContext.url, originalURL);
+            assert.notEqual(details.quereeContext, h.context);
+            const completed = { ...request(type), statusCode: 200 };
+            h.inspectionRequestFinished(completed);
+            h.inspectionRequestFinished(completed);
+            assert.equal(job.requests.size, 0);
+            assert.equal(state.completions, 1, 'One native completion settles the request once');
+        }
+    }
+}
+
+for ( const cname of [ false, true ] ) {
+    for ( const cached of [ false, true ] ) {
+        for ( const type of [ 'main_frame', 'script' ] ) {
+            const h = harness({ record: dnsRecord(cname), match: details => ({
+                result: cname ? Number(details.url.includes(aliasHost)) : Number(details.ipaddress === ip),
+                raw: 'synthetic-dns-rule',
+            }) });
+            const details = request(type);
+            const originalURL = details.url;
+            if ( cached ) { h.cache(details, dnsRecord(cname)); }
+            assert.equal((await h.dispatch(details)).cancel, true);
+            assert.equal(h.state.finishes.length, 1);
+            assert.equal(h.state.finishes[0].reasons[0].request_url, originalURL);
+            assert.equal(h.job.navigationId, type === 'main_frame' ? 1 : 0);
+            assert.deepEqual(h.state.ordinary, []);
+        }
+    }
+}
+
+// An explicit profile exception stops DNS just like an ordinary native exception.
+for ( const cached of [ false, true ] ) {
+    const excepted = harness({ record: dnsRecord(true), match: () => ({ result: 2 }) });
+    const details = request('script');
+    if ( cached ) { excepted.cache(details, dnsRecord(true)); }
+    assert.equal((await excepted.dispatch(details)).cancel, false);
+    assert.equal(excepted.state.matches.length, 1);
+    assert.deepEqual(excepted.state.resolutions, []);
+}
+const rootException = harness({ record: dnsRecord(true), match: () => ({ result: 2 }) });
+assert.equal(await rootException.dispatch(request()), undefined);
+assert.equal(rootException.state.matches.length, 2);
+
+const cleanedURL = 'https://publisher.example/clean';
+const cleaned = harness({ match: () => ({ result: 0, redirectURL: cleanedURL }) });
+assert.equal((await cleaned.dispatch(request())).redirectUrl, cleanedURL);
+assert.deepEqual(cleaned.state.resolutions, []);
+const aliasRedirect = harness({ record: dnsRecord(true), match: details => ({
+    result: 0, ...(details.url.includes(aliasHost) ? { redirectURL: `https://${aliasHost}/clean` } : {}),
+}) });
+assert.equal(await aliasRedirect.dispatch(request()), undefined);
+assert.equal(aliasRedirect.job.destinationURL, pageURL);
+assert.deepEqual(aliasRedirect.state.pushes, [ pageURL ]);
+
+// Resolve an old root only after a new document overwrites the shared context.
+for ( const ownershipRemoved of [ false, true ] ) {
+    let resolveDNS;
+    const pendingDNS = new Promise(resolve => { resolveDNS = resolve; });
+    const h = harness({ resolveDNS: () => pendingDNS, match: details => ({
+        result: Number(details.url.includes(aliasHost)), raw: 'late-alias',
+    }) });
+    const old = request();
+    const pending = h.dispatch(old);
+    const replacementURL = 'https://replacement.example/next';
+    const replacement = request('main_frame', {
+        // Redirect hops may retain the request ID; URL identity must also agree.
+        url: replacementURL, proxyInfo: { proxyDNS: true },
+    });
+    assert.equal(await h.dispatch(replacement), undefined);
+    const activity = h.job.lastNetworkActivity;
+    if ( ownershipRemoved ) { h.inspectionTabs.delete(1); }
+    resolveDNS(dnsRecord(true));
+    const result = await pending;
+    assert.equal(result?.cancel, ownershipRemoved ? undefined : true);
+    assert.equal(h.job.destinationURL, replacementURL);
+    assert.equal(h.job.navigationId, 2);
+    assert.equal(h.job.lastNetworkActivity, activity);
+    assert.equal(h.job.requests.adds, 2);
+    assert.deepEqual(h.state.pushes, [ pageURL, replacementURL ]);
+    assert.deepEqual(h.state.ordinary, []);
+    assert.deepEqual(h.state.finishes, []);
+    if ( ownershipRemoved === false ) {
+        assert.equal(h.state.matches.at(-1).originURL, originFromURI(pageURL));
+    }
+}
+
+// Ordinary requests retain their original routes, outcomes and frame bookkeeping.
+for ( const result of [ 0, 1, 2 ] ) {
+    const h = harness({ ordinary: true, result });
+    const details = request('script', { proxyInfo: { proxyDNS: true } });
+    assert.equal((await h.dispatch(details))?.cancel, result === 0 ? undefined : result === 1);
+    assert.deepEqual(h.state.ordinary.map(([ kind ]) => kind), [ 'filter', `journal:${result}` ]);
+    assert.equal(h.state.matches.length, 0);
+    assert.equal(details.quereeContext, undefined);
+}
+const ordinaryRedirect = harness({ ordinary: true, redirectURL: '/local-resource' });
+assert.equal((await ordinaryRedirect.dispatch(request('script'))).redirectUrl, 'moz-extension://test/local-resource');
+for ( const [ type, tabId, routes ] of [
+    [ 'main_frame', 1, [ 'root' ] ],
+    [ 'script', -1, [ 'background' ] ],
+    [ 'sub_frame', 1, [ 'filter', 'journal:0', 'frame' ] ],
+] ) {
+    const h = harness({ ordinary: true });
+    const details = request(type, { tabId, proxyInfo: { proxyDNS: true } });
+    await h.dispatch(details);
+    assert.deepEqual(h.state.ordinary.map(([ kind ]) => kind), routes);
+    assert.equal(h.state.matches.length, 0);
+    assert.equal(details.quereeContext, undefined);
+}
+const ordinaryAlias = harness({ ordinary: true });
+const frame = request('sub_frame');
+ordinaryAlias.cache(frame, dnsRecord(true));
+assert.equal(await ordinaryAlias.dispatch(frame), undefined);
+assert.deepEqual(ordinaryAlias.state.ordinary.map(([ kind ]) => kind), [
+    'filter', 'journal:0', 'frame', 'filter', 'journal:0',
+]);
+assert.equal(ordinaryAlias.state.ordinary.at(-1)[1], `https://${aliasHost}/`);
+assert.equal(frame.quereeContext, undefined, 'Ordinary DNS replay keeps native frame bookkeeping');
+
+console.log('Passed: native DNS inspection replay preserves isolation, identity, accounting and ordinary traffic');

@@ -40,7 +40,7 @@ async function dashboard(saved = {}) {
     const details = {
         quereeEnabled: true, quereeCleanHistory: false,
         quereeSimultaneousInspections: 6, quereeRequireSingleDomain: false,
-        quereeExcludeShoppingSignals: true,
+        quereeExcludeShoppingSignals: true, quereeExcludeReferralSignals: true,
         ...Object.fromEntries(categoryKeys.map(name => [name,
             name !== 'quereeIncludeCommercialCorporate' && name !== 'quereeIncludeCommunityContributions'])),
         ...saved,
@@ -133,4 +133,8 @@ test('Shopping signals is enabled by default and can be disabled independently',
         channel: 'dashboard', what: 'userSettings', name: 'quereeExcludeShoppingSignals', value: false,
     });
     assert.match(html, /<span>Shopping signals<\/span>/);
+    assert.equal(setting('quereeExcludeReferralSignals').checked, true);
+    change('quereeExcludeReferralSignals', false);
+    assert.deepEqual(messages.at(-1), { channel: 'dashboard', what: 'userSettings', name: 'quereeExcludeReferralSignals', value: false });
+    assert.match(html, /<span>Referral signals<\/span>/);
 });

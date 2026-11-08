@@ -54,7 +54,7 @@ const ctx = {
             if ( sharedShopping !== undefined ) {
                 return { ok: true, text: async () => JSON.stringify({ schema: 1, exclusions: [{
                     url: payload.urls[0], observed_at: new Date().toISOString(),
-                    verdict: 'candidate', shopping_signals: sharedShopping, single_domain: false,
+                    verdict: 'candidate', shopping_signals: sharedShopping, referral_signals: false, single_domain: false,
                 }] }) };
             }
             return { ok: true, text: async () => JSON.stringify({ schema: 1, exclusions: [{
@@ -326,11 +326,12 @@ await ctx.api.setContributionConsent(true);
 for ( const value of [ false, true ] ) {
     sharedShopping = value;
     const observations = await ctx.api.lookupSharedObservations(['https://example.net/shopping'], {
-        shopping_signals: `sha256:${'c'.repeat(64)}`,
+        page_observation: `sha256:${'c'.repeat(64)}`,
     });
     assert.equal(observations.length, 1);
     assert.equal(observations[0].verdict, 'candidate');
     assert.equal(observations[0].shopping_signals, value);
+    assert.equal(observations[0].referral_signals, false);
     assert.equal(observations[0].single_domain, false);
     assert.equal(observations[0].reasons, undefined, 'Shopping facts are not intrinsic exclusion reasons');
 }

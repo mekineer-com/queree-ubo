@@ -125,7 +125,7 @@ const scriptletFiltering=readFileSync(root + '/src/js/scriptlet-filtering.js','u
 const inspectionContext=readFileSync(root + '/src/js/queree/inspection-context.js','utf8');
 const inspectionHistory=readFileSync(root + '/src/js/queree/inspection-history.js','utf8');
 const startup=readFileSync(root + '/src/js/start.js','utf8');
-assert.equal(decisionPolicyRevision, 'queree-policy-19');
+assert.equal(decisionPolicyRevision, 'queree-policy-20');
 assert.deepEqual(communityDomains, [
     'facebook.com', 'linkedin.com', 'reddit.com', 'twitter.com', 'x.com', 'youtube.com',
 ]);
@@ -218,7 +218,7 @@ for ( const enabled of [ true, false, 'true' ] ) {
     finishStartup();
     await pending;
     assert.deepEqual(messageReplies.splice(0).map(value => ({ ...value })), [ {
-        enabled: false, requireSingleDomain: true, excludeShoppingSignals: false,
+        enabled: false, requireSingleDomain: true, excludeShoppingSignals: false, excludeReferralSignals: false,
     } ]);
     quereeMessagingContext.µb.isReadyPromise = Promise.resolve();
 }
@@ -290,7 +290,7 @@ for ( const [ href, supported ] of [
     let synced = 0;
     const removed = [];
     const context = {
-        shuttingDown: false, settingEnabled: false, requireSingleDomain: false, excludeShoppingSignals: true,
+        shuttingDown: false, settingEnabled: false, requireSingleDomain: false, excludeShoppingSignals: true, excludeReferralSignals: true,
         onPageShow() {}, onMessage() {}, stop: () => { stopped += 1; },
         syncSearchMode: () => { synced += 1; },
         vAPI: {
@@ -670,9 +670,10 @@ assert.match(quereePage, /https:\/\/quer\.ee\/support\//);
 assert.match(privacy, /user's IP address/);
 assert.match(firefoxManifest, /"homepage_url": "https:\/\/quer\.ee\/"/);
 assert.match(startup, /dashboard\.html#queree\.html/);
-assert.match(commerceProbe, /outerHTML\.slice\(0, htmlLimit\)/);
+assert.match(commerceProbe, /slice\(0, htmlLimit - html\.length\)/);
 assert.match(commerceProbe, /scriptContentLength >= 256 \* 1024/);
-assert.match(commerceProbe, /const page = globalThis\.wrappedJSObject/);
+assert.match(commerceProbe, /\? globalThis\.wrappedJSObject/);
+assert.match(commerceProbe, /root\.defaultView\.wrappedJSObject/);
 assert.doesNotMatch(controller, /scriptletsInjector|queree-.*marker/);
 console.log('Passed: inspection concurrency and commerce payloads are bounded');
 for ( const requireSingleDomain of [ false, true ] ) {
@@ -683,7 +684,7 @@ for ( const requireSingleDomain of [ false, true ] ) {
         const heading = resultElement('h3');
         const labels = heading.children;
         const context = {
-            requireSingleDomain, excludeShoppingSignals: true,
+            requireSingleDomain, excludeShoppingSignals: true, excludeReferralSignals: true,
             selectorsForExcludedResult: () => [ '#result' ],
             document: { createElement: resultElement },
         };
@@ -722,7 +723,7 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         anchor.append(titleSpan);
     }
     const context = {
-        requireSingleDomain: false, excludeShoppingSignals: true,
+        requireSingleDomain: false, excludeShoppingSignals: true, excludeReferralSignals: true,
         selectorsForExcludedResult: () => [],
         document: {
             createElement: resultElement,
@@ -797,7 +798,7 @@ const presentationLimits = vm.runInNewContext(source.slice(
 ) + ';({ maxExcludedSelectors, maxExclusionCSSLength })');
 const exclusionLabel = vm.runInNewContext(source.slice(
     source.indexOf('    function exclusionLabel('), source.indexOf('    function apply(')
-) + ';exclusionLabel', { excludeShoppingSignals: true });
+) + ';exclusionLabel', { excludeShoppingSignals: true, excludeReferralSignals: true });
 for ( const [ kind, expected ] of [
     [ 'advertising', 'Advertising' ], [ 'search_advertising', 'Ad result' ],
     [ 'affiliate_link', 'Affiliate links' ],
@@ -844,7 +845,7 @@ function resultPresentationFixture({
     const scheduledScans = [];
     let onMessage;
     const context = {
-        enabled: true, settingEnabled: true, requireSingleDomain, excludeShoppingSignals: true, shuttingDown: false,
+        enabled: true, settingEnabled: true, requireSingleDomain, excludeShoppingSignals: true, excludeReferralSignals: true, shuttingDown: false,
         generation: 1, restoreGeneration: 0, running: false, rescan: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         scanTimer: undefined, summaryTimer: undefined, activeBatchId: undefined,
@@ -899,14 +900,14 @@ function resultPresentationFixture({
     for ( const item of items ) {
         context.recorded.set(item.url, item.id === 'ad'
             ? { verdict: 'exclude', reasons: [ { kind: 'advertising' } ] }
-            : { verdict: 'candidate', shopping_signals: item.id !== 'ordinary' });
+            : { verdict: 'candidate', shopping_signals: item.id !== 'ordinary', referral_signals: false });
     }
     await fixture.refreshCharacteristic(false);
     assert.deepEqual([...context.selectorReasons.keys()], [ '#software', '#offer', '#ad' ]);
     assert.equal(context.selectorReasons.get('#offer'), 'Hidden by setting: Shopping signals');
     fixture.onMessage({
         what: 'quereeSettingsChanged', enabled: true,
-        requireSingleDomain: false, excludeShoppingSignals: false,
+        requireSingleDomain: false, excludeShoppingSignals: false, excludeReferralSignals: false,
     });
     await context.stylesheetOperation;
     assert.deepEqual([...context.selectorReasons.keys()], [ '#ad' ]);
@@ -915,13 +916,41 @@ function resultPresentationFixture({
     assert.equal(fixture.replies.length, 0, 'Turning shopping filtering off reopens no pages');
     fixture.onMessage({
         what: 'quereeSettingsChanged', enabled: true,
-        requireSingleDomain: false, excludeShoppingSignals: true,
+        requireSingleDomain: false, excludeShoppingSignals: true, excludeReferralSignals: true,
     });
     await context.stylesheetOperation;
     assert.deepEqual([...context.selectorReasons.keys()], [ '#software', '#offer', '#ad' ]);
     assert.equal(fixture.replies.length, 0, 'Turning it back on reuses the same observations');
 }
 console.log('Passed: Shopping signals toggles reuse software/offer observations without waiving advertising');
+{
+    const fixture = resultPresentationFixture({ names: [ 'referral', 'ordinary', 'sponsored' ] });
+    const { context, items } = fixture;
+    for ( const item of items ) {
+        context.recorded.set(item.url, item.id === 'sponsored'
+            ? { verdict: 'exclude', reasons: [ { kind: 'affiliate_link' } ] }
+            : { verdict: 'candidate', shopping_signals: false, referral_signals: item.id === 'referral' });
+    }
+    await fixture.refreshCharacteristic(false);
+    assert.deepEqual([...context.selectorReasons.keys()], [ '#referral', '#sponsored' ]);
+    assert.equal(context.selectorReasons.get('#referral'), 'Hidden by setting: Referral signals');
+    fixture.onMessage({
+        what: 'quereeSettingsChanged', enabled: true, requireSingleDomain: false,
+        excludeShoppingSignals: true, excludeReferralSignals: false,
+    });
+    await context.stylesheetOperation;
+    assert.deepEqual([...context.selectorReasons.keys()], [ '#sponsored' ]);
+    assert.equal(context.recorded.get(items[0].url).verdict, 'candidate');
+    assert.equal(context.recorded.get(items[0].url).referral_signals, true);
+    fixture.onMessage({
+        what: 'quereeSettingsChanged', enabled: true, requireSingleDomain: false,
+        excludeShoppingSignals: true, excludeReferralSignals: true,
+    });
+    await context.stylesheetOperation;
+    assert.deepEqual([...context.selectorReasons.keys()], [ '#referral', '#sponsored' ]);
+    assert.equal(fixture.replies.length, 0, 'Referral filtering reuses observations, not new inspections');
+}
+console.log('Passed: Referral signals is optional while explicit sponsored links remain intrinsically excluded');
 {
     const fixture = resultPresentationFixture();
     const { context, styles, addExclusionSelectors } = fixture;
@@ -1272,7 +1301,7 @@ for ( const restoring of [ false, true ] ) {
         source.indexOf('    function stop(')
     );
     const scanContext = {
-        enabled: true, requireSingleDomain: false, excludeShoppingSignals: true, generation: 1, restoreGeneration: 0, running: false, rescan: false, shuttingDown: false,
+        enabled: true, requireSingleDomain: false, excludeShoppingSignals: true, excludeReferralSignals: true, generation: 1, restoreGeneration: 0, running: false, rescan: false, shuttingDown: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         activeBatchId: undefined, scanTimer: undefined,
         activeItems: new Map(), recorded, processed,
@@ -1327,7 +1356,7 @@ for ( const phase of [ 'preparation', 'reply', 'presentation' ] ) {
     let onMessage;
     let progressUpdates = 0;
     const scanContext = {
-        enabled: true, requireSingleDomain: false, excludeShoppingSignals: true, generation: 1, restoreGeneration: 0, running: false, rescan: false, shuttingDown: false,
+        enabled: true, requireSingleDomain: false, excludeShoppingSignals: true, excludeReferralSignals: true, generation: 1, restoreGeneration: 0, running: false, rescan: false, shuttingDown: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         activeBatchId: undefined, scanTimer: undefined, summaryTimer: undefined,
         panel: undefined, status: undefined, style: undefined, toggle: undefined,
@@ -1754,6 +1783,7 @@ function recoveryFixture(targetURL = url) {
                     get: async () => state.lookup(),
                     executeScript: async (_tabId, details) => {
                         state.scripts.push(details.file);
+                        if ( details.file.endsWith('inspection-dom.js') ) { return []; }
                         return details.file.endsWith('document-capture.js')
                             ? state.capture() : state.readiness();
                     },
@@ -1830,7 +1860,7 @@ for ( const order of [ 'tabs-first', 'history-first' ] ) {
             isRootDocument: () => false,
         };
         const details = { requestId: 'same-document', frameId: 0, documentUrl: original };
-        assert.equal(hooks.filterInspectionRequest(resource, details).cancel, false);
+        assert.equal(hooks.filterInspectionRequest(resource, details), undefined);
         assert.equal(job.requests.has(details.requestId), true);
         hooks.inspectionRequestFinished({ tabId: 1, type: 'script', ...details });
         await clock.advance(25999);
@@ -1900,6 +1930,7 @@ console.log('Passed: request-less commits update identity but cannot borrow prio
     const fctxt = {
         tabId: 1, type: 'script', url: 'https://advertiser.example/ad.js',
         isRootDocument: () => false,
+        duplicate() { return { ...this }; },
     };
     const response = { cancel: true };
     const forwarded = [];
@@ -1914,9 +1945,10 @@ console.log('Passed: request-less commits update identity but cannot borrow prio
         ';({ onBeforeRequest, onHeadersReceived })', {
             µb: { filteringContext: { fromWebrequestDetails: () => fctxt } },
             requestHeadersManager: { lookup: () => [] },
-            filterInspectionRequest: (context, details) => {
-                forwarded.push(details);
-                return hooks.filterInspectionRequest(context, details);
+            isInspectionTab: tabId => tabId === 1,
+            filterInspectionRequest: (...args) => {
+                forwarded.push(args[1]);
+                return hooks.filterInspectionRequest(...args);
             },
             filterInspectionHeaders: (...args) => {
                 forwarded.push(args.at(-1));
@@ -1924,7 +1956,7 @@ console.log('Passed: request-less commits update identity but cannot borrow prio
             },
         }
     );
-    assert.equal(trafficHooks.onBeforeRequest(native).cancel, false);
+    assert.equal(trafficHooks.onBeforeRequest(native), undefined);
     assert.equal(job.requests.has(native.requestId), true);
     state.advertising = true;
     const headers = { ...native, statusCode: 200, responseHeaders: [] };
@@ -2138,6 +2170,29 @@ for ( const [ type, download, status = 200, attachment = false ] of [
 }
 console.log('Passed: explicit file responses stop before download handling without rejecting normal document/media types');
 
+for ( const values of [
+    [ 'first=1; Path=/', 'woocommerce_items_in_cart=1; Path=/' ],
+    [ 'first=1; Path=/\nwoocommerce_items_in_cart=1; Path=/' ],
+    [ 'first=1; Path=/\r\nwoocommerce_items_in_cart=1; Path=/' ],
+] ) {
+    const { hooks, job } = recoveryFixture();
+    const root = {
+        tabId: 1, type: 'main_frame', url, isRootDocument: () => true,
+        getIPAddress: () => '203.0.113.10',
+    };
+    const details = { requestId: 'cookie-root' };
+    hooks.filterInspectionRequest(root, details);
+    hooks.filterInspectionHeaders(root, values.map(value => ({
+        name: 'Set-Cookie', value,
+    })), [], 200, undefined, details);
+    assert.deepEqual(Array.from(job.setCookies), [
+        'first=1; Path=/', 'woocommerce_items_in_cart=1; Path=/',
+    ]);
+    assert.equal(job.rootHeaders['set-cookie'], job.setCookies.join('\n'),
+        'Maintained header rules and cookie rules must see the same response evidence');
+}
+console.log('Passed: separate and newline-merged response cookies reach both maintained matcher inputs');
+
 for ( const targetURL of [ url, ...communityDomains.map(host => `https://${host}/article`) ] ) {
     const { clock, hooks, job, results, state } = recoveryFixture(targetURL);
     job.contentReadyAt = undefined;
@@ -2166,7 +2221,7 @@ for ( const targetURL of [ url, ...communityDomains.map(host => `https://${host}
     assert.equal(results.length, 0, 'Every page needs the full observation period');
     await clock.advance(1);
     assert.equal(results[0].verdict, 'candidate', targetURL);
-    assert.ok(state.scripts.every(file => file.endsWith('/readiness.js')),
+    assert.ok(state.scripts.every(file => /\/(?:readiness|inspection-dom)\.js$/.test(file)),
         'Generic inspection needs no target-specific parser');
 
     const failed = recoveryFixture(targetURL);
@@ -2185,7 +2240,7 @@ for ( const targetURL of [ url, ...communityDomains.map(host => `https://${host}
         let commerceCalls = 0;
         checked.state.commerce = async () => {
             commerceCalls += 1;
-            return { kind, shopping_signals: true };
+            return { kind, shopping_signals: true, referral_signals: false };
         };
         await checked.hooks.completed(checked.job, 1);
         await checked.clock.advance(0);
@@ -2210,7 +2265,7 @@ for ( const headerMatch of [ false, true ] ) {
         isRootDocument: () => false,
     };
     state.advertising = headerMatch === false;
-    let canceled = hooks.filterInspectionRequest(ad, { requestId: 'ad' }).cancel;
+    let canceled = hooks.filterInspectionRequest(ad, { requestId: 'ad' })?.cancel;
     if ( headerMatch ) {
         state.advertising = true;
         canceled = hooks.filterInspectionHeaders(ad, [], [], 200, undefined, { requestId: 'ad' }).cancel;
@@ -3071,6 +3126,40 @@ bundledContext.getContributionEpoch = () => undefined;
 bundledContext.decisionCache.get = async () => { throw new Error('Non-contributors do not need this lookup'); };
 assert.equal((await inspectBundledAgain())[0].verdict, 'exclude');
 console.log('Passed: bundled exclusions contribute once per policy without losing corrections');
+for ( const flags of [
+    {}, { shopping_signals: false }, { referral_signals: false },
+    { shopping_signals: false, referral_signals: false },
+    { shopping_signals: false, referral_signals: true },
+] ) {
+    let enqueued = 0;
+    const context = {
+        ...bundledContext,
+        sourceStates: new Map(), sourceJobs: new Map(),
+        settings: () => ({ enabled: true, requireSingleDomain: false, simultaneousInspections: 2, sourceControls: {} }),
+        deterministicExclusionReasons: () => [],
+        decisionCache: {
+            getObservation: async () => ({ verdict: 'candidate', ...flags }),
+            put: async () => {},
+        },
+        cachedRecord: (item, observation) => ({ ...item, ...observation, cached: true }),
+        normalizeShareableURL: () => undefined,
+        enqueue: async (_sourceId, _windowId, item) => {
+            enqueued += 1;
+            return { ...item, verdict: 'candidate', shopping_signals: false, referral_signals: false };
+        },
+        enqueueObservations: async () => {},
+    };
+    const inspect = vm.runInNewContext(controller.slice(
+        controller.indexOf('export async function inspectResults(') + 'export '.length,
+        controller.indexOf('export function isInspectionTab(')
+    ) + ';inspectResults', context);
+    const [ decision ] = await inspect(1, [ bundledItem ], 'candidate-flags');
+    const complete = typeof flags.shopping_signals === 'boolean' && typeof flags.referral_signals === 'boolean';
+    assert.equal(enqueued, complete ? 0 : 1, JSON.stringify(flags));
+    assert.equal(decision.cached === true, complete, 'Full candidate reuse requires both boolean observations');
+    assert.equal(decision.verdict, 'candidate', 'Referral metadata is not an intrinsic exclusion');
+}
+console.log('Passed: full candidate cache reuse requires both Shopping and Referral signals observations');
 {
     let expire;
     const queued = [];
@@ -3268,7 +3357,7 @@ for ( const host of communityDomains ) {
             tabId: 1, url: targetURL, type: 'main_frame',
             isRootDocument: () => true, getIPAddress: () => '203.0.113.10',
         };
-        let canceled = redirectHooks.filterInspectionRequest(fctxt, { requestId: 'root' }).cancel;
+        let canceled = redirectHooks.filterInspectionRequest(fctxt, { requestId: 'root' })?.cancel;
         if ( mode === 'adult' || mode === 'category' ) {
             assert.equal(redirectDecision.verdict, 'exclude');
             assert.equal(redirectDecision.reasons[0].kind,
@@ -3288,7 +3377,7 @@ for ( const host of communityDomains ) {
                 isRootDocument: () => false,
             };
             redirectMode = mode === 'subresource-ad' ? 'request-ad' : 'socket';
-            canceled = redirectHooks.filterInspectionRequest(ad, { requestId: 'ad' }).cancel;
+            canceled = redirectHooks.filterInspectionRequest(ad, { requestId: 'ad' })?.cancel;
             if ( mode === 'subresource-header-ad' ) {
                 redirectMode = 'header-ad';
                 canceled = redirectHooks.filterInspectionHeaders(ad, [], [], 200,
@@ -3308,7 +3397,7 @@ for ( const host of communityDomains ) {
         } else {
             assert.equal(redirectDecision, undefined, `${host}: ${mode}`);
         }
-        assert.equal(canceled, mode !== 'domain', mode);
+        assert.equal(canceled, mode === 'domain' ? undefined : true, mode);
     }
 }
 console.log('Passed: social platforms skip commercial exclusions, cancel ads without false failures, and retain adult/category exclusions');
@@ -3343,7 +3432,7 @@ console.log('Passed: redirects acquire and lose the social-platform exemption at
     const request = { tabId: 1, url: 'wss://personal.example/live', type: 'websocket', isRootDocument: () => false };
     redirectHooks.scheduleCompletion(job);
     const timer = job.settleTimer;
-    assert.equal(redirectHooks.filterInspectionRequest(request, { requestId: 'socket' }).cancel, false);
+    assert.equal(redirectHooks.filterInspectionRequest(request, { requestId: 'socket' }), undefined);
     assert.equal(job.requestHosts.has('personal.example'), true);
     redirectHooks.inspectionRequestFinished({ tabId: 1, requestId: 'socket', type: 'websocket', statusCode: 101 });
     assert.equal(job.requests.size, 0);
@@ -3662,7 +3751,8 @@ console.log('Passed: upstream commerce fingerprints require concrete artifacts')
 assert.match(commerceProbe, /a\[href\]\[rel~="sponsored"\]/);
 assert.match(controller, /commerce\?\.kind === 'affiliate_link'/);
 console.log('Passed: declared sponsored links are page-level affiliate evidence');
-assert.match(controller, /relation: 'repeated_referral_urls'/);
+assert.doesNotMatch(controller, /relation: 'repeated_referral_urls'/);
+assert.match(controller, /referral_signals: referralSignals/);
 assert.match(controller, /const affiliateReferralThreshold = 3/);
 assert.match(commerceProbe, /const anchorLimit = 2048/);
 assert.match(commerceProbe, /const outboundURLLimit = 256/);
@@ -3719,6 +3809,45 @@ assert.equal(selectCommerce([ cartDetection ]), undefined);
 assert.equal(selectCommerce([ wooDetection ]).name, 'WooCommerce');
 assert.equal(selectCommerce([ cartDetection, wooDetection ]).name, 'WooCommerce');
 console.log('Passed: shopping software observation ignores generic cart evidence');
+
+{
+    const probe = { url, sponsoredLinks: [], outboundURLs: [], activeCommerce: [], domSelectors: [] };
+    const observe = vm.runInNewContext(
+        controller.slice(controller.indexOf('const affiliateReferralThreshold ='),
+            controller.indexOf('\n', controller.indexOf('const affiliateReferralThreshold ='))) +
+        controller.slice(controller.indexOf('function affiliateReferralEvidence('),
+            controller.indexOf('const inspectionTabs =')) +
+        controller.slice(controller.indexOf('async function commerceDecision('),
+            controller.indexOf('async function completed(')) + ';commerceDecision', {
+            affiliateReferralLists: domainIndexData.categories.affiliate_referral,
+            listedDomainReasons, commerceConfidence: 50, commerceFingerprints: [], detect: () => [],
+            browser: { tabs: { executeScript: async (_tabId, details) =>
+                details.file.endsWith('commerce-probe.js') ? [ probe ] : [] } },
+        });
+    for ( const [ count, sponsored ] of [ [ 0, false ], [ 2, false ], [ 3, false ], [ 3, true ] ] ) {
+        probe.outboundURLs = Array.from({ length: count }, (_, index) => `https://elehear.sjv.io/item-${index}`);
+        probe.sponsoredLinks = sponsored ? [ 'https://sponsor.example/offer' ] : [];
+        const { hooks, job, clock, state, results } = recoveryFixture();
+        const observation = await observe(job, 1, url);
+        if ( sponsored ) {
+            assert.equal(observation.kind, 'affiliate_link');
+            assert.equal(observation.relation, 'sponsored');
+        } else {
+            assert.deepEqual(JSON.parse(JSON.stringify(observation)), {
+                kind: 'shopping_signals', shopping_signals: false, referral_signals: count >= 3,
+            });
+        }
+        state.commerce = observe;
+        await hooks.completed(job, 1);
+        await clock.advance(0);
+        assert.equal(results[0].verdict, sponsored ? 'exclude' : 'candidate');
+        if ( sponsored === false ) {
+            assert.equal(results[0].shopping_signals, false);
+            assert.equal(results[0].referral_signals, count >= 3);
+        }
+    }
+}
+console.log('Passed: listed referral URLs produce optional observations, never intrinsic affiliate exclusions');
 
 {
     const resets = [];

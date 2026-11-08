@@ -62,10 +62,18 @@ const patchLocalRedirectURL = url => url.charCodeAt(0) === 0x2F /* '/' */
 // Intercept and filter web requests.
 
 function onBeforeRequest(details) {
+    if ( isInspectionTab(details.tabId) || details.quereeContext !== undefined ) {
+        const replay = details.quereeContext !== undefined;
+        // DNS replay changes the matching URL, not the request's identity.
+        const fctxt = replay
+            ? details.quereeContext.duplicate().setIPAddress(details.ip)
+            : µb.filteringContext.fromWebrequestDetails(details);
+        if ( replay === false ) {
+            details.quereeContext = fctxt.duplicate();
+        }
+        return filterInspectionRequest(fctxt, details, replay);
+    }
     const fctxt = µb.filteringContext.fromWebrequestDetails(details);
-
-    const quereeResult = filterInspectionRequest(fctxt, details);
-    if ( quereeResult !== undefined ) { return quereeResult; }
 
     // Special handling for root document.
     // https://github.com/chrisaljoudi/uBlock/issues/1001

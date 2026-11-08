@@ -80,6 +80,7 @@ const navigationVisits = new Map();
 const singleDomainVisits = new Map();
 const singleDomainResources = new Set();
 const shoppingVisits = new Map();
+const shoppingKinds = [ 'software', 'offer', 'plain', 'referral', 'sponsored', 'ad' ];
 
 function page(body, title = 'Fixture') {
     return `<!doctype html><meta charset="utf-8"><title>${title}</title>${body}`;
@@ -88,7 +89,7 @@ function page(body, title = 'Fixture') {
 const server = createServer((request, response) => {
     if ( request.url?.startsWith('/search-shopping') ) {
         const origin = `http://localhost:${server.address().port}`;
-        response.end(page(`<main id="search">${['software', 'offer', 'plain', 'ad'].map(kind =>
+        response.end(page(`<main id="search">${shoppingKinds.map(kind =>
             `<div class="MjjYud" id="shopping-${kind}"><a href="${origin}/shopping/${kind}"><h3>${kind}</h3></a></div>`
         ).join('')}</main>`, 'Shopping signals fixture'));
         return;
@@ -101,6 +102,10 @@ const server = createServer((request, response) => {
             ? '<script>window.Shopify = { shop: "fictional" }; window.ShopifyAnalytics = {};</script>'
             : kind === 'offer'
                 ? '<script type="application/ld+json">{"@type":"Product","name":"Fictional bowl","offers":{"@type":"Offer","price":"12.00"}}</script>'
+                : kind === 'referral'
+                    ? [ 1, 2, 3 ].map(id => `<a href="https://open.spotify.com/track/fictional-${id}">Track ${id}</a>`).join('')
+                : kind === 'sponsored'
+                    ? '<a rel="sponsored" href="https://merchant.invalid/product">Sponsored link</a>'
                 : kind === 'ad'
                     ? '<script src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"></script>'
                     : '<p>I wrote about Shopify, but do not run that software.</p>';
@@ -1321,23 +1326,32 @@ try {
             return document.querySelector('[data-setting-name="quereeExcludeShoppingSignals"]')?.checked;
         `);
         if ( defaultEnabled !== true ) { throw new Error('Shopping signals must default on'); }
+        if ( await execute(endpoint, session, `return document.querySelector('[data-setting-name="quereeExcludeReferralSignals"]')?.checked;`) !== true ) {
+            throw new Error('Referral signals must default on');
+        }
         await navigate(endpoint, session, `${origin}/search-shopping`);
         const stateScript = `return {
             status: document.querySelector('#queree-results-control span')?.textContent || '',
-            hidden: ['software', 'offer', 'plain', 'ad'].filter(kind =>
+            hidden: ${JSON.stringify(shoppingKinds)}.filter(kind =>
                 getComputedStyle(document.querySelector('#shopping-' + kind)).display === 'none'),
         };`;
+        const settled = (state, hidden) => state.status.startsWith(`${hidden.length} `) &&
+            state.status.endsWith(', 0 unresolved') && JSON.stringify(state.hidden) === JSON.stringify(hidden);
         const checked = await waitForValue(endpoint, session, stateScript, state =>
-            state.status === '3 hidden, 0 unresolved' &&
-            JSON.stringify(state.hidden) === JSON.stringify(['software', 'offer', 'ad']), 100000);
+            settled(state, ['software', 'offer', 'referral', 'sponsored', 'ad']), 100000);
         const expectedVisits = JSON.stringify(Object.fromEntries(shoppingVisits));
         await configureAside(endpoint, session, extensionURL, {
             settings: { quereeExcludeShoppingSignals: false },
         });
         const unchecked = await waitForValue(endpoint, session, stateScript, state =>
-            state.status === '1 excluded, 0 unresolved' && JSON.stringify(state.hidden) === '["ad"]');
+            settled(state, ['referral', 'sponsored', 'ad']));
         await configureAside(endpoint, session, extensionURL, {
-            settings: { quereeExcludeShoppingSignals: true },
+            settings: { quereeExcludeReferralSignals: false },
+        });
+        const bothOff = await waitForValue(endpoint, session, stateScript, state =>
+            settled(state, ['sponsored', 'ad']));
+        await configureAside(endpoint, session, extensionURL, {
+            settings: { quereeExcludeShoppingSignals: true, quereeExcludeReferralSignals: true },
         });
         await waitForValue(endpoint, session, stateScript, state =>
             JSON.stringify(state) === JSON.stringify(checked));
@@ -1347,13 +1361,14 @@ try {
         if ( JSON.stringify(Object.fromEntries(shoppingVisits)) !== expectedVisits ) {
             throw new Error('Setting changes or cache reuse repeated page inspections');
         }
-        for ( let attempt = 0; contributionRequests.length < 3 && attempt < 50; attempt++ ) {
+        for ( let attempt = 0; contributionRequests.length < 4 && attempt < 50; attempt++ ) {
             await sleep(100);
         }
-        for ( const [ kind, expected ] of [ ['software', true], ['offer', true], ['plain', false] ] ) {
+        for ( const [ kind, expected ] of [ ['software', true], ['offer', true], ['plain', false], ['referral', false] ] ) {
             const observations = contributionRequests.filter(({ body }) =>
                 body.document?.url === `${origin}/shopping/${kind}`);
             if ( observations.length !== 1 || observations[0].body.decision.shopping_signals !== expected ||
+                observations[0].body.decision.referral_signals !== (kind === 'referral') ||
                 observations[0].body.decision.verdict !== 'candidate' ) {
                 throw new Error(`Shopping contribution boundary failed for ${kind}`);
             }
@@ -1363,7 +1378,7 @@ try {
             throw new Error(`Shopping inspection cleanup failed: ${JSON.stringify(cleanup)}`);
         }
         console.log(JSON.stringify({ passed: true, shopping: {
-            checked, unchecked, cached, visits: Object.fromEntries(shoppingVisits), cleanup,
+            checked, unchecked, bothOff, cached, visits: Object.fromEntries(shoppingVisits), cleanup,
         } }));
     } else if ( historyNavigationOnly ) {
         for ( const timeout of [ false, true ] ) {

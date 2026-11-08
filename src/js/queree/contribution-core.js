@@ -178,6 +178,9 @@ export function contributionObservation(value, producer) {
     if ( typeof value.shopping_signals === 'boolean' ) {
         decision.shopping_signals = value.shopping_signals;
     }
+    if ( typeof value.referral_signals === 'boolean' ) {
+        decision.referral_signals = value.referral_signals;
+    }
     for ( const [name, field, limit] of [
         [ 'title', 'result_title', 512 ], [ 'description', 'result_description', 1024 ],
     ] ) {
@@ -219,12 +222,15 @@ export function sanitizeState(raw, now = Date.now()) {
                             typeof entry.decision.single_domain === 'boolean') &&
                         (entry.decision.shopping_signals === undefined ||
                             typeof entry.decision.shopping_signals === 'boolean') &&
+                        (entry.decision.referral_signals === undefined ||
+                            typeof entry.decision.referral_signals === 'boolean') &&
                         entry.document?.schema === 1 && entry.document.url === entry.url &&
                         typeof entry.document.title === 'string' &&
                         typeof entry.document.body === 'string') ||
                     (entry.decision.verdict === 'exclude' && entry.document === undefined &&
                         entry.decision.single_domain === undefined &&
                         entry.decision.shopping_signals === undefined &&
+                        entry.decision.referral_signals === undefined &&
                         Array.isArray(entry.decision.reasons) &&
                         entry.decision.reasons.length > 0 && entry.decision.reasons.length <= 8 &&
                         entry.decision.reasons.every(reason => sharedReasonKinds.has(reason?.kind)))

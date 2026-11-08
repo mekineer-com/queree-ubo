@@ -107,8 +107,8 @@ export function canonicalPageURL(rawURL) {
 
 function liveEntry(value, day) {
     return Array.isArray(value) &&
-        ((value[0] === 'p' && value.length === 5 &&
-            [ value[3], value[4] ].every(item => item === null || typeof item === 'boolean')) ||
+        ((value[0] === 'p' && value.length === 6 &&
+            [ value[3], value[4], value[5] ].every(item => item === null || typeof item === 'boolean')) ||
             (value[0] === 'x' && (value.length === 3 ||
                 (value.length === 4 && cachedReason(value[3]) !== undefined)))) &&
         [ 'p', 'x' ].includes(value[0]) &&
@@ -148,11 +148,8 @@ export function adultSourceProfile(profile = {}) {
 export async function sharedDecisionCompatibility(profile, adProfileVersion) {
     const inputs = {
         advertising: [ profile.url_pattern_matcher, profile.promotion_lists ],
-        affiliate_link: [ profile.affiliate_referral_lists?.map(({ name, sha256, excluded_sources }) => ({
-            name, sha256,
-            excluded_sources: excluded_sources?.map(({ name, sha256 }) => ({ name, sha256 })),
-        })) ],
-        shopping_signals: [ profile, adProfileVersion ],
+        affiliate_link: [],
+        page_observation: [ profile, adProfileVersion ],
         paid_promotion: [],
         commercial_domain: [ profile.domain_lists ],
     };
@@ -256,6 +253,7 @@ class DecisionCache {
                     observed_at: new Date(value[2]).toISOString(),
                     ...(value[0] === 'p' && typeof value[3] === 'boolean' ? { single_domain: value[3] } : {}),
                     ...(value[0] === 'p' && typeof value[4] === 'boolean' ? { shopping_signals: value[4] } : {}),
+                    ...(value[0] === 'p' && typeof value[5] === 'boolean' ? { referral_signals: value[5] } : {}),
                     ...(value.length === 4 && value[0] === 'x' ? { reasons: [ cachedReason(value[3]) ] } : {}),
                 };
             });
@@ -288,7 +286,8 @@ class DecisionCache {
                 if ( decision.verdict === 'candidate' ) {
                     value.push(
                         typeof decision.single_domain === 'boolean' ? decision.single_domain : null,
-                        typeof decision.shopping_signals === 'boolean' ? decision.shopping_signals : null
+                        typeof decision.shopping_signals === 'boolean' ? decision.shopping_signals : null,
+                        typeof decision.referral_signals === 'boolean' ? decision.referral_signals : null
                     );
                 }
                 if ( decision.verdict === 'exclude' ) {
