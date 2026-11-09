@@ -112,17 +112,24 @@ export async function lookupSharedObservations(rawURLs, compatibility) {
     if ( generation !== permissionGeneration || contributionAllowed === false || keyPattern.test(key) === false ) { return []; }
     const urls = Array.from(new Set(rawURLs.map(normalizeShareableURL).filter(Boolean)));
     const results = [];
-    for ( let offset = 0; offset < urls.length; offset += 20 ) {
+    const encoder = new TextEncoder();
+    for ( let offset = 0; offset < urls.length; ) {
         const group = urls.slice(offset, offset + 20);
         const payload = { schema: 1, policy_revision: decisionPolicyRevision, compatibility, urls: group };
-        if ( new TextEncoder().encode(JSON.stringify(payload)).length > 32 * 1024 ) { continue; }
+        let requestBody = JSON.stringify(payload);
+        while ( group.length > 1 && encoder.encode(requestBody).length > 32 * 1024 ) {
+            group.pop();
+            requestBody = JSON.stringify(payload);
+        }
+        offset += group.length;
+        if ( encoder.encode(requestBody).length > 32 * 1024 ) { continue; }
         const controller = new AbortController();
         const timeout = setTimeout(( ) => controller.abort(), 1500);
         try {
             if ( contributionAllowed === false || generation !== permissionGeneration ) { return []; }
             const response = await fetch(lookupEndpoint, {
                 method: 'POST', headers: { 'Authorization': `Bearer ${key}`, 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload), cache: 'no-store', credentials: 'omit',
+                body: requestBody, cache: 'no-store', credentials: 'omit',
                 redirect: 'error', referrerPolicy: 'no-referrer', signal: controller.signal,
             });
             if ( contributionAllowed === false || generation !== permissionGeneration ) { return []; }

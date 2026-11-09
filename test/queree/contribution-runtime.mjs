@@ -557,6 +557,21 @@ for ( const [ status, body, error ] of [
 console.log('Passed: authentication/quota pauses retain visible consent; replacement resumes work and opting out clears waiting text.');
 
 const lookupURLs = Array.from({ length: 21 }, (_, index) => `https://example.net/lookup-${index}`);
+{
+    const fixture = createRuntime();
+    await fixture.start();
+    const longURLs = lookupURLs.map(url => url.padEnd(2048, 'x'));
+    await fixture.api.lookupSharedObservations(longURLs, { advertising: `sha256:${'a'.repeat(64)}` });
+    assert(fixture.requests.length > 1);
+    assert.deepEqual(fixture.requests.flatMap(request => request.payload.urls), longURLs,
+        'Oversized lookup groups must split without dropping addresses');
+    for ( const request of fixture.requests ) {
+        assert(request.payload.urls.length <= 20);
+        assert(new TextEncoder().encode(request.options.body).length <= 32 * 1024);
+    }
+}
+console.log('Passed: long lookup addresses are split into requests within the body limit.');
+
 for ( const status of [ 401, 403 ] ) {
     const fixture = createRuntime({ outbox: restartState.outbox, retryAt: Date.now() + 60e3 });
     await fixture.start();
