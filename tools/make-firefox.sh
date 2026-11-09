@@ -14,6 +14,9 @@ rm -rf $DES/*
 echo "*** uBlock0.firefox: Copying common files"
 bash ./tools/copy-common-files.sh $DES
 rm "$DES"/js/queree/vendor/{adult,commercial,corporate,institutional,public-interest}-domains.js
+rm -r "$DES/assets/queree/adult-lists" "$DES/assets/queree/website-lists/fake-stores"
+rm "$DES/assets/queree/website-lists/advertorials.txt" \
+    "$DES/assets/queree/website-lists/provenance.json"
 mkdir -p "$DES"/assets/queree
 cp src/assets/queree/domain-index.bin "$DES"/assets/queree/
 

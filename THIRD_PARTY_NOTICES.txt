@@ -166,7 +166,8 @@ Pinned input: wildcard/nsfw-onlydomains.txt at commit
 81bbd1b9009893d65358146b23282647634c26be.
 
 The source is licensed under GPLv3; LICENSE.txt contains the GPLv3 terms.
-The unchanged raw input is included under assets/queree/adult-lists/.
+The unchanged raw input is included in the source archive under
+assets/queree/adult-lists/, not in the installed extension.
 Quer.ee preserves listed hostname and tenant boundaries and compiles these
 domains into its existing hostname trie and server source taxonomy. This is an
 adult-eligibility rule, not an ownership category or a navigation blocklist.
@@ -198,8 +199,10 @@ category, not the combined blocklist or its AI-authorship restrictions:
 https://github.com/NotaInutilis/Super-SEO-Spam-Suppressor
 
 These selected sources use the upstream custom permissive license, version 1,
-October 2013. Its complete, unchanged text and the raw selected source files
-are included under assets/queree/website-lists/. Fake-store domains are compiled
+October 2013. Its complete, unchanged text is included as
+assets/queree/website-lists/LICENSE in the extension and source archive. The raw
+selected source files are retained there only in the source archive.
+Fake-store domains are compiled
 into the existing hostname index; advertorial paths preserve upstream uBlacklist
 match-pattern scope. Source membership is attributed evidence, not an independent
 finding that every destination is fraudulent or every article was paid for.

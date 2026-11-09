@@ -449,7 +449,8 @@ package="$work/firefox-package"
 mkdir -p "$package/tools" "$package/platform/firefox" \
     "$package/src/assets/queree" "$package/input/js/queree/vendor" \
     "$package/input/_locales/nb" "$package/input/img" \
-    "$package/input/assets/queree/adult-lists"
+    "$package/input/assets/queree/adult-lists" \
+    "$package/input/assets/queree/website-lists/fake-stores"
 cp tools/make-firefox.sh "$package/tools/"
 cat >"$package/tools/copy-common-files.sh" <<'EOF'
 #!/bin/sh
@@ -464,6 +465,10 @@ printf '{}\n' >"$package/input/_locales/nb/messages.json"
 printf 'icon\n' >"$package/input/img/icon_128.png"
 printf 'runtime\n' >"$package/input/js/queree/runtime.js"
 printf 'packaged input\n' >"$package/input/assets/queree/adult-lists/domains.txt"
+printf 'store input\n' >"$package/input/assets/queree/website-lists/fake-stores/domains.txt"
+printf 'URL input\n' >"$package/input/assets/queree/website-lists/advertorials.txt"
+printf '{}\n' >"$package/input/assets/queree/website-lists/provenance.json"
+printf 'required terms\n' >"$package/input/assets/queree/website-lists/LICENSE"
 for source in adult commercial corporate institutional public-interest; do
     printf 'generator input\n' >"$package/input/js/queree/vendor/$source-domains.js"
 done
@@ -499,7 +504,11 @@ with ZipFile(sys.argv[1]) as archive:
         assert f'js/queree/vendor/{source}-domains.js' not in names, sys.argv[1]
     assert archive.read('js/queree/runtime.js') == b'runtime\n'
     assert archive.read('assets/queree/domain-index.bin') == b'tiny index\n'
-    assert archive.read('assets/queree/adult-lists/domains.txt') == b'packaged input\n'
+    assert not any(name.startswith('assets/queree/adult-lists/') for name in names)
+    assert {name for name in names if name.startswith('assets/queree/website-lists/') and not name.endswith('/')} == {
+        'assets/queree/website-lists/LICENSE',
+    }
+    assert archive.read('assets/queree/website-lists/LICENSE') == b'required terms\n'
     assert archive.read('manifest.json') == b'{}\n'
     assert '_locales/no/messages.json' in names
 PY
