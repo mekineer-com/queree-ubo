@@ -18,6 +18,10 @@ checkout_commit() {
             echo "Wrong cached revision in $destination" >&2
             exit 1
         }
+        [ -z "$(git -C "$destination" status --porcelain --untracked-files=all --ignored)" ] || {
+            echo "Modified source cache: $destination; preserve changes and use a clean checkout" >&2
+            exit 1
+        }
         return
     fi
     [ ! -e "$destination" ] || {

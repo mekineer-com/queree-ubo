@@ -189,7 +189,35 @@ UASSETS_MAIN_COMMIT=$dependency_commit
 UASSETS_PROD_COMMIT=$dependency_commit
 OPENTECHALYZER_COMMIT=$dependency_commit
 WEBAPPANALYZER_COMMIT=$dependency_commit
+OPENTECHALYZER_REPOSITORY=$deps/uAssets/main
+WEBAPPANALYZER_REPOSITORY=$deps/uAssets/main
 EOF
+cp tools/pull-queree-release-sources.sh "$work/tools/"
+"$work/tools/pull-queree-release-sources.sh"
+cache="$deps/queree-release-sources/opentechalyzer"
+for kind in tracked untracked ignored; do
+    case "$kind" in
+        tracked) changed="$cache/LICENSE" ;;
+        untracked) changed="$cache/extra-source.js" ;;
+        ignored)
+            changed="$cache/compiled.js"
+            printf 'compiled.js\n' >>"$cache/.git/info/exclude"
+            ;;
+    esac
+    printf 'altered input\n' >"$changed"
+    if output=$("$work/tools/pull-queree-release-sources.sh" 2>&1); then
+        echo "Accepted $kind changes in pinned source cache" >&2
+        exit 1
+    fi
+    printf '%s\n' "$output" | grep -q 'Modified source cache'
+    if [ "$kind" = tracked ]; then
+        cp "$deps/uAssets/main/LICENSE" "$changed"
+    else
+        rm "$changed"
+    fi
+done
+"$work/tools/pull-queree-release-sources.sh"
+echo "Passed: pinned source caches reject altered, untracked and ignored files"
 printf 'dist/build/\ndist/releases/\nbin/\n' >"$work/.gitignore"
 printf '{"type":"module"}\n' >"$work/package.json"
 printf 'export default { categories: {} };\n' \

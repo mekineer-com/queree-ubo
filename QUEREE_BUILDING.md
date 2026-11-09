@@ -75,10 +75,6 @@ XPI build. Its preferred upstream TypeScript and JSON sources are included under
 `third_party_sources/` so the generated file can also be modified or verified.
 
 ```sh
-cd third_party_sources/opentechalyzer
-npm ci --ignore-scripts
-npm run build
-cd ../..
 node tools/make-queree-commerce-fingerprints.mjs \
   third_party_sources/opentechalyzer \
   third_party_sources/webappanalyzer \
@@ -87,8 +83,8 @@ cmp /tmp/commerce-fingerprints.js \
   src/js/queree/vendor/commerce-fingerprints.js
 ```
 
-The release was prepared with Node 24 and npm 11. Building OpenTechalyzer requires
-Node 18.17 or newer. Its locked `package-lock.json` controls its build dependencies.
+Regeneration uses Node 24 to read the upstream TypeScript directly; no dependency
+installation or OpenTechalyzer build is needed.
 
 ## Domain Index
 

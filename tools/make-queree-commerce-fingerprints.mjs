@@ -1,7 +1,6 @@
 import { dirname, resolve } from 'node:path';
 import { readFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import process from 'node:process';
 
@@ -17,11 +16,8 @@ if ( outputArgument === undefined ) {
 const opentechalyzer = resolve(opentechalyzerArgument);
 const webappanalyzer = resolve(webappanalyzerArgument);
 const output = resolve(outputArgument);
-const compiledImporter = resolve(opentechalyzer, 'dist/fingerprints/external.js');
 const { convertWappalyzerTech } = await import(pathToFileURL(
-    existsSync(compiledImporter)
-        ? compiledImporter
-        : resolve(opentechalyzer, 'src/fingerprints/external.ts')
+    resolve(opentechalyzer, 'src/fingerprints/external.ts')
 ));
 
 // This freezes the completion order of the original concurrent import. Order can

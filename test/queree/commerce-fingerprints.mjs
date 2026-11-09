@@ -50,9 +50,12 @@ try {
     const upstream = join(temporary, 'upstream');
     const technologies = join(temporary, 'src/technologies');
     mkdirSync(join(upstream, 'dist/fingerprints'), { recursive: true });
+    mkdirSync(join(upstream, 'src/fingerprints'), { recursive: true });
     mkdirSync(technologies, { recursive: true });
     writeFileSync(join(upstream, 'package.json'), '{"type":"module"}');
     writeFileSync(join(upstream, 'dist/fingerprints/external.js'),
+        'throw new Error("Do not execute leftover compiled code");');
+    writeFileSync(join(upstream, 'src/fingerprints/external.ts'),
         'export const convertWappalyzerTech = (name, value) => ({ name, ...value, ' +
         'scriptSrc: [...(value.scripts || []), ...(value.scriptSrc || [])], requestHost: value.xhr });');
     for ( const shard of '_abcdefghijklmnopqrstuvwxyz' ) {
