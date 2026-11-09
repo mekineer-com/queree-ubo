@@ -30,8 +30,10 @@ unchanged vendored uBlacklist library.
 
 ## Isolated Firefox Checks
 
-`test/queree/run-firefox.mjs` accepts `QUEREE_TEST_XPI` for retained-package
-comparisons and `QUEREE_TEST_STARTUP_SETTINGS` as a JSON object of stored settings
+`test/queree/run-firefox.mjs` accepts `QUEREE_TEST_XPI` to choose the package.
+Before starting Firefox, it checks the package version, copied JavaScript,
+libraries, CSS, HTML and domain index against this source tree; rebuild if stale.
+It accepts `QUEREE_TEST_STARTUP_SETTINGS` as a JSON object of stored settings
 applied before startup in its disposable copy. `--startup-only` checks startup
 and observes it for a minute.
 `--single-domain-only` checks observed resource boundaries, provisional hiding,

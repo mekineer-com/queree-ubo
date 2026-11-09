@@ -2,6 +2,63 @@
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+mode=${1-}
+set -- \
+    assets/assets.json \
+    assets/queree/adult-lists \
+    assets/queree/website-lists \
+    src/js/queree \
+    src/js/arglist-parser.js \
+    src/js/assets.js \
+    src/js/background.js \
+    src/js/biditrie.js \
+    src/js/cachestorage.js \
+    src/js/filtering-context.js \
+    src/js/hntrie.js \
+    src/js/jsonpath.js \
+    src/js/messaging.js \
+    src/js/regex-analyzer.js \
+    src/js/resources \
+    src/js/s14e-serializer.js \
+    src/js/scriptlet-filtering.js \
+    src/js/static-filtering-io.js \
+    src/js/static-filtering-parser.js \
+    src/js/static-net-filtering.js \
+    src/js/strict-blocking.js \
+    src/js/start.js \
+    src/js/storage.js \
+    src/js/tab.js \
+    src/js/tasks.js \
+    src/js/text-utils.js \
+    src/js/traffic.js \
+    src/js/trusted-tokens.js \
+    src/js/uri-utils.js \
+    src/js/urlskip.js \
+    src/lib/csstree \
+    src/lib/publicsuffixlist \
+    src/lib/punycode.js \
+    src/lib/regexanalyzer \
+    src/background.html \
+    src/queree-engine.html \
+    platform/firefox/manifest.json \
+    platform/common/vapi-common.js \
+    platform/common/vapi-background.js \
+    platform/firefox/vapi-background-ext.js \
+    platform/firefox/webext.js \
+    tools/copy-common-files.sh \
+    tools/make-assets.sh \
+    tools/make-firefox-meta.py \
+    tools/make-firefox.sh \
+    tools/queree-inspect.mjs \
+    tools/queree-webdriver.mjs \
+    tools/queree-release-sources.lock
+
+# Also available in source archives, so fixtures can validate this exact list.
+if [ "$mode" = --watched-paths ]; then
+    printf '%s\n' "$@"
+    exit 0
+fi
+
 previous=$(git -C "$ROOT" describe --tags --match 'queree-v*' --abbrev=0 HEAD) || {
     echo "Missing completed release baseline: tag the last built release queree-v<version>" >&2
     exit 1
@@ -35,44 +92,7 @@ if new_parts + (0,) * (width - len(new_parts)) <= old_parts + (0,) * (width - le
     raise SystemExit(f"Quer.ee version must increase: {old} -> {new}")
 PY
 
-changed=$(git -C "$ROOT" diff --name-only "$previous"..HEAD -- \
-    assets/assets.json \
-    assets/queree/adult-lists \
-    assets/queree/website-lists \
-    src/js/queree \
-    src/js/assets.js \
-    src/js/background.js \
-    src/js/biditrie.js \
-    src/js/cachestorage.js \
-    src/js/filtering-context.js \
-    src/js/hntrie.js \
-    src/js/regex-analyzer.js \
-    src/js/static-filtering-io.js \
-    src/js/static-filtering-parser.js \
-    src/js/static-net-filtering.js \
-    src/js/strict-blocking.js \
-    src/js/start.js \
-    src/js/storage.js \
-    src/js/tasks.js \
-    src/js/text-utils.js \
-    src/js/traffic.js \
-    src/js/uri-utils.js \
-    src/js/urlskip.js \
-    src/lib/publicsuffixlist \
-    src/lib/punycode.js \
-    src/lib/regexanalyzer \
-    src/background.html \
-    src/queree-engine.html \
-    platform/firefox/manifest.json \
-    platform/common/vapi-common.js \
-    platform/firefox/vapi-background.js \
-    tools/copy-common-files.sh \
-    tools/make-assets.sh \
-    tools/make-firefox-meta.py \
-    tools/make-firefox.sh \
-    tools/queree-inspect.mjs \
-    tools/queree-webdriver.mjs \
-    tools/queree-release-sources.lock)
+changed=$(git -C "$ROOT" diff --name-only "$previous"..HEAD -- "$@")
 [ -n "$changed" ] || {
     echo "No verdict-relevant changes since $previous"
     exit 0
@@ -83,9 +103,21 @@ previous_revision=$(policy_revision "$previous")
     echo "Previous decisionPolicyRevision is missing at $previous" >&2
     exit 1
 }
-[ "$current_revision" != "$previous_revision" ] || {
+if ! python3 - "$previous_revision" "$current_revision" <<'PY'
+import re
+import sys
+
+old, new = sys.argv[1:]
+pattern = re.compile(r"queree-policy-(0|[1-9][0-9]*)")
+revisions = [pattern.fullmatch(value) for value in (old, new)]
+if not all(revisions):
+    raise SystemExit(f"Invalid decisionPolicyRevision: {old!r} -> {new!r}")
+if int(revisions[1][1]) <= int(revisions[0][1]):
+    raise SystemExit(f"decisionPolicyRevision must increase numerically: {old} -> {new}")
+PY
+then
     echo "Verdict-relevant files changed without a decisionPolicyRevision bump:" >&2
     printf '%s\n' "$changed" >&2
     exit 1
-}
+fi
 echo "Policy revision changed: $previous_revision -> $current_revision"

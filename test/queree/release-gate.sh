@@ -1,6 +1,17 @@
 #!/bin/sh
 set -eu
 
+watched_paths=$(tools/check-queree-policy-revision.sh --watched-paths)
+repository=$(git rev-parse --show-toplevel 2>/dev/null || :)
+for path in $watched_paths; do
+    if [ "$repository" = "$(pwd -P)" ]; then
+        git ls-files --error-unmatch -- "$path" >/dev/null
+    else
+        # Release source archives deliberately contain no Git metadata.
+        [ -e "$path" ] || { echo "Missing watched path: $path" >&2; exit 1; }
+    fi
+done
+
 work=$(mktemp -d /tmp/queree-release-gate.XXXXXX)
 cleanup() { chmod -R u+w "$work"; find "$work" -depth -delete; }
 trap cleanup EXIT HUP INT TERM
@@ -8,7 +19,7 @@ trap cleanup EXIT HUP INT TERM
 mkdir -p "$work/tools" "$work/src/js/queree" "$work/dist"
 cp tools/check-queree-policy-revision.sh "$work/tools/"
 cat >"$work/src/js/queree/policy.js" <<'EOF'
-export const decisionPolicyRevision = 'policy-1';
+export const decisionPolicyRevision = 'queree-policy-1';
 EOF
 printf '2.2.8\n' >"$work/dist/version"
 git -C "$work" init -q
@@ -42,31 +53,40 @@ git -C "$work" add .
 git -C "$work" commit -qm ui
 "$work/tools/check-queree-policy-revision.sh"
 
-# Exercise every watched path independently, including the omitted catalog and
-# runtime dependencies. Removing each fixture keeps later checks independent.
+# Keep representative inputs independent of the gate's list, so deleting a
+# required watch still fails. Removing fixtures keeps later checks independent.
 for path in \
     assets/assets.json \
     assets/queree/adult-lists/domains.txt \
     assets/queree/website-lists/urls.txt \
     src/js/queree/controller.js \
+    src/js/arglist-parser.js \
     src/js/assets.js \
     src/js/background.js \
     src/js/biditrie.js \
     src/js/cachestorage.js \
     src/js/filtering-context.js \
     src/js/hntrie.js \
+    src/js/jsonpath.js \
+    src/js/messaging.js \
     src/js/regex-analyzer.js \
+    src/js/resources/scriptlets.js \
+    src/js/s14e-serializer.js \
+    src/js/scriptlet-filtering.js \
     src/js/static-filtering-io.js \
     src/js/static-filtering-parser.js \
     src/js/static-net-filtering.js \
     src/js/strict-blocking.js \
     src/js/start.js \
     src/js/storage.js \
+    src/js/tab.js \
     src/js/tasks.js \
     src/js/text-utils.js \
     src/js/traffic.js \
+    src/js/trusted-tokens.js \
     src/js/uri-utils.js \
     src/js/urlskip.js \
+    src/lib/csstree/css-tree.js \
     src/lib/publicsuffixlist/publicsuffixlist.js \
     src/lib/punycode.js \
     src/lib/regexanalyzer/regex.js \
@@ -74,7 +94,9 @@ for path in \
     src/queree-engine.html \
     platform/firefox/manifest.json \
     platform/common/vapi-common.js \
-    platform/firefox/vapi-background.js \
+    platform/common/vapi-background.js \
+    platform/firefox/vapi-background-ext.js \
+    platform/firefox/webext.js \
     tools/copy-common-files.sh \
     tools/make-assets.sh \
     tools/make-firefox-meta.py \
@@ -106,21 +128,32 @@ git -C "$work" add .
 git -C "$work" commit -qm logic
 expect_failure 'without a decisionPolicyRevision bump'
 
-sed -i "s/policy-1/policy-2/" "$work/src/js/queree/policy.js"
+sed -i "s/queree-policy-1/queree-policy-2/" "$work/src/js/queree/policy.js"
 git -C "$work" add .
 git -C "$work" commit -qm revision
 "$work/tools/check-queree-policy-revision.sh"
-git -C "$work" tag queree-v2.2.9
+git -C "$work" tag -a -m completed-release queree-v2.2.9
 printf '2.2.10\n' >"$work/dist/version"
 printf 'new verdict logic\n' >>"$work/src/js/queree/controller.js"
 git -C "$work" add .
 git -C "$work" commit -qm next-release
 expect_failure 'without a decisionPolicyRevision bump'
-sed -i 's/policy-2/policy-3/' "$work/src/js/queree/policy.js"
-git -C "$work" add .
-git -C "$work" commit -qm next-revision
-"$work/tools/check-queree-policy-revision.sh"
-echo "Passed: release gate uses completed baselines, watches verdict inputs and exempts ad snapshots"
+for revision in queree-policy-1 queree-policy-0 queree-policy--1 \
+    queree-policy-02 queree-policy-3extra queree-policy-x policy-3; do
+    printf "export const decisionPolicyRevision = '%s';\n" "$revision" \
+        >"$work/src/js/queree/policy.js"
+    git -C "$work" add .
+    git -C "$work" commit -qm "reject revision $revision"
+    expect_failure 'without a decisionPolicyRevision bump'
+done
+for revision in queree-policy-10 queree-policy-3; do
+    printf "export const decisionPolicyRevision = '%s';\n" "$revision" \
+        >"$work/src/js/queree/policy.js"
+    git -C "$work" add .
+    git -C "$work" commit -qm "accept revision $revision"
+    "$work/tools/check-queree-policy-revision.sh"
+done
+echo "Passed: tracked verdict inputs, numeric policy revisions, completed baselines and ad snapshot exemptions"
 
 # Run the release lifecycle in the disposable repo with simulated test/build
 # output, not the extension build or its dependency checkouts.
@@ -161,6 +194,7 @@ for path in LICENSE.txt THIRD_PARTY_NOTICES.txt QUEREE_BUILDING.md \
 done
 cat >"$work/bin/npm" <<'EOF'
 #!/bin/sh
+[ -z "${TEST_RELEASE_LOG:-}" ] || printf 'tests ran\n' >>"$TEST_RELEASE_LOG"
 exit "${TEST_RELEASE_FAILURE:-0}"
 EOF
 chmod +x "$work/bin/npm"
@@ -184,27 +218,153 @@ with ZipFile(build / 'uBlock0.firefox.xpi', 'w') as archive:
         archive.write(name)
 PY
 EOF
-sed -i 's/policy-3/policy-4/' "$work/src/js/queree/policy.js"
+sed -i 's/queree-policy-3/queree-policy-4/' "$work/src/js/queree/policy.js"
 git -C "$work" add .
 git -C "$work" commit -qm release-fixture
 git -C "$work" branch upstream/master
+
+# A same-version tag on an unrelated commit must fail before tests or building.
+orphan=$(printf 'unrelated release\n' | git -C "$work" commit-tree \
+    "$(git -C "$work" rev-parse HEAD^{tree})")
+git -C "$work" tag queree-v2.2.10 "$orphan"
+if output=$(PATH="$work/bin:$PATH" TEST_RELEASE_LOG="$work/bin/tests.log" \
+    bash "$work/tools/make-queree-private-release.sh" 2>&1); then
+    echo "Release accepted an unreachable same-version tag" >&2
+    exit 1
+fi
+printf '%s\n' "$output" | grep -q 'Release tag already exists'
+[ ! -e "$work/bin/tests.log" ]
+[ ! -e "$work/dist/releases" ]
+git -C "$work" tag -d queree-v2.2.10 >/dev/null
+
 if output=$(PATH="$work/bin:$PATH" TEST_RELEASE_FAILURE=1 \
     bash "$work/tools/make-queree-private-release.sh" 2>&1); then
     echo "Release ignored failing tests" >&2
     exit 1
 fi
 [ -z "$(git -C "$work" tag -l queree-v2.2.10)" ]
+[ -z "$(find "$work/dist/releases" -mindepth 1 -print)" ]
+
+# Inject failures at late lifecycle steps; no final or staging debris may remain.
+for command in zip sha256sum mv git; do
+    real_command=$(command -v "$command")
+    cat >"$work/bin/$command" <<'EOF'
+#!/bin/sh
+set -eu
+case "${TEST_RELEASE_FAILURE_STEP-}:$(basename "$0")" in
+    zip:zip) printf 'partial archive\n' >"$2"; exit 1 ;;
+    checksum:sha256sum) if [ "$#" -gt 1 ]; then printf 'partial sums\n'; exit 1; fi ;;
+    publish:mv) exit 1 ;;
+    tag:git) if [ "${3-}" = tag ]; then exit 1; fi ;;
+esac
+if [ "$(basename "$0")" = mv ]; then
+    [ -f "$1/SHA256SUMS" ] && [ ! -e "$2" ]
+fi
+EOF
+    printf 'exec "%s" "$@"\n' "$real_command" >>"$work/bin/$command"
+    chmod +x "$work/bin/$command"
+done
+for failure in zip checksum publish tag; do
+    if output=$(PATH="$work/bin:$PATH" TEST_RELEASE_FAILURE_STEP="$failure" \
+        bash "$work/tools/make-queree-private-release.sh" 2>&1); then
+        echo "Release ignored failing $failure" >&2
+        exit 1
+    fi
+    [ -z "$(git -C "$work" tag -l queree-v2.2.10)" ]
+    [ -z "$(find "$work/dist/releases" -mindepth 1 -print)" ]
+done
 PATH="$work/bin:$PATH" bash "$work/tools/make-queree-private-release.sh"
 [ "$(git -C "$work" rev-parse queree-v2.2.10)" = \
     "$(git -C "$work" rev-parse HEAD)" ]
 release=$(find "$work/dist/releases" -name SHA256SUMS)
+(cd "$(dirname "$release")" && sha256sum -c SHA256SUMS)
+python3 - "$(dirname "$release")" <<'PY'
+import sys
+from pathlib import Path
+
+release = Path(sys.argv[1])
+assert all(path.stat().st_mode & 0o222 == 0 for path in [release, *release.iterdir()])
+PY
+if output=$(PATH="$work/bin:$PATH" \
+    bash "$work/tools/make-queree-private-release.sh" 2>&1); then
+    echo "Release overwrote a completed release" >&2
+    exit 1
+fi
+printf '%s\n' "$output" | grep -q 'Release tag already exists'
 (cd "$(dirname "$release")" && sha256sum -c SHA256SUMS)
 printf '2.2.11\n' >"$work/dist/version"
 printf 'later verdict logic\n' >>"$work/src/js/queree/controller.js"
 git -C "$work" add .
 git -C "$work" commit -qm after-release
 expect_failure 'without a decisionPolicyRevision bump'
-echo "Passed: only completed private releases establish the next baseline"
+echo "Passed: atomic, retryable release publication, tag preflight and completed-release baselines"
+
+# Tiny ZIPs exercise archive structure, not cryptographic signature validation.
+python3 - tools/verify-queree-signed-xpi.py "$work" <<'PY'
+import subprocess
+import sys
+import warnings
+from pathlib import Path
+from zipfile import ZipFile
+
+verifier = sys.argv[1]
+root = Path(sys.argv[2])
+payload = [('manifest.json', b'{}'), ('payload.js', b'release bytes')]
+jar = [(f'META-INF/{name}', b'signature fixture')
+       for name in ('manifest.mf', 'mozilla.rsa', 'mozilla.sf')]
+cose = [(f'META-INF/{name}', b'signature fixture')
+        for name in ('cose.manifest', 'cose.sig')]
+
+
+def check(label, unsigned, signed, error=None):
+    paths = [root / 'unsigned.xpi', root / 'signed.xpi']
+    for path, entries in zip(paths, (unsigned, signed)):
+        with ZipFile(path, 'w') as archive, warnings.catch_warnings():
+            warnings.simplefilter('ignore', UserWarning)  # Deliberate duplicates.
+            for name, data in entries:
+                archive.writestr(name, data)
+    result = subprocess.run([sys.executable, verifier, *map(str, paths)],
+                            capture_output=True, text=True)
+    if error is None:
+        assert result.returncode == 0, (label, result.stderr)
+    else:
+        assert result.returncode != 0 and error in result.stderr, (label, result)
+
+
+for signatures in (jar, cose, jar + cose):
+    check('complete signature shape', payload, payload + signatures)
+    if signatures == jar + cose:
+        continue
+    for index in range(len(signatures)):
+        check('missing signature file', payload,
+              payload + signatures[:index] + signatures[index + 1:],
+              'signature file set')
+        empty = signatures.copy()
+        empty[index] = (empty[index][0], b'')
+        check('empty signature file', payload, payload + empty, 'signature file set')
+    check('signature directories', payload,
+          payload + [(name + '/', data) for name, data in signatures],
+          'signature file set')
+
+for metadata in ([], [('META-INF/', b'')], [('META-INF/x', b'dummy')]):
+    check('not a signature', payload, payload + metadata, 'signature file set')
+check('changed payload', payload, [payload[0], ('payload.js', b'changed')] + jar,
+      'changed payload file')
+check('missing payload', payload, payload[:1] + jar, 'payload file list differs')
+check('added payload', payload, payload + [('extra.js', b'extra')] + jar,
+      'payload file list differs')
+for earlier_bytes in (b'different earlier bytes', b'release bytes'):
+    duplicate = [('payload.js', earlier_bytes)] + payload
+    check('duplicate unsigned payload', duplicate, payload + jar,
+          'unsigned XPI contains duplicate ZIP names')
+    check('duplicate signed payload', payload, duplicate + jar,
+          'signed XPI contains duplicate ZIP names')
+check('duplicate unsigned metadata', payload + jar + jar[:1], payload + jar,
+      'unsigned XPI contains duplicate ZIP names')
+check('duplicate signed metadata', payload, payload + jar + jar[:1],
+      'signed XPI contains duplicate ZIP names')
+print('Passed: signed-XPI payload equality, duplicate rejection and JAR/COSE signature shapes')
+PY
 
 meta="$work/firefox-meta"
 mkdir -p "$meta/tools" "$meta/dist" "$meta/build/_locales"

@@ -22,6 +22,13 @@ import { restrictedSourceNamespaceFromHostname } from '../../src/js/queree/restr
 import { setImmediate } from 'node:timers';
 import vm from 'node:vm';
 import { withoutTextDirective } from '../../src/js/queree/decision-cache.js';
+
+function sourcePosition(text, anchor, from = 0) {
+    const position = text.indexOf(anchor, from);
+    assert.ok(position >= 0, `Missing source anchor: ${anchor}`);
+    return position;
+}
+
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const domainIndex = readFileSync(root + '/src/assets/queree/domain-index.bin');
 loadDomainIndexFromBuffer(domainIndex.buffer.slice(
@@ -181,9 +188,9 @@ const quereeMessageListener = messageRegistrations[0].listener;
 const messageCallback = reply => { messageReplies.push(reply); };
 assert.match(messaging, /\} from '\.\/uri-utils\.js';\s+import \{ registerQuereeMessaging \} from '\.\/queree\/messaging\.js'/);
 assert.equal(messaging.match(/registerQuereeMessaging\(\);/g).length, 1);
-assert.ok(messaging.indexOf('vAPI.messaging.setup(') >= 0);
-assert.ok(messaging.indexOf('registerQuereeMessaging();') > messaging.indexOf('vAPI.messaging.setup('));
-assert.ok(messaging.indexOf('registerQuereeMessaging();') > messaging.lastIndexOf('vAPI.messaging.listen('),
+assert.ok(sourcePosition(messaging, 'registerQuereeMessaging();') > sourcePosition(messaging, 'vAPI.messaging.setup('));
+sourcePosition(messaging, 'vAPI.messaging.listen(');
+assert.ok(sourcePosition(messaging, 'registerQuereeMessaging();') > messaging.lastIndexOf('vAPI.messaging.listen('),
     'Quer.ee registration stays after native setup and all native channels');
 assert.match(messaging, /import \* as sfp from '\.\/static-filtering-parser\.js';\s+import \{ isInspectionTab \} from '\.\/queree\/controller\.js'/);
 assert.match(messaging, /if \( isInspectionTab\(tabId\) \) \{ return \{\}; \}/);
@@ -357,9 +364,14 @@ console.log('Passed: native reinjection respects supported URLs and shutdown rej
 console.log('Passed: startup settings retry once and cannot overwrite a newer notification');
 {
     const firefoxFixture = readFileSync(root + '/test/queree/run-firefox.mjs', 'utf8');
-    const rewrite = firefoxFixture.slice(firefoxFixture.indexOf('    const fixtureScope = results.replace('),
-        firefoxFixture.indexOf('    await writeFile(resultsPath, fixtureResults);'));
-    const fixtureSource = vm.runInNewContext(rewrite + ';fixtureResults', { results: source });
+    const helperStart = sourcePosition(firefoxFixture, 'function replaceOnce(');
+    const helperEnd = sourcePosition(firefoxFixture, '\n}', helperStart) + '\n}'.length;
+    const replaceOnce = vm.runInNewContext(
+        firefoxFixture.slice(helperStart, helperEnd) + ';replaceOnce'
+    );
+    const rewrite = firefoxFixture.slice(sourcePosition(firefoxFixture, '    const fixtureScope = replaceOnce(results,'),
+        sourcePosition(firefoxFixture, '    await writeFile(resultsPath, fixtureResults);'));
+    const fixtureSource = vm.runInNewContext(rewrite + ';fixtureResults', { results: source, replaceOnce });
     for ( const [ href, supported ] of [
         [ 'http://localhost:4461/search-shared?q=x', true ],
         [ 'http://localhost:4461/search-single-domain', true ],
@@ -683,20 +695,20 @@ assert.match(firefoxManifest, /https:\/\/www\.bing\.com\/search\*/);
 assert.match(source, /const unknownSourceDeadline = 120000;/);
 console.log('Passed: delayed Google challenges replace provisional unknown markup');
 const startCode=controller.slice(
-    controller.indexOf('async function start('),
-    controller.indexOf('function dispatch(')
+    sourcePosition(controller, 'async function start('),
+    sourcePosition(controller, 'function dispatch(')
 );
 assert.ok(
-    startCode.indexOf('job.timeout = setTimeout') <
-        startCode.indexOf('job.tabPromise = browser.tabs.create'),
+    sourcePosition(startCode, 'job.timeout = setTimeout') <
+        sourcePosition(startCode, 'job.tabPromise = browser.tabs.create'),
     'Inspection timeout must cover tab creation'
 );
 assert.match(firefoxManifest, /"tabHide"/);
 assert.ok(
-    startCode.indexOf('inspectionTabs.set(tab.id, job)') <
-        startCode.indexOf('await browser.tabs.hide(tab.id)') &&
-    startCode.indexOf('await browser.tabs.hide(tab.id)') <
-        startCode.indexOf('await browser.tabs.update(tab.id, { url: job.url })'),
+    sourcePosition(startCode, 'inspectionTabs.set(tab.id, job)') <
+        sourcePosition(startCode, 'await browser.tabs.hide(tab.id)') &&
+    sourcePosition(startCode, 'await browser.tabs.hide(tab.id)') <
+        sourcePosition(startCode, 'await browser.tabs.update(tab.id, { url: job.url })'),
     'Inspection tabs must be registered and hidden before navigation'
 );
 assert.match(startCode, /hiddenTabIds\?\.includes\(tab\.id\) !== true/);
@@ -1470,16 +1482,16 @@ for ( const single_domain of [ false, true ] ) {
 }
 assert.match(controller, /cancelJobs\(batchJobs, 'batch_timeout'\)/);
 const inspectionBatch = controller.slice(
-    controller.indexOf('export async function inspectResults('),
-    controller.indexOf('export function isInspectionTab(')
+    sourcePosition(controller, 'export async function inspectResults('),
+    sourcePosition(controller, 'export function isInspectionTab(')
 );
 assert.match(inspectionBatch, /timedOut = true;\s*cancelJobs\(batchJobs, 'batch_timeout'\)/);
 assert.match(inspectionBatch, /source\.generation !== sourceGeneration/);
 assert.match(inspectionBatch, /policyGeneration !== expectedPolicyGeneration/);
 assert.ok(
-    inspectionBatch.indexOf('const staleReason = staleBatchReason();',
-        inspectionBatch.indexOf('decisionCache.get(')) <
-    inspectionBatch.indexOf('pending = enqueue('),
+    sourcePosition(inspectionBatch, 'const staleReason = staleBatchReason();',
+        sourcePosition(inspectionBatch, 'decisionCache.get(')) <
+    sourcePosition(inspectionBatch, 'pending = enqueue('),
     'Stale batches must be rejected after cache lookup and before tab creation'
 );
 console.log('Passed: tab setup and the whole batch have completion deadlines');

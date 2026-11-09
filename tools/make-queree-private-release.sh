@@ -14,6 +14,12 @@ RELEASES="$ROOT/dist/releases"
     echo "Refusing to release a dirty worktree" >&2
     exit 1
 }
+version=$(cat "$ROOT/dist/version")
+tag="queree-v$version"
+if git -C "$ROOT" rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+    echo "Release tag already exists: $tag" >&2
+    exit 1
+fi
 "$ROOT/tools/check-queree-policy-revision.sh"
 
 verify_revision() {
@@ -35,7 +41,6 @@ verify_revision "$ASSETS/prod" "$UASSETS_PROD_COMMIT"
 verify_revision "$SOURCE_DEPS/opentechalyzer" "$OPENTECHALYZER_COMMIT"
 verify_revision "$SOURCE_DEPS/webappanalyzer" "$WEBAPPANALYZER_COMMIT"
 
-version=$(cat "$ROOT/dist/version")
 commit=$(git -C "$ROOT" rev-parse HEAD)
 upstream_base=$(git -C "$ROOT" merge-base "$commit" upstream/master)
 upstream_label=$(git -C "$ROOT" describe --tags --always "$upstream_base")
@@ -47,9 +52,13 @@ release="$RELEASES/$release_name"
     exit 1
 }
 
-work=$(mktemp -d /tmp/queree-release.XXXXXX)
-cleanup() { rm -rf "$work"; }
-trap cleanup EXIT INT TERM
+# Stage on the release filesystem so publication is a directory rename.
+mkdir -p "$RELEASES"
+work=$(mktemp -d "$RELEASES/.queree-release.XXXXXX")
+cleanup() { chmod -R u+w "$work"; rm -rf "$work"; }
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+staged_release="$work/$release_name"
 source_root="$work/$release_name-source"
 mkdir -p "$source_root"
 git -C "$ROOT" archive "$commit" | tar -x -C "$source_root"
@@ -137,14 +146,14 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
         raise SystemExit("XPI third-party notices differ from source")
 PY
 
-mkdir -p "$release"
-cp "$xpi" "$release/quer-ee-${version}-unsigned.xpi"
-cp "$source_root/LICENSE.txt" "$release/LICENSE.txt"
-cp "$source_root/THIRD_PARTY_NOTICES.txt" "$release/THIRD_PARTY_NOTICES.txt"
-cp "$source_root/QUEREE_BUILDING.md" "$release/BUILDING.md"
-cp "$source_root/QUEREE_PRIVACY.md" "$release/PRIVACY.md"
-cp "$source_root/SOURCE-MANIFEST.txt" "$release/SOURCE-MANIFEST.txt"
-cat > "$release/PRIVATE-UNSIGNED.txt" <<EOF
+mkdir -p "$staged_release"
+cp "$xpi" "$staged_release/quer-ee-${version}-unsigned.xpi"
+cp "$source_root/LICENSE.txt" "$staged_release/LICENSE.txt"
+cp "$source_root/THIRD_PARTY_NOTICES.txt" "$staged_release/THIRD_PARTY_NOTICES.txt"
+cp "$source_root/QUEREE_BUILDING.md" "$staged_release/BUILDING.md"
+cp "$source_root/QUEREE_PRIVACY.md" "$staged_release/PRIVACY.md"
+cp "$source_root/SOURCE-MANIFEST.txt" "$staged_release/SOURCE-MANIFEST.txt"
+cat > "$staged_release/PRIVATE-UNSIGNED.txt" <<EOF
 Private unsigned build. Do not publish or offer this XPI for normal installation.
 Replace it with the AMO-signed XPI and verify that payload against this build.
 EOF
@@ -152,14 +161,17 @@ EOF
 rm -rf "$source_root/dist/build/uBlock0.firefox"
 rm "$source_root/dist/build/uBlock0.firefox.xpi"
 (cd "$work" && zip -qr \
-    "$release/quer-ee-${version}-source.zip" \
+    "$staged_release/quer-ee-${version}-source.zip" \
     "$(basename "$source_root")")
-(cd "$release" && sha256sum \
+(cd "$staged_release" && sha256sum \
     "quer-ee-${version}-unsigned.xpi" \
     "quer-ee-${version}-source.zip" \
     LICENSE.txt THIRD_PARTY_NOTICES.txt BUILDING.md PRIVACY.md \
     SOURCE-MANIFEST.txt > SHA256SUMS)
-chmod -R a-w "$release"
-
-git -C "$ROOT" tag "queree-v$version" "$commit"
+mv "$staged_release" "$release"
+if ! chmod -R a-w "$release" || ! git -C "$ROOT" tag "$tag" "$commit"; then
+    chmod -R u+w "$release"
+    rm -rf "$release"
+    exit 1
+fi
 echo "Private release created: $release"

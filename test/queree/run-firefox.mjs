@@ -11,13 +11,53 @@ import {
 import {
     mkdtemp,
     readFile,
+    readdir,
     rm,
     writeFile,
 } from 'node:fs/promises';
+import { relative, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { resolve } from 'node:path';
 import { tmpdir } from 'node:os';
+
+function replaceOnce(text, from, to) {
+    const index = text.indexOf(from);
+    if ( index === -1 || text.indexOf(from, index + 1) !== -1 ) {
+        throw new Error(`Expected one fixture anchor: ${from}`);
+    }
+    return text.replace(from, () => to);
+}
+
+async function verifyFixtureSources(root, extension) {
+    const manifest = JSON.parse(await readFile(resolve(extension, 'manifest.json'), 'utf8'));
+    const version = (await readFile(resolve(root, 'dist/version'), 'utf8')).trim();
+    if ( manifest.version !== version ) { throw new Error('Rebuild the test XPI: version differs'); }
+    const files = new Map();
+    for ( const directory of [ 'js', 'lib', 'css' ] ) {
+        const base = resolve(root, 'src', directory);
+        for ( const entry of await readdir(base, { recursive: true, withFileTypes: true }) ) {
+            if ( entry.isFile() === false ) { continue; }
+            const path = resolve(entry.parentPath, entry.name);
+            const target = `${directory}/${relative(base, path).replaceAll('\\', '/')}`;
+            if ( /^js\/queree\/vendor\/(adult|commercial|corporate|institutional|public-interest)-domains\.js$/.test(target) ) { continue; }
+            files.set(target, path);
+        }
+    }
+    for ( const directory of [ 'src', 'platform/common', 'platform/firefox' ] ) {
+        for ( const name of await readdir(resolve(root, directory)) ) {
+            if ( directory === 'src' ? name.endsWith('.html') : name.endsWith('.js') ) {
+                files.set(directory === 'src' ? name : `js/${name}`, resolve(root, directory, name));
+            }
+        }
+    }
+    files.set('assets/queree/domain-index.bin', resolve(root, 'src/assets/queree/domain-index.bin'));
+    for ( const [ target, path ] of files ) {
+        const actual = await readFile(resolve(extension, target));
+        if ( actual.equals(await readFile(path)) === false ) {
+            throw new Error(`Rebuild the test XPI: stale ${target}`);
+        }
+    }
+}
 
 const root = resolve(import.meta.dirname, '../..');
 const sourceXPI = resolve(root, process.env.QUEREE_TEST_XPI || 'dist/build/uBlock0.firefox.xpi');
@@ -1161,6 +1201,7 @@ let session;
 console.error('Firefox fixture: work directory', work);
 try {
     execFileSync('unzip', [ '-q', sourceXPI, '-d', extension ]);
+    await verifyFixtureSources(root, extension);
     if ( startupOnly || malwareOnly || process.env.QUEREE_TEST_STARTUP_SETTINGS !== undefined ) {
         const startupPath = resolve(extension, 'js/start.js');
         const startup = await readFile(startupPath, 'utf8');
@@ -1175,50 +1216,43 @@ try {
     await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
     const backgroundPath = resolve(extension, 'js/background.js');
     const background = await readFile(backgroundPath, 'utf8');
-    await writeFile(backgroundPath, background.replace('autoUpdate: true', 'autoUpdate: false'));
+    await writeFile(backgroundPath, replaceOnce(background, 'autoUpdate: true', 'autoUpdate: false'));
     const resultsPath = resolve(extension, 'js/queree/search-results.js');
     const results = await readFile(resultsPath, 'utf8');
-    const fixtureScope = results.replace(
+    const fixtureScope = replaceOnce(results,
         'function isSearchPage() {',
         "function isSearchPage() {\n        if (['localhost', '127.0.0.1'].includes(location.hostname)) { return location.protocol === 'http:' && location.pathname.startsWith('/search'); }"
     );
-    if ( fixtureScope === results ) {
-        throw new Error('Could not configure the fixture search scope');
-    }
-    const fixtureResults = fixtureScope.replace(
+    const fixtureResults = replaceOnce(fixtureScope,
         'const adapter = searchEngineAdapter(location.hostname);',
         "const adapter = searchEngineAdapter(['localhost', '127.0.0.1'].includes(location.hostname) ? new URL(location.href).searchParams.get('engine') === 'bing' ? 'www.bing.com' : 'www.google.com' : location.hostname);"
     );
-    if ( fixtureResults === fixtureScope ) {
-        throw new Error('Could not configure the fixture search adapter');
-    }
     await writeFile(resultsPath, fixtureResults);
     const contributionPath = resolve(extension, 'js/queree/contribution.js');
     const contributionSource = await readFile(contributionPath, 'utf8');
-    const fixtureContribution = contributionSource.replace(
+    const fixtureContribution = replaceOnce(contributionSource,
         "const endpoint = 'https://api.quer.ee/v1/discoveries';",
         `const endpoint = 'http://localhost:${server.address().port}/v1/discoveries';`
     );
-    if ( fixtureContribution === contributionSource ) {
-        throw new Error('Could not configure the contribution fixture endpoint');
-    }
     await writeFile(contributionPath, fixtureContribution);
     const controllerPath = resolve(extension, 'js/queree/controller.js');
     const controllerSource = await readFile(controllerPath, 'utf8');
-    let fixtureController = controllerSource.replace(
+    let fixtureController = replaceOnce(controllerSource,
         'isLANAddress(address) ||',
         "(isLANAddress(address) && address !== '127.0.0.1' && address !== '::1') ||"
     );
-    if ( fixtureController === controllerSource ) { throw new Error('Could not allow fixture loopback capture'); }
     if ( historyNavigationOnly ) {
         // Exercise real cleanup and navigation with short local-fixture deadlines.
-        fixtureController = fixtureController
-            .replace('const observationPeriod = 20000;', 'const observationPeriod = 2000;')
-            .replace('const inspectionTimeout = 90000;', 'const inspectionTimeout = 6000;')
-            .replace('const batchTimeoutSlack = 10000;', 'const batchTimeoutSlack = 1000;')
-            .replace('const settleDelay = 3000;', 'const settleDelay = 250;')
-            .replace('const scrollInterval = 750;', 'const scrollInterval = 100;')
-            .replace('const scrollLimit = 20;', 'const scrollLimit = 3;');
+        for ( const [ from, to ] of [
+            [ 'const observationPeriod = 20000;', 'const observationPeriod = 2000;' ],
+            [ 'const inspectionTimeout = 90000;', 'const inspectionTimeout = 6000;' ],
+            [ 'const batchTimeoutSlack = 10000;', 'const batchTimeoutSlack = 1000;' ],
+            [ 'const settleDelay = 3000;', 'const settleDelay = 250;' ],
+            [ 'const scrollInterval = 750;', 'const scrollInterval = 100;' ],
+            [ 'const scrollLimit = 20;', 'const scrollLimit = 3;' ],
+        ] ) {
+            fixtureController = replaceOnce(fixtureController, from, to);
+        }
     }
     if ( malwareOnly ) {
         // Test-only channel in the disposable XPI. Keep both complete real feeds;
@@ -1287,56 +1321,39 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         extension, 'js/queree/contribution-core.js'
     );
     const contributionCore = await readFile(contributionCorePath, 'utf8');
-    const fixtureContributionCore = contributionCore
-        .replace(
-            "hostname === 'localhost' ||",
-            "hostname === 'queree-invalid-fixture' ||"
-        )
-        .replace(
-            "hostname.endsWith('.localhost') ||",
-            "(hostname.endsWith('.localhost') && hostname !== 'community.localhost') ||"
-        )
-        .replace(
-            "hostname.includes('.') === false ||",
-            "hostname === 'queree-single-label-fixture' ||"
-        );
-    if (
-        fixtureContributionCore === contributionCore ||
-        fixtureContributionCore.includes("hostname.endsWith('.localhost') ||") ||
-        fixtureContributionCore.includes("hostname.includes('.') === false ||")
-    ) {
-        throw new Error('Could not allow the contribution fixture host');
+    let fixtureContributionCore = contributionCore;
+    for ( const [ from, to ] of [
+        [ "hostname === 'localhost' ||", "hostname === 'queree-invalid-fixture' ||" ],
+        [ "hostname.endsWith('.localhost') ||", "(hostname.endsWith('.localhost') && hostname !== 'community.localhost') ||" ],
+        [ "hostname.includes('.') === false ||", "hostname === 'queree-single-label-fixture' ||" ],
+    ] ) {
+        fixtureContributionCore = replaceOnce(fixtureContributionCore, from, to);
     }
     await writeFile(contributionCorePath, fixtureContributionCore);
     const communityDomainsPath = resolve(extension, 'js/queree/community-domains.js');
     const communityDomainsSource = await readFile(communityDomainsPath, 'utf8');
-    const fixtureCommunityDomains = communityDomainsSource.replace(
+    const fixtureCommunityDomains = replaceOnce(communityDomainsSource,
         'export const communityDomains = [',
         "export const communityDomains = [\n    'community.localhost',"
     );
-    if ( fixtureCommunityDomains === communityDomainsSource ) {
-        throw new Error('Could not configure the local community domain fixture');
-    }
     await writeFile(communityDomainsPath, fixtureCommunityDomains);
     const inspectionContextPath = resolve(
         extension,
         'js/queree/inspection-context.js'
     );
     const inspectionContext = await readFile(inspectionContextPath, 'utf8');
-    const fixtureInspectionContext = inspectionContext.replace(
-        'ownedCookieStoreIds.add(identity.cookieStoreId);',
+    const fixtureInspectionContext = replaceOnce(inspectionContext,
+        'ownedCookieStoreIds.add(identity.cookieStoreId);\n        activeCookieStoreIds.add(identity.cookieStoreId);',
         `await browser.storage.local.set({
             quereeTestLastInspectionCookieStoreId: identity.cookieStoreId,
         });
-        ownedCookieStoreIds.add(identity.cookieStoreId);`
+        ownedCookieStoreIds.add(identity.cookieStoreId);
+        activeCookieStoreIds.add(identity.cookieStoreId);`
     );
-    if ( fixtureInspectionContext === inspectionContext ) {
-        throw new Error('Could not instrument inspection-container ownership');
-    }
     await writeFile(inspectionContextPath, fixtureInspectionContext);
     const scriptletPath = resolve(extension, 'js/scriptlet-filtering.js');
     const scriptletSource = await readFile(scriptletPath, 'utf8');
-    const fixtureScriptlets = scriptletSource.replace(
+    const fixtureScriptlets = replaceOnce(scriptletSource,
         'const promise = browser.contentScripts.register(options).then(handle => {',
         `const promise = browser.contentScripts.register(options).then(handle => {
             browser.storage.local.get('quereeTestScriptletRegistrations').then(stored =>
@@ -1346,9 +1363,6 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
                 })
             );`
     );
-    if ( fixtureScriptlets === scriptletSource ) {
-        throw new Error('Could not instrument scriptlet registration');
-    }
     await writeFile(scriptletPath, fixtureScriptlets);
     execFileSync('zip', [ '-qr', testXPI, '.' ], { cwd: extension });
 

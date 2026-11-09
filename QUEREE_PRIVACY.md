@@ -24,14 +24,14 @@ inspection it deletes the URL only when it recorded its own visit, observed no
 ordinary visit, and exactly one new visit remains. Firefox deletion removes all
 visits to that exact URL and the final check is not atomic: an indistinguishable
 simultaneous or accidental visit can still be removed in the narrow interval
-before deletion. Without permission, inspection visits remain in history.
+before deletion. With history cleanup off, inspection visits remain in history.
 Firefox Sync may propagate an exact-URL history deletion to other devices;
 Quer.ee cannot inspect unsynced visits on those devices before deleting.
 
 Quer.ee closes each inspection tab after a bounded check. It cancels advertising
 requests recognized by its inspection filter and attachment responses, but it
-cannot guarantee that a page will not create another side effect. Failed or
-uncertain cleanup preserves history. Unconfirmed tab closure makes the result
+cannot guarantee that a page will not create another side effect. Unconfirmed
+tab closure preserves history and makes the result
 unresolved; failed container removal retains the owned ID for bounded retry.
 Disabling Quer.ee cancels active inspections and prevents new result batches.
 Completed observations already queued may still be contributed if contribution
