@@ -2,7 +2,7 @@
 
 /* globals process */
 
-import { createReadStream, createWriteStream, readFileSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { communityDomainFromHostname } from '../src/js/queree/community-domains.js';
 import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
@@ -13,6 +13,7 @@ import { ownershipHostnameKind } from './queree-ownership-sources.mjs';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { spawn } from 'node:child_process';
+import { withStagedOutputs } from './queree-generated-files.mjs';
 
 const [ zipArgument, outputArgument ] = process.argv.slice(2);
 if ( zipArgument === undefined ) {
@@ -133,9 +134,10 @@ if ( extractDate === '' || domains.size === 0 ) {
     throw new Error('Charity extract did not contain usable records');
 }
 
-const existing = (await import(
-    `${pathToFileURL(outputPath).href}?updated=${Date.now()}`
-)).default.filter(item => item.name !== 'charity_commission_england_wales');
+const existing = existsSync(outputPath)
+    ? (await import(pathToFileURL(outputPath).href)).default
+        .filter(item => item.name !== 'charity_commission_england_wales')
+    : [];
 const data = [ ...existing, {
     name: 'charity_commission_england_wales',
     source: 'https://ccewuksprdoneregsadata1.blob.core.windows.net/data/json/publicextract.charity.zip',
@@ -147,8 +149,7 @@ const data = [ ...existing, {
     excluded,
     domains: Array.from(domains).sort(),
 } ];
-const output = createWriteStream(outputPath);
-output.write('/* Generated from the Charity Commission daily extract. */\n\n');
-output.end(`export default ${JSON.stringify(data)};\n`);
-await finished(output);
+await withStagedOutputs([ outputPath ], ([ path ]) => writeFileSync(path,
+    '/* Generated from the Charity Commission daily extract. */\n\n' +
+    `export default ${JSON.stringify(data)};\n`));
 console.log(`Wrote ${domains.size} public-interest domains to ${outputPath}`);

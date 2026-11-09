@@ -2,7 +2,7 @@
 
 /* globals process */
 
-import { createReadStream, createWriteStream, readFileSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { domainToASCII, pathToFileURL } from 'node:url';
 import { communityDomainFromHostname } from '../src/js/queree/community-domains.js';
 import { createHash } from 'node:crypto';
@@ -12,6 +12,7 @@ import { isNonExclusiveHost } from '../src/js/queree/nonexclusive-hosts.js';
 import { ownershipHostnameKind } from './queree-ownership-sources.mjs';
 import { resolve } from 'node:path';
 import { spawn } from 'node:child_process';
+import { withStagedOutputs } from './queree-generated-files.mjs';
 
 const [ inputArgument, outputArgument ] = process.argv.slice(2);
 if ( inputArgument === undefined ) {
@@ -102,9 +103,10 @@ const itemsByDomain = Object.fromEntries(sortedDomains.map(domain => [
     domain,
     Array.from(domains.get(domain)).sort(),
 ]));
-const existing = (await import(
-    `${pathToFileURL(outputPath).href}?updated=${Date.now()}`
-)).default.filter(item => item.name !== 'acnc_australia');
+const existing = existsSync(outputPath)
+    ? (await import(pathToFileURL(outputPath).href)).default
+        .filter(item => item.name !== 'acnc_australia')
+    : [];
 const data = [ ...existing, {
     name: 'acnc_australia',
     source: 'https://data.gov.au/data/dataset/acnc-register',
@@ -117,8 +119,7 @@ const data = [ ...existing, {
     domains: sortedDomains,
     items_by_domain: itemsByDomain,
 } ];
-const output = createWriteStream(outputPath);
-output.write('/* Generated from official charity-register website fields. */\n\n');
-output.end(`export default ${JSON.stringify(data)};\n`);
-await finished(output);
+await withStagedOutputs([ outputPath ], ([ path ]) => writeFileSync(path,
+    '/* Generated from official charity-register website fields. */\n\n' +
+    `export default ${JSON.stringify(data)};\n`));
 console.log(`Wrote ${domains.size} ACNC public-interest domains to ${outputPath}`);

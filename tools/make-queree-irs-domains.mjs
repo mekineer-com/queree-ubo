@@ -3,8 +3,8 @@
 import { createReadStream, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { domainToASCII, fileURLToPath, pathToFileURL } from 'node:url';
 import HNTrieContainer from '../src/js/hntrie.js';
-import { communityDomainFromHostname } from '../src/js/queree/community-domains.js';
 import commercial from '../src/js/queree/vendor/commercial-domains.js';
+import { communityDomainFromHostname } from '../src/js/queree/community-domains.js';
 import corporate from '../src/js/queree/vendor/corporate-domains.js';
 import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
@@ -14,6 +14,7 @@ import process from 'node:process';
 import publicSuffixList from '../src/lib/publicsuffixlist/publicsuffixlist.js';
 import { resolve } from 'node:path';
 import { spawn } from 'node:child_process';
+import { withStagedOutputs } from './queree-generated-files.mjs';
 
 const [ zipArgument, bmfArgument, yearArgument, outputArgument ] = process.argv.slice(2);
 if ( !zipArgument || !bmfArgument || !/^20\d{2}$/.test(yearArgument || '') ) {
@@ -154,6 +155,7 @@ const data = [ ...existing.filter(source =>
         domain, Array.from(domains.get(domain)).sort(),
     ])),
 } ];
-writeFileSync(outputPath, '/* Generated from official charity-register website fields. */\n\n' +
-    `export default ${JSON.stringify(data)};\n`);
+await withStagedOutputs([ outputPath ], ([ path ]) => writeFileSync(path,
+    '/* Generated from official charity-register website fields. */\n\n' +
+    `export default ${JSON.stringify(data)};\n`));
 console.log(`Wrote ${domains.size} IRS public-interest domains to ${outputPath}: ${JSON.stringify(excluded)}`);

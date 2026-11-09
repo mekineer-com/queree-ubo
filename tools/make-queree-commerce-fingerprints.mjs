@@ -3,6 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import process from 'node:process';
+import { withStagedOutputs } from './queree-generated-files.mjs';
 
 const [ opentechalyzerArgument, webappanalyzerArgument, outputArgument ] =
     process.argv.slice(2);
@@ -71,12 +72,15 @@ const header = `/* Generated from OpenTechalyzer a3d30e4 and WebAppAnalyzer d91f
 export const commerceFingerprintsSHA256 = '${sha256}';
 
 export default `;
-await writeFile(output, `${header}${payload};\n`);
-
 // Probe inputs are derived only from the hashed payload, in the same order.
 const signals = {
     js: [ ...new Set(selected.flatMap(fingerprint => Object.keys(fingerprint.js || {}))) ],
 };
-await writeFile(resolve(dirname(output), 'commerce-signals.js'),
-    '/* Generated from commerce-fingerprints.js. Do not edit by hand. */\n\n' +
-    `globalThis.__quereeCommerceSignals = ${JSON.stringify(signals)};\n`);
+await withStagedOutputs([
+    output, resolve(dirname(output), 'commerce-signals.js'),
+], async ([ fingerprintsPath, signalsPath ]) => {
+    await writeFile(fingerprintsPath, `${header}${payload};\n`);
+    await writeFile(signalsPath,
+        '/* Generated from commerce-fingerprints.js. Do not edit by hand. */\n\n' +
+        `globalThis.__quereeCommerceSignals = ${JSON.stringify(signals)};\n`);
+});

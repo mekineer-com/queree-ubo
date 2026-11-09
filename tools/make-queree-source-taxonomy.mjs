@@ -3,7 +3,7 @@
 /* globals process */
 
 import { dirname, resolve } from 'node:path';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { nonExclusiveHostSuffixes, nonExclusiveHosts } from '../src/js/queree/nonexclusive-hosts.js';
 import { ownershipCategories, ownershipHostnameKind } from './queree-ownership-sources.mjs';
 import { DatabaseSync } from 'node:sqlite';
@@ -17,6 +17,7 @@ import { loadAdultSources } from './queree-adult-sources.mjs';
 import publicInterest from '../src/js/queree/vendor/public-interest-domains.js';
 import { restrictedSourceNamespaces } from '../src/js/queree/restricted-namespaces.js';
 import { storefrontSources } from '../src/js/queree/vendor/website-lists.js';
+import { withStagedOutputs } from './queree-generated-files.mjs';
 
 const output = resolve(process.argv[2] || 'dist/queree-source-taxonomy.sqlite3');
 const manifestPath = `${output}.json`;
@@ -95,55 +96,59 @@ for ( const row of rows ) {
 const revision = `sha256:${logicalDigest.digest('hex')}`;
 
 mkdirSync(dirname(output), { recursive: true });
-rmSync(output, { force: true });
-const database = new DatabaseSync(output);
-database.exec(`
-    PRAGMA journal_mode = OFF;
-    PRAGMA synchronous = OFF;
-    PRAGMA temp_store = MEMORY;
-    CREATE TABLE metadata (
-        key TEXT PRIMARY KEY,
-        value TEXT NOT NULL
-    ) WITHOUT ROWID;
-    CREATE TABLE source_domain (
-        category TEXT NOT NULL,
-        domain TEXT NOT NULL,
-        PRIMARY KEY (domain, category)
-    ) WITHOUT ROWID;
-`);
-const insertMetadata = database.prepare(
-    'INSERT INTO metadata(key, value) VALUES (?, ?)'
-);
-insertMetadata.run('schema', '1');
-insertMetadata.run('revision', revision);
-insertMetadata.run('source_commit', sourceCommit);
-insertMetadata.run('precedence', JSON.stringify(precedence));
-insertMetadata.run('sources', JSON.stringify(sources));
-insertMetadata.run('source_boundaries', JSON.stringify(sourceBoundaries));
-const insertDomain = database.prepare(
-    'INSERT INTO source_domain(category, domain) VALUES (?, ?)'
-);
-database.exec('BEGIN');
-for ( const row of rows ) {
-    insertDomain.run(...row);
-}
-database.exec('COMMIT; VACUUM;');
-if ( database.prepare('PRAGMA integrity_check').get().integrity_check !== 'ok' ) {
-    throw new Error('Generated taxonomy failed SQLite integrity_check');
-}
-database.close();
+await withStagedOutputs([ output, manifestPath ], ([ databasePath, jsonPath ]) => {
+    const database = new DatabaseSync(databasePath);
+    try {
+        database.exec(`
+            PRAGMA journal_mode = OFF;
+            PRAGMA synchronous = OFF;
+            PRAGMA temp_store = MEMORY;
+            CREATE TABLE metadata (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            ) WITHOUT ROWID;
+            CREATE TABLE source_domain (
+                category TEXT NOT NULL,
+                domain TEXT NOT NULL,
+                PRIMARY KEY (domain, category)
+            ) WITHOUT ROWID;
+        `);
+        const insertMetadata = database.prepare(
+            'INSERT INTO metadata(key, value) VALUES (?, ?)'
+        );
+        insertMetadata.run('schema', '1');
+        insertMetadata.run('revision', revision);
+        insertMetadata.run('source_commit', sourceCommit);
+        insertMetadata.run('precedence', JSON.stringify(precedence));
+        insertMetadata.run('sources', JSON.stringify(sources));
+        insertMetadata.run('source_boundaries', JSON.stringify(sourceBoundaries));
+        const insertDomain = database.prepare(
+            'INSERT INTO source_domain(category, domain) VALUES (?, ?)'
+        );
+        database.exec('BEGIN');
+        for ( const row of rows ) {
+            insertDomain.run(...row);
+        }
+        database.exec('COMMIT; VACUUM;');
+        if ( database.prepare('PRAGMA integrity_check').get().integrity_check !== 'ok' ) {
+            throw new Error('Generated taxonomy failed SQLite integrity_check');
+        }
+    } finally {
+        database.close();
+    }
 
-const artifact = readFileSync(output);
-const manifest = {
-    schema: 1,
-    revision,
-    source_commit: sourceCommit,
-    sha256: createHash('sha256').update(artifact).digest('hex'),
-    byte_length: artifact.length,
-    row_count: rows.length,
-    precedence,
-    sources,
-    source_boundaries: sourceBoundaries,
-};
-writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+    const artifact = readFileSync(databasePath);
+    const manifest = {
+        schema: 1,
+        revision,
+        source_commit: sourceCommit,
+        sha256: createHash('sha256').update(artifact).digest('hex'),
+        byte_length: artifact.length,
+        row_count: rows.length,
+        precedence,
+        sources,
+        source_boundaries: sourceBoundaries,
+    };
+    writeFileSync(jsonPath, `${JSON.stringify(manifest, null, 2)}\n`);
+});
 console.log(`Wrote ${rows.length} domains to ${output}`);

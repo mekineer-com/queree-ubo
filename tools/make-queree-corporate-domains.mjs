@@ -2,14 +2,14 @@
 
 /* globals process */
 
-import { createWriteStream, existsSync, readFileSync } from 'node:fs';
 import { domainToASCII, pathToFileURL } from 'node:url';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { communityDomainFromHostname } from '../src/js/queree/community-domains.js';
 import { createHash } from 'node:crypto';
-import { finished } from 'node:stream/promises';
 import { isNonExclusiveHost } from '../src/js/queree/nonexclusive-hosts.js';
 import { ownershipHostnameKind } from './queree-ownership-sources.mjs';
 import { resolve } from 'node:path';
+import { withStagedOutputs } from './queree-generated-files.mjs';
 
 const args = process.argv.slice(2);
 const ycMode = args[0] === '--yc';
@@ -135,8 +135,7 @@ sources.set(name, {
     domains: sortedDomains,
     items_by_domain: itemsByDomain,
 });
-const output = createWriteStream(outputPath);
-output.write('/* Generated from attributed company-directory website records. */\n\n');
-output.end(`export default ${JSON.stringify(Array.from(sources.values()))};\n`);
-await finished(output);
+await withStagedOutputs([ outputPath ], ([ path ]) => writeFileSync(path,
+    '/* Generated from attributed company-directory website records. */\n\n' +
+    `export default ${JSON.stringify(Array.from(sources.values()))};\n`));
 console.log(`Wrote ${domains.size} ${name} domains to ${outputPath}: ${JSON.stringify(excluded)}`);

@@ -2,14 +2,14 @@
 
 /* globals process */
 
-import { createWriteStream, readFileSync } from 'node:fs';
 import { domainToASCII, pathToFileURL } from 'node:url';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { communityDomainFromHostname } from '../src/js/queree/community-domains.js';
 import { createHash } from 'node:crypto';
-import { finished } from 'node:stream/promises';
 import { isNonExclusiveHost } from '../src/js/queree/nonexclusive-hosts.js';
 import { ownershipHostnameKind } from './queree-ownership-sources.mjs';
 import { resolve } from 'node:path';
+import { withStagedOutputs } from './queree-generated-files.mjs';
 
 const [ inputArgument, outputArgument ] = process.argv.slice(2);
 if ( inputArgument === undefined ) {
@@ -108,9 +108,10 @@ const itemsByDomain = Object.fromEntries(sortedDomains.map(domain => [
         Number(a.slice(1)) - Number(b.slice(1))
     ),
 ]));
-const existing = (await import(
-    `${pathToFileURL(outputPath).href}?updated=${Date.now()}`
-)).default.filter(item => item.name !== 'wikidata_museums_botanical_gardens');
+const existing = existsSync(outputPath)
+    ? (await import(pathToFileURL(outputPath).href)).default
+        .filter(item => item.name !== 'wikidata_museums_botanical_gardens')
+    : [];
 const data = [ ...existing, {
     name: 'wikidata_museums_botanical_gardens',
     source: 'https://query.wikidata.org/sparql',
@@ -125,8 +126,7 @@ const data = [ ...existing, {
     domains: sortedDomains,
     items_by_domain: itemsByDomain,
 } ];
-const output = createWriteStream(outputPath);
-output.write('/* Generated from official charity and public-interest website fields. */\n\n');
-output.end(`export default ${JSON.stringify(data)};\n`);
-await finished(output);
+await withStagedOutputs([ outputPath ], ([ path ]) => writeFileSync(path,
+    '/* Generated from official charity and public-interest website fields. */\n\n' +
+    `export default ${JSON.stringify(data)};\n`));
 console.log(`Wrote ${domains.size} Wikidata public-interest domains to ${outputPath}`);

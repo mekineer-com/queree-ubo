@@ -12,6 +12,7 @@ import institutional from '../src/js/queree/vendor/institutional-domains.js';
 import { loadAdultSources } from './queree-adult-sources.mjs';
 import publicInterest from '../src/js/queree/vendor/public-interest-domains.js';
 import { storefrontSources } from '../src/js/queree/vendor/website-lists.js';
+import { withStagedOutputs } from './queree-generated-files.mjs';
 
 const outputBinary = 'src/assets/queree/domain-index.bin';
 const outputManifest = 'src/js/queree/vendor/domain-index-data.js';
@@ -77,7 +78,6 @@ const binary = Buffer.from(
     selfie.buf32.byteLength
 );
 mkdirSync('src/assets/queree', { recursive: true });
-writeFileSync(outputBinary, binary);
 const manifest = {
     schema: 1,
     asset: '/assets/queree/domain-index.bin',
@@ -86,8 +86,9 @@ const manifest = {
     byte_length: binary.length,
     categories,
 };
-writeFileSync(
-    outputManifest,
-    `/* Generated compact hostname index metadata. */\n\nexport default ${JSON.stringify(manifest)};\n`
-);
+await withStagedOutputs([ outputBinary, outputManifest ], ([ binaryPath, manifestPath ]) => {
+    writeFileSync(binaryPath, binary);
+    writeFileSync(manifestPath,
+        `/* Generated compact hostname index metadata. */\n\nexport default ${JSON.stringify(manifest)};\n`);
+});
 console.log(`Wrote ${binary.length} bytes to ${outputBinary}`);

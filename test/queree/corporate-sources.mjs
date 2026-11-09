@@ -78,6 +78,16 @@ try {
     assert.deepEqual(museums.domains, [ 'example.org', 'ruhr-uni-bochum.de' ]);
     assert.deepEqual(museums.items_by_domain['ruhr-uni-bochum.de'], [ 'Q124', 'Q125' ]);
     assert.equal(museums.excluded.invalid, 1);
+    const firstMuseum = join(work, 'first-museum.mjs');
+    execFileSync(process.execPath, [
+        'tools/make-queree-wikidata-public-interest-domains.mjs', input, firstMuseum,
+    ]);
+    assert.deepEqual((await import(firstMuseum)).default[0].domains, museums.domains);
+    const acncInput = join(work, 'acnc.csv');
+    const firstACNC = join(work, 'first-acnc.mjs');
+    writeFileSync(acncInput, 'ABN,Charity_Website\n12345678901,https://museum.example.org\n');
+    execFileSync(process.execPath, [ 'tools/make-queree-acnc-domains.mjs', acncInput, firstACNC ]);
+    assert.deepEqual((await import(firstACNC)).default[0].domains, [ 'museum.example.org' ]);
     const charityJSON = join(work, 'charities.json');
     const charityZIP = join(work, 'charities.zip');
     const charity = host => ({
@@ -100,6 +110,9 @@ try {
         const charities = read().find(source => source.name === 'charity_commission_england_wales');
         assert.deepEqual(charities.domains, [ 'museum.example.org', 'ruhr-uni-bochum.de' ], last);
     }
+    const firstCharity = join(work, 'first-charity.mjs');
+    execFileSync(process.execPath, [ 'tools/make-queree-charity-domains.mjs', charityZIP, firstCharity ]);
+    assert.deepEqual((await import(firstCharity)).default[0].domains, [ 'museum.example.org', 'ruhr-uni-bochum.de' ]);
     console.log('Passed: company imports preserve sources, omit nonprofits and protect shared hosts');
 
     execFileSync(process.execPath, [
