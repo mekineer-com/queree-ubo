@@ -27,12 +27,18 @@ const generate = (...args) => execFileSync(process.execPath, [
 for ( const url of [
     'https://medium.com/@charity', 'https://linktr.ee/charity',
     'https://www.inaturalist.org/people/charity/', 'https://discourse.mozilla.org/u/charity',
+    'https://www.inaturalist.org/people/charity?utm_source=directory',
+    'https://tieba.baidu.com/i/sys/user_json?utm_source=directory&ie=utf-8&un=charity',
     'www.patreon.com/charity', 'https://blog.naver.com/charity',
 ] ) { assert.equal(isProfileAddress(url), true, url); }
 for ( const url of [
     'https://inaturalist.org/', 'https://archive.org/', 'https://freecodecamp.org/',
     'https://medium.com/about', 'https://ordinary.example/about',
     'https://linktr.ee.evil.example/charity', 'https://unlisted.linktr.ee/charity',
+    'https://tieba.baidu.com/i/sys/user_json?ie=utf-8',
+    'https://tieba.baidu.com/i/sys/user_json?un=charity&ie=wrong',
+    'https://tieba.baidu.com/i/sys/user_json?un=&ie=utf-8',
+    'https://inaturalist.org/?utm_source=directory',
     'mailto:charity@example.org', 'not a URL',
 ] ) { assert.equal(isProfileAddress(url), false, url); }
 assert.match(profileAddressSource.sha256, /^[a-f0-9]{64}$/);
@@ -62,7 +68,7 @@ try {
         item(12, 'https://youtube.com/company'),
         item(13, 'https://gitlab.com/person/project'),
         item(14, 'https://beacons.ai/person'),
-        item(15, 'https://www.inaturalist.org/people/company'),
+        item(15, 'https://www.inaturalist.org/people/company?utm_source=directory'),
         item(16, 'https://affirm.com/'),
         item(17, 'https://affirm.com/cares'),
     ]));

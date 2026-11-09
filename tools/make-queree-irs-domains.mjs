@@ -64,9 +64,16 @@ function hostname(raw) {
 
 // Offline generation uses uBO's existing trie, not a second runtime matcher.
 const knownCommercial = new HNTrieContainer();
-const commercialRoot = knownCommercial.createTrieFromIterable(
-    [ ...commercial, ...corporate ].flatMap(source => source.domains)
-);
+const inheritedCommercial = [];
+const exactCommercial = new Set();
+for ( const domain of [ ...commercial, ...corporate ].flatMap(source => source.domains) ) {
+    if ( ownershipHostnameKind(domain) === 'exact' ) {
+        exactCommercial.add(domain);
+    } else {
+        inheritedCommercial.push(domain);
+    }
+}
+const commercialRoot = knownCommercial.createTrieFromIterable(inheritedCommercial);
 const domains = new Map();
 const excluded = { invalid: 0, platform: 0, nonexclusive_host: 0, known_commercial: 0, profile_address: 0 };
 const extract = spawn('python3', [
@@ -99,7 +106,7 @@ for await ( const line of lines ) {
         continue;
     }
     knownCommercial.setNeedle(domain);
-    if ( knownCommercial.matches(commercialRoot) !== -1 ) {
+    if ( exactCommercial.has(domain) || knownCommercial.matches(commercialRoot) !== -1 ) {
         excluded.known_commercial += 1;
         continue;
     }

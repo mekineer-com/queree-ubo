@@ -12,6 +12,7 @@ export const profileAddressSource = {
 const patterns = new Map();
 const normalizedHost = url => url.hostname.toLowerCase().replace(/\.$/, '').replace(/^www\./, '');
 const escape = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const expression = value => new RegExp(`^${value.split('QUEREEPROFILETOKEN').map(escape).join('[^/?#]+')}$`);
 for ( const entry of Object.values(data.sites) ) {
     const site = { ...data.engines[entry.engine]?.site, ...entry };
     if ( site.disabled || typeof site.url !== 'string' ) { continue; }
@@ -27,10 +28,13 @@ for ( const entry of Object.values(data.sites) ) {
         url.hostname.includes('quereeprofiletoken') ) { continue; }
     const path = url.pathname.replace(/\/$/, '') + url.search;
     if ( path.includes('QUEREEPROFILETOKEN') === false ) { continue; }
-    const expression = path.split('QUEREEPROFILETOKEN').map(escape).join('[^/?#]+');
+    if ( Array.from(url.searchParams.keys()).some(key => key.includes('QUEREEPROFILETOKEN')) ) { continue; }
     const host = normalizedHost(url);
     if ( patterns.has(host) === false ) { patterns.set(host, []); }
-    patterns.get(host).push(new RegExp(`^${expression}$`));
+    patterns.get(host).push({
+        path: expression(url.pathname.replace(/\/$/, '')),
+        query: Array.from(url.searchParams, ([ key, value ]) => [ key, expression(value) ]),
+    });
 }
 if ( patterns.size === 0 ) { throw new Error('Maigret contains no usable profile patterns'); }
 
@@ -42,7 +46,11 @@ export function isProfileAddress(raw) {
         url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(value) ? value : `https://${value}`);
     } catch { return false; }
     if ( ![ 'http:', 'https:' ].includes(url.protocol) || url.username || url.password ) { return false; }
-    const path = url.pathname.replace(/\/$/, '') + url.search;
-    if ( path === '' ) { return false; }
-    return patterns.get(normalizedHost(url))?.some(pattern => pattern.test(path)) === true;
+    const path = url.pathname.replace(/\/$/, '');
+    if ( path === '' && url.search === '' ) { return false; }
+    return patterns.get(normalizedHost(url))?.some(pattern =>
+        pattern.path.test(path) && pattern.query.every(([ key, value ]) =>
+            url.searchParams.getAll(key).some(actual => value.test(actual))
+        )
+    ) === true;
 }

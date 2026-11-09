@@ -64,8 +64,9 @@ try {
         charity('000000014', '') +
         charity('000000015', 'https://good.example.org/other') +
         charity('000000017', 'https://typo.0rg') +
-        charity('000000021', 'https://www.inaturalist.org/people/example') +
-        charity('000000022', 'https://troopwebhost.org/TroopExample'));
+        charity('000000021', 'https://www.inaturalist.org/people/example?utm_source=directory') +
+        charity('000000022', 'https://troopwebhost.org/TroopExample') +
+        charity('000000023', 'https://charity.squarespace.com/'));
     rows.push([ '000000016', '2025', 'Unknown', 'T', 'F', '', '', 'https://absent.example.org' ]);
     makeZip();
     generate();
@@ -74,7 +75,7 @@ try {
     assert.deepEqual(sources[0], { name: 'preserved_source', domains: [ 'example.net' ] });
     assert.equal(sources.length, 2, 'Refresh must replace the current IRS source');
     const irs = sources.find(source => source.name === 'irs_charities');
-    assert.deepEqual(irs.domains, [ 'good.example.org', 'org.github.io', 'puerto-rico.example.org' ]);
+    assert.deepEqual(irs.domains, [ 'charity.squarespace.com', 'good.example.org', 'org.github.io', 'puerto-rico.example.org' ]);
     assert.deepEqual(irs.items_by_domain['good.example.org'], [ '000000001', '000000015' ]);
     assert.equal(irs.status_sources.length, 4);
     assert.equal(irs.counts.not_current_charity, 3);
@@ -108,7 +109,7 @@ try {
     const combined = JSON.parse(combinedText.split('export default ')[1].trim().slice(0, -1))
         .find(source => source.name === 'irs_charities');
     assert.deepEqual(combined.domains, [
-        'full-only.example.org', 'good.example.org', 'later.example.org', 'new.example.org',
+        'charity.squarespace.com', 'full-only.example.org', 'good.example.org', 'later.example.org', 'new.example.org',
     ]);
     assert.equal(combined.counts.ambiguous_ties, 1);
     assert.equal(combined.counts.blank_latest_with_prior_website, 4);
