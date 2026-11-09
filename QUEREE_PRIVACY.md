@@ -73,6 +73,9 @@ Quer.ee sends page text for eligible results and address/reason records for
 excluded results. It also asks the server about result addresses to reuse
 compatible page observations and exclusions. Shopping observations are reusable
 whether signals were present or absent; each user's setting controls hiding.
+Other invited contributors can look up an address and see its shared observations,
+inspection time and exclusion reasons, but not the contributing key or a list of
+inspected addresses.
 Addresses retain parameters needed to identify the page.
 This feature does not intentionally send Google/Bing search terms, clicks,
 HTML, cookies, or ordinary browsing history. Page addresses and text can contain
@@ -82,8 +85,10 @@ The contribution endpoint stores eligible page data and the technical producer
 tuple for the shared index. It stores only a hash of the invitation key, with a
 private association to contributed pages. The server receives the contributor's
 IP address and standard request headers while handling the request; API access
-logging is disabled. Records currently have no automatic deletion period and may
-remain until the operator removes them.
+logging is disabled. The web server's error log can record the client's address,
+including when rate limits reject a request. Records currently have no automatic deletion
+period. They can be overwritten, removed by an operator or evicted for capacity;
+backups can retain earlier copies.
 
 Disabling contribution stops transmission and clears unsent entries. It cannot
 recall data already received by the server. Revoking any Firefox data permission
