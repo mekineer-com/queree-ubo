@@ -102,6 +102,16 @@ The unused referral-list snapshot, importer and importer test are retained under
 The build is deterministic. `THIRD_PARTY_NOTICES.txt` records each dataset's
 source, license, attribution, and the transformations Quer.ee applies.
 
+DOAJ journal hosts are imported from its public CC0 journal CSV. Pass the
+snapshot's date explicitly; the source hash, date and selected DOAJ records are
+retained in the generated module. Root homepage URLs are used without expanding
+journal paths into whole-host claims or applying a publisher-size cutoff:
+
+```sh
+node tools/make-queree-doaj-domains.mjs /path/to/doaj.csv YYYY-MM-DD
+node tools/make-queree-domain-index.mjs
+```
+
 The IRS charity source merges the official 990-N ZIP with NCCS's prepared
 990/990-EZ header tables. Keep the four current BMF files (`eo1.csv` through
 `eo4.csv`) and all three recent `nccs-header-YYYY.csv` tables in one input

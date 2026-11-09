@@ -17,6 +17,20 @@ Quer.ee selects categories, normalizes and removes domains, and compiles the
 remaining data into a hostname trie. The adapted UT1-derived portions remain
 available under CC BY-SA 4.0.
 
+Directory of Open Access Journals (DOAJ)
+---------------------------------------
+Scholarly journal website data come from the public DOAJ journal CSV:
+https://doaj.org/csv
+Journal metadata is released under CC0 1.0:
+https://doaj.org/terms/
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Quer.ee selects root journal homepage URLs, normalizes their hostnames, excludes
+shared services and social platforms, and compiles them into the existing
+publication trie. Journal records with paths, queries or fragments are omitted
+instead of assigning their entire host to a journal. The source is not used to
+infer corporate ownership or nonprofit status.
+
 Dropship Filters
 ----------------
 Retailer domain data are adapted from Lalaggi's Dropship Filters project:

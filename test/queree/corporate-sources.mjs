@@ -323,3 +323,16 @@ assert.match(taxonomyGenerator, /insertMetadata\.run\('source_boundaries', JSON\
 assert.match(taxonomyGenerator.slice(taxonomyGenerator.indexOf('const manifest = {')),
     /source_boundaries: sourceBoundaries/);
 console.log('Passed: schema-1 taxonomy shares existing guards and boundary changes alter its revision');
+
+const doaj = domainIndexData.categories.professional_publication.find(source => source.name === 'doaj_journals');
+assert.equal(doaj.license, 'CC0-1.0');
+for ( const [ url, matches ] of [
+    [ 'https://joss.theoj.org/', true ],
+    [ 'https://joss.theoj.org/papers/example', true ],
+    [ 'https://theoj.org/', false ],
+    [ 'https://other.theoj.org/', false ],
+    [ 'https://journals.plos.org/plosone/', false ],
+] ) {
+    assert.equal(listedSourceDomainReasons(url, [ doaj ]).length > 0, matches, url);
+}
+console.log('Passed: compiled DOAJ data recognizes journal hosts without promoting their parent or sibling sites');
