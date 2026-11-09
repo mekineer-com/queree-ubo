@@ -881,36 +881,6 @@ async function clearDecisionCacheAside(endpoint, session, extensionURL) {
     }
 }
 
-async function captureDocumentAside(endpoint, session, extensionURL, url) {
-    const current = await webdriverRequest(endpoint, `/session/${session}/window`);
-    const created = await webdriverRequest(endpoint, `/session/${session}/window/new`, {
-        type: 'tab',
-    });
-    await webdriverRequest(endpoint, `/session/${session}/window`, {
-        handle: created.handle,
-    });
-    await navigate(endpoint, session, `${extensionURL}/queree.html`);
-    const result = await webdriverRequest(
-        endpoint,
-        `/session/${session}/execute/async`,
-        {
-            script: `
-                const done = arguments[arguments.length - 1];
-                vAPI.messaging.send('queree', {
-                    what: 'inspectResults',
-                    items: [ { id: 'capture', url: ${JSON.stringify(url)} } ],
-                    batchId: 'capture-cache-bypass',
-                    captureDocuments: true,
-                }).then(done).catch(reason => done({ error: reason.message }));
-            `,
-            args: [],
-        }
-    );
-    await fetch(`${endpoint}/session/${session}/window`, { method: 'DELETE' });
-    await webdriverRequest(endpoint, `/session/${session}/window`, { handle: current });
-    return result;
-}
-
 async function enableHistoryCleanup(endpoint, session, extensionURL) {
     await navigate(endpoint, session, `${extensionURL}/queree.html`);
     const element = await webdriverRequest(
@@ -1917,26 +1887,12 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
     await configureAside(endpoint, session, extensionURL, {
         contributionConsent: false,
     });
-    const captured = await captureDocumentAside(
-        endpoint,
-        session,
-        extensionURL,
-        `${origin}/cache-page`
-    );
-    if (
-        captured?.[0]?.document?.body !== 'Cacheable personal page.' ||
-        cachePageVisits !== 2
-    ) {
-        throw new Error(`Document capture used cache: ${JSON.stringify({
-            captured, cachePageVisits,
-        })}`);
-    }
     await clearDecisionCacheAside(endpoint, session, extensionURL);
     await navigate(endpoint, session, `${origin}/search-cache?cleared=1`);
     const cacheCleared = await waitForResults(endpoint, session);
     if (
         cacheCleared.status !== '0 excluded, 0 unresolved' ||
-        cachePageVisits !== 3
+        cachePageVisits !== 2
     ) {
         throw new Error(`Decision-cache clear failed: ${JSON.stringify({
             cacheCleared, cachePageVisits,

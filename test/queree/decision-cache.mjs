@@ -712,7 +712,7 @@ for ( const requireSingleDomain of [ false, true ] ) {
             safetyExclusionReasons: () => [],
             sourceDecision: () => undefined, deterministicExclusionReasons: () => [],
             currentSettings: { requireSingleDomain, sourceControls: {} },
-            useDecisionCache: true, cacheFingerprint: fingerprint,
+            cacheFingerprint: fingerprint,
             decisionCache: { getObservation: async () => observation },
         };
         const cachedRecordSource = controller.slice(controller.indexOf('function cachedRecord('),
@@ -742,7 +742,7 @@ for ( const previousVerdict of [ undefined, 'candidate', 'exclude' ] ) {
         record: (item, verdict, reasons) => ({
             url: item.url, verdict, reasons, observed_at: new Date(freshnessTime).toISOString(),
         }),
-        useDecisionCache: true, decisionCache: preparationCache, cacheFingerprint: adultFingerprint,
+        decisionCache: preparationCache, cacheFingerprint: adultFingerprint,
         sourceDecision: () => { throw new Error('Adult decision reached ownership/platform handling'); },
     };
     const prepare = vm.runInNewContext(`(${prepareSource})`, context);

@@ -16,18 +16,6 @@ export async function webdriverRequest(endpoint, path, body) {
     return result.value;
 }
 
-export async function waitForWebDriver(endpoint) {
-    for ( let attempt = 0; attempt < 100; attempt++ ) {
-        try {
-            await webdriverRequest(endpoint, '/status');
-            return;
-        } catch {
-            await sleep(100);
-        }
-    }
-    throw new Error('geckodriver did not start');
-}
-
 export async function extensionUUID(profile, addonId = 'queree@mekineer.com') {
     for ( let attempt = 0; attempt < 100; attempt++ ) {
         const prefs = await readFile(resolve(profile, 'prefs.js'), 'utf8').catch(() => '');

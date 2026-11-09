@@ -41,11 +41,7 @@ const onMessage = function(request, sender, callback) {
         return inspectResults(
             sender.tabId,
             request.items,
-            request.batchId,
-            {
-                captureDocuments:
-                    extensionPage && request.captureDocuments === true,
-            }
+            request.batchId
         ).then(callback);
     case 'setContributionConsent':
         if ( extensionPage === false ) { return vAPI.messaging.UNHANDLED; }

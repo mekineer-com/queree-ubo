@@ -964,8 +964,7 @@ function searchPageURL(rawURL) {
 export async function inspectResults(
     sourceTabId,
     items,
-    batchId,
-    options = {}
+    batchId
 ) {
     if ( inspectionTabs.has(sourceTabId) ) { return []; }
     recoverInspectionTabs();
@@ -987,8 +986,7 @@ export async function inspectResults(
         typeof batchId === 'string' && previous?.batchId === batchId &&
         previous.pageURL === pageURL &&
         previous.policyGeneration === policyGeneration &&
-        previous.malwareGeneration === getMalwareGeneration() &&
-        previous.captureDocuments === (options.captureDocuments === true)
+        previous.malwareGeneration === getMalwareGeneration()
     ) {
         return previous.promise;
     }
@@ -996,10 +994,9 @@ export async function inspectResults(
     const source = {
         generation: 0, pageURL, batchId, policyGeneration, pending: true,
         malwareGeneration: getMalwareGeneration(),
-        captureDocuments: options.captureDocuments === true,
     };
     sourceStates.set(sourceTabId, source);
-    source.promise = inspectBatch(sourceTab, items, batchId, options, source, currentSettings)
+    source.promise = inspectBatch(sourceTab, items, batchId, source, currentSettings)
         .catch(reason => items.map(item => record(item, 'unresolved', [ {
             kind: 'inspection_failed', detail: String(reason),
         } ])))
@@ -1010,7 +1007,7 @@ export async function inspectResults(
     return source.promise;
 }
 
-async function inspectBatch(sourceTab, items, batchId, options, source, currentSettings) {
+async function inspectBatch(sourceTab, items, batchId, source, currentSettings) {
     const sourceTabId = sourceTab.id;
     const sourceGeneration = source.generation;
     const expectedPolicyGeneration = policyGeneration;
@@ -1024,7 +1021,6 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
             return 'profile_updated';
         }
     };
-    const useDecisionCache = options.captureDocuments !== true;
     let profileTimer;
     try {
         await Promise.race([
@@ -1089,14 +1085,12 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
             const adultReasons = safetyExclusionReasons(item.url);
             if ( adultReasons.length !== 0 ) {
                 const decision = record(item, 'exclude', adultReasons);
-                const observation = useDecisionCache
-                    ? await decisionCache.getObservation(item.url, cacheFingerprint)
-                    : undefined;
+                const observation = await decisionCache.getObservation(item.url, cacheFingerprint);
                 if ( observation?.verdict === 'exclude' ) {
                     decision.cached = true;
                     decision.observed_at = observation.observed_at;
                 }
-                return { decision, cacheDecision: useDecisionCache };
+                return { decision, cacheDecision: true };
             }
             const source = sourceDecision(item.url, currentSettings.sourceControls);
             const categorizedItem = {
@@ -1123,71 +1117,67 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
                 : deterministicExclusionReasons(item.url);
             if ( reasons.length !== 0 ) {
                 const decision = record(categorizedItem, 'exclude', reasons);
-                const cacheDecision = useDecisionCache && item.contributionEpoch !== undefined;
+                const cacheDecision = item.contributionEpoch !== undefined;
                 if ( cacheDecision && await decisionCache.get(item.url, cacheFingerprint) === 'exclude' ) {
                     decision.cached = true;
                 }
                 return { decision, cacheDecision };
             }
-            if ( useDecisionCache ) {
-                const observation = await decisionCache.getObservation(
-                    item.url,
-                    cacheFingerprint
-                );
-                if ( observation !== undefined && (
-                    observation.verdict === 'exclude' ||
-                    (typeof observation.shopping_signals === 'boolean' && (
-                        currentSettings.requireSingleDomain === false ||
-                        typeof observation.single_domain === 'boolean'
-                    ))
-                ) ) {
-                    return { decision: cachedRecord(categorizedItem, observation) };
-                }
+            const observation = await decisionCache.getObservation(
+                item.url,
+                cacheFingerprint
+            );
+            if ( observation !== undefined && (
+                observation.verdict === 'exclude' ||
+                (typeof observation.shopping_signals === 'boolean' && (
+                    currentSettings.requireSingleDomain === false ||
+                    typeof observation.single_domain === 'boolean'
+                ))
+            ) ) {
+                return { decision: cachedRecord(categorizedItem, observation) };
             }
             return { item: categorizedItem };
         }));
-        if ( useDecisionCache ) {
-            lookupSharedObservations(prepared.filter(entry => entry.item).map(entry => entry.item.url), sharedCompatibility).then(async hits => {
-                if ( staleBatchReason() !== undefined || settings().enabled === false ) { return; }
-                const byURL = new Map(hits.map(hit => [ hit.url, hit ]));
-                for ( const job of batchJobs ) {
-                    if ( job.finished ) { continue; }
-                    const hit = byURL.get(normalizeShareableURL(job.url));
-                    if ( hit === undefined ) { continue; }
-                    let cached;
-                    let generation;
-                    do {
-                        // Include local completions queued while the read was awaiting.
-                        generation = decisionCache.writeGeneration;
-                        cached = await decisionCache.getObservation(job.url, cacheFingerprint);
-                        if ( staleBatchReason() !== undefined || settings().enabled === false ) { return; }
-                        if ( job.finished ) { break; }
-                    } while ( generation !== decisionCache.writeGeneration );
-                    if ( job.finished ) { continue; }
-                    const newer = cached !== undefined &&
-                        Date.parse(cached.observed_at) > Date.parse(hit.observed_at);
-                    const observation = newer ? cached : hit;
-                    if ( observation.verdict === 'candidate' && (
-                        typeof observation.shopping_signals !== 'boolean' ||
-                        (currentSettings.requireSingleDomain &&
-                            typeof observation.single_domain !== 'boolean')
-                    ) ) { continue; }
-                    const wasPaused = dispatchPaused;
-                    dispatchPaused = true;
-                    try {
-                        finish(job, {
-                            ...record(job, observation.verdict, observation.reasons || []),
-                            ...observation,
-                            observed_at: newer ? cached.observed_at : hit.observed_at,
-                            server_sourced: newer === false, cached: true,
-                        });
-                    } finally {
-                        dispatchPaused = wasPaused;
-                        if ( wasPaused === false ) { dispatch(); }
-                    }
+        lookupSharedObservations(prepared.filter(entry => entry.item).map(entry => entry.item.url), sharedCompatibility).then(async hits => {
+            if ( staleBatchReason() !== undefined || settings().enabled === false ) { return; }
+            const byURL = new Map(hits.map(hit => [ hit.url, hit ]));
+            for ( const job of batchJobs ) {
+                if ( job.finished ) { continue; }
+                const hit = byURL.get(normalizeShareableURL(job.url));
+                if ( hit === undefined ) { continue; }
+                let cached;
+                let generation;
+                do {
+                    // Include local completions queued while the read was awaiting.
+                    generation = decisionCache.writeGeneration;
+                    cached = await decisionCache.getObservation(job.url, cacheFingerprint);
+                    if ( staleBatchReason() !== undefined || settings().enabled === false ) { return; }
+                    if ( job.finished ) { break; }
+                } while ( generation !== decisionCache.writeGeneration );
+                if ( job.finished ) { continue; }
+                const newer = cached !== undefined &&
+                    Date.parse(cached.observed_at) > Date.parse(hit.observed_at);
+                const observation = newer ? cached : hit;
+                if ( observation.verdict === 'candidate' && (
+                    typeof observation.shopping_signals !== 'boolean' ||
+                    (currentSettings.requireSingleDomain &&
+                        typeof observation.single_domain !== 'boolean')
+                ) ) { continue; }
+                const wasPaused = dispatchPaused;
+                dispatchPaused = true;
+                try {
+                    finish(job, {
+                        ...record(job, observation.verdict, observation.reasons || []),
+                        ...observation,
+                        observed_at: newer ? cached.observed_at : hit.observed_at,
+                        server_sourced: newer === false, cached: true,
+                    });
+                } finally {
+                    dispatchPaused = wasPaused;
+                    if ( wasPaused === false ) { dispatch(); }
                 }
-            }).catch(( ) => { });
-        }
+            }
+        }).catch(( ) => { });
         results = await Promise.all(prepared.map(async entry => {
             const staleReason = staleBatchReason();
             if ( staleReason !== undefined ) {
@@ -1209,21 +1199,19 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
                     : getContributionEpoch();
                 pending = enqueue(sourceTabId, sourceTab.windowId, {
                     ...item,
-                    captureDocument: options.captureDocuments === true || epoch !== undefined,
+                    captureDocument: epoch !== undefined,
                     contributionEpoch: epoch,
                     sourceControls: currentSettings.sourceControls,
                 }, batchJobs);
                 seen.set(item.url, pending);
-                if ( useDecisionCache ) {
-                    pending.then(result => decisionCache.put([ {
-                        url: result.url,
-                        verdict: result.verdict,
-                        observed_at: result.observed_at,
-                        reasons: result.reasons,
-                        single_domain: result.single_domain,
-                        shopping_signals: result.shopping_signals,
-                    } ], cacheFingerprint)).catch(( ) => { });
-                }
+                pending.then(result => decisionCache.put([ {
+                    url: result.url,
+                    verdict: result.verdict,
+                    observed_at: result.observed_at,
+                    reasons: result.reasons,
+                    single_domain: result.single_domain,
+                    shopping_signals: result.shopping_signals,
+                } ], cacheFingerprint)).catch(( ) => { });
             }
             return pending.then(result => ({ ...result, id: item.id }));
         }).map(pending => Promise.resolve(pending).then(result => {
@@ -1254,7 +1242,6 @@ async function inspectBatch(sourceTab, items, batchId, options, source, currentS
         clearTimeout(batchTimer);
     }
     results = results.map(recheckMalwareResult);
-    if ( options.captureDocuments === true ) { return results; }
     return results.map(result => {
         const visible = { ...result };
         delete visible.document;

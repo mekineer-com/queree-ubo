@@ -122,7 +122,6 @@ const settingsPage=readFileSync(root + '/src/settings.html','utf8');
 const messaging=readFileSync(root + '/src/js/messaging.js','utf8');
 const traffic=readFileSync(root + '/src/js/traffic.js','utf8');
 const quereeMessaging=readFileSync(root + '/src/js/queree/messaging.js','utf8');
-const inspector=readFileSync(root + '/tools/queree-inspect.mjs','utf8');
 const quereeScript=readFileSync(root + '/src/js/queree.js','utf8');
 const settingsScript=readFileSync(root + '/src/js/settings.js','utf8');
 const contributionScript=readFileSync(root + '/src/js/queree/contribution.js','utf8');
@@ -236,6 +235,7 @@ for ( const enabled of [ true, false, 'true' ] ) {
     } ]);
     quereeMessagingContext.µb.isReadyPromise = Promise.resolve();
 }
+// Retired worker flags must not reach the controller, even from extension pages.
 for ( const privileged of [ true, false, undefined, 'true' ] ) {
     for ( const captureDocuments of [ true, false, undefined, 'true' ] ) {
         const items = [ { id: 'message-item', url: 'https://personal.example/' } ];
@@ -248,18 +248,13 @@ for ( const privileged of [ true, false, undefined, 'true' ] ) {
         assert.equal(messageCalls.length, 1);
         const { what, args } = messageCalls.pop();
         assert.equal(what, 'inspectResults');
-        assert.equal(args.length, 4);
+        assert.equal(args.length, 3, 'Inspection accepts no worker capture options');
         assert.equal(args[0], sender.tabId);
         assert.equal(args[1], items);
         assert.equal(args[2], 'message-batch');
-        assert.deepEqual(Object.keys(args[3]), [ 'captureDocuments' ]);
-        assert.equal(args[3].captureDocuments, privileged === true && captureDocuments === true);
         assert.deepEqual(messageReplies.splice(0), [ messageResponse ]);
     }
 }
-assert.match(inspector, /captureDocuments: true/);
-assert.match(inspector, /const simultaneousInspections = 4/);
-assert.match(inspector, /const scriptTimeout = waves \* inspectionTimeout/);
 console.log('Passed: deferred Quer.ee registration preserves native order, privileged callbacks and sender identity');
 {
     let listener;
@@ -1720,8 +1715,6 @@ console.log('Passed: stale scan completions preserve the replacement across ever
 }
 console.log('Passed: bounded away searches retain results and original deadlines');
 assert.match(controller, /decisionPolicyFingerprint\(\s*deterministicProfile,\s*currentSettings\.sourceControls\s*\)/);
-assert.match(inspector, /advertising\.contentURL = \[ snapshot \]/);
-assert.match(inspector, /snapshot = 'assets\/queree\/adguard-ads\.txt'/);
 assert.ok(eligibilityExceptions.includes('@@||static.ads-twitter.com/uwt.js'));
 console.log('Passed: conversion-only X tag is a native uBO eligibility exception');
 const advertisingReasonCode=controller.slice(
@@ -3558,7 +3551,7 @@ for ( const [ url, kind ] of [
             sharedCompatibility: {},
             malwareDecision: () => undefined, recheckMalwareResult: result => result,
             record: (item, verdict, reasons) => ({ ...item, verdict, reasons }),
-            useDecisionCache: true, cacheFingerprint: 'policy-24',
+            cacheFingerprint: 'policy-24',
             decisionCache: { getObservation: async () => verdict === undefined ? undefined : {
                 verdict, reasons: [ { kind: 'commercial_store' } ], observed_at: new Date(1000).toISOString(),
             } },

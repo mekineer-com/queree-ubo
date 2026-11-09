@@ -49,8 +49,6 @@ set -- \
     tools/make-assets.sh \
     tools/make-firefox-meta.py \
     tools/make-firefox.sh \
-    tools/queree-inspect.mjs \
-    tools/queree-webdriver.mjs \
     tools/queree-release-sources.lock
 
 # Also available in source archives, so fixtures can validate this exact list.

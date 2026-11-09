@@ -101,8 +101,6 @@ for path in \
     tools/make-assets.sh \
     tools/make-firefox-meta.py \
     tools/make-firefox.sh \
-    tools/queree-inspect.mjs \
-    tools/queree-webdriver.mjs \
     tools/queree-release-sources.lock
 do
     mkdir -p "$work/$(dirname "$path")"
@@ -114,6 +112,18 @@ do
     rm "$work/$path"
     git -C "$work" add .
     git -C "$work" commit -qm "remove $path fixture"
+done
+
+# Retired worker tooling and the browser-test driver do not define verdicts.
+for path in tools/queree-inspect.mjs tools/queree-webdriver.mjs; do
+    printf 'test tooling\n' >"$work/$path"
+    git -C "$work" add .
+    git -C "$work" commit -qm "change $path"
+    "$work/tools/check-queree-policy-revision.sh"
+    rm "$work/$path"
+    git -C "$work" add .
+    git -C "$work" commit -qm "remove $path fixture"
+    "$work/tools/check-queree-policy-revision.sh"
 done
 
 for snapshot in adguard-ads.txt popupads.txt easylist-spanish.txt; do
