@@ -469,6 +469,9 @@ printf 'store input\n' >"$package/input/assets/queree/website-lists/fake-stores/
 printf 'URL input\n' >"$package/input/assets/queree/website-lists/advertorials.txt"
 printf '{}\n' >"$package/input/assets/queree/website-lists/provenance.json"
 printf 'required terms\n' >"$package/input/assets/queree/website-lists/LICENSE"
+for fallback in popupads adguard-ads easylist-spanish; do
+    printf 'bundled fallback\n' >"$package/input/assets/queree/$fallback.txt"
+done
 for source in adult commercial corporate institutional public-interest; do
     printf 'generator input\n' >"$package/input/js/queree/vendor/$source-domains.js"
 done
@@ -509,6 +512,8 @@ with ZipFile(sys.argv[1]) as archive:
         'assets/queree/website-lists/LICENSE',
     }
     assert archive.read('assets/queree/website-lists/LICENSE') == b'required terms\n'
+    for fallback in ('popupads', 'adguard-ads', 'easylist-spanish'):
+        assert archive.read(f'assets/queree/{fallback}.txt') == b'bundled fallback\n'
     assert archive.read('manifest.json') == b'{}\n'
     assert '_locales/no/messages.json' in names
 PY
