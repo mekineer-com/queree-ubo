@@ -13,6 +13,78 @@ const categoryKeys = [
     'quereeIncludeCommercialCorporate',
 ];
 
+async function popup(saved, options = {}) {
+    const button = {
+        disabled: true,
+        attributes: {},
+        setAttribute(name, value) { this.attributes[name] = value; },
+        addEventListener(name, handler) { this[name] = handler; },
+    };
+    const writes = [];
+    const source = readFileSync(new URL('../../src/js/queree/popup.js', import.meta.url), 'utf8');
+    vm.runInNewContext(source.replace(/^import .*;$/m, ''), {
+        document: { querySelector: selector => {
+            assert.equal(selector, '#quereeSwitch');
+            return button;
+        } },
+        i18n$: key => key,
+        vAPI: { messaging: { send: async (channel, message) => {
+            if (options.fail) throw new Error('Disconnected');
+            if (channel === 'queree') {
+                assert.equal(message.what, 'getSettings');
+                return { enabled: saved };
+            }
+            assert.equal(channel, 'dashboard');
+            assert.equal(message.what, 'userSettings');
+            assert.equal(message.name, 'quereeEnabled');
+            writes.push(message.value);
+            saved = message.value;
+            return null;
+        } } },
+    });
+    await setImmediate();
+    return { button, writes };
+}
+
+test('popup Q toggles only Quer.ee and restores the saved state on reopening', async () => {
+    for (const enabled of [true, false]) {
+        const { button, writes } = await popup(enabled);
+        assert.equal(button.attributes['aria-pressed'], String(enabled));
+        assert.equal(button.disabled, false);
+        assert.equal(writes.length, 0);
+        for (const expected of [!enabled, enabled]) {
+            const pending = button.click();
+            assert.equal(button.disabled, true);
+            await pending;
+            assert.equal(button.attributes['aria-pressed'], String(expected));
+            assert.equal(button.title, expected ? 'popupQuereeTurnOff' : 'popupQuereeTurnOn');
+            assert.equal(button.disabled, false);
+        }
+        assert.deepEqual(writes, [!enabled, enabled]);
+    }
+});
+
+test('popup cannot claim a toggle succeeded when settings are unavailable', async () => {
+    const options = {};
+    const { button } = await popup(true, options);
+    options.fail = true;
+    await button.click();
+    assert.equal(button.attributes['aria-pressed'], 'true');
+    assert.equal(button.disabled, true);
+    assert.equal(button.title, 'popupQuereeUnavailable');
+    const initial = await popup(undefined);
+    assert.equal(initial.button.disabled, true);
+    assert.equal(initial.button.title, 'popupQuereeUnavailable');
+});
+
+test('popup keeps a separate website link below its native keyboard-accessible Q button', () => {
+    const popupHTML = readFileSync(new URL('../../src/popup-fenix.html', import.meta.url), 'utf8');
+    assert.match(popupHTML, /<button id="quereeSwitch" type="button"[^>]*disabled>/);
+    assert.match(popupHTML, /<a id="quereeWebsite" href="https:\/\/quer\.ee\/"[^>]*>quer\.ee<\/a>/);
+    assert.ok(popupHTML.indexOf('id="quereeSwitch"') < popupHTML.indexOf('id="quereeWebsite"'));
+    assert.match(popupHTML, /<script src="js\/queree\/popup.js" type="module"><\/script>/);
+});
+
 async function dashboard(saved = {}, options = {}) {
     const nodes = new Map();
     const get = selector => {
