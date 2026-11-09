@@ -4,6 +4,7 @@
 
 import { createReadStream, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { domainToASCII, pathToFileURL } from 'node:url';
+import { isProfileAddress, profileAddressSource } from './queree-profile-addresses.mjs';
 import { communityDomainFromHostname } from '../src/js/queree/community-domains.js';
 import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
@@ -66,7 +67,7 @@ const extract = spawn('python3', [ '-c', [
 ].join('\n'), inputPath ], { stdio: [ 'ignore', 'pipe', 'inherit' ] });
 const extractExited = new Promise(resolveStatus => extract.on('exit', resolveStatus));
 const domains = new Map();
-const excluded = { invalid: 0, missing_website: 0, platform: 0, nonexclusive_host: 0 };
+const excluded = { invalid: 0, missing_website: 0, platform: 0, nonexclusive_host: 0, profile_address: 0 };
 const lines = createInterface({ input: extract.stdout, crlfDelay: Infinity });
 
 for await ( const line of lines ) {
@@ -86,6 +87,10 @@ for await ( const line of lines ) {
     }
     if ( isNonExclusiveHost(domain) ) {
         excluded.nonexclusive_host += 1;
+        continue;
+    }
+    if ( isProfileAddress(website) ) {
+        excluded.profile_address += 1;
         continue;
     }
     let abns = domains.get(domain);
@@ -115,6 +120,7 @@ const data = [ ...existing, {
     public_suffix_sha256: createHash('sha256').update(pslText).digest('hex'),
     retrieved_at: new Date().toISOString(),
     rule: 'registered_charity_website',
+    profile_address_source: profileAddressSource,
     excluded,
     domains: sortedDomains,
     items_by_domain: itemsByDomain,

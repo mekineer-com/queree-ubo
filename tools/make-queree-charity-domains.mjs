@@ -3,6 +3,7 @@
 /* globals process */
 
 import { createReadStream, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { isProfileAddress, profileAddressSource } from './queree-profile-addresses.mjs';
 import { communityDomainFromHostname } from '../src/js/queree/community-domains.js';
 import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
@@ -83,7 +84,7 @@ const jq = spawn('jq', [
 const jqExited = new Promise(resolveStatus => jq.on('exit', resolveStatus));
 
 const domains = new Set();
-const excluded = { platform: 0, nonexclusive_host: 0 };
+const excluded = { platform: 0, nonexclusive_host: 0, profile_address: 0 };
 let extractDate = '';
 let record;
 
@@ -98,6 +99,10 @@ function finishRecord() {
     }
     if ( isNonExclusiveHost(website) ) {
         excluded.nonexclusive_host += 1;
+        return;
+    }
+    if ( isProfileAddress(record.web) ) {
+        excluded.profile_address += 1;
         return;
     }
     domains.add(website);
@@ -146,6 +151,7 @@ const data = [ ...existing, {
     public_suffix_sha256: createHash('sha256').update(pslText).digest('hex'),
     extract_date: extractDate,
     rule: 'registered_website_email_domain_match',
+    profile_address_source: profileAddressSource,
     excluded,
     domains: Array.from(domains).sort(),
 } ];

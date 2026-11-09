@@ -4,6 +4,7 @@
 
 import { domainToASCII, pathToFileURL } from 'node:url';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { isProfileAddress, profileAddressSource } from './queree-profile-addresses.mjs';
 import { communityDomainFromHostname } from '../src/js/queree/community-domains.js';
 import { createHash } from 'node:crypto';
 import { isNonExclusiveHost } from '../src/js/queree/nonexclusive-hosts.js';
@@ -60,7 +61,7 @@ if ( ycMode && Array.isArray(parsed) === false ) {
     throw new Error('YC response is not an array');
 }
 const domains = new Map();
-const excluded = { archive: 0, invalid: 0, platform: 0, nonexclusive_host: 0 };
+const excluded = { archive: 0, invalid: 0, platform: 0, nonexclusive_host: 0, profile_address: 0 };
 if ( ycMode ) {
     excluded.nonprofit_or_unknown = 0;
     excluded.status = 0;
@@ -78,7 +79,8 @@ for ( const binding of ycMode ? parsed : parsed.results?.bindings || [] ) {
     const item = ycMode
         ? Number.isSafeInteger(binding.id) && binding.id > 0 ? String(binding.id) : undefined
         : binding.item?.value?.match(/\/entity\/(Q\d+)$/)?.[1];
-    const domain = hostname(ycMode ? binding.website : binding.website?.value || '');
+    const website = ycMode ? binding.website : binding.website?.value || '';
+    const domain = hostname(website);
     if ( item === undefined || domain === undefined ) {
         excluded.invalid += 1;
         continue;
@@ -91,8 +93,14 @@ for ( const binding of ycMode ? parsed : parsed.results?.bindings || [] ) {
         excluded.platform += 1;
         continue;
     }
-    if ( isNonExclusiveHost(domain) ) {
+    // A directory's own-host homepage can identify the service's owner.
+    const address = new URL(website);
+    if ( isNonExclusiveHost(domain) && (address.pathname !== '/' || address.search !== '') ) {
         excluded.nonexclusive_host += 1;
+        continue;
+    }
+    if ( isProfileAddress(website) ) {
+        excluded.profile_address += 1;
         continue;
     }
     let items = domains.get(domain);
@@ -120,7 +128,7 @@ sources.set(name, {
         source: 'https://yc-oss.github.io/api/companies/all.json',
         upstream: 'https://www.ycombinator.com/companies',
         license: 'No license declared',
-        rule: 'nonprofit=false; status=Active or Public; exclusive website host',
+        rule: 'nonprofit=false; status=Active or Public; shared services require root URL; omit profile addresses',
     } : {
         source: 'https://query.wikidata.org/sparql',
         license: 'CC0-1.0',
@@ -129,6 +137,7 @@ sources.set(name, {
         query,
     }),
     sha256: createHash('sha256').update(input).digest('hex'),
+    profile_address_source: profileAddressSource,
     public_suffix_sha256: createHash('sha256').update(pslText).digest('hex'),
     retrieved_at: new Date().toISOString(),
     excluded,

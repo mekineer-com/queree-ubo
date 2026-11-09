@@ -4,8 +4,9 @@ import {
     loadDomainIndexFromBuffer,
 } from '../../src/js/queree/domain-index.js';
 import { isNonExclusiveHost, nonExclusiveHostSuffixes, nonExclusiveHosts } from '../../src/js/queree/nonexclusive-hosts.js';
+import { isProfileAddress, profileAddressSource } from '../../tools/queree-profile-addresses.mjs';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { ownershipCategories, ownershipHostnameKind } from '../../tools/queree-ownership-sources.mjs';
+import { ownershipCategories, ownershipHostnameKind, withoutSharedHostDeclarations } from '../../tools/queree-ownership-sources.mjs';
 import HNTrieContainer from '../../src/js/hntrie.js';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -22,6 +23,26 @@ const read = () => JSON.parse(readFileSync(output, 'utf8').split('export default
 const generate = (...args) => execFileSync(process.execPath, [
     'tools/make-queree-corporate-domains.mjs', ...args, input, output,
 ]);
+
+for ( const url of [
+    'https://medium.com/@charity', 'https://linktr.ee/charity',
+    'https://www.inaturalist.org/people/charity/', 'https://discourse.mozilla.org/u/charity',
+    'www.patreon.com/charity', 'https://blog.naver.com/charity',
+] ) { assert.equal(isProfileAddress(url), true, url); }
+for ( const url of [
+    'https://inaturalist.org/', 'https://archive.org/', 'https://freecodecamp.org/',
+    'https://medium.com/about', 'https://ordinary.example/about',
+    'https://linktr.ee.evil.example/charity', 'https://unlisted.linktr.ee/charity',
+    'mailto:charity@example.org', 'not a URL',
+] ) { assert.equal(isProfileAddress(url), false, url); }
+assert.match(profileAddressSource.sha256, /^[a-f0-9]{64}$/);
+const guarded = withoutSharedHostDeclarations({
+    name: 'old_snapshot', domains: [ 'fb.com', 'geocities.com', 'inaturalist.org', 'charity.wordpress.com' ],
+    items_by_domain: { 'fb.com': [ '1' ], 'geocities.com': [ '2' ], 'inaturalist.org': [ '3' ], 'charity.wordpress.com': [ '4' ] },
+});
+assert.deepEqual(guarded.domains, [ 'inaturalist.org', 'charity.wordpress.com' ]);
+assert.equal(guarded.shared_host_excluded, 2);
+assert.deepEqual(Object.keys(guarded.items_by_domain), guarded.domains);
 
 try {
     writeFileSync(output, 'export default [{"name":"preserved_source","domains":["example.net"]}];\n');
@@ -41,16 +62,20 @@ try {
         item(12, 'https://youtube.com/company'),
         item(13, 'https://gitlab.com/person/project'),
         item(14, 'https://beacons.ai/person'),
+        item(15, 'https://www.inaturalist.org/people/company'),
+        item(16, 'https://affirm.com/'),
+        item(17, 'https://affirm.com/cares'),
     ]));
     generate('--yc');
     let sources = read();
     assert.deepEqual(sources[0], { name: 'preserved_source', domains: [ 'example.net' ] });
     const yc = sources.find(source => source.name === 'yc_companies');
-    assert.deepEqual(yc.domains, [ 'person.github.io', 'public.example.org', 'skyvern.com' ]);
+    assert.deepEqual(yc.domains, [ 'affirm.com', 'person.github.io', 'public.example.org', 'skyvern.com', 'substack.com', 'ycombinator.com' ]);
     assert.deepEqual(yc.items_by_domain['skyvern.com'], [ '1' ]);
     assert.equal(yc.excluded.nonprofit_or_unknown, 2);
     assert.equal(yc.excluded.status, 1);
-    assert.equal(yc.excluded.nonexclusive_host, 6);
+    assert.equal(yc.excluded.nonexclusive_host, 5);
+    assert.equal(yc.excluded.profile_address, 1);
     assert.equal(yc.license, 'No license declared');
 
     const binding = (id, url) => ({
@@ -63,6 +88,7 @@ try {
         binding(124, 'https://ruhr-uni-bochum.de/'),
         binding(125, 'https://www.ruhr-uni-bochum.de/'),
         binding(126, 'https://www.fr/'),
+        binding(127, 'https://inaturalist.org/people/museum'),
     ] } }));
     generate();
     sources = read();
@@ -85,9 +111,10 @@ try {
     assert.deepEqual((await import(firstMuseum)).default[0].domains, museums.domains);
     const acncInput = join(work, 'acnc.csv');
     const firstACNC = join(work, 'first-acnc.mjs');
-    writeFileSync(acncInput, 'ABN,Charity_Website\n12345678901,https://museum.example.org\n');
+    writeFileSync(acncInput, 'ABN,Charity_Website\n12345678901,https://museum.example.org\n12345678902,https://inaturalist.org/people/charity\n');
     execFileSync(process.execPath, [ 'tools/make-queree-acnc-domains.mjs', acncInput, firstACNC ]);
     assert.deepEqual((await import(firstACNC)).default[0].domains, [ 'museum.example.org' ]);
+    assert.equal((await import(firstACNC)).default[0].excluded.profile_address, 1);
     const charityJSON = join(work, 'charities.json');
     const charityZIP = join(work, 'charities.zip');
     const charity = host => ({
@@ -103,12 +130,14 @@ try {
         record[last] = value;
         writeFileSync(charityJSON, JSON.stringify([
             record, { ...charity('museum.example.org'), unrelated: 'control' },
+            { ...charity('inaturalist.org'), charity_contact_web: 'https://inaturalist.org/people/charity' },
         ]));
         rmSync(charityZIP, { force: true });
         execFileSync('zip', [ '-qj', charityZIP, charityJSON ]);
         execFileSync(process.execPath, [ 'tools/make-queree-charity-domains.mjs', charityZIP, output ]);
         const charities = read().find(source => source.name === 'charity_commission_england_wales');
         assert.deepEqual(charities.domains, [ 'museum.example.org', 'ruhr-uni-bochum.de' ], last);
+        assert.equal(charities.excluded.profile_address, 1);
     }
     const firstCharity = join(work, 'first-charity.mjs');
     execFileSync(process.execPath, [ 'tools/make-queree-charity-domains.mjs', charityZIP, firstCharity ]);
@@ -267,6 +296,22 @@ for ( const host of [ 'fictional-person.fr', 'ordinary.gob.mx', 'ordinary.ba.gov
     assert.equal(listedSourceDomainReasons(`https://${host}/`, bundledCorporate).length, 0, host);
 }
 const bundledPublicInterest = domainIndexData.categories.public_interest_organization;
+for ( const host of [
+    'teamunify.com', 'eteamz.com', 'troopwebhost.org', 'bridgewebs.com',
+    'leagueathletics.com', 'teamsnap.com', 'patreon.com', 'fb.com', 'fb.me',
+    'youtu.be', 'tiktok.com', 'about.me', 'squareup.com', 'donorbox.org',
+    'affirm.com', 'qsl.net', 'geocities.com', 'freewebs.com', 'angelfire.com',
+    'myspace.com', 'neighborhoodlink.com', 'rootsweb.ancestry.com',
+] ) {
+    assert.equal(isNonExclusiveHost(host), true, host);
+    for ( const address of [ host, `www.${host}`, `${host}/a-charity`, `queree-test.${host}` ] ) {
+        assert.equal(listedSourceDomainReasons(`https://${address}/`, bundledPublicInterest).length, 0, address);
+    }
+}
+assert.equal(isNonExclusiveHost('altru.com'), false, 'Wrong source address, not shared hosting');
+for ( const host of [ 'archive.org', 'inaturalist.org', 'freecodecamp.org' ] ) {
+    assert.ok(listedSourceDomainReasons(`https://${host}/`, bundledPublicInterest).length > 0, host);
+}
 assert.ok(listedSourceDomainReasons('https://ruhr-uni-bochum.de/', bundledPublicInterest)
     .some(reason => reason.matched_hostname === 'ruhr-uni-bochum.de'));
 assert.equal(listedSourceDomainReasons('https://independent.ruhr-uni-bochum.de/', bundledPublicInterest).length, 0);

@@ -18,6 +18,19 @@ export const ownershipCategories = new Set([
     'commercial_corporate', 'professional_publication', 'public_interest_organization',
 ]);
 
+// Reapply import guards to older declaration snapshots at both build boundaries.
+export function withoutSharedHostDeclarations(source) {
+    const domains = source.domains.filter(domain => isNonExclusiveHost(domain) === false);
+    return {
+        ...source,
+        domains,
+        ...(source.items_by_domain ? { items_by_domain: Object.fromEntries(
+            domains.map(domain => [ domain, source.items_by_domain[domain] ])
+        ) } : {}),
+        shared_host_excluded: source.domains.length - domains.length,
+    };
+}
+
 export function ownershipHostnameKind(hostname) {
     let url;
     try { url = new URL(`https://${hostname}/`); } catch { return; }

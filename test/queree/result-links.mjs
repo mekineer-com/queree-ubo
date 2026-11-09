@@ -129,7 +129,7 @@ const scriptletFiltering=readFileSync(root + '/src/js/scriptlet-filtering.js','u
 const inspectionContext=readFileSync(root + '/src/js/queree/inspection-context.js','utf8');
 const inspectionHistory=readFileSync(root + '/src/js/queree/inspection-history.js','utf8');
 const startup=readFileSync(root + '/src/js/start.js','utf8');
-assert.equal(decisionPolicyRevision, 'queree-policy-26');
+assert.equal(decisionPolicyRevision, 'queree-policy-27');
 assert.deepEqual(communityDomains, [
     'facebook.com', 'linkedin.com', 'reddit.com', 'twitter.com', 'x.com', 'youtube.com',
 ]);

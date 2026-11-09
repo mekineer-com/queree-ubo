@@ -102,6 +102,19 @@ The unused referral-list snapshot, importer and importer test are retained under
 The build is deterministic. `THIRD_PARTY_NOTICES.txt` records each dataset's
 source, license, attribution, and the transformations Quer.ee applies.
 
+Both index builders reapply the shared-host guard to public-interest declaration
+snapshots, including older inputs. Their metadata records `shared_host_excluded`;
+the original source snapshots and hashes remain intact. Company ownership claims
+are kept separately and retain the existing exact-host boundaries.
+
+Organization importers use the pinned Maigret data in `tools/vendor/maigret/` to
+omit account/profile addresses without treating their entire host as a platform.
+This is offline tooling, not browser code or an account scanner. New imports
+record the snapshot hash and the number of omitted profile addresses. Updates
+replace that snapshot, retain its MIT notice, and rerun the source tests before
+regenerating affected lists. Disabled entries and subdomain templates are skipped;
+subdomain boundaries continue to use the existing public-suffix handling.
+
 DOAJ journal hosts are imported from its public CC0 journal CSV. Pass the
 snapshot's date explicitly; the source hash, date and selected DOAJ records are
 retained in the generated module. Root homepage URLs are used without expanding

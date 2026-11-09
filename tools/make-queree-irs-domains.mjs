@@ -2,6 +2,7 @@
 
 import { createReadStream, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { domainToASCII, fileURLToPath, pathToFileURL } from 'node:url';
+import { isProfileAddress, profileAddressSource } from './queree-profile-addresses.mjs';
 import HNTrieContainer from '../src/js/hntrie.js';
 import commercial from '../src/js/queree/vendor/commercial-domains.js';
 import { communityDomainFromHostname } from '../src/js/queree/community-domains.js';
@@ -67,7 +68,7 @@ const commercialRoot = knownCommercial.createTrieFromIterable(
     [ ...commercial, ...corporate ].flatMap(source => source.domains)
 );
 const domains = new Map();
-const excluded = { invalid: 0, platform: 0, nonexclusive_host: 0, known_commercial: 0 };
+const excluded = { invalid: 0, platform: 0, nonexclusive_host: 0, known_commercial: 0, profile_address: 0 };
 const extract = spawn('python3', [
     fileURLToPath(new URL('./queree-irs-websites.py', import.meta.url)),
     zipPath, bmfPath, String(minimumYear),
@@ -91,6 +92,10 @@ for await ( const line of lines ) {
     }
     if ( isNonExclusiveHost(domain) ) {
         excluded.nonexclusive_host += 1;
+        continue;
+    }
+    if ( isProfileAddress(website) ) {
+        excluded.profile_address += 1;
         continue;
     }
     knownCommercial.setNeedle(domain);
@@ -147,6 +152,7 @@ const data = [ ...existing.filter(source =>
     retrieved_at: new Date().toISOString(),
     snapshot_year: Number(yearArgument),
     minimum_tax_year: minimumYear,
+    profile_address_source: profileAddressSource,
     rule: 'latest 990-N/990/990-EZ by period and filing time; nonterminated; current BMF subsection=03/status=01; exclusive noncommercial website host',
     counts,
     excluded,

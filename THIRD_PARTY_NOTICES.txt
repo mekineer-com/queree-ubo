@@ -5,6 +5,17 @@ Quer.ee is a GPLv3 fork of uBlock Origin. See LICENSE.txt for the extension
 license and full warranty disclaimer. The following notices cover additional
 data and code incorporated into Quer.ee-specific filtering.
 
+Maigret profile-address data (offline source tools only)
+-------------------------------------------------------
+Source: https://github.com/soxoj/maigret/blob/main/maigret/resources/data.json
+Snapshot retrieved November 9, 2026; SHA-256:
+5980aab8043dac0d2cba37779c3164b4c951d589d7e4989a8697c29d584545bc
+Copyright (c) 2020-2026 Soxoj, MIT license.
+The unmodified data and full notice are in tools/vendor/maigret/.
+Quer.ee expands known account-address templates during organization imports to
+avoid promoting a hosted profile into a whole-host ownership claim. No Maigret
+account searches are performed, and its data is not bundled into the XPI.
+
 UT1 blacklists
 --------------
 Shopping, banking, and press domain data are adapted from blacklists managed by

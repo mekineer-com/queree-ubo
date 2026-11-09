@@ -63,7 +63,9 @@ try {
         charity('000000013', 'www.puerto-rico.example.org') +
         charity('000000014', '') +
         charity('000000015', 'https://good.example.org/other') +
-        charity('000000017', 'https://typo.0rg'));
+        charity('000000017', 'https://typo.0rg') +
+        charity('000000021', 'https://www.inaturalist.org/people/example') +
+        charity('000000022', 'https://troopwebhost.org/TroopExample'));
     rows.push([ '000000016', '2025', 'Unknown', 'T', 'F', '', '', 'https://absent.example.org' ]);
     makeZip();
     generate();
@@ -79,7 +81,8 @@ try {
     assert.equal(irs.counts.stale, 1);
     assert.equal(irs.counts.terminated, 1);
     assert.equal(irs.counts.missing_website, 1);
-    assert.deepEqual(irs.excluded, { invalid: 4, platform: 1, nonexclusive_host: 1, known_commercial: 1 });
+    assert.deepEqual(irs.excluded, { invalid: 4, platform: 1, nonexclusive_host: 2, known_commercial: 1, profile_address: 1 });
+    assert.equal(irs.profile_address_source.license, 'MIT');
     assert.doesNotMatch(text, /PRIVATE OFFICER/);
 
     appendFileSync(join(work, 'eo4.csv'), '000000018,Full filer,03,01\n000000019,Full filer,03,01\n000000020,Full filer,03,01\n');

@@ -5,7 +5,7 @@
 import { dirname, resolve } from 'node:path';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { nonExclusiveHostSuffixes, nonExclusiveHosts } from '../src/js/queree/nonexclusive-hosts.js';
-import { ownershipCategories, ownershipHostnameKind } from './queree-ownership-sources.mjs';
+import { ownershipCategories, ownershipHostnameKind, withoutSharedHostDeclarations } from './queree-ownership-sources.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import commercial from '../src/js/queree/vendor/commercial-domains.js';
 import { communityDomains } from '../src/js/queree/community-domains.js';
@@ -51,7 +51,7 @@ const groups = {
     commercial_corporate: [ ...corporate, ...commercial.filter(source => source.name === 'ut1_bank') ],
     shopping_domain: commercial.filter(source => source.name !== 'ut1_bank'),
     scam_domain: storefrontSources,
-    public_interest_organization: publicInterest,
+    public_interest_organization: publicInterest.map(withoutSharedHostDeclarations),
 };
 const rows = [];
 const sources = {};

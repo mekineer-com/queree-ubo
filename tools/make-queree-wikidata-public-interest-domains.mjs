@@ -4,6 +4,7 @@
 
 import { domainToASCII, pathToFileURL } from 'node:url';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { isProfileAddress, profileAddressSource } from './queree-profile-addresses.mjs';
 import { communityDomainFromHostname } from '../src/js/queree/community-domains.js';
 import { createHash } from 'node:crypto';
 import { isNonExclusiveHost } from '../src/js/queree/nonexclusive-hosts.js';
@@ -62,6 +63,7 @@ const excluded = {
     out_of_scope: 0,
     platform: 0,
     nonexclusive_host: 0,
+    profile_address: 0,
 };
 
 for ( const binding of parsed.results?.bindings || [] ) {
@@ -92,6 +94,10 @@ for ( const binding of parsed.results?.bindings || [] ) {
         excluded.nonexclusive_host += 1;
         continue;
     }
+    if ( isProfileAddress(binding.website.value) ) {
+        excluded.profile_address += 1;
+        continue;
+    }
     let items = domains.get(domain);
     if ( items === undefined ) {
         items = new Set();
@@ -118,6 +124,7 @@ const data = [ ...existing, {
     license: 'CC0-1.0',
     classes: Array.from(classes),
     website_property: 'P856',
+    profile_address_source: profileAddressSource,
     sha256: createHash('sha256').update(input).digest('hex'),
     public_suffix_sha256: createHash('sha256').update(pslText).digest('hex'),
     retrieved_at: new Date().toISOString(),
