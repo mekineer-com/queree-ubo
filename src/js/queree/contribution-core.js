@@ -208,10 +208,11 @@ export function sanitizeState(raw, now = Date.now()) {
                 typeof entry.url === 'string' && entry.url !== '' &&
                 Number.isFinite(entry.addedAt) &&
                 entry.addedAt > now - maxAge &&
-                [ 'extension_release', 'policy_revision', 'ad_profile_digest',
-                    'deterministic_manifest_digest' ].every(name =>
-                        typeof entry.producer?.[name] === 'string' && entry.producer[name] !== ''
-                    ) &&
+                [ 'extension_release', 'policy_revision', 'deterministic_manifest_digest' ].every(name =>
+                    typeof entry.producer?.[name] === 'string' && entry.producer[name] !== ''
+                ) &&
+                ((entry.producer.ad_profile_digest === null && entry.decision?.verdict === 'exclude') ||
+                    (typeof entry.producer.ad_profile_digest === 'string' && entry.producer.ad_profile_digest !== '')) &&
                 typeof entry.result?.url === 'string' && entry.result.url !== '' &&
                 typeof entry.decision?.observed_at === 'string' &&
                 Number.isFinite(Date.parse(entry.decision.observed_at)) &&
@@ -279,16 +280,16 @@ export function nextBatch(state) {
         };
     }
     const entries = [];
+    const payload = { schema: 2, producer: first.producer, exclusions: [] };
+    const producerKey = JSON.stringify(first.producer);
     for ( const entry of state.outbox ) {
-        if ( entry.decision.verdict !== 'exclude' || JSON.stringify(entry.producer) !== JSON.stringify(first.producer) ) { continue; }
-        const candidate = [ ...entries, entry ];
-        const exclusions = candidate.map(item => ({ result: item.result, decision: item.decision }));
-        if ( candidate.length > maxBatchEntries || bytes({ schema: 2, producer: first.producer, exclusions }) > maxBatchBytes ) { break; }
+        if ( entries.length === maxBatchEntries ) { break; }
+        if ( entry.decision.verdict !== 'exclude' || JSON.stringify(entry.producer) !== producerKey ) { continue; }
+        const exclusions = [ ...payload.exclusions, { result: entry.result, decision: entry.decision } ];
+        if ( bytes({ ...payload, exclusions }) > maxBatchBytes ) { break; }
+        payload.exclusions = exclusions;
         entries.push(entry);
     }
-    return { entries, payload: {
-        schema: 2, producer: first.producer,
-        exclusions: entries.map(entry => ({ result: entry.result, decision: entry.decision })),
-    } };
+    return { entries, payload };
 }
 import { adultSourceProfile, canonicalPageURL } from './decision-cache.js';

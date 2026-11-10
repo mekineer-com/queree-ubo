@@ -22,7 +22,6 @@ let serial = Promise.resolve();
 let sending = false;
 let pumpRequested = false;
 let activeRequest;
-let activeRequestTimedOut = false;
 let contributionAllowed = false;
 let permissionGeneration = 0;
 
@@ -46,6 +45,11 @@ function canContribute(state) {
         state.lastError !== 'authentication' && state.lastError !== 'quota_exhausted';
 }
 
+function clearConsent(state) {
+    Object.assign(state, { consent: false, outbox: [], attempts: 0, retryAt: 0, lastError: '' });
+    vAPI.alarms.clear(alarmName);
+}
+
 async function pauseContribution(reason) {
     contributionAllowed = false;
     permissionGeneration += 1;
@@ -64,7 +68,8 @@ function hex(buffer) {
 
 async function producer(decision) {
     const version = decision.profile?.version;
-    if ( /^[0-9a-f]{64}$/.test(version || '') === false ) { return; }
+    if ( version === undefined && decision.verdict !== 'exclude' ) { return; }
+    if ( version !== undefined && /^[0-9a-f]{64}$/.test(version) === false ) { return; }
     const deterministic = JSON.stringify(decision.deterministic_profile || {});
     const digest = await crypto.subtle.digest(
         'SHA-256', new TextEncoder().encode(deterministic)
@@ -72,13 +77,18 @@ async function producer(decision) {
     return {
         extension_release: `${vAPI.app.version}+queree.1`,
         policy_revision: decisionPolicyRevision,
-        ad_profile_digest: `sha256:${version}`,
+        ad_profile_digest: version === undefined ? null : `sha256:${version}`,
         deterministic_manifest_digest: `sha256:${hex(digest)}`,
     };
 }
 
-function entryId() {
-    return crypto.randomUUID();
+function postJSON(url, key, body, signal) {
+    return fetch(url, {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${key}`, 'Content-Type': 'application/json' },
+        body, signal, cache: 'no-store', credentials: 'omit',
+        redirect: 'error', referrerPolicy: 'no-referrer',
+    });
 }
 
 export async function enqueueObservations(decisions) {
@@ -92,7 +102,7 @@ export async function enqueueObservations(decisions) {
         if ( details === undefined ) { continue; }
         const observation = contributionObservation(decision, details);
         if ( observation === undefined ) { continue; }
-        entries.push({ id: entryId(), ...observation });
+        entries.push({ id: crypto.randomUUID(), ...observation });
     }
     if ( entries.length === 0 ) { return; }
     await mutate(state => {
@@ -127,11 +137,7 @@ export async function lookupSharedObservations(rawURLs, compatibility) {
         const timeout = setTimeout(( ) => controller.abort(), 1500);
         try {
             if ( contributionAllowed === false || generation !== permissionGeneration ) { return []; }
-            const response = await fetch(lookupEndpoint, {
-                method: 'POST', headers: { 'Authorization': `Bearer ${key}`, 'Content-Type': 'application/json' },
-                body: requestBody, cache: 'no-store', credentials: 'omit',
-                redirect: 'error', referrerPolicy: 'no-referrer', signal: controller.signal,
-            });
+            const response = await postJSON(lookupEndpoint, key, requestBody, controller.signal);
             if ( contributionAllowed === false || generation !== permissionGeneration ) { return []; }
             if ( response.status === 401 || response.status === 403 ) {
                 await pauseContribution('authentication');
@@ -139,7 +145,7 @@ export async function lookupSharedObservations(rawURLs, compatibility) {
             }
             if ( response.ok === false ) { continue; }
             const raw = await response.text();
-            if ( new TextEncoder().encode(raw).length > 32 * 1024 ) { continue; }
+            if ( encoder.encode(raw).length > 32 * 1024 ) { continue; }
             const body = JSON.parse(raw);
             if ( body.schema !== 1 || Array.isArray(body.exclusions) === false || body.exclusions.length > 20 ) { continue; }
             for ( const item of body.exclusions ) {
@@ -194,29 +200,12 @@ async function retry(reason, retryAfter = 0) {
 
 async function send(snapshot) {
     if ( contributionAllowed === false ) { return false; }
-    activeRequest = new AbortController();
-    activeRequestTimedOut = false;
-    const timeout = setTimeout(( ) => {
-        activeRequestTimedOut = true;
-        activeRequest?.abort();
-    }, 30000);
+    const request = activeRequest = new AbortController();
+    const timeout = setTimeout(( ) => request.abort('timeout'), 30000);
     let response;
     let body;
     try {
-        if ( contributionAllowed === false ) { return false; }
-        response = await fetch(endpoint, {
-            method: 'POST',
-            headers: {
-                'Authorization': `Bearer ${snapshot.key}`,
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(snapshot.batch.payload),
-            cache: 'no-store',
-            credentials: 'omit',
-            redirect: 'error',
-            referrerPolicy: 'no-referrer',
-            signal: activeRequest.signal,
-        });
+        response = await postJSON(endpoint, snapshot.key, JSON.stringify(snapshot.batch.payload), request.signal);
         if ( response.ok ) {
             body = await response.json();
         } else if ( response.status === 400 || response.status === 429 ) {
@@ -333,7 +322,7 @@ async function pump() {
                 progressed = await send(snapshot);
             } catch (reason) {
                 if ( contributionAllowed === false || snapshot.generation !== permissionGeneration ) { break; }
-                if ( activeRequestTimedOut ) {
+                if ( activeRequest?.signal.reason === 'timeout' ) {
                     await retry('timeout');
                 } else if ( reason?.name !== 'AbortError' ) {
                     await retry('transport');
@@ -341,7 +330,6 @@ async function pump() {
                 break;
             } finally {
                 activeRequest = undefined;
-                activeRequestTimedOut = false;
             }
             if ( progressed === false ) { break; }
         }
@@ -381,12 +369,7 @@ export async function setContributionConsent(consent) {
     const allowed = await mutate(state => {
         if ( generation !== permissionGeneration ) { return false; }
         state.consent = consent === true && keyPattern.test(state.key);
-        if ( state.consent === false ) {
-            Object.assign(state, {
-                outbox: [], attempts: 0, retryAt: 0, lastError: '',
-            });
-            vAPI.alarms.clear(alarmName);
-        }
+        if ( state.consent === false ) { clearConsent(state); }
         return canContribute(state);
     });
     if ( generation !== permissionGeneration ) { return getContributionState(); }
@@ -461,12 +444,7 @@ browser.permissions.onRemoved.addListener(permissions => {
     if ( hasContributionDataPermissions(permissions) === false ) {
         await mutate(state => {
             if ( generation !== permissionGeneration ) { return; }
-            state.consent = false;
-            state.outbox = [];
-            state.attempts = 0;
-            state.retryAt = 0;
-            state.lastError = '';
-            vAPI.alarms.clear(alarmName);
+            clearConsent(state);
         });
         return;
     }

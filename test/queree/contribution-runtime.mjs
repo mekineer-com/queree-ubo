@@ -152,6 +152,7 @@ assert.equal(hits[0].observed_at, sharedStamp);
 assert.equal(lookupRequests[0].urls[0], 'https://example.net/shared?id=4#/part');
 const adultDecision = {
     ...decision, verdict: 'exclude', original_url: 'https://example.net/clean',
+    profile: undefined,
     url: 'https://listed.example/current?id=3', final_url: 'https://listed.example/current?id=3',
     reasons: [ { kind: 'adult_domain', list: 'hagezi_nsfw', matched_hostname: 'listed.example' } ],
     shared_compatibility: { adult_domain: `sha256:${'b'.repeat(64)}` },
@@ -164,6 +165,7 @@ ctx._input = JSON.stringify([adultDecision]);
 await ctx.api.enqueueObservations(vm.runInContext('JSON.parse(_input)', ctx));
 for (let i=0; i<100 && sent.length<4; i++) await new Promise(resolve => setTimeout(resolve, 1));
 assert.equal(sent.length, 4);
+assert.equal(sent[3].producer.ad_profile_digest, null, 'An upfront exclusion did not use an ad profile');
 assert.equal(sent[3].exclusions[0].decision.final_url, adultDecision.final_url);
 assert.equal(sent[3].exclusions[0].decision.reasons[0].kind, 'adult_domain');
 assert.equal(sent[3].exclusions[0].decision.compatibility.adult_domain, `sha256:${'b'.repeat(64)}`);

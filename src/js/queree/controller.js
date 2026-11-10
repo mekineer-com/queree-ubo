@@ -255,14 +255,14 @@ async function loadEngine() {
         if ( generation !== policyGeneration ) {
             throw new Error('Quer.ee filter profile changed while loading');
         }
-        const loaded = await loadPolicyFrame(frame, {
+        await loadPolicyFrame(frame, {
             compiledLists,
             pslSelfie: publicSuffixList.toSelfie(),
         });
         if ( generation !== policyGeneration ) {
             throw new Error('Quer.ee filter profile changed while loading');
         }
-        profile = { id: profileId, version, filterCount: loaded.filterCount };
+        profile = { id: profileId, version };
         return frame;
     })();
     const handled = promise.catch(reason => {
