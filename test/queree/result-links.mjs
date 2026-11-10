@@ -129,7 +129,7 @@ const scriptletFiltering=readFileSync(root + '/src/js/scriptlet-filtering.js','u
 const inspectionContext=readFileSync(root + '/src/js/queree/inspection-context.js','utf8');
 const inspectionHistory=readFileSync(root + '/src/js/queree/inspection-history.js','utf8');
 const startup=readFileSync(root + '/src/js/start.js','utf8');
-assert.equal(decisionPolicyRevision, 'queree-policy-27');
+assert.equal(decisionPolicyRevision, 'queree-policy-28');
 assert.deepEqual(communityDomains, [
     'facebook.com', 'linkedin.com', 'reddit.com', 'twitter.com', 'x.com', 'youtube.com',
 ]);
@@ -168,6 +168,8 @@ const quereeMessagingContext = {
         messageCalls.push({ what: 'inspectResults', args });
         return messageResponse;
     },
+    getMobileInspectionState: async () => ({ mobile: false, ready: false }),
+    prepareMobileInspections: async () => ({ mobile: true, ready: true }),
     µb: { userSettings: { quereeEnabled: true }, isReadyPromise: Promise.resolve() },
     vAPI: { messaging: {
         UNHANDLED: unhandledMessage,
@@ -232,6 +234,7 @@ for ( const enabled of [ true, false, 'true' ] ) {
     assert.deepEqual(messageReplies.splice(0).map(value => ({ ...value })), [ {
         enabled: false, requireSingleDomain: true, excludeAdvertisingSignals: false,
         excludeShoppingSignals: false,
+        mobileInspection: { mobile: false, ready: false },
     } ]);
     quereeMessagingContext.µb.isReadyPromise = Promise.resolve();
 }
@@ -842,18 +845,6 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
     assert.equal(heading.querySelector(statusSelector), label);
     assert.equal(label.dataset.reason, 'timeout');
     assert.equal(label.title, 'Timed out');
-    apply(item, { verdict: 'unresolved', reasons: [ { kind: 'not_checked' } ] }, []);
-    assert.equal(label.textContent, 'Not checked');
-    assert.equal(label.title, '');
-    context.selectorsForExcludedResult = () => [ '.shopping-result' ];
-    for ( const requireSingleDomain of [ true, false ] ) {
-        context.requireSingleDomain = requireSingleDomain;
-        const hidden = [];
-        apply(item, { verdict: 'unresolved', shopping_signals: true, reasons: [ { kind: 'not_checked' } ] }, hidden);
-        assert.equal(hidden.length, 1, 'Partial Shopping evidence must survive turning Single-domain off');
-        assert.equal(hidden[0][1], 'Hidden by setting: Shopping signals');
-    }
-    context.selectorsForExcludedResult = () => [];
     context.requireSingleDomain = true;
     apply(item, { verdict: 'candidate', single_domain: false }, []);
     assert.equal(heading.querySelector(statusSelector), label, 'Changed status reuses the existing child');
@@ -978,6 +969,7 @@ function resultPresentationFixture({
     let onMessage;
     const context = {
         enabled: true, settingEnabled: true, requireSingleDomain, excludeAdvertisingSignals: true, excludeShoppingSignals: true, shuttingDown: false,
+        mobileInspection: { mobile: false, ready: false }, renderMobileInspection() {},
         generation: 1, restoreGeneration: 0, settingsGeneration: 0, running: false, rescan: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         scanTimer: undefined, summaryTimer: undefined, activeBatchId: undefined,
@@ -1022,6 +1014,7 @@ function resultPresentationFixture({
         clearTimeout() {}, setTimeout: callback => { scheduledScans.push(callback); },
     };
     const lifecycle = vm.runInNewContext(
+        source.slice(source.indexOf('    function setMobileInspection('), source.indexOf('    function updateStatus(')) +
         source.slice(source.indexOf('    function exclusionCSS('), source.indexOf('    function matchedExcludedContainers(')) +
         source.slice(source.indexOf('    function reasonApplies('),
             source.indexOf('    function emptySourceStatus(')) +
@@ -1030,6 +1023,21 @@ function resultPresentationFixture({
         'browser.runtime.onMessage.addListener(onMessage);' +
         ';({ scan, stop, onPageShow, refreshCharacteristic, addExclusionSelectors, exclusionMarkerCSS })', context);
     return { context, items, styles, applied, replies, scheduledScans, ...lifecycle, onMessage };
+}
+{
+    const f = resultPresentationFixture({ names: [ 'phone' ] });
+    f.context.mobileInspection = { mobile: true, ready: false };
+    const pending = f.scan();
+    await new Promise(resolve => setImmediate(resolve));
+    f.onMessage({ what: 'quereeMobileInspectionState', mobile: true, ready: true });
+    f.replies.shift().resolve([ {
+        id: 'phone', verdict: 'unresolved', reasons: [ { kind: 'private_tab_needed' } ],
+    } ]);
+    await pending;
+    assert.equal(f.context.recorded.has(f.items[0].url), false,
+        'A late setup-needed reply must not overwrite newly ready mobile state');
+    assert.equal(f.context.processed.has(f.items[0].anchor), false);
+    assert.ok(f.scheduledScans.length > 0, 'Resume automatically after Q setup, without page refresh');
 }
 {
     const fixture = resultPresentationFixture({ names: [ 'current' ], maxSelectors: 1 });
@@ -1470,6 +1478,7 @@ for ( const single_domain of [ false, true ] ) {
     const item = { id: 'measured', url: 'https://personal.example/' };
     const context = {
         running: true, requireSingleDomain: true, activeBatchId: 'measurement', shuttingDown: false,
+        mobileInspection: { mobile: false, ready: false },
         activeItems: new Map([[item.id, item]]),
         recorded: new Map([[item.url, { verdict: 'candidate', cached: true }]]),
         refreshCharacteristic: remeasure => { refreshes.push(remeasure); },
@@ -1675,9 +1684,10 @@ console.log('Passed: stale scan completions preserve the replacement across ever
             sourceStates, sourceJobs, maxAwaySearches: 2, policyGeneration: 0,
             getMalwareGeneration: () => 0,
             inspectionTabs: new Map(), µb: { isReadyPromise: Promise.resolve() },
+            mobileTabs: { android: false, initialize: async () => {} },
             setInspectionHistoryEnabled() {},
             settings: () => ({ enabled: true }), recoverInspectionTabs() {},
-            browser: { runtime: { getPlatformInfo: async () => ({ os: 'linux' }) }, tabs: {
+            browser: { tabs: {
                 get: async id => ({ id, url: searchURL }),
                 sendMessage: async () => {},
             } },
@@ -3332,9 +3342,10 @@ const bundledCache = new Map();
 const bundledUploads = [];
 let bundledFingerprint = 'first-policy';
 const bundledContext = {
+    mobileTabs: { android: false, initialize: async () => {} },
     inspectionTabs: new Map(), µb: { isReadyPromise: Promise.resolve() },
     setInspectionHistoryEnabled() {},
-    browser: { runtime: { getPlatformInfo: async () => ({ os: 'linux' }) }, tabs: {
+    browser: { tabs: {
         get: async id => ({ id, windowId: 1, url: 'https://www.google.com/search?q=tools' }),
         sendMessage: async () => {},
     } },
@@ -3559,7 +3570,7 @@ for ( const [ url, kind ] of [
 ] ) {
     for ( const verdict of [ undefined, 'candidate', 'exclude' ] ) {
         const prepare = vm.runInNewContext(`(${safetyPrepareCode})`, {
-            savedOnly: false, getContributionEpoch: () => undefined, safetyExclusionReasons: safetyExclusions,
+            getContributionEpoch: () => undefined, safetyExclusionReasons: safetyExclusions,
             sharedCompatibility: {},
             malwareDecision: () => undefined, recheckMalwareResult: result => result,
             record: (item, verdict, reasons) => ({ ...item, verdict, reasons }),

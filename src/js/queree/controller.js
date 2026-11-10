@@ -65,6 +65,7 @@ import {
 import assets from '../assets.js';
 import cacheStorage from '../cachestorage.js';
 import { communityDomainFromHostname } from './community-domains.js';
+import { createMobileInspectionTabs } from './mobile-inspection-tabs.js';
 import { detect } from './vendor/opentechalyzer/detect/engine.js';
 import { domainFromHostname } from '../uri-utils.js';
 import { isLANAddress } from '../static-net-filtering.js';
@@ -85,6 +86,38 @@ const batchTimeoutSlack = 10000;
 const resourceCleanupTimeout = 5000;
 const maxSimultaneousInspections = 8;
 const maxAwaySearches = 2;
+const mobileTabs = createMobileInspectionTabs({
+    browser,
+    enabled: () => settings().enabled,
+    limit: () => settings().simultaneousInspections,
+    changed: state => {
+        queueMicrotask(() => {
+            dispatch();
+            browser.tabs.query({}).then(tabs => {
+                for ( const tab of tabs ) {
+                    if ( tab.incognito ) { continue; }
+                    browser.tabs.sendMessage(tab.id, {
+                        what: 'quereeMobileInspectionState', ...state,
+                    }).catch(() => {});
+                }
+            }).catch(() => {});
+        });
+    },
+});
+
+export async function getMobileInspectionState() {
+    return mobileTabs.status();
+}
+
+export async function prepareMobileInspections(sourceId) {
+    await µb.isReadyPromise;
+    const tab = await browser.tabs.get(sourceId).catch(() => undefined);
+    if ( tab?.incognito !== false ||
+        /^https:\/\/(?:www\.google\.com(?:\.pe)?|www\.bing\.com)\//.test(tab.url) === false ) {
+        return { problem: 'source_unavailable' };
+    }
+    return mobileTabs.prepare(sourceId);
+}
 const commerceConfidence = 50;
 const challengeTitle = /(?:just a moment|attention required|verify you are human|prove your humanity)/i;
 const challengeURL = /[?&](?:captcha|challenge)=/i;
@@ -385,6 +418,12 @@ function releaseSlot(job, pending = Promise.resolve()) {
 }
 
 async function cleanupJobResources(job) {
+    if ( job.mobileTab === true ) {
+        if ( job.tabId === undefined ) { return true; }
+        const cleaned = await mobileTabs.release(job.tabId);
+        if ( cleaned ) { inspectionTabs.delete(job.tabId); }
+        return cleaned;
+    }
     let cookieStoreId = job.cookieStoreId;
     if ( cookieStoreId === undefined && job.contextPromise !== undefined ) {
         try {
@@ -773,6 +812,17 @@ async function start(job) {
         finish(job, record(job, 'unresolved', [ { kind: 'incomplete_load' } ]));
     }, inspectionTimeout);
     try {
+        if ( mobileTabs.android ) {
+            job.mobileTab = true;
+            job.tabId = mobileTabs.acquire();
+            if ( job.tabId === undefined ) {
+                finish(job, record(job, 'unresolved', [ { kind: 'private_tab_needed' } ]));
+                return;
+            }
+            inspectionTabs.set(job.tabId, job);
+            await browser.tabs.update(job.tabId, { url: job.url });
+            return;
+        }
         job.contextPromise = createInspectionCookieStore();
         const cookieStoreId = await job.contextPromise;
         job.cookieStoreId = cookieStoreId;
@@ -836,6 +886,7 @@ async function start(job) {
 function dispatch() {
     const limit = settings().simultaneousInspections;
     while ( activeJobs < limit && pendingJobs.length !== 0 ) {
+        if ( mobileTabs.android && mobileTabs.size !== 0 && mobileTabs.available === 0 ) { break; }
         const job = pendingJobs.shift();
         if ( job.finished ) { continue; }
         start(job);
@@ -972,7 +1023,8 @@ export async function inspectResults(
     const currentSettings = settings();
     setInspectionHistoryEnabled(currentSettings.cleanHistory);
     if ( currentSettings.enabled === false ) { return []; }
-    const savedOnly = (await browser.runtime.getPlatformInfo()).os === 'android';
+    await mobileTabs.initialize();
+    if ( mobileTabs.android ) { await mobileTabs.status(); }
     const sourceTab = await browser.tabs.get(sourceTabId).catch(( ) => undefined);
     if ( sourceTab === undefined || sourceTab.incognito === true ) {
         return items.map(item => record(item, 'unresolved', [ {
@@ -980,6 +1032,9 @@ export async function inspectResults(
                 ? 'source_closed'
                 : 'private_window_unsupported',
         } ]));
+    }
+    if ( mobileTabs.android && mobileTabs.size === 0 ) {
+        return items.map(item => record(item, 'unresolved', [ { kind: 'private_tab_needed' } ]));
     }
     const pageURL = searchPageURL(sourceTab.url);
     const previous = sourceStates.get(sourceTabId);
@@ -997,7 +1052,7 @@ export async function inspectResults(
         malwareGeneration: getMalwareGeneration(),
     };
     sourceStates.set(sourceTabId, source);
-    source.promise = inspectBatch(sourceTab, items, batchId, source, currentSettings, savedOnly)
+    source.promise = inspectBatch(sourceTab, items, batchId, source, currentSettings)
         .catch(reason => items.map(item => record(item, 'unresolved', [ {
             kind: 'inspection_failed', detail: String(reason),
         } ])))
@@ -1008,7 +1063,7 @@ export async function inspectResults(
     return source.promise;
 }
 
-async function inspectBatch(sourceTab, items, batchId, source, currentSettings, savedOnly = false) {
+async function inspectBatch(sourceTab, items, batchId, source, currentSettings) {
     const sourceTabId = sourceTab.id;
     const sourceGeneration = source.generation;
     const expectedPolicyGeneration = policyGeneration;
@@ -1025,7 +1080,7 @@ async function inspectBatch(sourceTab, items, batchId, source, currentSettings, 
     let profileTimer;
     try {
         await Promise.race([
-            savedOnly ? loadDomainIndex() : loadMalwareEngine().then(() => loadEngine()),
+            loadMalwareEngine().then(() => loadEngine()),
             new Promise((_, reject) => {
                 profileTimer = setTimeout(() => {
                     reject(new Error('Filter profile preparation timed out'));
@@ -1034,9 +1089,6 @@ async function inspectBatch(sourceTab, items, batchId, source, currentSettings, 
         ]);
     } catch (reason) {
         return items.map(item => {
-            if ( savedOnly ) {
-                return record(item, 'unresolved', [ { kind: 'not_checked' } ]);
-            }
             try {
                 const decision = malwareDecision(item);
                 if ( decision !== undefined ) { return decision; }
@@ -1077,15 +1129,13 @@ async function inspectBatch(sourceTab, items, batchId, source, currentSettings, 
     try {
         const prepared = await Promise.all(items.map(async rawItem => {
             const item = { ...rawItem, sharedCompatibility, contributionEpoch: getContributionEpoch() };
-            if ( savedOnly === false ) {
-                try {
-                    const decision = malwareDecision(item);
-                    if ( decision !== undefined ) { return { decision }; }
-                } catch (reason) {
-                    return { decision: record(item, 'unresolved', [ {
-                        kind: 'malware_profile_unavailable', detail: String(reason),
-                    } ]) };
-                }
+            try {
+                const decision = malwareDecision(item);
+                if ( decision !== undefined ) { return { decision }; }
+            } catch (reason) {
+                return { decision: record(item, 'unresolved', [ {
+                    kind: 'malware_profile_unavailable', detail: String(reason),
+                } ]) };
             }
             const adultReasons = safetyExclusionReasons(item.url);
             if ( adultReasons.length !== 0 ) {
@@ -1144,49 +1194,8 @@ async function inspectBatch(sourceTab, items, batchId, source, currentSettings, 
             return { item: categorizedItem };
         }));
         const shared = lookupSharedObservations(
-            prepared.filter(entry => entry.item).map(entry => entry.item.url),
-            sharedCompatibility
-        ).catch(() => []);
-        if ( savedOnly ) {
-            const hits = new Map((await shared).map(hit => [ hit.url, hit ]));
-            return await Promise.all(prepared.map(async entry => {
-                const item = entry.item || entry.decision;
-                const hit = hits.get(normalizeShareableURL(item.url));
-                let cached;
-                if ( entry.item ) {
-                    let generation;
-                    do {
-                        generation = decisionCache.writeGeneration;
-                        cached = await decisionCache.getObservation(item.url, cacheFingerprint);
-                    } while ( generation !== decisionCache.writeGeneration &&
-                        staleBatchReason() === undefined && settings().enabled );
-                }
-                const stale = staleBatchReason();
-                if ( stale !== undefined || settings().enabled === false ) {
-                    return record(item, 'unresolved', [ {
-                        kind: stale || 'filtering_disabled',
-                    } ]);
-                }
-                if ( entry.decision ) { return entry.decision; }
-                const observation = cached !== undefined && (
-                    hit === undefined || Date.parse(cached.observed_at) > Date.parse(hit.observed_at)
-                ) ? cached : hit;
-                if ( observation === undefined ) {
-                    return record(item, 'unresolved', [ { kind: 'not_checked' } ]);
-                }
-                if ( observation.verdict === 'candidate' && (
-                    typeof observation.shopping_signals !== 'boolean' ||
-                    (currentSettings.requireSingleDomain && typeof observation.single_domain !== 'boolean')
-                ) ) {
-                    return {
-                        ...cachedRecord(item, observation),
-                        verdict: 'unresolved', reasons: [ { kind: 'not_checked' } ],
-                    };
-                }
-                decisionCache.put([ observation ], cacheFingerprint).catch(() => {});
-                return cachedRecord(item, observation);
-            }));
-        }
+            prepared.filter(entry => entry.item).map(entry => entry.item.url), sharedCompatibility
+        );
         shared.then(async hits => {
             if ( staleBatchReason() !== undefined || settings().enabled === false ) { return; }
             const byURL = new Map(hits.map(hit => [ hit.url, hit ]));

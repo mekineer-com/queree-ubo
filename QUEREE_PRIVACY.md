@@ -5,7 +5,7 @@ the browser and do not require data transmission to Quer.ee.
 
 ## Search-Result Inspection
 
-When filtering is enabled, Quer.ee loads each recognized Google or Bing result
+On desktop, when filtering is enabled, Quer.ee loads each recognized Google or Bing result
 in a normal hidden Firefox tab. Each tab uses a fresh disposable container, so
 it does not receive cookies or logins from the user's ordinary tabs or another
 inspection. After the tab closes, Quer.ee removes the owned container instead
@@ -18,7 +18,19 @@ run in the hidden tabs.
 Quer.ee tags its inspection tabs using Firefox's sessions API and closes tagged
 hidden tabs that are restored after the inspection has ended.
 
-History cleanup is on by default and uses Firefox's `history` permission. Quer.ee checks
+On Android, Quer.ee uses reusable private background tabs. A Q on the search
+page blinks amber when setup is needed. Tapping it can activate an existing
+private tab, prepare inspection tabs and return to the search; otherwise it
+shows instructions. Firefox must allow Quer.ee to run in private browsing.
+These tabs remain visible in the private tab list and share cookies, logins and
+site storage with other private tabs. They do not use normal browsing cookies.
+Quer.ee returns idle inspection tabs to its blank inspection page and keeps them
+for later searches. It does not clear shared private cookies or close the user's
+private tabs. Private searches themselves are not inspected or contributed.
+Optional contributions from normal searches can include content seen using the
+shared private session, including personalized content if logged in there.
+
+Desktop history cleanup is on by default and uses Firefox's `history` permission. Quer.ee checks
 an exact URL before inspection and preserves it when prior visits exist. After
 inspection it deletes the URL only when it recorded its own visit, observed no
 ordinary visit, and exactly one new visit remains. Firefox deletion removes all
@@ -28,7 +40,8 @@ before deletion. With history cleanup off, inspection visits remain in history.
 Firefox Sync may propagate an exact-URL history deletion to other devices;
 Quer.ee cannot inspect unsynced visits on those devices before deleting.
 
-Quer.ee closes each inspection tab after a bounded check. It cancels advertising
+Quer.ee ends each inspection after a bounded check, closing desktop tabs and
+blanking reusable Android tabs. It cancels advertising
 requests recognized by its inspection filter and attachment responses, but it
 cannot guarantee that a page will not create another side effect. Unconfirmed
 tab closure preserves history and makes the result

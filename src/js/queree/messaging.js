@@ -9,7 +9,9 @@
 import {
     clearDecisionCache,
     getDecisionCacheState,
+    getMobileInspectionState,
     inspectResults,
+    prepareMobileInspections,
 } from './controller.js';
 import {
     getContributionState,
@@ -31,12 +33,16 @@ const onMessage = function(request, sender, callback) {
         if ( extensionPage === false ) { return vAPI.messaging.UNHANDLED; }
         return getContributionState().then(callback, ( ) => callback());
     case 'getSettings':
-        return µb.isReadyPromise.then(( ) => callback({
+        return µb.isReadyPromise.then(async ( ) => callback({
             enabled: µb.userSettings.quereeEnabled === true,
             requireSingleDomain: µb.userSettings.quereeRequireSingleDomain === true,
             excludeAdvertisingSignals: µb.userSettings.quereeExcludeAdvertisingSignals === true,
             excludeShoppingSignals: µb.userSettings.quereeExcludeShoppingSignals === true,
+            mobileInspection: await getMobileInspectionState(),
         }));
+    case 'prepareMobileInspections':
+        return prepareMobileInspections(sender.tabId).then(callback,
+            reason => callback({ problem: String(reason) }));
     case 'inspectResults':
         return inspectResults(
             sender.tabId,

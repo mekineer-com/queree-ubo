@@ -40,6 +40,9 @@
     let observer;
     let panel;
     let status;
+    let mobileInspection = { mobile: false, ready: false };
+    let mobileQ;
+    let mobileHelp;
     let style;
     let toggle;
     let scanTimer;
@@ -381,17 +384,95 @@
         style.textContent = `
             #queree-results-control {
                 background: #f4f0e5; border: 1px solid #8e7e54; color: #282417;
-                align-items: center; display: flex; font: 13px/1.4 sans-serif;
+                align-items: center; display: flex; flex-wrap: wrap; font: 13px/1.4 sans-serif;
                 gap: 8px; margin: 8px 0 calc(8px + 0.7em); padding: 7px 16px;
                 box-sizing: border-box; max-width: 680px; position: sticky;
                 width: 100%; z-index: 2147483647;
             }
             #queree-results-control button { flex: none; margin-left: auto; }
+            #queree-results-control .queree-mobile-q {
+                margin-left: 0; color: #17251b; background: #9ed6ad;
+                border: 2px solid #275b36; border-radius: 50%; font-weight: bold;
+                min-width: 34px; min-height: 34px; cursor: pointer;
+            }
+            #queree-results-control .queree-mobile-q[data-needed="true"] {
+                background: #ffc04d; border-color: #754900;
+                animation: queree-private-needed 1.6s ease-in-out infinite;
+            }
+            #queree-results-control .queree-mobile-help { flex-basis: 100%; }
+            #queree-results-control .queree-reduced-motion { display: none; }
+            @keyframes queree-private-needed { 50% { opacity: 0.35; } }
+            @media (prefers-reduced-motion: reduce) {
+                #queree-results-control .queree-mobile-q[data-needed="true"] { animation: none; }
+                #queree-results-control .queree-mobile-q[data-needed="true"] .queree-reduced-motion { display: inline; }
+            }
             .queree-unresolved, .queree-characteristic { display: block; color: #8a4b00; font: 12px/1.3 sans-serif; }
         `;
         document.documentElement.append(style);
         (document.querySelector(adapter.panelRoot) || document.body).prepend(panel);
         panel.style.top = `${panel.offsetHeight * 1.8}px`;
+        renderMobileInspection();
+    }
+
+    function renderMobileInspection() {
+        if ( panel === undefined || mobileInspection.mobile !== true ) { return; }
+        if ( mobileQ === undefined ) {
+            mobileQ = document.createElement('button');
+            mobileQ.type = 'button';
+            mobileQ.className = 'queree-mobile-q';
+            mobileQ.innerHTML = 'Q<span class="queree-reduced-motion"> Private tab needed</span>';
+            panel.querySelector('strong').after(mobileQ);
+            mobileHelp = document.createElement('div');
+            mobileHelp.className = 'queree-mobile-help';
+            mobileHelp.hidden = true;
+            panel.append(mobileHelp);
+            mobileQ.addEventListener('click', async () => {
+                const button = mobileQ;
+                const help = mobileHelp;
+                if ( mobileInspection.ready ) {
+                    help.textContent = 'Inspection tabs are ready. Keep them open for future searches.';
+                    help.hidden = !help.hidden;
+                    return;
+                }
+                button.disabled = true;
+                help.textContent = 'Starting private inspection tabs...';
+                help.hidden = false;
+                try {
+                    const reply = await vAPI.messaging.send('queree', { what: 'prepareMobileInspections' });
+                    if ( button !== mobileQ ) { return; }
+                    if ( reply?.mobile ) { setMobileInspection(reply); }
+                    if ( reply?.ready ) { help.hidden = true; }
+                    else {
+                        help.textContent = reply?.problem === 'private_permission_needed'
+                            ? 'In Fennec Extensions, allow uBlock Origin + Quer.ee to run in private browsing. Then tap Q again.'
+                            : 'Open a private tab and enter about:blank. Quer.ee will prepare its inspection tabs; then return to your search.';
+                    }
+                } catch {
+                    help.textContent = 'Could not start inspection tabs. Tap Q to try again.';
+                } finally {
+                    button.disabled = false;
+                }
+            });
+        }
+        mobileQ.dataset.needed = String(mobileInspection.ready !== true);
+        const label = mobileInspection.ready ? 'Private inspection tabs ready' : 'Start private inspection tabs';
+        mobileQ.title = label;
+        mobileQ.setAttribute('aria-label', label);
+    }
+
+    function setMobileInspection(next) {
+        const becameReady = mobileInspection.ready !== true && next.ready === true;
+        mobileInspection = next;
+        renderMobileInspection();
+        if ( becameReady && enabled ) {
+            for ( const [ url, decision ] of recorded ) {
+                if ( decision.reasons?.some(reason => reason.kind === 'private_tab_needed') ) {
+                    recorded.delete(url);
+                }
+            }
+            processed = new WeakSet();
+            scheduleScan();
+        }
     }
 
     function updateStatus() {
@@ -593,7 +674,7 @@
         const reason = decision?.reasons?.[0];
         label.dataset.reason = reason?.kind || 'unresolved';
         label.title = reason?.detail || '';
-        const text = reason?.kind === 'not_checked' ? 'Not checked'
+        const text = reason?.kind === 'private_tab_needed' ? 'Private inspection tab needed'
             : characteristicMismatch
                 ? decision?.single_domain === false ? 'Not single-domain' : 'Single-domain unconfirmed'
                 : verdict === 'exclude' ? 'Quer.ee did not finish inspecting this result'
@@ -603,6 +684,12 @@
     }
 
     function rememberDecision(item, decision) {
+        if ( mobileInspection.ready &&
+            decision.reasons?.some(reason => reason.kind === 'private_tab_needed') ) {
+            processed.delete(item.anchor);
+            rescan = true;
+            return false;
+        }
         const previous = recorded.get(item.url);
         recorded.set(item.url, decision);
         return (previous?.verdict === 'exclude' && decision.verdict !== 'exclude') ||
@@ -846,6 +933,7 @@
         panel?.remove();
         style?.remove();
         panel = status = style = toggle = undefined;
+        mobileQ = mobileHelp = undefined;
         processed = new WeakSet();
         running = false;
         rescan = false;
@@ -908,6 +996,10 @@
 
     function onMessage(message) {
         if ( shuttingDown ) { return; }
+        if ( message?.what === 'quereeMobileInspectionState' ) {
+            setMobileInspection(message);
+            return;
+        }
         if ( message?.what === 'quereeInspectionProgress' ) {
             if ( running && message.batchId === activeBatchId ) {
                 const decision = message.decision;
@@ -932,6 +1024,7 @@
         if ( message?.what === 'quereeSettingsChanged' ) {
             settingsGeneration += 1;
             settingEnabled = message.enabled === true;
+            if ( message.mobileInspection ) { setMobileInspection(message.mobileInspection); }
             const changed = requireSingleDomain !== (message.requireSingleDomain === true) ||
                 excludeAdvertisingSignals !== (message.excludeAdvertisingSignals !== false) ||
                 excludeShoppingSignals !== (message.excludeShoppingSignals !== false);

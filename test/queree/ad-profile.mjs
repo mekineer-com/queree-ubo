@@ -562,16 +562,6 @@ assert.equal(startup.µb.selectedFilterLists, selected);
 assert.equal(startup.profile.version, 'profile-version');
 console.log('Passed: selfie-like startup awaits native registration and bad-list initialization before compiling');
 
-{
-    const document = { documentElement: { dataset: {} } };
-    runInNewContext(read('src/js/queree/engine-bootstrap.js'), {
-        document, browser: { runtime: { getPlatformInfo: async () => ({ os: 'android' }) } },
-    });
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(document.documentElement.dataset.quereeBootstrap, 'disabled',
-        'Android background frames must not even import the inspection engines');
-}
-
 const refreshCode = between(controller, 'async function refreshProfile(', 'browser.tabs.onUpdated');
 function refreshContext() {
     const resets = [];

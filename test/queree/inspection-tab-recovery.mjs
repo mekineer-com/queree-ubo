@@ -84,6 +84,7 @@ let closeFails = false;
 let removeContext = true;
 let onRemoved;
 const lifecycle = vm.createContext({
+    mobileTabs: { android: false },
     inspectionTabs: ownedTabs,
     sourceLocations,
     browser: { tabs: {
