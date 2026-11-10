@@ -4,6 +4,7 @@ import { isNonExclusiveHost } from './nonexclusive-hosts.js';
 
 const container = new HNTrieContainer();
 let loaded = false;
+let loading;
 
 export function loadDomainIndexFromBuffer(buffer) {
     if ( buffer.byteLength !== domainIndexData.byte_length || buffer.byteLength % 4 !== 0 ) {
@@ -18,11 +19,14 @@ export function loadDomainIndexFromBuffer(buffer) {
 
 export async function loadDomainIndex() {
     if ( loaded ) { return; }
-    const response = await fetch(domainIndexData.asset);
-    if ( response.ok === false ) {
-        throw new Error(`Quer.ee domain index failed to load: ${response.status}`);
-    }
-    loadDomainIndexFromBuffer(await response.arrayBuffer());
+    loading ??= (async ( ) => {
+        const response = await fetch(domainIndexData.asset);
+        if ( response.ok === false ) {
+            throw new Error(`Quer.ee domain index failed to load: ${response.status}`);
+        }
+        loadDomainIndexFromBuffer(await response.arrayBuffer());
+    })().finally(( ) => { loading = undefined; });
+    return loading;
 }
 
 export function listedDomainReasons(rawURL, lists, kind) {

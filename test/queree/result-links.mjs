@@ -3438,11 +3438,13 @@ const bundledContext = {
     searchPageURL: value => value,
     loadEngine: async () => {},
     loadMalwareEngine: async () => {},
+    loadDomainIndex: async () => {},
     getMalwareGeneration: () => 0,
     malwareDecision: () => undefined, recheckMalwareResult: result => result,
     deterministicProfile: {},
     safetyExclusionReasons: () => [],
     decisionPolicyFingerprint: async () => bundledFingerprint,
+    cachedRecord: (item, observation) => ({ ...item, ...observation, cached: true }),
     sharedDecisionCompatibility: async () => ({}), sharedCompatibility: {},
     profile: { version: 'a'.repeat(64) },
     getContributionEpoch: () => 1,
@@ -3508,13 +3510,13 @@ bundledContext.decisionCache.get = async () => {
 };
 const cacheBeforeStale = bundledCache.size;
 assert.equal((await inspectBundledAgain())[0].verdict, 'unresolved');
-assert.equal(bundledUploads.length, 3);
-assert.equal(bundledUploads[2].verdict, 'unresolved', 'Stale cache lookups must not publish exclusions');
+assert.equal(bundledUploads.length, 2, 'Stale cache lookups must not publish exclusions');
 assert.equal(bundledCache.size, cacheBeforeStale, 'A stale batch must not suppress a future correction');
 bundledContext.decisionCache.get = async () => undefined;
 bundledContext.decisionCache.put = async () => { throw new Error('Storage unavailable'); };
 assert.equal((await inspectBundledAgain())[0].verdict, 'exclude', 'Cache failures must not stop filtering');
 bundledContext.getContributionEpoch = () => undefined;
+bundledContext.decisionCache.getObservation = async () => undefined;
 bundledContext.decisionCache.get = async () => { throw new Error('Non-contributors do not need this lookup'); };
 assert.equal((await inspectBundledAgain())[0].verdict, 'exclude');
 console.log('Passed: bundled exclusions contribute once per policy without losing corrections');

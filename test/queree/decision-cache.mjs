@@ -714,28 +714,26 @@ const prepareStart = controller.indexOf('items.map(async rawItem => {', controll
 const prepareEnd = controller.indexOf('\n        }));', prepareStart);
 assert(prepareStart !== -1 && prepareEnd > prepareStart);
 const prepareSource = controller.slice(prepareStart + 'items.map('.length, prepareEnd + '\n        }'.length);
+const savedStart = controller.indexOf('allItems.map(async item => {');
+const savedEnd = controller.indexOf('\n    }));', savedStart);
+assert(savedStart !== -1 && savedEnd > savedStart);
+const savedSource = controller.slice(savedStart + 'allItems.map('.length, savedEnd + '\n    }'.length);
 for ( const requireSingleDomain of [ false, true ] ) {
     for ( const single_domain of [ undefined, false, true ] ) {
         const observation = { verdict: 'candidate', single_domain, shopping_signals: false, observed_at: new Date(freshnessTime).toISOString() };
         const context = {
-            savedOnly: false, malwareDecision: () => undefined, recheckMalwareResult: result => result,
-            getContributionEpoch: () => undefined,
-            sharedCompatibility: {},
-            safetyExclusionReasons: () => [],
-            sourceDecision: () => undefined, deterministicExclusionReasons: () => [],
-            currentSettings: { requireSingleDomain, sourceControls: {} },
+            currentSettings: { requireSingleDomain },
             cacheFingerprint: fingerprint,
             decisionCache: { getObservation: async () => observation },
         };
         const cachedRecordSource = controller.slice(controller.indexOf('function cachedRecord('),
             controller.indexOf('async function candidateRecord('));
         context.cachedRecord = vm.runInNewContext(`${cachedRecordSource}; cachedRecord`);
-        const prepare = vm.runInNewContext(`(${prepareSource})`, context);
+        const prepare = vm.runInNewContext(`(${savedSource})`, context);
         const result = await prepare({ url: 'https://measured.example/' });
         const reuse = requireSingleDomain === false || single_domain !== undefined;
-        assert.equal(result.decision?.verdict, reuse ? 'candidate' : undefined);
-        assert.equal(result.decision?.single_domain, reuse ? single_domain : undefined);
-        if ( reuse === false ) { assert.equal(result.item.url, 'https://measured.example/'); }
+        assert.equal(result?.verdict, reuse ? 'candidate' : undefined);
+        assert.equal(result?.single_domain, reuse ? single_domain : undefined);
     }
 }
 for ( const previousVerdict of [ undefined, 'candidate', 'exclude' ] ) {
@@ -829,8 +827,7 @@ for ( const scenario of [ 'completed', 'local-excluded', 'pending-write', 'no-ca
         currentSettings: { requireSingleDomain: [ 'measured', 'measurement-needed' ].includes(scenario) },
         cacheFingerprint: fingerprint,
         normalizeShareableURL: canonicalPageURL,
-        staleBatchReason: () => stale,
-        settings: () => ({ enabled }),
+        staleBatchReason: () => enabled ? stale : 'filtering_disabled',
         decisionCache: {
             get writeGeneration() { return replyCache.writeGeneration; },
             getObservation: async (...args) => {
@@ -905,6 +902,8 @@ const completionStart = controller.indexOf('result => {', controller.indexOf(
 const completionEnd = controller.indexOf('\n        })));', completionStart) + '\n        }'.length;
 assert(completionStart !== -1 && completionEnd > completionStart);
 const completedResultSource = controller.slice(completionStart, completionEnd);
+const reportSource = controller.slice(controller.indexOf('const report = result => {'),
+    controller.indexOf('    const saved = await Promise.all('));
 for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled' ] ) {
     const storage = new MemoryStorage();
     const replyCache = createDecisionCache(storage, { now: () => freshnessTime });
@@ -940,7 +939,7 @@ for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled
         recheckMalwareResult: result => result,
         currentSettings: { requireSingleDomain: false },
         normalizeShareableURL: canonicalPageURL,
-        staleBatchReason: () => stale, settings: () => ({ enabled }),
+        staleBatchReason: () => enabled ? stale : 'filtering_disabled',
         decisionCache: {
             get writeGeneration() { return replyCache.writeGeneration; },
             getObservation: async (...args) => {
@@ -963,7 +962,7 @@ for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled
             finished.push(result);
         },
         dispatchPaused: false, dispatch: () => { dispatches += 1; },
-        completed: 0, items: [ searchB ], sourceTabId: 1, batchId: 'queued-race',
+        completed: 0, allItems: [ searchB ], sourceTabId: 1, batchId: 'queued-race',
         enqueueObservations: async decisions => { uploads.push(...decisions); },
         browser: { tabs: { sendMessage: async (_tabId, message) => { progress.push(message); } } },
     };
@@ -1009,6 +1008,7 @@ for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled
         assert.equal(result.reasons.length, 0);
         context.source = { generation: 0 };
         context.sourceGeneration = 0;
+        context.report = vm.runInNewContext(`${reportSource};report`, context);
         const completeResult = vm.runInNewContext(`(${completedResultSource})`, context);
         await completeResult(result);
         assert.equal(progress.length, 1);

@@ -1149,11 +1149,15 @@ async function runMalwareMode(endpoint, session, extensionURL, origin) {
     const refreshed = await message('quereeMalwareFixture', { what: 'block-cache' });
     assert(JSON.stringify(refreshed.selected) === JSON.stringify(profile.selected),
         'Malware profile loading changed ordinary selected lists');
+    const replayed = await inspect([ allowedURLs[2] ]);
+    assert(replayed[0].verdict === 'candidate' && replayed[0].cached === true,
+        `A valid saved decision should replay without starting a new inspection: ${JSON.stringify(replayed)}`);
+    await message('queree', { what: 'clearDecisionCache' });
     const fresh = await inspect([ allowedURLs[2] ]);
     assert(fresh[0].verdict === 'exclude' && fresh[0].cached !== true &&
         fresh[0].reasons?.[0]?.kind === 'malware',
-    `Positive cache bypassed fresh root malware check: ${JSON.stringify(fresh)}`);
-    assert(malwareVisits.get('/malware/cache') === cacheVisits, 'Cached malware root was fetched before rejection');
+    `A fresh inspection bypassed the malware check: ${JSON.stringify(fresh)}`);
+    assert(malwareVisits.get('/malware/cache') === cacheVisits, 'Replay or fresh malware check opened the page');
     const state = await readInspectionState(endpoint, session, extensionURL, [ ...excludedURLs, ...allowedURLs ]);
     assert(state.inspectionTabs === 0 && state.containers === 0 && state.owned === 0 &&
         state.cookies === 0 && state.scriptletRegistrations === 0 && state.visits.every(count => count === 0),

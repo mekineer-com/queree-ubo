@@ -956,6 +956,7 @@ function updaterFixture({ differential = true, failWrite = false, keys = [ 'spa-
             if ( topic === 'before-asset-cache-write' ) {
                 events.push(`before-write:${cacheRegistry[details.assetKey]?.writeTime}`);
             }
+            if ( topic === 'after-asset-cache-write' ) { events.push('after-write'); }
             if ( topic === 'after-assets-updated' ) {
                 events.push('batch-done');
                 completions.push(details);
@@ -1023,6 +1024,8 @@ for ( const mode of [ 'diff', 'broken', 'worker-error', 'diff-reject', 'full', '
     fixture.releaseWrite.resolve();
     await fixture.finish();
     assert.equal(completions.length, 1, `${mode}: expected native completion count`);
+    assert.ok(events.indexOf('after-write') > events.indexOf('write-start'));
+    assert.ok(events.lastIndexOf('after-write') < events.indexOf('batch-done'));
     assert.equal(contents.get('cache/compiled/spa-0'), failWrite ? '1\nOLD' : '1\nNEW');
     assert.equal(fixture.resets.length, failWrite ? 0 : 1,
         `${mode}: batch profile refresh must see new compiled rules, not the old cache`);

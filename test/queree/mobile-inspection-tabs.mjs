@@ -129,22 +129,4 @@ const section=(from,to)=>controller.slice(controller.indexOf(from),controller.in
     assert.equal(jobs.size,0);
     assert.deepEqual(seen[1],['idle',17],'Mobile cleanup releases to pool without desktop history/container work');
 }
-{
-    let batches=0;
-    const context={
-        inspectionTabs:new Map(), recoverInspectionTabs(){},
-        µb:{isReadyPromise:Promise.resolve()},
-        settings:()=>({enabled:true}), setInspectionHistoryEnabled(){},
-        mobileTabs:{android:true,size:0,initialize:async()=>{},status:async()=>{}},
-        browser:{tabs:{get:async()=>({incognito:false})}},
-        record:(item,verdict,reasons)=>({...item,verdict,reasons}),
-        inspectBatch:()=>{batches++;},
-    };
-    const inspect=vm.runInNewContext(section('export async function inspectResults(','async function inspectBatch(')
-        .replace('export ','')+';inspectResults',context);
-    const [result]=await inspect(1,[{id:1,url:'https://fixture.example/'}],'a');
-    assert.equal(result.verdict,'unresolved');
-    assert.equal(result.reasons[0].kind,'private_tab_needed');
-    assert.equal(batches,0,'Do not load large engines before the user prepares private tabs');
-}
-console.log('Passed: actual controller uses and releases the mobile pool, and waits for setup without loading engines');
+console.log('Passed: actual controller uses and releases the mobile pool');

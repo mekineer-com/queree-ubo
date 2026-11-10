@@ -185,7 +185,6 @@ let dispatchPaused = false;
 let engineReady;
 let policyGeneration = 0;
 let profile;
-let profileFailure = '';
 
 function now() {
     return new Date().toISOString();
@@ -240,8 +239,6 @@ async function loadEngine() {
     if ( engineReady !== undefined ) { return engineReady; }
     const generation = policyGeneration;
     const promise = (async ( ) => {
-        profileFailure = '';
-        await loadDomainIndex();
         await initializeAdProfileAssets(µb, assets);
         const frame = await waitForPolicyEngine();
         const lists = await Promise.all(requiredLists.map(key =>
@@ -269,7 +266,6 @@ async function loadEngine() {
         return frame;
     })();
     const handled = promise.catch(reason => {
-        profileFailure = reason instanceof Error ? reason.message : String(reason);
         if ( engineReady === handled ) { engineReady = undefined; }
         throw reason;
     });
@@ -1033,9 +1029,6 @@ export async function inspectResults(
                 : 'private_window_unsupported',
         } ]));
     }
-    if ( mobileTabs.android && mobileTabs.size === 0 ) {
-        return items.map(item => record(item, 'unresolved', [ { kind: 'private_tab_needed' } ]));
-    }
     const pageURL = searchPageURL(sourceTab.url);
     const previous = sourceStates.get(sourceTabId);
     if (
@@ -1063,7 +1056,22 @@ export async function inspectResults(
     return source.promise;
 }
 
-async function inspectBatch(sourceTab, items, batchId, source, currentSettings) {
+async function prepareProfile(promise, deadline) {
+    let timer;
+    try {
+        return await Promise.race([
+            promise,
+            new Promise((_, reject) => {
+                timer = setTimeout(() => reject(new Error('Filter profile preparation timed out')),
+                    Math.max(0, deadline - Date.now()));
+            }),
+        ]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+async function inspectBatch(sourceTab, allItems, batchId, source, currentSettings) {
     const sourceTabId = sourceTab.id;
     const sourceGeneration = source.generation;
     const expectedPolicyGeneration = policyGeneration;
@@ -1072,60 +1080,88 @@ async function inspectBatch(sourceTab, items, batchId, source, currentSettings) 
     const staleBatchReason = ( ) => {
         if ( timedOut ) { return 'batch_timeout'; }
         if ( source.generation !== sourceGeneration ) { return 'source_changed'; }
+        if ( settings().enabled === false ) { return 'filtering_disabled'; }
         if ( policyGeneration !== expectedPolicyGeneration ||
             getMalwareGeneration() !== expectedMalwareGeneration ) {
             return 'profile_updated';
         }
     };
-    let profileTimer;
-    try {
-        await Promise.race([
-            loadMalwareEngine().then(() => loadEngine()),
-            new Promise((_, reject) => {
-                profileTimer = setTimeout(() => {
-                    reject(new Error('Filter profile preparation timed out'));
-                }, inspectionTimeout);
-            }),
-        ]);
-    } catch (reason) {
-        return items.map(item => {
-            try {
-                const decision = malwareDecision(item);
-                if ( decision !== undefined ) { return decision; }
-            } catch { }
-            return record(item, 'unresolved', [
-                { kind: 'profile_unavailable', detail: reason instanceof Error ? reason.message : profileFailure },
-            ]);
-        });
-    } finally {
-        clearTimeout(profileTimer);
-    }
-    const staleReason = staleBatchReason();
-    if ( settings().enabled === false || staleReason !== undefined ) {
-        const kind = settings().enabled === false
-            ? 'filtering_disabled'
-            : staleReason;
-        return items.map(item => record(item, 'unresolved', [ { kind } ]));
-    }
     const cacheFingerprint = await decisionPolicyFingerprint(
         deterministicProfile,
         currentSettings.sourceControls
     );
+    let completed = 0;
+    const report = result => {
+        completed += 1;
+        if ( source.generation !== sourceGeneration ) { return result; }
+        browser.tabs.sendMessage(sourceTabId, {
+            what: 'quereeInspectionProgress',
+            batchId,
+            completed,
+            total: allItems.length,
+            decision: {
+                id: result.id,
+                verdict: result.verdict,
+                reasons: result.reasons,
+                single_domain: result.single_domain,
+                shopping_signals: result.shopping_signals,
+            },
+        }).catch(( ) => { });
+        return result;
+    };
+    const saved = await Promise.all(allItems.map(async item => {
+        // Search ads are specific to this result, not to the saved destination.
+        if ( item.sourceReasons?.length ) { return; }
+        const observation = await decisionCache.getObservation(item.url, cacheFingerprint);
+        if ( observation?.verdict === 'exclude' ||
+            (typeof observation?.shopping_signals === 'boolean' &&
+                (currentSettings.requireSingleDomain === false ||
+                    typeof observation.single_domain === 'boolean')) ) {
+            return cachedRecord(item, observation);
+        }
+    }));
+    const unavailable = (item, kind, detail) => record(item, 'unresolved',
+        [ detail === undefined ? { kind } : { kind, detail } ]);
+    if ( settings().enabled === false || source.generation !== sourceGeneration ) {
+        const kind = settings().enabled === false ? 'filtering_disabled' : 'source_changed';
+        return allItems.map(item => unavailable(item, kind));
+    }
+    for ( const decision of saved ) { if ( decision !== undefined ) { report(decision); } }
+    const items = allItems.filter((_, i) => saved[i] === undefined);
+    const merge = fresh => {
+        let i = 0;
+        return saved.map(decision => decision ?? fresh[i++]);
+    };
+    if ( items.length === 0 ) { return saved; }
+    if ( mobileTabs.android && mobileTabs.size === 0 ) {
+        return merge(items.map(item => unavailable(item, 'private_tab_needed')));
+    }
+    const profileDeadline = Date.now() + inspectionTimeout;
+    try {
+        await prepareProfile(loadMalwareEngine().then(() => loadDomainIndex()), profileDeadline);
+    } catch (reason) {
+        return merge(items.map(item => {
+            try {
+                const decision = malwareDecision(item);
+                if ( decision !== undefined ) { return decision; }
+            } catch { }
+            return unavailable(item, 'profile_unavailable', String(reason));
+        }));
+    }
+    const staleReason = staleBatchReason();
+    if ( staleReason !== undefined ) {
+        return merge(items.map(item => unavailable(item, staleReason)));
+    }
     const sharedCompatibility = await sharedDecisionCompatibility(deterministicProfile);
     const setupStaleReason = staleBatchReason();
-    if ( settings().enabled === false || setupStaleReason !== undefined ) {
-        const kind = settings().enabled === false ? 'filtering_disabled' : setupStaleReason;
-        return items.map(item => record(item, 'unresolved', [ { kind } ]));
+    if ( setupStaleReason !== undefined ) {
+        return merge(items.map(item => unavailable(item, setupStaleReason)));
     }
     const seen = new Map();
     const batchJobs = new Set();
     const waves = Math.ceil(items.length / currentSettings.simultaneousInspections);
-    const batchTimer = setTimeout(( ) => {
-        timedOut = true;
-        cancelJobs(batchJobs, 'batch_timeout');
-    }, waves * inspectionTimeout + batchTimeoutSlack);
+    let batchTimer;
     let results;
-    let completed = 0;
     try {
         const prepared = await Promise.all(items.map(async rawItem => {
             const item = { ...rawItem, sharedCompatibility, contributionEpoch: getContributionEpoch() };
@@ -1178,26 +1214,30 @@ async function inspectBatch(sourceTab, items, batchId, source, currentSettings) 
                 }
                 return { decision, cacheDecision };
             }
-            const observation = await decisionCache.getObservation(
-                item.url,
-                cacheFingerprint
-            );
-            if ( observation !== undefined && (
-                observation.verdict === 'exclude' ||
-                (typeof observation.shopping_signals === 'boolean' && (
-                    currentSettings.requireSingleDomain === false ||
-                    typeof observation.single_domain === 'boolean'
-                ))
-            ) ) {
-                return { decision: cachedRecord(categorizedItem, observation) };
-            }
             return { item: categorizedItem };
         }));
+        let adFailure;
+        if ( prepared.some(entry => entry.item !== undefined) ) {
+            try {
+                await prepareProfile(loadEngine(), profileDeadline);
+            } catch (reason) {
+                adFailure = String(reason);
+            }
+        }
+        const profileStaleReason = staleBatchReason();
+        if ( profileStaleReason !== undefined ) {
+            return merge(items.map(item => unavailable(item, profileStaleReason)));
+        }
+        batchTimer = setTimeout(( ) => {
+            timedOut = true;
+            cancelJobs(batchJobs, 'batch_timeout');
+        }, waves * inspectionTimeout + batchTimeoutSlack);
         const shared = lookupSharedObservations(
-            prepared.filter(entry => entry.item).map(entry => entry.item.url), sharedCompatibility
+            adFailure === undefined ? prepared.filter(entry => entry.item).map(entry => entry.item.url) : [],
+            sharedCompatibility
         );
         shared.then(async hits => {
-            if ( staleBatchReason() !== undefined || settings().enabled === false ) { return; }
+            if ( staleBatchReason() !== undefined ) { return; }
             const byURL = new Map(hits.map(hit => [ hit.url, hit ]));
             for ( const job of batchJobs ) {
                 if ( job.finished ) { continue; }
@@ -1209,7 +1249,7 @@ async function inspectBatch(sourceTab, items, batchId, source, currentSettings) 
                     // Include local completions queued while the read was awaiting.
                     generation = decisionCache.writeGeneration;
                     cached = await decisionCache.getObservation(job.url, cacheFingerprint);
-                    if ( staleBatchReason() !== undefined || settings().enabled === false ) { return; }
+                    if ( staleBatchReason() !== undefined ) { return; }
                     if ( job.finished ) { break; }
                 } while ( generation !== decisionCache.writeGeneration );
                 if ( job.finished ) { continue; }
@@ -1250,6 +1290,7 @@ async function inspectBatch(sourceTab, items, batchId, source, currentSettings) 
                 return entry.decision;
             }
             const item = entry.item;
+            if ( adFailure !== undefined ) { return unavailable(item, 'profile_unavailable', adFailure); }
             let pending = seen.get(item.url);
             if ( pending === undefined ) {
                 const epoch = normalizeShareableURL(item.url) === undefined
@@ -1278,35 +1319,19 @@ async function inspectBatch(sourceTab, items, batchId, source, currentSettings) 
                 result.reasons?.some(reason => reason.kind === 'search_advertising') !== true ) {
                 enqueueObservations([ result ]).catch(( ) => { });
             }
-            completed += 1;
-            if ( source.generation === sourceGeneration ) {
-                browser.tabs.sendMessage(sourceTabId, {
-                    what: 'quereeInspectionProgress',
-                    batchId,
-                    completed,
-                    total: items.length,
-                    decision: {
-                        id: result.id,
-                        verdict: result.verdict,
-                        reasons: result.reasons,
-                        single_domain: result.single_domain,
-                        shopping_signals: result.shopping_signals,
-                    },
-                }).catch(( ) => { });
-            }
-            return result;
+            return report(result);
         })));
     } finally {
         clearTimeout(batchTimer);
     }
     results = results.map(recheckMalwareResult);
-    return results.map(result => {
+    return merge(results.map(result => {
         const visible = { ...result };
         delete visible.document;
         delete visible.document_error;
         delete visible.contribution_epoch;
         return visible;
-    });
+    }));
 }
 
 export function isInspectionTab(tabId) {
@@ -1718,9 +1743,11 @@ function releaseIdleProfile() {
     resetProfile('filtering_disabled');
 }
 
-function cancelInspectionJobs(kind, detail = '') {
+function cancelInspectionJobs(kind, detail = '', keepMalwareGeneration) {
     const jobs = new Set();
-    for ( const source of sourceJobs.values() ) {
+    for ( const [ tabId, source ] of sourceJobs ) {
+        if ( keepMalwareGeneration !== undefined &&
+            sourceStates.get(tabId)?.malwareGeneration === keepMalwareGeneration ) { continue; }
         for ( const job of source ) { jobs.add(job); }
     }
     cancelJobs(jobs, kind, detail);
@@ -1732,7 +1759,6 @@ function resetProfile(kind, detail = '') {
     policyFrame()?.postMessage({ what: 'reset' }, location.origin);
     engineReady = undefined;
     profile = undefined;
-    profileFailure = '';
 }
 
 async function notifyEnabledChanged(enabled) {
@@ -1903,11 +1929,17 @@ onBroadcast(message => {
         refreshProfile(message);
         refreshMalwareEngine(message).then(changed => {
             if ( changed === false ) { return; }
-            cancelInspectionJobs('malware_profile_updated');
+            cancelInspectionJobs('malware_profile_updated', '', getMalwareGeneration());
         }).catch(() => {
             resetMalwareEngine();
             cancelInspectionJobs('malware_profile_unavailable');
         });
+    }
+});
+
+assets.addObserver((topic, { assetKey }) => {
+    if ( topic === 'before-asset-cache-write' && requiredMalwareLists.includes(assetKey) ) {
+        cancelInspectionJobs('malware_profile_updated');
     }
 });
 

@@ -755,45 +755,52 @@ async function assetCacheWrite(assetKey, content, options = {}) {
     const { resourceTime, url } = options;
     const entry = cacheDict[assetKey] || {};
     const previousEntry = cacheDict[assetKey] && { ...entry };
-    if ( options.requirePersistence === true ) {
+    const updating = options.requirePersistence === true;
+    if ( updating ) {
         fireNotification('before-asset-cache-write', { assetKey });
     }
-    entry.writeTime = entry.readTime = Date.now();
-    entry.resourceTime = resourceTime || 0;
-    if ( typeof url === 'string' ) {
-        entry.remoteURL = url;
-    }
-    cacheDict[assetKey] = entry;
-
     try {
-        const stored = await cacheStorage.set({ [`cache/${assetKey}`]: content });
-        if ( stored !== true ) {
-            if ( options.requirePersistence === true ) {
-                throw new Error(`Asset cache write failed: ${assetKey}`);
+        entry.writeTime = entry.readTime = Date.now();
+        entry.resourceTime = resourceTime || 0;
+        if ( typeof url === 'string' ) {
+            entry.remoteURL = url;
+        }
+        cacheDict[assetKey] = entry;
+
+        try {
+            const stored = await cacheStorage.set({ [`cache/${assetKey}`]: content });
+            if ( stored !== true ) {
+                if ( options.requirePersistence === true ) {
+                    throw new Error(`Asset cache write failed: ${assetKey}`);
+                }
+                // Best-effort caches may miss, but must not serve an older compiled value.
+                delete cacheDict[assetKey];
+                saveAssetCacheRegistry(3);
+                return { assetKey, content };
             }
-            // Best-effort caches may miss, but must not serve an older compiled value.
-            delete cacheDict[assetKey];
-            saveAssetCacheRegistry(3);
-            return { assetKey, content };
+        } catch (reason) {
+            // Keep the old resource eligible for the native full-download fallback.
+            if ( previousEntry === undefined ) {
+                delete cacheDict[assetKey];
+            } else {
+                cacheDict[assetKey] = { ...previousEntry, writeTime: 0 };
+            }
+            throw reason;
         }
-    } catch (reason) {
-        // Keep the old resource eligible for the native full-download fallback.
-        if ( previousEntry === undefined ) {
-            delete cacheDict[assetKey];
-        } else {
-            cacheDict[assetKey] = { ...previousEntry, writeTime: 0 };
+
+        saveAssetCacheRegistry(3);
+
+        const result = { assetKey, content };
+        // https://github.com/uBlockOrigin/uBlock-issues/issues/248
+        if ( options.silent !== true ) {
+            fireNotification('after-asset-updated', result);
         }
-        throw reason;
+        return result;
+    } finally {
+        if ( updating ) {
+            fireNotification('after-asset-cache-write', { assetKey });
+        }
     }
-
-    saveAssetCacheRegistry(3);
-
-    const result = { assetKey, content };
-    // https://github.com/uBlockOrigin/uBlock-issues/issues/248
-    if ( options.silent !== true ) {
-        fireNotification('after-asset-updated', result);
-    }
-    return result;
 }
 
 async function assetCacheRemove(pattern, options = {}) {
