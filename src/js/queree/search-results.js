@@ -357,10 +357,16 @@
             }
             return;
         }
+        // Firefox can leave the previous content script's DOM on an open tab.
+        const previous = document.querySelectorAll('#queree-results-control');
+        const previousStatus = previous[0]?.querySelector('[role="status"]')?.textContent;
+        for ( const node of previous ) { node.remove(); }
+        document.getElementById('queree-results-style')?.remove();
         panel = document.createElement('aside');
         panel.id = 'queree-results-control';
         panel.innerHTML = '<strong>Quer.ee</strong> <span role="status"></span> <button type="button">Show excluded</button>';
         status = panel.querySelector('span');
+        status.textContent = previousStatus || '';
         toggle = panel.querySelector('button');
         toggle.addEventListener('click', async ( ) => {
             const button = toggle;
@@ -381,6 +387,7 @@
             }
         });
         style = document.createElement('style');
+        style.id = 'queree-results-style';
         style.textContent = `
             #queree-results-control {
                 background: #f4f0e5; border: 1px solid #8e7e54; color: #282417;
@@ -412,6 +419,7 @@
         (document.querySelector(adapter.panelRoot) || document.body).prepend(panel);
         panel.style.top = `${panel.offsetHeight * 1.8}px`;
         renderMobileInspection();
+        return previous.length !== 0;
     }
 
     function renderMobileInspection() {
@@ -517,6 +525,7 @@
     }
 
     function updateProgress(completed, total) {
+        if ( progressTimer === undefined ) { return; }
         progressCompleted = completed;
         progressTotal = total;
         renderProgress();
@@ -819,7 +828,7 @@
         running = true;
         const scanGeneration = generation;
         try {
-            ensurePanel();
+            const restoringPanel = ensurePanel();
             const pendingSelectors = [];
             const freshItems = [];
             for ( const item of items ) {
@@ -841,7 +850,7 @@
             activeBatchId = batchId;
             activeItems.clear();
             for ( const item of freshItems ) { activeItems.set(item.id, item); }
-            startProgress(freshItems.length);
+            if ( restoringPanel !== true ) { startProgress(freshItems.length); }
             let decisions;
             let replyError = 'Background returned no decision';
             try {
@@ -1023,6 +1032,7 @@
         }
         if ( message?.what === 'quereeSettingsChanged' ) {
             settingsGeneration += 1;
+            const wasEnabled = enabled;
             settingEnabled = message.enabled === true;
             if ( message.mobileInspection ) { setMobileInspection(message.mobileInspection); }
             const changed = requireSingleDomain !== (message.requireSingleDomain === true) ||
@@ -1032,7 +1042,7 @@
             excludeAdvertisingSignals = message.excludeAdvertisingSignals !== false;
             excludeShoppingSignals = message.excludeShoppingSignals !== false;
             syncSearchMode();
-            if ( changed && enabled ) { refreshCharacteristic(); }
+            if ( changed && wasEnabled && enabled ) { refreshCharacteristic(); }
             return;
         }
         if ( message?.what === 'quereeSearchURLChanged' ) {

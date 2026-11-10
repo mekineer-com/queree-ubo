@@ -495,6 +495,7 @@ function resultElement(tagName, text = '', selectors = []) {
             return selector.split(',').some(part => {
                 const value = part.trim();
                 return selectors.includes(value) || value === tagName ||
+                    (value.startsWith('#') && value.slice(1) === this.id) ||
                     (value === 'a[href]' && tagName === 'a' && this.href !== undefined) ||
                     (value.startsWith('.') && value.slice(1) === this.className);
             });
@@ -1024,6 +1025,67 @@ function resultPresentationFixture({
         ';({ scan, stop, onPageShow, refreshCharacteristic, addExclusionSelectors, exclusionMarkerCSS })', context);
     return { context, items, styles, applied, replies, scheduledScans, ...lifecycle, onMessage };
 }
+{
+    const f = resultPresentationFixture({ names: [ 'saved' ] });
+    const page = resultElement('div');
+    page.prepend = page.append;
+    for ( let i = 0; i < 2; i++ ) {
+        const stale = resultElement('aside');
+        stale.id = 'queree-results-control';
+        stale.append(resultElement('span', '0 hidden, 0 unresolved', [ '[role="status"]' ]));
+        page.append(stale);
+    }
+    const oldStyle = resultElement('style');
+    oldStyle.id = 'queree-results-style';
+    page.append(oldStyle);
+    Object.assign(f.context.document, {
+        documentElement: page,
+        querySelector: () => page,
+        querySelectorAll: selector => page.querySelectorAll(selector),
+        getElementById: id => page.querySelector(`#${id}`),
+        createElement(tag) {
+            const node = resultElement(tag);
+            if ( tag === 'aside' ) {
+                node.append(resultElement('span'));
+                node.append({ ...resultElement('button'), addEventListener() {} });
+                node.style = {};
+                node.offsetHeight = 20;
+            }
+            return node;
+        },
+    });
+    f.context.adapter = { panelRoot: '#search' };
+    f.context.ensurePanel = vm.runInNewContext(source.slice(source.indexOf('    function ensurePanel('),
+        source.indexOf('    function renderMobileInspection(')) + ';ensurePanel', f.context);
+    let progressStarts = 0;
+    f.context.startProgress = () => { progressStarts += 1; };
+    f.context.progressTimer = undefined;
+    f.context.renderProgress = () => assert.fail('Saved-decision replies must not render progress');
+    f.context.updateProgress = vm.runInNewContext(source.slice(source.indexOf('    function updateProgress('),
+        source.indexOf('    function holdStatusSummary(')) + ';updateProgress', f.context);
+    const restored = f.scan();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(page.querySelectorAll('#queree-results-control').length, 1);
+    assert.equal(page.querySelectorAll('#queree-results-style').length, 1);
+    assert.equal(f.context.status.textContent, '0 hidden, 0 unresolved');
+    assert.equal(progressStarts, 0, 'Restoring open results does not start a new progress display');
+    const { request, resolve } = f.replies.shift();
+    assert.equal(request.items[0].id, 'saved');
+    const decision = { id: 'saved', verdict: 'candidate', cached: true, shopping_signals: false };
+    f.onMessage({ what: 'quereeInspectionProgress', batchId: request.batchId, completed: 1, total: 1, decision });
+    resolve([ decision ]);
+    await restored;
+    assert.equal(f.context.recorded.get(f.items[0].url).cached, true);
+
+    f.items.push({ id: 'new', url: 'https://personal.example/new', anchor: {}, heading: resultElement('h3') });
+    const next = f.scan();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(progressStarts, 1, 'New results still show inspection progress');
+    assert.equal(f.replies[0].request.items[0].id, 'new');
+    f.replies.shift().resolve([ { id: 'new', verdict: 'candidate' } ]);
+    await next;
+}
+console.log('Passed: startup replaces stale panels and restores saved results without new progress');
 {
     const f = resultPresentationFixture({ names: [ 'phone' ] });
     f.context.mobileInspection = { mobile: true, ready: false };
