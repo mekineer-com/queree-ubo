@@ -845,6 +845,15 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
     apply(item, { verdict: 'unresolved', reasons: [ { kind: 'not_checked' } ] }, []);
     assert.equal(label.textContent, 'Not checked');
     assert.equal(label.title, '');
+    context.selectorsForExcludedResult = () => [ '.shopping-result' ];
+    for ( const requireSingleDomain of [ true, false ] ) {
+        context.requireSingleDomain = requireSingleDomain;
+        const hidden = [];
+        apply(item, { verdict: 'unresolved', shopping_signals: true, reasons: [ { kind: 'not_checked' } ] }, hidden);
+        assert.equal(hidden.length, 1, 'Partial Shopping evidence must survive turning Single-domain off');
+        assert.equal(hidden[0][1], 'Hidden by setting: Shopping signals');
+    }
+    context.selectorsForExcludedResult = () => [];
     context.requireSingleDomain = true;
     apply(item, { verdict: 'candidate', single_domain: false }, []);
     assert.equal(heading.querySelector(statusSelector), label, 'Changed status reuses the existing child');

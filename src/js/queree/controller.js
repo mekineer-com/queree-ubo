@@ -1152,9 +1152,15 @@ async function inspectBatch(sourceTab, items, batchId, source, currentSettings, 
             return await Promise.all(prepared.map(async entry => {
                 const item = entry.item || entry.decision;
                 const hit = hits.get(normalizeShareableURL(item.url));
-                const cached = entry.item
-                    ? await decisionCache.getObservation(item.url, cacheFingerprint)
-                    : undefined;
+                let cached;
+                if ( entry.item ) {
+                    let generation;
+                    do {
+                        generation = decisionCache.writeGeneration;
+                        cached = await decisionCache.getObservation(item.url, cacheFingerprint);
+                    } while ( generation !== decisionCache.writeGeneration &&
+                        staleBatchReason() === undefined && settings().enabled );
+                }
                 const stale = staleBatchReason();
                 if ( stale !== undefined || settings().enabled === false ) {
                     return record(item, 'unresolved', [ {
@@ -1165,11 +1171,17 @@ async function inspectBatch(sourceTab, items, batchId, source, currentSettings, 
                 const observation = cached !== undefined && (
                     hit === undefined || Date.parse(cached.observed_at) > Date.parse(hit.observed_at)
                 ) ? cached : hit;
-                if ( observation === undefined || (observation.verdict === 'candidate' && (
+                if ( observation === undefined ) {
+                    return record(item, 'unresolved', [ { kind: 'not_checked' } ]);
+                }
+                if ( observation.verdict === 'candidate' && (
                     typeof observation.shopping_signals !== 'boolean' ||
                     (currentSettings.requireSingleDomain && typeof observation.single_domain !== 'boolean')
-                )) ) {
-                    return record(item, 'unresolved', [ { kind: 'not_checked' } ]);
+                ) ) {
+                    return {
+                        ...cachedRecord(item, observation),
+                        verdict: 'unresolved', reasons: [ { kind: 'not_checked' } ],
+                    };
                 }
                 decisionCache.put([ observation ], cacheFingerprint).catch(() => {});
                 return cachedRecord(item, observation);
