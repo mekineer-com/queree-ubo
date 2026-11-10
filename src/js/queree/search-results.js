@@ -593,10 +593,11 @@
         const reason = decision?.reasons?.[0];
         label.dataset.reason = reason?.kind || 'unresolved';
         label.title = reason?.detail || '';
-        const text = characteristicMismatch
-            ? decision?.single_domain === false ? 'Not single-domain' : 'Single-domain unconfirmed'
-            : verdict === 'exclude' ? 'Quer.ee did not finish inspecting this result'
-                : 'Quer.ee could not inspect this result';
+        const text = reason?.kind === 'not_checked' ? 'Not checked'
+            : characteristicMismatch
+                ? decision?.single_domain === false ? 'Not single-domain' : 'Single-domain unconfirmed'
+                : verdict === 'exclude' ? 'Quer.ee did not finish inspecting this result'
+                    : 'Quer.ee could not inspect this result';
         if ( label.textContent !== text ) { label.textContent = text; }
         if ( existing === null ) { item.heading.append(label); }
     }

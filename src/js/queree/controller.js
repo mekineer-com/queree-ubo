@@ -972,6 +972,7 @@ export async function inspectResults(
     const currentSettings = settings();
     setInspectionHistoryEnabled(currentSettings.cleanHistory);
     if ( currentSettings.enabled === false ) { return []; }
+    const savedOnly = (await browser.runtime.getPlatformInfo()).os === 'android';
     const sourceTab = await browser.tabs.get(sourceTabId).catch(( ) => undefined);
     if ( sourceTab === undefined || sourceTab.incognito === true ) {
         return items.map(item => record(item, 'unresolved', [ {
@@ -996,7 +997,7 @@ export async function inspectResults(
         malwareGeneration: getMalwareGeneration(),
     };
     sourceStates.set(sourceTabId, source);
-    source.promise = inspectBatch(sourceTab, items, batchId, source, currentSettings)
+    source.promise = inspectBatch(sourceTab, items, batchId, source, currentSettings, savedOnly)
         .catch(reason => items.map(item => record(item, 'unresolved', [ {
             kind: 'inspection_failed', detail: String(reason),
         } ])))
@@ -1007,7 +1008,7 @@ export async function inspectResults(
     return source.promise;
 }
 
-async function inspectBatch(sourceTab, items, batchId, source, currentSettings) {
+async function inspectBatch(sourceTab, items, batchId, source, currentSettings, savedOnly = false) {
     const sourceTabId = sourceTab.id;
     const sourceGeneration = source.generation;
     const expectedPolicyGeneration = policyGeneration;
@@ -1024,7 +1025,7 @@ async function inspectBatch(sourceTab, items, batchId, source, currentSettings) 
     let profileTimer;
     try {
         await Promise.race([
-            loadMalwareEngine().then(() => loadEngine()),
+            savedOnly ? loadDomainIndex() : loadMalwareEngine().then(() => loadEngine()),
             new Promise((_, reject) => {
                 profileTimer = setTimeout(() => {
                     reject(new Error('Filter profile preparation timed out'));
@@ -1033,6 +1034,9 @@ async function inspectBatch(sourceTab, items, batchId, source, currentSettings) 
         ]);
     } catch (reason) {
         return items.map(item => {
+            if ( savedOnly ) {
+                return record(item, 'unresolved', [ { kind: 'not_checked' } ]);
+            }
             try {
                 const decision = malwareDecision(item);
                 if ( decision !== undefined ) { return decision; }
@@ -1051,12 +1055,11 @@ async function inspectBatch(sourceTab, items, batchId, source, currentSettings) 
             : staleReason;
         return items.map(item => record(item, 'unresolved', [ { kind } ]));
     }
-    const profileVersion = profile.version;
     const cacheFingerprint = await decisionPolicyFingerprint(
         deterministicProfile,
         currentSettings.sourceControls
     );
-    const sharedCompatibility = await sharedDecisionCompatibility(deterministicProfile, profileVersion);
+    const sharedCompatibility = await sharedDecisionCompatibility(deterministicProfile);
     const setupStaleReason = staleBatchReason();
     if ( settings().enabled === false || setupStaleReason !== undefined ) {
         const kind = settings().enabled === false ? 'filtering_disabled' : setupStaleReason;
@@ -1074,13 +1077,15 @@ async function inspectBatch(sourceTab, items, batchId, source, currentSettings) 
     try {
         const prepared = await Promise.all(items.map(async rawItem => {
             const item = { ...rawItem, sharedCompatibility, contributionEpoch: getContributionEpoch() };
-            try {
-                const decision = malwareDecision(item);
-                if ( decision !== undefined ) { return { decision }; }
-            } catch (reason) {
-                return { decision: record(item, 'unresolved', [ {
-                    kind: 'malware_profile_unavailable', detail: String(reason),
-                } ]) };
+            if ( savedOnly === false ) {
+                try {
+                    const decision = malwareDecision(item);
+                    if ( decision !== undefined ) { return { decision }; }
+                } catch (reason) {
+                    return { decision: record(item, 'unresolved', [ {
+                        kind: 'malware_profile_unavailable', detail: String(reason),
+                    } ]) };
+                }
             }
             const adultReasons = safetyExclusionReasons(item.url);
             if ( adultReasons.length !== 0 ) {
@@ -1138,7 +1143,39 @@ async function inspectBatch(sourceTab, items, batchId, source, currentSettings) 
             }
             return { item: categorizedItem };
         }));
-        lookupSharedObservations(prepared.filter(entry => entry.item).map(entry => entry.item.url), sharedCompatibility).then(async hits => {
+        const shared = lookupSharedObservations(
+            prepared.filter(entry => entry.item).map(entry => entry.item.url),
+            sharedCompatibility
+        ).catch(() => []);
+        if ( savedOnly ) {
+            const hits = new Map((await shared).map(hit => [ hit.url, hit ]));
+            return await Promise.all(prepared.map(async entry => {
+                const item = entry.item || entry.decision;
+                const hit = hits.get(normalizeShareableURL(item.url));
+                const cached = entry.item
+                    ? await decisionCache.getObservation(item.url, cacheFingerprint)
+                    : undefined;
+                const stale = staleBatchReason();
+                if ( stale !== undefined || settings().enabled === false ) {
+                    return record(item, 'unresolved', [ {
+                        kind: stale || 'filtering_disabled',
+                    } ]);
+                }
+                if ( entry.decision ) { return entry.decision; }
+                const observation = cached !== undefined && (
+                    hit === undefined || Date.parse(cached.observed_at) > Date.parse(hit.observed_at)
+                ) ? cached : hit;
+                if ( observation === undefined || (observation.verdict === 'candidate' && (
+                    typeof observation.shopping_signals !== 'boolean' ||
+                    (currentSettings.requireSingleDomain && typeof observation.single_domain !== 'boolean')
+                )) ) {
+                    return record(item, 'unresolved', [ { kind: 'not_checked' } ]);
+                }
+                decisionCache.put([ observation ], cacheFingerprint).catch(() => {});
+                return cachedRecord(item, observation);
+            }));
+        }
+        shared.then(async hits => {
             if ( staleBatchReason() !== undefined || settings().enabled === false ) { return; }
             const byURL = new Map(hits.map(hit => [ hit.url, hit ]));
             for ( const job of batchJobs ) {
@@ -1853,6 +1890,6 @@ onBroadcast(message => {
     }
 });
 
-const recoverInspectionTabs = startInspectionTabRecovery(
-    tabId => inspectionTabs.get(tabId)?.finished === false
-);
+const recoverInspectionTabs = typeof browser.tabs.hide === 'function'
+    ? startInspectionTabRecovery(tabId => inspectionTabs.get(tabId)?.finished === false)
+    : () => {};

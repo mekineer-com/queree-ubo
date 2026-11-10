@@ -8,6 +8,7 @@ import {
 import adultSources from '../../src/js/queree/vendor/adult-domains.js';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { decisionPolicyRevision } from '../../src/js/queree/policy.js';
 import { loadAdultSources } from '../../tools/queree-adult-sources.mjs';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -669,10 +670,21 @@ for ( const mandatory of [ 'scam', 'adult_domain' ] ) {
         assert.equal(await restored.get(`${url}/different-page`, fingerprint), undefined);
     }
     const profile = { engine: 'current', fingerprints: { sha256: 'a'.repeat(64) } };
-    assert.notEqual(
+    const storedManifestDigest = `sha256:${createHash('sha256').update(JSON.stringify(profile)).digest('hex')}`;
+    const rekeyed = `sha256:${createHash('sha256').update(JSON.stringify([
+        decisionPolicyRevision, 'page_observation', storedManifestDigest,
+    ])).digest('hex')}`;
+    assert.equal((await sharedDecisionCompatibility(profile)).page_observation, rekeyed,
+        'Stored producer fields suffice to rekey existing server observations without reinspection');
+    assert.equal(
         (await sharedDecisionCompatibility(profile, 'profile-a')).page_observation,
         (await sharedDecisionCompatibility(profile, 'profile-b')).page_observation,
-        'A shared candidate cannot bypass a different advertising profile'
+        'Platform-specific ad compilation and routine list updates do not invalidate saved observations'
+    );
+    assert.notEqual(
+        (await sharedDecisionCompatibility(profile)).page_observation,
+        (await sharedDecisionCompatibility({ ...profile, engine: 'changed-policy-input' })).page_observation,
+        'Source and policy inputs still isolate incompatible observations'
     );
 }
 
@@ -706,7 +718,7 @@ for ( const requireSingleDomain of [ false, true ] ) {
     for ( const single_domain of [ undefined, false, true ] ) {
         const observation = { verdict: 'candidate', single_domain, shopping_signals: false, observed_at: new Date(freshnessTime).toISOString() };
         const context = {
-            malwareDecision: () => undefined, recheckMalwareResult: result => result,
+            savedOnly: false, malwareDecision: () => undefined, recheckMalwareResult: result => result,
             getContributionEpoch: () => undefined,
             sharedCompatibility: {},
             safetyExclusionReasons: () => [],
@@ -735,7 +747,7 @@ for ( const previousVerdict of [ undefined, 'candidate', 'exclude' ] ) {
         } ], adultFingerprint);
     }
     const context = {
-        malwareDecision: () => undefined, recheckMalwareResult: result => result,
+        savedOnly: false, malwareDecision: () => undefined, recheckMalwareResult: result => result,
         getContributionEpoch: () => undefined,
         sharedCompatibility: {},
         safetyExclusionReasons: () => [ { kind: 'adult_domain', list: 'hagezi_nsfw', matched_hostname: 'listed.example' } ],
@@ -784,7 +796,7 @@ assert.deepEqual(await redirectCache.getObservation(adultURL, adultFingerprint),
 });
 console.log('Passed: adult preparation and destination-only caching retain reason kinds');
 
-const lookupStart = controller.indexOf('lookupSharedObservations(prepared.filter(');
+const lookupStart = controller.indexOf('shared.then(async hits =>');
 const callbackStart = controller.indexOf('.then(', lookupStart) + '.then('.length;
 const callbackEnd = controller.indexOf(').catch(( ) => { });', callbackStart);
 assert(lookupStart !== -1 && callbackStart > lookupStart && callbackEnd > callbackStart);

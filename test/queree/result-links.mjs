@@ -842,6 +842,9 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
     assert.equal(heading.querySelector(statusSelector), label);
     assert.equal(label.dataset.reason, 'timeout');
     assert.equal(label.title, 'Timed out');
+    apply(item, { verdict: 'unresolved', reasons: [ { kind: 'not_checked' } ] }, []);
+    assert.equal(label.textContent, 'Not checked');
+    assert.equal(label.title, '');
     context.requireSingleDomain = true;
     apply(item, { verdict: 'candidate', single_domain: false }, []);
     assert.equal(heading.querySelector(statusSelector), label, 'Changed status reuses the existing child');
@@ -1665,7 +1668,7 @@ console.log('Passed: stale scan completions preserve the replacement across ever
             inspectionTabs: new Map(), µb: { isReadyPromise: Promise.resolve() },
             setInspectionHistoryEnabled() {},
             settings: () => ({ enabled: true }), recoverInspectionTabs() {},
-            browser: { tabs: {
+            browser: { runtime: { getPlatformInfo: async () => ({ os: 'linux' }) }, tabs: {
                 get: async id => ({ id, url: searchURL }),
                 sendMessage: async () => {},
             } },
@@ -3322,7 +3325,7 @@ let bundledFingerprint = 'first-policy';
 const bundledContext = {
     inspectionTabs: new Map(), µb: { isReadyPromise: Promise.resolve() },
     setInspectionHistoryEnabled() {},
-    browser: { tabs: {
+    browser: { runtime: { getPlatformInfo: async () => ({ os: 'linux' }) }, tabs: {
         get: async id => ({ id, windowId: 1, url: 'https://www.google.com/search?q=tools' }),
         sendMessage: async () => {},
     } },
@@ -3547,7 +3550,7 @@ for ( const [ url, kind ] of [
 ] ) {
     for ( const verdict of [ undefined, 'candidate', 'exclude' ] ) {
         const prepare = vm.runInNewContext(`(${safetyPrepareCode})`, {
-            getContributionEpoch: () => undefined, safetyExclusionReasons: safetyExclusions,
+            savedOnly: false, getContributionEpoch: () => undefined, safetyExclusionReasons: safetyExclusions,
             sharedCompatibility: {},
             malwareDecision: () => undefined, recheckMalwareResult: result => result,
             record: (item, verdict, reasons) => ({ ...item, verdict, reasons }),

@@ -10,8 +10,15 @@
 
 */
 
+/* globals browser */
+
 document.documentElement.dataset.quereeBootstrap = 'started';
-import('./engine-frame.js').then(( ) => {
+browser.runtime.getPlatformInfo().then(async ({ os }) => {
+    if ( os === 'android' ) {
+        document.documentElement.dataset.quereeBootstrap = 'disabled';
+        return;
+    }
+    await import('./engine-frame.js');
     document.documentElement.dataset.quereeBootstrap = 'ready';
 }).catch(reason => {
     globalThis.quereePolicyEngineError = reason instanceof Error

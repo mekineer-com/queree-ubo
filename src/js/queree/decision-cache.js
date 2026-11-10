@@ -154,11 +154,12 @@ export function adultSourceProfile(profile = {}) {
     return { adult_lists };
 }
 
-export async function sharedDecisionCompatibility(profile, adProfileVersion) {
+export async function sharedDecisionCompatibility(profile) {
     const inputs = {
         advertising: [ profile.url_pattern_matcher, profile.promotion_lists ],
         affiliate_link: [],
-        page_observation: [ profile, adProfileVersion ],
+        // Routine ad-list updates use expiry, not platform-specific compilation.
+        page_observation: [ `sha256:${await sha256(JSON.stringify(profile))}` ],
         paid_promotion: [],
         commercial_store: [ profile.shopping_lists, profile.fingerprints ],
         scam: [ profile.scam_lists ],
