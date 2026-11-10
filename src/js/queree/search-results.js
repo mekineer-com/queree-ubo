@@ -359,14 +359,13 @@
         }
         // Firefox can leave the previous content script's DOM on an open tab.
         const previous = document.querySelectorAll('#queree-results-control');
-        const previousStatus = previous[0]?.querySelector('[role="status"]')?.textContent;
         for ( const node of previous ) { node.remove(); }
         document.getElementById('queree-results-style')?.remove();
         panel = document.createElement('aside');
         panel.id = 'queree-results-control';
         panel.innerHTML = '<strong>Quer.ee</strong> <span role="status"></span> <button type="button">Show excluded</button>';
         status = panel.querySelector('span');
-        status.textContent = previousStatus || '';
+        if ( previous.length !== 0 ) { status.textContent = 'Restoring results'; }
         toggle = panel.querySelector('button');
         toggle.addEventListener('click', async ( ) => {
             const button = toggle;
@@ -494,7 +493,9 @@
         const text = hidingUnavailable || presentationFailed
             ? `Result hiding unavailable, ${unresolved} unresolved`
             : `${excluded.length} ${excludedVisible ? 'excluded' : 'hidden'}, ${unresolved} unresolved`;
-        if ( status.textContent !== text ) { status.textContent = text; }
+        const summary = activeBatchId !== undefined && progressTimer === undefined
+            ? `${text} (still checking)` : text;
+        if ( status.textContent !== summary ) { status.textContent = summary; }
     }
 
     function renderProgress() {
@@ -827,10 +828,8 @@
         emptyStored = false;
         running = true;
         const scanGeneration = generation;
-        let restoringPanel;
         try {
-            restoringPanel = ensurePanel();
-            if ( restoringPanel ) { toggle.disabled = true; }
+            const restoringPanel = ensurePanel();
             const pendingSelectors = [];
             const freshItems = [];
             for ( const item of items ) {
@@ -844,10 +843,7 @@
             }
             await addExclusionSelectors(pendingSelectors);
             if ( enabled === false || generation !== scanGeneration ) { return; }
-            if ( freshItems.length === 0 ) {
-                updateStatus();
-                return;
-            }
+            if ( freshItems.length === 0 ) { return; }
             const batchId = `${scanGeneration}-${Date.now()}`;
             activeBatchId = batchId;
             activeItems.clear();
@@ -892,18 +888,13 @@
             }
             if ( refresh ) { await refreshCharacteristic(false); }
             else { await addExclusionSelectors(pendingSelectors); }
-            if ( enabled === false || generation !== scanGeneration ) { return; }
-            updateStatus();
         } finally {
             if ( generation === scanGeneration ) {
-                if ( restoringPanel ) {
-                    toggle.disabled = false;
-                    updateStatus();
-                }
                 stopProgress();
                 activeBatchId = undefined;
                 activeItems.clear();
                 running = false;
+                updateStatus();
                 if ( rescan ) {
                     rescan = false;
                     scheduleScan();
@@ -1030,7 +1021,11 @@
                     }
                     const pendingSelectors = [];
                     apply(item, decision, pendingSelectors);
-                    addExclusionSelectors(pendingSelectors).catch(( ) => { });
+                    addExclusionSelectors(pendingSelectors).then(( ) => {
+                        if ( activeBatchId === message.batchId && progressTimer === undefined ) {
+                            updateStatus();
+                        }
+                    }).catch(( ) => { });
                 }
                 updateProgress(message.completed, message.total);
             }
