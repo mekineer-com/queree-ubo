@@ -62,19 +62,22 @@ export function createMobileInspectionTabs({ browser, enabled, limit, changed })
                 while ( enabled() && tabs.size < limit() ) {
                     const active = await browser.tabs.query({ active: true });
                     if ( active.some(tab => tab.incognito) === false ) { break; }
-                    const tab = await browser.tabs.create({ active: false, url: 'about:blank' });
+                    // Never-displayed Android tabs have a zero-sized viewport, breaking scrolling.
+                    // Initialize each blank tab visibly once; later inspections stay in the background.
+                    const tab = await browser.tabs.create({ active: true, url: 'about:blank' });
                     // Android ignores windowId for creation; never load a result in a normal tab.
                     if ( tab.incognito !== true || enabled() === false ) {
                         await browser.tabs.remove(tab.id);
                         break;
                     }
                     tabs.set(tab.id, true);
+                    await new Promise(resolve => setTimeout(resolve, 500));
                     await release(tab.id);
                 }
             } finally {
                 if ( sourceId !== undefined ) {
                     const active = await browser.tabs.query({ active: true });
-                    if ( active.some(tab => tab.id === target.id) ) {
+                    if ( active.some(tab => tab.id === target.id || tabs.has(tab.id)) ) {
                         await browser.tabs.update(sourceId, { active: true }).catch(( ) => {});
                     }
                 }
