@@ -953,6 +953,9 @@ function updaterFixture({ differential = true, failWrite = false, keys = [ 'spa-
             }
         },
         fireNotification(topic, details) {
+            if ( topic === 'before-asset-cache-write' ) {
+                events.push(`before-write:${cacheRegistry[details.assetKey]?.writeTime}`);
+            }
             if ( topic === 'after-assets-updated' ) {
                 events.push('batch-done');
                 completions.push(details);
@@ -1006,6 +1009,8 @@ for ( const mode of [ 'diff', 'broken', 'worker-error', 'diff-reject', 'full', '
     }
     assert.equal(completions.length, 0, `${mode}: raw write must precede native batch completion`);
     assert.equal(contents.get('cache/compiled/spa-0'), '1\nOLD');
+    assert.deepEqual(events.slice(events.indexOf('write-start') - 1, events.indexOf('write-start') + 1),
+        [ 'before-write:1', 'write-start' ], 'Actual writes notify before metadata and storage change');
     assert.ok(fixture.cacheRegistry['spa-0'].writeTime > 1,
         'Native metadata publication still precedes persistence for pending cache readers');
     if ( mode === 'faster' ) {

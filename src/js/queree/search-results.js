@@ -484,7 +484,7 @@
     }
 
     function updateStatus() {
-        if ( status === undefined || emptyStored ) { return; }
+        if ( status === undefined || emptyStored || toggle?.disabled ) { return; }
         if ( stylesheetOperationsPending !== 0 ) { return; }
         const unresolved = document.querySelectorAll('.queree-unresolved').length;
         const excluded = matchedExcludedContainers();
@@ -827,8 +827,10 @@
         emptyStored = false;
         running = true;
         const scanGeneration = generation;
+        let restoringPanel;
         try {
-            const restoringPanel = ensurePanel();
+            restoringPanel = ensurePanel();
+            if ( restoringPanel ) { toggle.disabled = true; }
             const pendingSelectors = [];
             const freshItems = [];
             for ( const item of items ) {
@@ -894,6 +896,10 @@
             updateStatus();
         } finally {
             if ( generation === scanGeneration ) {
+                if ( restoringPanel ) {
+                    toggle.disabled = false;
+                    updateStatus();
+                }
                 stopProgress();
                 activeBatchId = undefined;
                 activeItems.clear();

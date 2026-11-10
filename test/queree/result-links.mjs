@@ -921,6 +921,7 @@ console.log('Passed: exclusion explanations use fixed labels and distinguish set
     let writes = 0;
     const context = {
         status: { get textContent() { return text; }, set textContent(value) { text = value; writes++; } },
+        toggle: { disabled: false },
         emptyStored: false, stylesheetOperationsPending: 0, hidingUnavailable: false,
         excludedVisible: false,
         document: { querySelectorAll: () => [] },
@@ -1032,7 +1033,7 @@ function resultPresentationFixture({
     for ( let i = 0; i < 2; i++ ) {
         const stale = resultElement('aside');
         stale.id = 'queree-results-control';
-        stale.append(resultElement('span', '0 hidden, 0 unresolved', [ '[role="status"]' ]));
+        stale.append(resultElement('span', '1 hidden, 0 unresolved', [ '[role="status"]' ]));
         page.append(stale);
     }
     const oldStyle = resultElement('style');
@@ -1061,20 +1062,28 @@ function resultPresentationFixture({
     f.context.startProgress = () => { progressStarts += 1; };
     f.context.progressTimer = undefined;
     f.context.renderProgress = () => assert.fail('Saved-decision replies must not render progress');
+    f.context.matchedExcludedContainers = () => [];
+    f.context.updateStatus = vm.runInNewContext(source.slice(source.indexOf('    function updateStatus('),
+        source.indexOf('    function renderProgress(')) + ';updateStatus', f.context);
     f.context.updateProgress = vm.runInNewContext(source.slice(source.indexOf('    function updateProgress('),
         source.indexOf('    function holdStatusSummary(')) + ';updateProgress', f.context);
     const restored = f.scan();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(page.querySelectorAll('#queree-results-control').length, 1);
     assert.equal(page.querySelectorAll('#queree-results-style').length, 1);
-    assert.equal(f.context.status.textContent, '0 hidden, 0 unresolved');
+    f.context.updateStatus();
+    assert.equal(f.context.status.textContent, '1 hidden, 0 unresolved',
+        'The summary keeps its previous counts while results are restored');
     assert.equal(progressStarts, 0, 'Restoring open results does not start a new progress display');
+    assert.equal(f.context.toggle.disabled, true, 'Cannot toggle exclusions against a partial restore');
     const { request, resolve } = f.replies.shift();
     assert.equal(request.items[0].id, 'saved');
     const decision = { id: 'saved', verdict: 'candidate', cached: true, shopping_signals: false };
     f.onMessage({ what: 'quereeInspectionProgress', batchId: request.batchId, completed: 1, total: 1, decision });
     resolve([ decision ]);
     await restored;
+    assert.equal(f.context.toggle.disabled, false);
+    assert.equal(f.context.status.textContent, '0 hidden, 0 unresolved');
     assert.equal(f.context.recorded.get(f.items[0].url).cached, true);
 
     f.items.push({ id: 'new', url: 'https://personal.example/new', anchor: {}, heading: resultElement('h3') });
