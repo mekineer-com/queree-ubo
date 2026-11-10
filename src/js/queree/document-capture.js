@@ -8,9 +8,10 @@
 
 (( ) => {
     const titleLimit = 512;
-    const bodyLimit = 32768;
+    const bodyLimitBytes = 128 * 1024;
     const normalizeLine = text => text.replace(/[\t\f\v ]+/g, ' ').trim();
-    const title = normalizeLine(document.title || '').slice(0, titleLimit);
+    const title = Array.from(normalizeLine(document.title || ''))
+        .slice(0, titleLimit).join('');
     const rawBody = String(document.body?.innerText || '')
         .replace(/\r\n?/g, '\n');
     const normalizedBody = rawBody
@@ -18,6 +19,10 @@
         .map(normalizeLine)
         .filter(Boolean)
         .join('\n');
+    // encodeInto stops before a character that cannot fit, including surrogate pairs.
+    const { read } = new TextEncoder().encodeInto(
+        normalizedBody, new Uint8Array(bodyLimitBytes)
+    );
     const metaRobots = Array.from(document.querySelectorAll(
         'meta[name="robots" i]'
     ), element => String(element.content || '').trim()).filter(Boolean);
@@ -25,9 +30,9 @@
         schema: 1,
         url: location.href,
         title,
-        body: normalizedBody.slice(0, bodyLimit),
+        body: normalizedBody.slice(0, read),
         extraction_version: 'rendered-text-v2',
-        truncated: normalizedBody.length > bodyLimit,
+        truncated: read < normalizedBody.length,
         indexing_directives: {
             complete: metaRobots.length <= 8 &&
                 metaRobots.every(value => value.length <= 512),

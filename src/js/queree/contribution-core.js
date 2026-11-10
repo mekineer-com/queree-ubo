@@ -5,6 +5,8 @@ export const maxEntries = 100;
 export const maxOutboxBytes = 4 * 1024 * 1024;
 export const maxBatchEntries = 20;
 export const maxBatchBytes = 32 * 1024;
+export const maxDocumentBodyBytes = 128 * 1024;
+export const maxDocumentBytes = 160 * 1024;
 export const maxAge = 24 * 60 * 60 * 1000;
 
 const bytes = value => encoder.encode(JSON.stringify(value)).length;
@@ -107,8 +109,13 @@ export function contributionDocument(decision, producer, metadata = {}) {
         truncated: source.truncated,
         indexing_directives: source.indexing_directives,
     };
+    const { read } = encoder.encodeInto(
+        document.body, new Uint8Array(maxDocumentBodyBytes)
+    );
+    document.truncated ||= read < document.body.length;
+    document.body = document.body.slice(0, read);
     const payload = { schema: 2, producer, ...metadata, document };
-    if ( bytes(payload) <= maxBatchBytes ) { return document; }
+    if ( bytes(payload) <= maxDocumentBytes ) { return document; }
     const characters = Array.from(document.body);
     let low = 0;
     let high = characters.length;
@@ -116,11 +123,11 @@ export function contributionDocument(decision, producer, metadata = {}) {
     while ( low < high ) {
         const middle = Math.ceil((low + high) / 2);
         document.body = characters.slice(0, middle).join('');
-        if ( bytes(payload) <= maxBatchBytes ) { low = middle; }
+        if ( bytes(payload) <= maxDocumentBytes ) { low = middle; }
         else { high = middle - 1; }
     }
     document.body = characters.slice(0, low).join('');
-    if ( document.body === '' || bytes(payload) > maxBatchBytes ) { return; }
+    if ( document.body === '' || bytes(payload) > maxDocumentBytes ) { return; }
     return document;
 }
 

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { maxDocumentBodyBytes } from '../../src/js/queree/contribution-core.js';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const source = readFileSync(
@@ -11,6 +12,7 @@ const source = readFileSync(
 
 function capture({ title = '', body = '', robots = [] } = {}) {
     return vm.runInNewContext(source, {
+        TextEncoder,
         document: {
             title,
             body: { innerText: body },
@@ -47,9 +49,24 @@ assert.deepEqual(
 );
 assert.equal(result.extraction_version, 'rendered-text-v2');
 
-const oversized = capture({ body: 'x'.repeat(40000) });
-assert.equal(oversized.body.length, 32768);
-assert.equal(oversized.truncated, true);
+for ( const size of [ 40000, maxDocumentBodyBytes, maxDocumentBodyBytes + 1 ] ) {
+    const bounded = capture({ body: 'x'.repeat(size) });
+    assert.equal(bounded.body.length, Math.min(size, maxDocumentBodyBytes));
+    assert.equal(bounded.truncated, size > maxDocumentBodyBytes);
+}
+for ( const character of [ '\u00e9', '\u6c34', '\u{1f331}' ] ) {
+    const unitBytes = new TextEncoder().encode(character).length;
+    const prefix = character.repeat(Math.floor(maxDocumentBodyBytes / unitBytes));
+    assert.equal(capture({ body: prefix }).truncated, false);
+    const bounded = capture({ body: prefix + character });
+    assert.equal(bounded.body, prefix);
+    assert.equal(bounded.truncated, true);
+    assert(new TextEncoder().encode(bounded.body).length <= maxDocumentBodyBytes);
+}
+const splitPair = capture({ body: 'x'.repeat(maxDocumentBodyBytes - 1) + '\u{1f331}' });
+assert.equal(splitPair.body, 'x'.repeat(maxDocumentBodyBytes - 1));
+assert.equal(splitPair.truncated, true);
+assert.equal(capture({ title: '\u{1f331}'.repeat(513) }).title, '\u{1f331}'.repeat(512));
 assert.ok(capture({ title: 't'.repeat(600) }).title.length === 512);
 assert.equal(capture({
     robots: Array(8).fill('index, follow').concat('noindex'),

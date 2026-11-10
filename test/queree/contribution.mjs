@@ -6,7 +6,10 @@ import {
     maxAge,
     maxBatchBytes,
     maxBatchEntries,
+    maxDocumentBodyBytes,
+    maxDocumentBytes,
     maxEntries,
+    maxOutboxBytes,
     nextBatch,
     normalizeShareableURL,
     sanitizeState,
@@ -141,11 +144,49 @@ const capture = {
     },
 };
 const document = contributionDocument(capture, producer('a'));
-assert(document.body.length > 0);
-assert.equal(document.truncated, true);
+assert.equal(document.body, capture.document.body, 'Text beyond the old 32 KiB limit survives');
+assert.equal(document.truncated, false);
 assert(new TextEncoder().encode(JSON.stringify({
     schema: 2, producer: producer('a'), document,
-})).length <= 32 * 1024);
+})).length <= maxDocumentBytes);
+assert.equal(maxBatchBytes, 32 * 1024);
+assert.equal(maxDocumentBodyBytes, 128 * 1024);
+assert.equal(maxDocumentBytes, 160 * 1024);
+assert.equal(maxOutboxBytes, 4 * 1024 * 1024);
+const payloadBytes = payload => new TextEncoder().encode(JSON.stringify(payload)).length;
+for ( const [ body, truncated, expected ] of [
+    [ 'x'.repeat(maxDocumentBodyBytes), false, 'x'.repeat(maxDocumentBodyBytes) ],
+    [ 'x'.repeat(maxDocumentBodyBytes + 1), false, 'x'.repeat(maxDocumentBodyBytes) ],
+    [ 'x'.repeat(maxDocumentBodyBytes - 1) + '\u{1f331}', false, 'x'.repeat(maxDocumentBodyBytes - 1) ],
+    [ '\u{1f331}'.repeat(maxDocumentBodyBytes / 4 + 1), false, '\u{1f331}'.repeat(maxDocumentBodyBytes / 4) ],
+    [ 'Already cut', true, 'Already cut' ],
+] ) {
+    const observation = contributionObservation({ ...capture,
+        document: { ...capture.document, body, truncated },
+    }, producer('a'));
+    const batch = nextBatch(enqueue(emptyState(), [{ id: 'bounded', ...observation }], 5000));
+    assert.equal(batch.payload.document.body, expected);
+    assert.equal(batch.payload.document.truncated, truncated || body !== expected);
+    assert(payloadBytes(batch.payload) <= maxDocumentBytes);
+}
+const escapedBody = '"\\\n\u{1f331}'.repeat(18000);
+const escaped = contributionObservation({ ...capture,
+    result_title: '\u{1f331}'.repeat(512), result_description: '\u6c34'.repeat(1024),
+    document: { ...capture.document, body: escapedBody },
+}, producer('a'));
+const escapedPayload = nextBatch(enqueue(emptyState(), [{ id: 'escaped', ...escaped }], 5000)).payload;
+assert.equal(escaped.document.truncated, true, 'JSON escaping must also mark truncation');
+assert(escaped.document.body.isWellFormed());
+assert(escapedBody.startsWith(escaped.document.body));
+assert(new TextEncoder().encode(escaped.document.body).length < maxDocumentBodyBytes);
+assert(payloadBytes(escapedPayload) <= maxDocumentBytes);
+const nextCharacter = Array.from(escapedBody.slice(escaped.document.body.length))[0];
+assert(payloadBytes({ ...escapedPayload, document: {
+    ...escaped.document, body: escaped.document.body + nextCharacter,
+} }) > maxDocumentBytes, 'Keep the longest Unicode prefix that fits the entire request');
+assert.equal(contributionDocument({ ...capture, document: {
+    ...capture.document, body: 'text',
+} }, producer('a'), { extra: 'x'.repeat(maxDocumentBytes) }), undefined);
 assert.equal(contributionObservation({ ...capture, verdict: 'exclude' }, producer('a')), undefined);
 assert.equal(contributionObservation({ ...capture, document: {
     ...capture.document, url: 'https://example.com/article?secret=1',
@@ -219,6 +260,19 @@ state = enqueue(emptyState(), Array.from({ length: 20 }, (_, index) => {
 }), 7000);
 assert.equal(state.outbox.length, 20);
 assert.equal(state.discarded, 0);
+const fullPages = Array.from({ length: 40 }, (_, index) => {
+    const url = `https://${index}.example/`;
+    return { id: String(index), ...contributionObservation({
+        ...capture, original_url: url,
+        document: { ...capture.document, url, body: 'x'.repeat(maxDocumentBodyBytes) },
+    }, producer('a')) };
+});
+const boundedOutbox = enqueue(emptyState(), fullPages, 7000);
+assert(boundedOutbox.discarded > 0);
+assert.equal(boundedOutbox.outbox.length + boundedOutbox.discarded, fullPages.length);
+assert(payloadBytes(boundedOutbox.outbox) <= maxOutboxBytes);
+assert(payloadBytes([ fullPages[boundedOutbox.discarded - 1], ...boundedOutbox.outbox ]) > maxOutboxBytes);
+assert.equal(boundedOutbox.outbox.at(-1).id, '39', 'Discard oldest pages, retaining fresh captures');
 
 const excluded = contributionObservation({
     verdict: 'exclude', original_url: 'https://example.com/page?id=1#/chapter',

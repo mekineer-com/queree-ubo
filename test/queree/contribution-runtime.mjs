@@ -467,6 +467,33 @@ function createRuntime(initialState = {}) {
     });
 }
 
+{
+    const fixture = createRuntime();
+    await fixture.start();
+    const body = '\u{1f331}'.repeat(128 * 1024 / 4);
+    const captured = vm.runInNewContext(readFileSync(
+        root + '/src/js/queree/document-capture.js', 'utf8'
+    ), {
+        TextEncoder,
+        document: { title: 'Fictional long page', body: { innerText: body }, querySelectorAll: () => [] },
+        location: { href: decision.document.url },
+    });
+    for ( const truncated of [ false, true ] ) {
+        await fixture.enqueue({ ...decision,
+            contribution_epoch: fixture.api.getContributionEpoch(),
+            document: { ...captured, truncated },
+        });
+        const request = fixture.requests.at(-1);
+        assert.equal(request.payload.document.body, body, 'The real capture, outbox and pump retain 128 KiB of Unicode');
+        assert.equal(request.payload.document.truncated, truncated);
+        const bytes = new TextEncoder().encode(request.options.body).length;
+        assert(bytes > 32 * 1024 && bytes <= 160 * 1024);
+        assert.equal(fixture.state.outbox.length, 0, 'The full document acknowledgement drains the outbox');
+    }
+    assert.equal(fixture.requests.length, 2);
+}
+console.log('Passed: full-size Unicode captures survive serialization and the actual upload pump.');
+
 for ( const key of [ '', 'invalid-key' ] ) {
     const fixture = createRuntime({ key, consent: false });
     const state = await fixture.api.setContributionConsent(true);
