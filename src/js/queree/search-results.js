@@ -707,10 +707,11 @@
         label.dataset.reason = reason?.kind || 'unresolved';
         label.title = reason?.detail || '';
         const text = reason?.kind === 'private_tab_needed' ? 'Private inspection tab needed'
-            : characteristicMismatch
-                ? decision?.single_domain === false ? 'Not single-domain' : 'Single-domain unconfirmed'
-                : verdict === 'exclude' ? 'Quer.ee did not finish inspecting this result'
-                    : 'Quer.ee could not inspect this result';
+            : reason?.kind === 'firefox_restricted' ? 'Firefox does not allow inspection'
+                : characteristicMismatch
+                    ? decision?.single_domain === false ? 'Not single-domain' : 'Single-domain unconfirmed'
+                    : verdict === 'exclude' ? 'Quer.ee did not finish inspecting this result'
+                        : 'Quer.ee could not inspect this result';
         if ( label.textContent !== text ) { label.textContent = text; }
         if ( existing === null ) { item.heading.append(label); }
     }

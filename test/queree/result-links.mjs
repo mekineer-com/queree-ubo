@@ -831,6 +831,11 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
     assert.equal(label.textContent, 'Quer.ee could not inspect this result');
     assert.equal(label.dataset.reason, 'http_error');
     assert.equal(label.title, '403');
+    apply(item, { verdict: 'unresolved', reasons: [ { kind: 'firefox_restricted' } ] }, []);
+    assert.equal(label.textContent, 'Firefox does not allow inspection');
+    assert.equal(label.dataset.reason, 'firefox_restricted');
+    assert.equal(label.title, '');
+    apply(item, unresolved, []);
     const assertCleanTitle = () => {
         assert.equal(heading.textContent, originalText + label.textContent);
         assert.equal(resultTitle(heading), title);
@@ -3462,6 +3467,7 @@ const bundledCache = new Map();
 const bundledUploads = [];
 let bundledFingerprint = 'first-policy';
 const bundledContext = {
+    URL,
     mobileTabs: { android: false, initialize: async () => {} },
     inspectionTabs: new Map(), µb: { isReadyPromise: Promise.resolve() },
     setInspectionHistoryEnabled() {},

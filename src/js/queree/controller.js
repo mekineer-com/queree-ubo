@@ -1048,6 +1048,16 @@ export async function inspectResults(
     return source.promise;
 }
 
+// Firefox's default extensions.webextensions.restrictedDomains. No extension API
+// exposes the preference; keep in sync with modules/libpref/init/all.js upstream.
+const firefoxRestrictedHosts = new Set([
+    'accounts-static.cdn.mozilla.net', 'accounts.firefox.com',
+    'addons.cdn.mozilla.net', 'addons.mozilla.org',
+    'api.accounts.firefox.com', 'content.cdn.mozilla.net',
+    'discovery.addons.mozilla.org', 'oauth.accounts.firefox.com',
+    'profile.accounts.firefox.com', 'support.mozilla.org', 'sync.services.mozilla.com',
+]);
+
 async function prepareProfile(promise, deadline) {
     let timer;
     try {
@@ -1108,6 +1118,9 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
                 (currentSettings.requireSingleDomain === false ||
                     typeof observation.single_domain === 'boolean')) ) {
             return cachedRecord(item, observation);
+        }
+        if ( firefoxRestrictedHosts.has(new URL(item.url).hostname) ) {
+            return record(item, 'unresolved', [ { kind: 'firefox_restricted' } ]);
         }
     }));
     const unavailable = (item, kind, detail) => record(item, 'unresolved',

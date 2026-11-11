@@ -718,10 +718,13 @@ const savedStart = controller.indexOf('allItems.map(async item => {');
 const savedEnd = controller.indexOf('\n    }));', savedStart);
 assert(savedStart !== -1 && savedEnd > savedStart);
 const savedSource = controller.slice(savedStart + 'allItems.map('.length, savedEnd + '\n    }'.length);
+const restrictedHostsSource = controller.slice(controller.indexOf('const firefoxRestrictedHosts ='),
+    controller.indexOf('async function prepareProfile('));
 for ( const requireSingleDomain of [ false, true ] ) {
     for ( const single_domain of [ undefined, false, true ] ) {
         const observation = { verdict: 'candidate', single_domain, shopping_signals: false, observed_at: new Date(freshnessTime).toISOString() };
         const context = {
+            URL,
             currentSettings: { requireSingleDomain },
             cacheFingerprint: fingerprint,
             decisionCache: { getObservation: async () => observation },
@@ -729,7 +732,7 @@ for ( const requireSingleDomain of [ false, true ] ) {
         const cachedRecordSource = controller.slice(controller.indexOf('function cachedRecord('),
             controller.indexOf('async function candidateRecord('));
         context.cachedRecord = vm.runInNewContext(`${cachedRecordSource}; cachedRecord`);
-        const prepare = vm.runInNewContext(`(${savedSource})`, context);
+        const prepare = vm.runInNewContext(`${restrictedHostsSource}(${savedSource})`, context);
         const result = await prepare({ url: 'https://measured.example/' });
         const reuse = requireSingleDomain === false || single_domain !== undefined;
         assert.equal(result?.verdict, reuse ? 'candidate' : undefined);
