@@ -972,7 +972,7 @@ function resultPresentationFixture({
     let onMessage;
     const context = {
         enabled: true, settingEnabled: true, requireSingleDomain, excludeAdvertisingSignals: true, excludeShoppingSignals: true, shuttingDown: false,
-        mobileInspection: { mobile: false, ready: false }, renderMobileInspection() {},
+        mobileInspection: { mobile: false, ready: false }, mobileHelp: undefined, renderMobileInspection() {},
         generation: 1, restoreGeneration: 0, settingsGeneration: 0, running: false, rescan: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         scanTimer: undefined, summaryTimer: undefined, activeBatchId: undefined,
@@ -1139,17 +1139,54 @@ function resultPresentationFixture({
 }
 console.log('Passed: one restored panel, dots for pending work and no progress flash for quick cache hits');
 {
+    const panel=resultElement('aside');
+    const strong=resultElement('strong');
+    strong.after=node=>panel.append(node);
+    panel.append(strong);
+    const copied=[];
+    const context={
+        panel, mobileInspection:{mobile:true,ready:false,tabsReady:true,background:'paused'},
+        mobileQ:undefined,mobileHelp:undefined,backgroundSettingsCopied:false,enabled:false,
+        backgroundSettingsURL:'chrome://geckoview/content/config.xhtml?filter=dom.suspend_inactive.enabled',
+        navigator:{clipboard:{writeText:async value=>{copied.push(value);}}},
+        document:{createElement(tag){
+            return Object.assign(resultElement(tag),{
+                setAttribute(name,value){this[name]=value;},
+                addEventListener(_name,listener){this.click=listener;},
+            });
+        }},
+        vAPI:{messaging:{send:async()=>context.mobileInspection}},
+    };
+    const ui=vm.runInNewContext(source.slice(source.indexOf('    function showBackgroundSetup('),
+        source.indexOf('    function updateStatus('))+';({renderMobileInspection,setMobileInspection})',context);
+    ui.renderMobileInspection();
+    assert.equal(context.mobileQ.dataset.needed,'true');
+    assert.match(context.mobileHelp.textContent,/set dom.suspend_inactive.enabled to false/);
+    await context.mobileQ.click();
+    assert.deepEqual(copied,[context.backgroundSettingsURL],'The same Q copies the filtered settings address');
+    assert.match(context.mobileHelp.textContent,/Settings address copied/);
+    ui.setMobileInspection({mobile:true,tabsReady:true,background:'running',ready:true});
+    assert.equal(context.mobileQ.dataset.needed,'false');
+    assert.equal(context.mobileHelp.hidden,true,'A successful timer dismisses setup without a confirmation tap');
+    ui.setMobileInspection({mobile:true,tabsReady:true,background:'paused',ready:false});
+    context.navigator.clipboard.writeText=async()=>{throw Error('Clipboard unavailable');};
+    await context.mobileQ.click();
+    assert.ok(context.mobileHelp.textContent.includes(context.backgroundSettingsURL));
+    assert.doesNotMatch(context.mobileHelp.textContent,/Settings address copied/);
+}
+console.log('Passed: amber Q copies setup instructions, tolerates denied clipboard and turns green automatically');
+for ( const ready of [ false, true ] ) {
     const f = resultPresentationFixture({ names: [ 'phone' ] });
-    f.context.mobileInspection = { mobile: true, ready: false };
+    f.context.mobileInspection = { mobile: true, ready: false, tabsReady: false };
     const pending = f.scan();
     await new Promise(resolve => setImmediate(resolve));
-    f.onMessage({ what: 'quereeMobileInspectionState', mobile: true, ready: true });
+    f.onMessage({ what: 'quereeMobileInspectionState', mobile: true, ready, tabsReady: true });
     f.replies.shift().resolve([ {
         id: 'phone', verdict: 'unresolved', reasons: [ { kind: 'private_tab_needed' } ],
     } ]);
     await pending;
     assert.equal(f.context.recorded.has(f.items[0].url), false,
-        'A late setup-needed reply must not overwrite newly ready mobile state');
+        'A late setup-needed reply must not overwrite a usable pool, even before its timer check');
     assert.equal(f.context.processed.has(f.items[0].anchor), false);
     assert.ok(f.scheduledScans.length > 0, 'Resume automatically after Q setup, without page refresh');
 }
@@ -2141,7 +2178,7 @@ function recoveryFixture(targetURL = url) {
         commerce: async () => undefined,
         safety: () => [],
         record: (_job, verdict, reasons = []) => ({ verdict, reasons }),
-        scripts: [], scrolls: 0, cleanups: 0, detachments: 0, advertising: false,
+        scripts: [], scrolls: 0, cleanups: 0, detachments: 0, advertising: false, backgroundChecks: 0,
     };
     const target = {
         tabId: 1, started: true, finished: false, loaded: true,
@@ -2167,6 +2204,10 @@ function recoveryFixture(targetURL = url) {
             controller.indexOf('browser.tabs.onRemoved.addListener(')) +
         ';({ clearRecovery, resumeAfterChallenge, recoverBeforeFailure, candidateRecord, finish, completed, scheduleCompletion, cancelJobs, filterInspectionRequest, filterInspectionHeaders, inspectionRequestFinished })', {
             ...clock, URL, withoutTextDirective, domainFromHostname,
+            mobileTabs:{checkBackgroundExecution:()=>{
+                state.backgroundChecks++;
+                return new Promise(()=>{});
+            }},
             matchMalwareRequest: () => ({ result: 0 }),
             matchMalwareHeaders: () => ({ result: 0 }),
             malwareDecision: () => undefined, recheckMalwareResult: result => result,
@@ -2219,6 +2260,15 @@ function recoveryFixture(targetURL = url) {
         hooks.inspectionRequestFinished(event);
     };
     return { clock, results, handlers, state, job: target, hooks, request, fail };
+}
+
+{
+    const {hooks,job,state,results,clock}=recoveryFixture();
+    job.mobileTab=true;
+    await hooks.completed(job,job.navigationId);
+    await clock.advance(0);
+    assert.equal(state.backgroundChecks,1);
+    assert.equal(results[0].verdict,'candidate','A pending background diagnostic never delays or fails the inspection');
 }
 
 for ( const order of [ 'tabs-first', 'history-first' ] ) {
@@ -2803,7 +2853,6 @@ console.log('Passed: canceled social-platform ads do not restart a completed obs
 
 let tabURL = url;
 let verdict;
-let completionRescheduled = false;
 let blockProbe = false;
 let resolveProbe;
 const browser = { tabs: {
@@ -2827,7 +2876,7 @@ const checkCompletion = vm.runInNewContext('(' + completionCode + ')', {
     observationPeriod: 20000,
     challengeTitle: /never-matches/,
     challengeURL: /never-matches/,
-    scheduleCompletion: () => { completionRescheduled = true; },
+    scheduleCompletion: () => {},
     record: (_job, outcome) => outcome,
     finish: (_job, outcome) => { verdict = outcome; },
 });

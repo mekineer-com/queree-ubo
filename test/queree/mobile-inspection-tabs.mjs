@@ -61,8 +61,9 @@ for (const options of [{os:'linux'}, {allowed:false}, {privateTab:false}]) {
 {
     const h=harness();
     const [a,b] = await Promise.all([h.pool.prepare(1),h.pool.prepare(1)]);
-    assert.equal(a.ready,true);
-    assert.equal(b.ready,true);
+    assert.equal(a.tabsReady,true);
+    assert.equal(b.tabsReady,true);
+    assert.equal(a.ready,false,'Private tabs alone do not prove background execution');
     assert.equal(h.calls.filter(c=>c[0]==='create').length,2,'Concurrent setup shares one pool');
     assert.equal(h.current.get(1).active,true,'Return to the search');
     assert.equal(h.current.get(2).url,'https://personal.example/','Do not navigate the user private tab');
@@ -85,7 +86,7 @@ for (const options of [{os:'linux'}, {allowed:false}, {privateTab:false}]) {
     assert.equal(recovered.size,2,'Rediscover only idle owned pages after background reload');
     await h.browser.tabs.remove(first);
     assert.equal(h.pool.size,1);
-    assert.equal((await h.pool.status()).ready,true,'One usable tab is enough; do not demand a full pool');
+    assert.equal((await h.pool.status()).tabsReady,true,'One usable tab is enough; do not demand a full pool');
     await h.browser.tabs.remove(second);
     assert.equal((await h.pool.status()).ready,false);
     assert.equal(h.current.size,2,'Original user tabs survive');
@@ -105,6 +106,46 @@ for (const options of [{os:'linux'}, {allowed:false}, {privateTab:false}]) {
     assert.equal(h.current.size,2,'Disable during creation leaves no extra tab');
 }
 console.log('Passed: Android setup, reuse, capacity, idle recovery, permission/normal-tab rejection and disable cleanup');
+
+{
+    const h=harness();
+    await h.pool.prepare(1);
+    const id=h.pool.acquire();
+    let now=0, injections=0;
+    const callbacks=[];
+    const page={
+        location:{protocol:'moz-extension:'}, document:{hidden:true},
+        Date:{now:()=>now}, setTimeout:callback=>callbacks.push(callback),
+    };
+    vm.createContext(page);
+    h.browser.tabs.executeScript=async (_id,{code})=>{
+        injections++;
+        return [vm.runInContext(code,page)];
+    };
+    await h.pool.checkBackgroundExecution(id);
+    assert.equal(callbacks.length,0,'Idle extension pages cannot validate background execution');
+    page.location.protocol='https:';
+    page.document.hidden=false;
+    await h.pool.checkBackgroundExecution(id);
+    assert.equal(callbacks.length,0,'Never-displayed pages reporting visible cannot validate execution');
+    page.document.hidden=true;
+    await h.pool.checkBackgroundExecution(id);
+    assert.equal((await h.pool.status()).background,'checking');
+    now=7000;
+    await h.pool.checkBackgroundExecution(id);
+    assert.equal((await h.pool.status()).background,'paused');
+    assert.equal((await h.pool.status()).ready,false);
+    assert.equal(h.pool.size,2,'A stopped timer neither closes tabs nor changes inspection capacity');
+    callbacks.shift()();
+    await h.pool.checkBackgroundExecution(id);
+    assert.equal((await h.pool.status()).ready,true,'The timer result makes Q ready without confirmation');
+    const checked=injections;
+    await h.pool.checkBackgroundExecution(id);
+    assert.equal(injections,checked,'Reuse a successful check, not a permanent heartbeat');
+    for(const tabId of [id,h.pool.acquire()])await h.browser.tabs.remove(tabId);
+    assert.equal((await h.pool.status()).background,'unchecked','Losing the pool invalidates its proof');
+}
+console.log('Passed: background readiness requires a running timer in an ordinary hidden page and is reused with the pool');
 
 const controller=readFileSync(new URL('../../src/js/queree/controller.js',import.meta.url),'utf8');
 const section=(from,to)=>controller.slice(controller.indexOf(from),controller.indexOf(to,controller.indexOf(from)));

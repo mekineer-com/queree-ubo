@@ -43,6 +43,7 @@
     let mobileInspection = { mobile: false, ready: false };
     let mobileQ;
     let mobileHelp;
+    let backgroundSettingsCopied = false;
     let style;
     let toggle;
     let scanTimer;
@@ -61,6 +62,7 @@
     const maxExcludedSelectors = 256;
     const maxExclusionCSSLength = 64 * 1024;
     const summaryHoldDuration = 2000;
+    const backgroundSettingsURL = 'chrome://geckoview/content/config.xhtml?filter=dom.suspend_inactive.enabled';
     const selectorReasons = new Map();
     const exclusionStylesheets = new Map();
     const appliedStylesheets = new Set();
@@ -420,13 +422,22 @@
         renderMobileInspection();
     }
 
+    function showBackgroundSetup() {
+        mobileHelp.textContent = (backgroundSettingsCopied
+            ? 'Settings address copied. '
+            : 'Background pages are not running. Tap Q to copy the settings address. ') +
+            'Paste it into the address bar and set dom.suspend_inactive.enabled to false. ' +
+            'Then return to your search. This affects all background tabs. ' + backgroundSettingsURL;
+        mobileHelp.hidden = false;
+    }
+
     function renderMobileInspection() {
         if ( panel === undefined || mobileInspection.mobile !== true ) { return; }
         if ( mobileQ === undefined ) {
             mobileQ = document.createElement('button');
             mobileQ.type = 'button';
             mobileQ.className = 'queree-mobile-q';
-            mobileQ.innerHTML = 'Q<span class="queree-reduced-motion"> Private tab needed</span>';
+            mobileQ.innerHTML = 'Q<span class="queree-reduced-motion"> Setup needed</span>';
             panel.querySelector('strong').after(mobileQ);
             mobileHelp = document.createElement('div');
             mobileHelp.className = 'queree-mobile-help';
@@ -440,6 +451,8 @@
                     help.hidden = !help.hidden;
                     return;
                 }
+                const copied = navigator.clipboard.writeText(backgroundSettingsURL)
+                    .then(() => true, () => false);
                 button.disabled = true;
                 help.textContent = 'Starting private inspection tabs...';
                 help.hidden = false;
@@ -447,8 +460,17 @@
                     const reply = await vAPI.messaging.send('queree', { what: 'prepareMobileInspections' });
                     if ( button !== mobileQ ) { return; }
                     if ( reply?.mobile ) { setMobileInspection(reply); }
-                    if ( reply?.ready ) { help.hidden = true; }
-                    else {
+                    const didCopy = await copied;
+                    if ( button !== mobileQ ) { return; }
+                    backgroundSettingsCopied = didCopy;
+                    if ( mobileInspection.ready ) { help.hidden = true; }
+                    else if ( mobileInspection.tabsReady ) {
+                        if ( mobileInspection.background === 'paused' ) {
+                            showBackgroundSetup();
+                        } else {
+                            help.textContent = 'Checking background execution on the next inspected page.';
+                        }
+                    } else {
                         help.textContent = reply?.problem === 'private_permission_needed'
                             ? 'In Fennec Extensions, allow uBlock Origin + Quer.ee to run in private browsing. Then tap Q again.'
                             : 'Open a private tab and enter about:blank. Quer.ee will prepare its inspection tabs; then return to your search.';
@@ -461,16 +483,20 @@
             });
         }
         mobileQ.dataset.needed = String(mobileInspection.ready !== true);
-        const label = mobileInspection.ready ? 'Private inspection tabs ready' : 'Start private inspection tabs';
+        const label = mobileInspection.ready ? 'Background inspections ready'
+            : mobileInspection.tabsReady ? 'Check background inspections' : 'Start private inspection tabs';
         mobileQ.title = label;
         mobileQ.setAttribute('aria-label', label);
+        if ( mobileInspection.background === 'paused' ) { showBackgroundSetup(); }
     }
 
     function setMobileInspection(next) {
         const becameReady = mobileInspection.ready !== true && next.ready === true;
+        const tabsBecameReady = mobileInspection.tabsReady !== true && next.tabsReady === true;
         mobileInspection = next;
         renderMobileInspection();
-        if ( becameReady && enabled ) {
+        if ( becameReady && mobileHelp ) { mobileHelp.hidden = true; }
+        if ( (becameReady || tabsBecameReady) && enabled ) {
             for ( const [ url, decision ] of recorded ) {
                 if ( decision.reasons?.some(reason => reason.kind === 'private_tab_needed') ) {
                     recorded.delete(url);
@@ -692,7 +718,7 @@
     }
 
     function rememberDecision(item, decision) {
-        if ( mobileInspection.ready &&
+        if ( mobileInspection.tabsReady &&
             decision.reasons?.some(reason => reason.kind === 'private_tab_needed') ) {
             processed.delete(item.anchor);
             rescan = true;
@@ -938,6 +964,7 @@
         style?.remove();
         panel = status = style = toggle = undefined;
         mobileQ = mobileHelp = undefined;
+        backgroundSettingsCopied = false;
         processed = new WeakSet();
         running = false;
         rescan = false;

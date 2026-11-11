@@ -13,9 +13,12 @@ export function createMobileInspectionTabs({ browser, enabled, limit, changed })
     let initialized;
     let preparing;
     let published;
+    let background = 'unchecked';
 
     function state() {
-        return { mobile: android, ready: tabs.size !== 0 };
+        const tabsReady = tabs.size !== 0;
+        return { mobile: android, tabsReady, background,
+            ready: tabsReady && background === 'running' };
     }
 
     function publish() {
@@ -36,6 +39,7 @@ export function createMobileInspectionTabs({ browser, enabled, limit, changed })
                 tabs.set(tab.id, false);
             }
         }
+        if ( tabs.size === 0 ) { background = 'unchecked'; }
         publish();
         return current;
     }
@@ -105,7 +109,10 @@ export function createMobileInspectionTabs({ browser, enabled, limit, changed })
                 if ( changes.status === 'complete' ) { check(id); }
             });
             browser.tabs.onRemoved.addListener(id => {
-                if ( tabs.delete(id) ) { publish(); }
+                if ( tabs.delete(id) ) {
+                    if ( tabs.size === 0 ) { background = 'unchecked'; }
+                    publish();
+                }
             });
             await refresh();
         });
@@ -117,6 +124,23 @@ export function createMobileInspectionTabs({ browser, enabled, limit, changed })
             if ( busy ) { continue; }
             tabs.set(id, true);
             return id;
+        }
+    }
+
+    async function checkBackgroundExecution(id) {
+        if ( android === false || background === 'running' || tabs.has(id) === false ) { return; }
+        try {
+            const [probe] = await browser.tabs.executeScript(id, {
+                code: `(${backgroundExecutionProbe.toString()})()`,
+                runAt: 'document_end',
+            });
+            if ( tabs.has(id) === false || probe === undefined ) { return; }
+            if ( probe.ran ) { background = 'running'; }
+            else if ( probe.elapsed >= 7000 ) { background = 'paused'; }
+            else if ( background !== 'paused' ) { background = 'checking'; }
+            publish();
+        } catch {
+            // This is setup advice, not a new inspection failure condition.
         }
     }
 
@@ -159,10 +183,25 @@ export function createMobileInspectionTabs({ browser, enabled, limit, changed })
     }
 
     return {
-        initialize, prepare, acquire, release,
+        initialize, prepare, acquire, release, checkBackgroundExecution,
         async status() { await initialize(); if ( android ) { await refresh(); } return state(); },
         get android() { return android; },
         get size() { return tabs.size; },
         get available() { return Array.from(tabs.values()).filter(busy => busy === false).length; },
     };
+}
+
+function backgroundExecutionProbe() {
+    if ( /^https?:$/.test(location.protocol) === false || document.hidden !== true ) { return; }
+    let probe = globalThis.__quereeBackgroundExecution;
+    if ( probe === undefined || (probe.finished && probe.ran === false) ) {
+        probe = globalThis.__quereeBackgroundExecution = {
+            started: Date.now(), ran: false, finished: false,
+        };
+        setTimeout(() => {
+            probe.ran = document.hidden === true;
+            probe.finished = true;
+        }, 1000);
+    }
+    return { ran: probe.ran, elapsed: Date.now() - probe.started };
 }
