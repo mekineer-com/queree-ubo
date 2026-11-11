@@ -734,7 +734,7 @@
         }
         // Swap rules together, even while inspection has an unfinished batch.
         await addExclusionSelectors(pendingSelectors, true);
-        updateStatus();
+        holdStatusSummary();
         scheduleScan();
     }
 
@@ -892,7 +892,7 @@
                 activeBatchId = undefined;
                 activeItems.clear();
                 running = false;
-                updateStatus();
+                holdStatusSummary();
                 if ( rescan ) {
                     rescan = false;
                     scheduleScan();

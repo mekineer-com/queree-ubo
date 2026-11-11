@@ -1013,7 +1013,7 @@ function resultPresentationFixture({
         MutationObserver: class { observe() {} disconnect() {} },
         window: { addEventListener() {} },
         isGoogleImages: () => false, isSearchPage: () => true, hasResultAnchor: () => items.length !== 0,
-        ensurePanel() {}, updateStatus() {}, startProgress() {}, stopProgress() {}, updateProgress() {},
+        ensurePanel() {}, updateStatus() {}, holdStatusSummary() {}, startProgress() {}, stopProgress() {}, updateProgress() {},
         clearTimeout() {}, setTimeout: callback => { scheduledScans.push(callback); },
     };
     const lifecycle = vm.runInNewContext(
@@ -1094,6 +1094,16 @@ function resultPresentationFixture({
     assert.equal(f.context.toggle.disabled, false);
     await clock.advance(2000);
     assert.match(f.context.status.textContent, /^1 of 2 results inspected/);
+    f.onMessage({ what: 'quereeInspectionProgress', batchId: request.batchId,
+        completed: 2, total: 2,
+        decision: { id: 'waiting', verdict: 'candidate', shopping_signals: false } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.context.status.textContent, '1 excluded, 0 unresolved (still checking)');
+    await clock.advance(1999);
+    assert.equal(f.context.status.textContent, '1 excluded, 0 unresolved (still checking)',
+        'Automatic result updates stay readable across animation ticks');
+    await clock.advance(1);
+    assert.match(f.context.status.textContent, /^2 of 2 results inspected/);
     resolve([ decision, { id: 'waiting', verdict: 'candidate' } ]);
     await restored;
     assert.equal(f.context.toggle.disabled, false);
@@ -1114,6 +1124,18 @@ function resultPresentationFixture({
     await clock.advance(400);
     assert.equal(f.context.status.textContent, '1 excluded, 0 unresolved');
     assert.equal(f.context.progressTimer, undefined);
+
+    f.items.push({ id: 'slow', url: 'https://personal.example/slow', anchor: {}, heading: resultElement('h3') });
+    const slow = f.scan();
+    await new Promise(resolve => setImmediate(resolve));
+    const pending = f.replies.shift();
+    await clock.advance(1599);
+    assert.equal(f.context.status.textContent, '1 excluded, 0 unresolved',
+        'A following batch does not immediately overwrite the completed summary');
+    await clock.advance(1);
+    assert.match(f.context.status.textContent, /^0 of 1 results inspected/);
+    pending.resolve([ { id: 'slow', verdict: 'candidate' } ]);
+    await slow;
 }
 console.log('Passed: one restored panel, dots for pending work and no progress flash for quick cache hits');
 {
@@ -1634,7 +1656,7 @@ for ( const restoring of [ false, true ] ) {
             processed.add(item.anchor);
             return true;
         }),
-        ensurePanel() {}, startProgress() {}, stopProgress() {}, updateStatus() {},
+        ensurePanel() {}, startProgress() {}, stopProgress() {}, updateStatus() {}, holdStatusSummary() {},
         addExclusionSelectors: async () => {},
         apply() {}, clearTimeout() {}, setTimeout() {},
         vAPI: { messaging: { send: (_channel, message) => {
@@ -1690,7 +1712,7 @@ for ( const phase of [ 'preparation', 'reply', 'presentation' ] ) {
             scanContext.processed.add(item.anchor);
             return true;
         }),
-        ensurePanel() {}, updateStatus() {}, apply() {}, changeStylesheets() {},
+        ensurePanel() {}, updateStatus() {}, holdStatusSummary() {}, apply() {}, changeStylesheets() {},
         startProgress: () => { progressRunning = true; },
         stopProgress: () => { progressRunning = false; },
         updateProgress: () => { progressUpdates += 1; },
