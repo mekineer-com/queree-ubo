@@ -1062,34 +1062,38 @@ function resultPresentationFixture({
     f.context.adapter = { panelRoot: '#search' };
     f.context.ensurePanel = vm.runInNewContext(source.slice(source.indexOf('    function ensurePanel('),
         source.indexOf('    function renderMobileInspection(')) + ';ensurePanel', f.context);
-    let progressStarts = 0;
-    f.context.startProgress = () => { progressStarts += 1; };
-    f.context.progressTimer = undefined;
-    f.context.renderProgress = () => assert.fail('Saved-decision replies must not render progress');
+    const clock = recoveryClock();
+    Object.assign(f.context, clock, {
+        progressTimer: undefined, progressCompleted: 0, progressTotal: 0, progressDots: 0,
+        summaryHoldDuration: 2000,
+    });
     f.context.matchedExcludedContainers = () => f.context.selectorReasons.has('#saved')
         ? [ { scrollIntoView() {} } ] : [];
     f.context.getComputedStyle = () => ({ display: 'none' });
-    f.context.updateStatus = vm.runInNewContext(source.slice(source.indexOf('    function updateStatus('),
-        source.indexOf('    function renderProgress(')) + ';updateStatus', f.context);
-    f.context.holdStatusSummary = f.context.updateStatus;
-    f.context.updateProgress = vm.runInNewContext(source.slice(source.indexOf('    function updateProgress('),
-        source.indexOf('    function holdStatusSummary(')) + ';updateProgress', f.context);
+    Object.assign(f.context, vm.runInNewContext(source.slice(source.indexOf('    function updateStatus('),
+        source.indexOf('    function resultTitle(')) +
+        ';({ updateStatus, startProgress, stopProgress, updateProgress, holdStatusSummary })', f.context));
     const restored = f.scan();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(page.querySelectorAll('#queree-results-control').length, 1);
     assert.equal(page.querySelectorAll('#queree-results-style').length, 1);
     assert.equal(f.context.status.textContent, 'Restoring results');
-    assert.equal(progressStarts, 0, 'Restoring open results does not start a new progress display');
     assert.equal(f.context.toggle.disabled, false);
     const { request, resolve } = f.replies.shift();
     assert.equal(request.items[0].id, 'saved');
     const decision = { id: 'saved', verdict: 'exclude', cached: true, reasons: [ { kind: 'advertising' } ] };
     f.onMessage({ what: 'quereeInspectionProgress', batchId: request.batchId, completed: 1, total: 2, decision });
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(f.context.status.textContent, '1 hidden, 0 unresolved (still checking)');
+    await clock.advance(399);
+    assert.equal(f.context.status.textContent, 'Restoring results');
+    await clock.advance(1);
+    assert.equal(f.context.status.textContent, '1 of 2 results inspected.');
+    await clock.advance(800);
+    assert.equal(f.context.status.textContent, '1 of 2 results inspected...');
     await f.context.toggle.click();
     assert.equal(f.context.status.textContent, '1 excluded, 0 unresolved (still checking)');
     assert.equal(f.context.toggle.disabled, false);
+    await clock.advance(2000);
+    assert.match(f.context.status.textContent, /^1 of 2 results inspected/);
     resolve([ decision, { id: 'waiting', verdict: 'candidate' } ]);
     await restored;
     assert.equal(f.context.toggle.disabled, false);
@@ -1099,12 +1103,19 @@ function resultPresentationFixture({
     f.items.push({ id: 'new', url: 'https://personal.example/new', anchor: {}, heading: resultElement('h3') });
     const next = f.scan();
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(progressStarts, 1, 'New results still show inspection progress');
-    assert.equal(f.replies[0].request.items[0].id, 'new');
-    f.replies.shift().resolve([ { id: 'new', verdict: 'candidate' } ]);
+    const cached = f.replies.shift();
+    assert.equal(cached.request.items[0].id, 'new');
+    const cachedDecision = { id: 'new', verdict: 'candidate', cached: true };
+    f.onMessage({ what: 'quereeInspectionProgress', batchId: cached.request.batchId,
+        completed: 1, total: 1, decision: cachedDecision });
+    assert.equal(f.context.status.textContent, '1 excluded, 0 unresolved');
+    cached.resolve([ cachedDecision ]);
     await next;
+    await clock.advance(400);
+    assert.equal(f.context.status.textContent, '1 excluded, 0 unresolved');
+    assert.equal(f.context.progressTimer, undefined);
 }
-console.log('Passed: startup replaces stale panels and restores saved results without new progress');
+console.log('Passed: one restored panel, dots for pending work and no progress flash for quick cache hits');
 {
     const f = resultPresentationFixture({ names: [ 'phone' ] });
     f.context.mobileInspection = { mobile: true, ready: false };

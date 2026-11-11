@@ -418,7 +418,6 @@
         (document.querySelector(adapter.panelRoot) || document.body).prepend(panel);
         panel.style.top = `${panel.offsetHeight * 1.8}px`;
         renderMobileInspection();
-        return previous.length !== 0;
     }
 
     function renderMobileInspection() {
@@ -493,7 +492,7 @@
         const text = hidingUnavailable || presentationFailed
             ? `Result hiding unavailable, ${unresolved} unresolved`
             : `${excluded.length} ${excludedVisible ? 'excluded' : 'hidden'}, ${unresolved} unresolved`;
-        const summary = activeBatchId !== undefined && progressTimer === undefined
+        const summary = activeBatchId !== undefined
             ? `${text} (still checking)` : text;
         if ( status.textContent !== summary ) { status.textContent = summary; }
     }
@@ -521,7 +520,7 @@
         progressCompleted = 0;
         progressTotal = total;
         progressDots = 0;
-        renderProgress();
+        // A quick cache reply can finish before the first visible tick.
         progressTimer = setTimeout(animateProgress, 400);
     }
 
@@ -529,7 +528,6 @@
         if ( progressTimer === undefined ) { return; }
         progressCompleted = completed;
         progressTotal = total;
-        renderProgress();
     }
 
     function holdStatusSummary() {
@@ -829,7 +827,7 @@
         running = true;
         const scanGeneration = generation;
         try {
-            const restoringPanel = ensurePanel();
+            ensurePanel();
             const pendingSelectors = [];
             const freshItems = [];
             for ( const item of items ) {
@@ -848,7 +846,7 @@
             activeBatchId = batchId;
             activeItems.clear();
             for ( const item of freshItems ) { activeItems.set(item.id, item); }
-            if ( restoringPanel !== true ) { startProgress(freshItems.length); }
+            startProgress(freshItems.length);
             let decisions;
             let replyError = 'Background returned no decision';
             try {
@@ -1021,11 +1019,7 @@
                     }
                     const pendingSelectors = [];
                     apply(item, decision, pendingSelectors);
-                    addExclusionSelectors(pendingSelectors).then(( ) => {
-                        if ( activeBatchId === message.batchId && progressTimer === undefined ) {
-                            updateStatus();
-                        }
-                    }).catch(( ) => { });
+                    addExclusionSelectors(pendingSelectors).catch(( ) => { });
                 }
                 updateProgress(message.completed, message.total);
             }
