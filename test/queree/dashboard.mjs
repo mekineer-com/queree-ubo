@@ -116,8 +116,7 @@ async function dashboard(saved = {}, options = {}) {
         quereeEnabled: true, quereeCleanHistory: false,
         quereeSimultaneousInspections: 6, quereeRequireSingleDomain: false,
         quereeExcludeAdvertisingSignals: true, quereeExcludeShoppingSignals: true,
-        ...Object.fromEntries(categoryKeys.map(name => [name,
-            name !== 'quereeIncludeCommercialCorporate' && name !== 'quereeIncludeCommunityContributions'])),
+        ...Object.fromEntries(categoryKeys.map(name => [name, name !== 'quereeIncludeCommercialCorporate'])),
         ...saved,
     };
     const messages = [];
@@ -190,6 +189,7 @@ async function dashboard(saved = {}, options = {}) {
 test('native settings load existing choices without writes and default single-domain off', async () => {
     const { setting, messages, details } = await dashboard({
         quereeIncludeGovernmentEducation: false, quereeIncludeProfessionalPublications: false,
+        quereeIncludeCommunityContributions: false,
     });
     for (const name of categoryKeys) assert.equal(setting(name).checked, details[name]);
     assert.equal(setting('quereeRequireSingleDomain').checked, false);

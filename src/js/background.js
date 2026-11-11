@@ -125,7 +125,7 @@ const userSettingsDefault = {
     quereeExcludeAdvertisingSignals: true,
     quereeExcludeShoppingSignals: true,
     quereeIncludeCommercialCorporate: false,
-    quereeIncludeCommunityContributions: false,
+    quereeIncludeCommunityContributions: true,
     quereeIncludeGovernmentEducation: true,
     quereeIncludeProfessionalPublications: true,
     quereeIncludePublicInterestOrganizations: true,

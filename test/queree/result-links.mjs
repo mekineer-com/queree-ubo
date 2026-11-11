@@ -137,7 +137,7 @@ assert.equal(communityDomainFromHostname('WWW.YOUTUBE.COM.'), 'youtube.com');
 assert.equal(communityDomainFromHostname('youtube.com.evil.test'), undefined);
 for ( const [ name, value ] of Object.entries({
     quereeIncludeCommercialCorporate: false,
-    quereeIncludeCommunityContributions: false,
+    quereeIncludeCommunityContributions: true,
     quereeIncludeGovernmentEducation: true,
     quereeIncludeProfessionalPublications: true,
     quereeIncludePublicInterestOrganizations: true,
