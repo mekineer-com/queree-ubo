@@ -90,18 +90,12 @@ if new_parts + (0,) * (width - len(new_parts)) <= old_parts + (0,) * (width - le
     raise SystemExit(f"Quer.ee version must increase: {old} -> {new}")
 PY
 
-changed=$(git -C "$ROOT" diff --name-only "$previous"..HEAD -- "$@")
-[ -n "$changed" ] || {
-    echo "No verdict-relevant changes since $previous"
-    exit 0
-}
-
 previous_revision=$(policy_revision "$previous")
 [ -n "$previous_revision" ] || {
     echo "Previous decisionPolicyRevision is missing at $previous" >&2
     exit 1
 }
-if ! python3 - "$previous_revision" "$current_revision" <<'PY'
+python3 - "$previous_revision" "$current_revision" <<'PY'
 import re
 import sys
 
@@ -110,12 +104,20 @@ pattern = re.compile(r"queree-policy-(0|[1-9][0-9]*)")
 revisions = [pattern.fullmatch(value) for value in (old, new)]
 if not all(revisions):
     raise SystemExit(f"Invalid decisionPolicyRevision: {old!r} -> {new!r}")
-if int(revisions[1][1]) <= int(revisions[0][1]):
-    raise SystemExit(f"decisionPolicyRevision must increase numerically: {old} -> {new}")
+if int(revisions[1][1]) < int(revisions[0][1]):
+    raise SystemExit(f"decisionPolicyRevision must not decrease numerically: {old} -> {new}")
 PY
-then
-    echo "Verdict-relevant files changed without a decisionPolicyRevision bump:" >&2
-    printf '%s\n' "$changed" >&2
-    exit 1
+
+changed=$(git -C "$ROOT" diff --name-only "$previous"..HEAD -- "$@")
+[ -n "$changed" ] || {
+    echo "No verdict-relevant changes since $previous"
+    exit 0
+}
+
+# Watched edits can preserve saved decisions; bump only for incompatibility.
+if [ "$previous_revision" = "$current_revision" ]; then
+    echo "Policy revision unchanged (compatible changes): $current_revision"
+else
+    echo "Policy revision changed: $previous_revision -> $current_revision"
 fi
-echo "Policy revision changed: $previous_revision -> $current_revision"
+printf '%s\n' "$changed"

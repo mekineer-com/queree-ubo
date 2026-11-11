@@ -42,6 +42,10 @@ export QUEREE_PREVIOUS_RELEASE=FIRST_RELEASE
 expect_failure 'Missing completed release baseline'
 git -C "$work" tag queree-v2.2.8
 expect_failure 'version must increase'
+printf '2.2.7\n' >"$work/dist/version"
+expect_failure 'version must increase'
+printf '2.2.x\n' >"$work/dist/version"
+expect_failure 'Invalid release version'
 printf '2.2.9\n' >"$work/dist/version"
 printf 'documentation\n' >"$work/README.md"
 git -C "$work" add .
@@ -107,7 +111,8 @@ do
     printf 'verdict input\n' >"$work/$path"
     git -C "$work" add .
     git -C "$work" commit -qm "change $path"
-    expect_failure 'without a decisionPolicyRevision bump'
+    output=$("$work/tools/check-queree-policy-revision.sh")
+    printf '%s\n' "$output" | grep -q 'Policy revision unchanged (compatible changes)'
     printf '%s\n' "$output" | grep -Fq "$path"
     rm "$work/$path"
     git -C "$work" add .
@@ -136,7 +141,7 @@ git -C "$work" commit -qm snapshots
 printf 'verdict logic\n' >"$work/src/js/queree/controller.js"
 git -C "$work" add .
 git -C "$work" commit -qm logic
-expect_failure 'without a decisionPolicyRevision bump'
+"$work/tools/check-queree-policy-revision.sh"
 
 sed -i "s/queree-policy-1/queree-policy-2/" "$work/src/js/queree/policy.js"
 git -C "$work" add .
@@ -147,23 +152,30 @@ printf '2.2.10\n' >"$work/dist/version"
 printf 'new verdict logic\n' >>"$work/src/js/queree/controller.js"
 git -C "$work" add .
 git -C "$work" commit -qm next-release
-expect_failure 'without a decisionPolicyRevision bump'
-for revision in queree-policy-1 queree-policy-0 queree-policy--1 \
+"$work/tools/check-queree-policy-revision.sh"
+for revision in queree-policy-1 queree-policy-0; do
+    printf "export const decisionPolicyRevision = '%s';\n" "$revision" \
+        >"$work/src/js/queree/policy.js"
+    git -C "$work" add .
+    git -C "$work" commit -qm "reject revision $revision"
+    expect_failure 'decisionPolicyRevision must not decrease numerically'
+done
+for revision in queree-policy--1 \
     queree-policy-02 queree-policy-3extra queree-policy-x policy-3; do
     printf "export const decisionPolicyRevision = '%s';\n" "$revision" \
         >"$work/src/js/queree/policy.js"
     git -C "$work" add .
     git -C "$work" commit -qm "reject revision $revision"
-    expect_failure 'without a decisionPolicyRevision bump'
+    expect_failure 'Invalid decisionPolicyRevision'
 done
-for revision in queree-policy-10 queree-policy-3; do
+for revision in queree-policy-10 queree-policy-2 queree-policy-3; do
     printf "export const decisionPolicyRevision = '%s';\n" "$revision" \
         >"$work/src/js/queree/policy.js"
     git -C "$work" add .
     git -C "$work" commit -qm "accept revision $revision"
     "$work/tools/check-queree-policy-revision.sh"
 done
-echo "Passed: tracked verdict inputs, numeric policy revisions, completed baselines and ad snapshot exemptions"
+echo "Passed: compatible watched changes, numeric policy revisions, completed baselines and ad snapshot exemptions"
 
 # Run the release lifecycle in the disposable repo with simulated test/build
 # output, not the extension build or its dependency checkouts.
@@ -334,7 +346,11 @@ printf '2.2.11\n' >"$work/dist/version"
 printf 'later verdict logic\n' >>"$work/src/js/queree/controller.js"
 git -C "$work" add .
 git -C "$work" commit -qm after-release
-expect_failure 'without a decisionPolicyRevision bump'
+"$work/tools/check-queree-policy-revision.sh"
+sed -i 's/queree-policy-4/queree-policy-3/' "$work/src/js/queree/policy.js"
+git -C "$work" add .
+git -C "$work" commit -qm decreased-policy-after-release
+expect_failure 'decisionPolicyRevision must not decrease numerically'
 echo "Passed: atomic, retryable release publication, tag preflight and completed-release baselines"
 
 # Tiny ZIPs exercise archive structure, not cryptographic signature validation.

@@ -44,8 +44,9 @@ Quer.ee ends each inspection after a bounded check, closing desktop tabs and
 blanking reusable Android tabs. It cancels advertising
 requests recognized by its inspection filter and attachment responses, but it
 cannot guarantee that a page will not create another side effect. Unconfirmed
-tab closure preserves history and makes the result
-unresolved; failed container removal retains the owned ID for bounded retry.
+tab closure preserves history. Cleanup failures are reported separately and do
+not replace completed inspection verdicts; failed container removal retains the
+owned ID for bounded retry.
 Disabling Quer.ee cancels active inspections and prevents new result batches.
 Completed observations already queued may still be contributed if contribution
 remains enabled.
@@ -57,8 +58,9 @@ also store single-domain and shopping observations or
 a short exclusion reason. Advertising signals
 and Shopping signals are on by default; disabling them changes which results are hidden, not index admission
 or the stored observations. Adult, fake-store/scam and malware exclusions remain mandatory.
-Malware checks run locally before cached decisions and during inspections;
-their exclusions are rechecked rather than cached or shared with Quer.ee.
+Valid cached observations are reused directly, without starting inspection
+engines or opening inspection tabs. Fresh inspections require local malware
+checks; their malware exclusions are not cached or shared with Quer.ee.
 It stores neither
 the plaintext URL, rule details nor later access times. Someone able to read the
 browser profile can still test guessed URLs against their hashes. Entries expire
