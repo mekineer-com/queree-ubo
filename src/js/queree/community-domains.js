@@ -13,6 +13,7 @@
 export const communityDomains = [
     'facebook.com',
     'linkedin.com',
+    'quora.com',
     'reddit.com',
     'twitter.com',
     'x.com',

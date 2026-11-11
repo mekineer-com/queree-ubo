@@ -131,10 +131,12 @@ const inspectionHistory=readFileSync(root + '/src/js/queree/inspection-history.j
 const startup=readFileSync(root + '/src/js/start.js','utf8');
 assert.equal(decisionPolicyRevision, 'queree-policy-28');
 assert.deepEqual(communityDomains, [
-    'facebook.com', 'linkedin.com', 'reddit.com', 'twitter.com', 'x.com', 'youtube.com',
+    'facebook.com', 'linkedin.com', 'quora.com', 'reddit.com', 'twitter.com', 'x.com', 'youtube.com',
 ]);
 assert.equal(communityDomainFromHostname('WWW.YOUTUBE.COM.'), 'youtube.com');
 assert.equal(communityDomainFromHostname('youtube.com.evil.test'), undefined);
+assert.equal(communityDomainFromHostname('WWW.QUORA.COM.'), 'quora.com');
+assert.equal(communityDomainFromHostname('quora.com.evil.test'), undefined);
 for ( const [ name, value ] of Object.entries({
     quereeIncludeCommercialCorporate: false,
     quereeIncludeCommunityContributions: true,
