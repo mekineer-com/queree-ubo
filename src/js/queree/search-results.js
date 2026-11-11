@@ -491,7 +491,7 @@
             excluded.some(node => getComputedStyle(node).display !== 'none');
         const text = hidingUnavailable || presentationFailed
             ? `Result hiding unavailable, ${unresolved} unresolved`
-            : `${excluded.length} ${excludedVisible ? 'excluded' : 'hidden'}, ${unresolved} unresolved`;
+            : `${excluded.length} excluded, ${unresolved} unresolved`;
         const summary = activeBatchId !== undefined
             ? `${text} (still checking)` : text;
         if ( status.textContent !== summary ) { status.textContent = summary; }

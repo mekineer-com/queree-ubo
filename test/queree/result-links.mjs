@@ -934,7 +934,7 @@ console.log('Passed: exclusion explanations use fixed labels and distinguish set
     update();
     update();
     assert.equal(writes, 1, 'Identical status must not generate another child-list mutation');
-    assert.equal(text, '1 hidden, 0 unresolved');
+    assert.equal(text, '1 excluded, 0 unresolved');
     context.excludedVisible = true;
     update();
     assert.equal(text, '1 excluded, 0 unresolved');
@@ -1034,7 +1034,7 @@ function resultPresentationFixture({
     for ( let i = 0; i < 2; i++ ) {
         const stale = resultElement('aside');
         stale.id = 'queree-results-control';
-        stale.append(resultElement('span', '1 hidden, 0 unresolved', [ '[role="status"]' ]));
+        stale.append(resultElement('span', '1 excluded, 0 unresolved', [ '[role="status"]' ]));
         page.append(stale);
     }
     const oldStyle = resultElement('style');

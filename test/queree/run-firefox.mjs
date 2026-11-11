@@ -1590,7 +1590,7 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
     for ( const response of singleDomainResources ) { response.end('window.fixtureResourceLoaded = true;'); }
     await waitForResults(endpoint, session, inspectionTimeout + inspectionCleanupAllowance);
     const completed = await waitForValue(endpoint, session, stateScript, state =>
-        state.status === '2 hidden, 1 unresolved' &&
+        state.status === '2 excluded, 1 unresolved' &&
         state.results.every(result => result.hidden === ['external', 'unknown'].includes(result.kind)) &&
         state.results[2].label === 'Not single-domain' &&
         state.results[3].label === 'Single-domain unconfirmed' &&
