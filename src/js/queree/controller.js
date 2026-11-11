@@ -320,7 +320,7 @@ async function candidateRecord(job, navigationId, url) {
         try {
             [ document ] = await browser.tabs.executeScript(job.tabId, {
                 file: '/js/queree/document-capture.js',
-                runAt: 'document_idle',
+                runAt: 'document_end',
             });
         } catch (reason) {
             documentError = String(
@@ -525,15 +525,11 @@ function finish(job, result) {
     clearTimeout(job.timeout);
     clearTimeout(job.settleTimer);
     detachFromSource(job);
-    const finalized = finalizeJobResources(job).then(cleaned => cleaned
-        ? result
-        : record(job, 'unresolved', [ { kind: 'inspection_cleanup_failed' } ])
-    ).catch(( ) => record(
-        job,
-        'unresolved',
-        [ { kind: 'inspection_cleanup_failed' } ]
-    ));
-    finalized.then(job.resolve);
+    finalizeJobResources(job).then(cleaned => {
+        if ( cleaned === false ) { console.error('Quer.ee could not clean up an inspection tab'); }
+    }, reason => {
+        console.error('Quer.ee inspection cleanup failed', reason);
+    }).finally(( ) => job.resolve(result));
     if ( job.started === false && dispatchPaused === false ) { dispatch(); }
 }
 
@@ -560,7 +556,7 @@ async function advanceScroll(job, navigationId) {
     try {
         [ state ] = await browser.tabs.executeScript(job.tabId, {
             file: '/js/queree/scroll.js',
-            runAt: 'document_idle',
+            runAt: 'document_end',
         });
     } catch {
         if (
@@ -582,7 +578,7 @@ async function advanceScroll(job, navigationId) {
         scheduleCompletion(job, scrollInterval);
         return;
     }
-    if ( state?.atEnd !== true ) {
+    if ( state?.moved !== false ) {
         finish(job, record(job, 'unresolved', [ { kind: 'scroll_unavailable' } ]));
         return;
     }
@@ -606,15 +602,15 @@ async function commerceDecision(job, navigationId, url) {
     try {
         await browser.tabs.executeScript(job.tabId, {
             file: '/js/queree/inspection-dom.js',
-            runAt: 'document_idle',
+            runAt: 'document_end',
         });
         await browser.tabs.executeScript(job.tabId, {
             file: '/js/queree/vendor/commerce-signals.js',
-            runAt: 'document_idle',
+            runAt: 'document_end',
         });
         [ state ] = await browser.tabs.executeScript(job.tabId, {
             file: '/js/queree/commerce-probe.js',
-            runAt: 'document_idle',
+            runAt: 'document_end',
         });
     } catch {
         return { kind: 'commerce_probe_unavailable' };
@@ -694,7 +690,6 @@ async function completed(job, navigationId) {
     if (
         job.finished || job.navigationId !== navigationId || job.recovery !== recovery ||
         job.committedNavigationId !== navigationId ||
-        tab.status !== 'complete' ||
         tab.url.split('#', 1)[0] !== job.destinationURL ||
         job.statusCode === undefined
     ) {
@@ -745,13 +740,10 @@ async function completed(job, navigationId) {
         job.finished || job.navigationId !== navigationId || job.recovery !== recovery ||
         job.loaded !== true
     ) { return; }
-    if ( state?.content !== true || state.busy ) {
+    if ( state?.content !== true ) {
         job.contentReadyAt = undefined;
     }
-    if (
-        state?.url !== url || state.complete !== true || state.content !== true ||
-        state.busy
-    ) {
+    if ( state?.url !== url || state.complete !== true || state.content !== true ) {
         scheduleCompletion(job);
         return;
     }
@@ -1819,6 +1811,9 @@ browser.webNavigation.onCommitted.addListener(details => {
     resetScroll(job);
     job.committedNavigationId = job.navigationId;
     job.documentId = details.documentId;
+    // Optional resources need not finish before the parsed page can be inspected.
+    job.loaded = true;
+    scheduleCompletion(job);
     browser.tabs.executeScript(details.tabId, {
         file: '/js/queree/inspection-dom.js',
         runAt: 'document_start',

@@ -2577,7 +2577,7 @@ for ( const targetURL of [ url, ...communityDomains.map(host => `https://${host}
     job.contentReadyAt = undefined;
     job.scrollDone = false;
     const ready = state.readiness;
-    for ( const unavailable of [ { content: false }, { busy: true } ] ) {
+    for ( const unavailable of [ { content: false } ] ) {
         state.readiness = () => [ { ...ready()[0], ...unavailable } ];
         await hooks.completed(job, 1);
         assert.equal(job.contentReadyAt, undefined, targetURL);
@@ -2638,6 +2638,38 @@ console.log('Passed: ordinary and community pages share readiness, settling, scr
     assert.ok(job.requests.size > 0, 'The page can finish inspection while background requests remain open');
 }
 console.log('Passed: continuous background activity cannot restart the inspection clock');
+
+{
+    const { clock, hooks, handlers, job, results, state, request } = recoveryFixture();
+    hooks.filterInspectionRequest(request('main_frame'), { requestId: 'parsed-page' });
+    job.statusCode = 200;
+    hooks.inspectionRequestFinished({
+        tabId: 1, requestId: 'parsed-page', type: 'main_frame', statusCode: 200,
+    });
+    hooks.filterInspectionRequest(request('script'), { requestId: 'optional-script' });
+    state.tab.status = 'loading';
+    handlers.committed({ tabId: 1, frameId: 0, url });
+    await clock.advance(26000);
+    assert.equal(results[0].verdict, 'candidate',
+        'A parsed, readable page finishes inspection while optional resources keep the spinner running');
+    assert.equal(state.tab.status, 'loading');
+}
+
+{
+    const clock = recoveryClock();
+    const target = { finished: false, loaded: true, navigationId: 1, scrollSteps: 0 };
+    const advance = vm.runInNewContext(controller.slice(controller.indexOf('async function advanceScroll('),
+        controller.indexOf('async function commerceDecision(')) + ';advanceScroll', {
+        ...clock, inspectionPollInterval: 3000,
+        browser: { tabs: { executeScript: async () => [ { moved: false } ] } },
+        scheduleCompletion() {},
+        finish: () => assert.fail('A successful scroll probe with no movement is not a failure'),
+    });
+    await advance(target, 1);
+    await clock.advance(3000);
+    await advance(target, 1);
+    assert.equal(target.scrollDone, true, 'A non-moving scroll ends the bounded sample');
+}
 
 for ( const category of [ 'public_interest_organization', 'government_education',
     'professional_publication', 'commercial_corporate', 'community_contribution' ] ) {
@@ -2826,6 +2858,7 @@ vm.runInNewContext(recoveryHelpersCode + destinationHelpersCode + controller.sli
     observeHistoryCommit: () => {},
     withoutTextDirective,
     resetScroll: target => { target.scrollDone = false; },
+    scheduleCompletion() {},
     Date,
     clearTimeout,
 });

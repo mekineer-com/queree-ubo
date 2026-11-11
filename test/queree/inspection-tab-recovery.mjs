@@ -83,7 +83,9 @@ const sourceLocations = new Map([[ 20, 'https://www.google.com/search?q=fixture'
 let closeFails = false;
 let removeContext = true;
 let onRemoved;
+const cleanupWarnings = [];
 const lifecycle = vm.createContext({
+    console: { error: (...args) => cleanupWarnings.push(args) },
     mobileTabs: { android: false },
     inspectionTabs: ownedTabs,
     sourceLocations,
@@ -125,7 +127,7 @@ ownedTabs.set(20, stuckTab);
 closeFails = true;
 lifecycle.finish(stuckTab, { verdict: 'candidate' });
 await drain();
-assert.equal(verdict.verdict, 'unresolved');
+assert.equal(verdict.verdict, 'candidate');
 assert.equal(vm.runInContext('activeJobs', lifecycle), 1,
     'A tab that failed to close still occupies its inspection slot');
 assert.ok(ownedTabs.has(20), 'Keep proven ownership until closure is confirmed');
@@ -145,7 +147,7 @@ vm.runInContext('activeJobs = 1', lifecycle);
 const dirtyContext = newJob({ resolve: value => { verdict = value; } });
 lifecycle.finish(dirtyContext, { verdict: 'candidate' });
 await drain();
-assert.equal(verdict.verdict, 'unresolved', 'Failed disposable-state removal cannot report success');
+assert.equal(verdict.verdict, 'candidate', 'Disposable-state cleanup does not change the inspection result');
 assert.equal(vm.runInContext('activeJobs', lifecycle), 0, 'No live tab remains');
 
 removeContext = true;
@@ -157,7 +159,7 @@ const delayedTab = newJob({
 });
 lifecycle.finish(delayedTab, { verdict: 'candidate' });
 await new Promise(resolve => setTimeout(resolve, 25));
-assert.equal(verdict.verdict, 'unresolved', 'Cleanup timeout settles the verdict');
+assert.equal(verdict.verdict, 'candidate', 'Cleanup timeout preserves the completed inspection');
 assert.equal(vm.runInContext('activeJobs', lifecycle), 1,
     'An unresolved tab creation cannot free capacity early');
 tabs.set(21, { id: 21, hidden: true });
@@ -175,6 +177,23 @@ await drain();
 assert.equal(verdict.verdict, 'candidate', 'History cleanup remains best effort');
 assert.equal(vm.runInContext('activeJobs', lifecycle), 0);
 console.log('Passed: cleanup failures and late tab creation retain capacity until actual closure');
+
+closeFails = true;
+vm.runInContext('activeJobs = 1', lifecycle);
+const malwareTab = newJob({ tabId: 23, resolve: value => { verdict = value; } });
+tabs.set(23, { id: 23, hidden: true });
+ownedTabs.set(23, malwareTab);
+const malwareResult = { verdict: 'exclude', reasons: [ { kind: 'malware' } ] };
+lifecycle.finish(malwareTab, malwareResult);
+await drain();
+assert.equal(verdict, malwareResult, 'Cleanup cannot turn a malware exclusion into unresolved');
+assert.ok(cleanupWarnings.length > 0, 'Cleanup failures remain visible in the console');
+assert.equal(vm.runInContext('activeJobs', lifecycle), 1);
+tabs.delete(23);
+onRemoved(23);
+await drain();
+assert.equal(vm.runInContext('activeJobs', lifecycle), 0);
+closeFails = false;
 
 let createContext;
 lifecycle.createInspectionCookieStore = () => new Promise(resolve => { createContext = resolve; });

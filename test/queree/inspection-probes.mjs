@@ -22,20 +22,16 @@ const scrollContext = vm.createContext({
 });
 let result = vm.runInContext(scrollSource, scrollContext);
 assert.equal(result.moved, true);
-assert.equal(result.atEnd, false);
 assert.equal(scroll.scrollTop, 90);
 allowScroll = false;
 result = vm.runInContext(scrollSource, scrollContext);
 assert.equal(result.moved, false, 'A canceled scroll is not reported as progress');
-assert.equal(result.atEnd, false);
 allowScroll = true;
 scroll.scrollTop = 880;
 result = vm.runInContext(scrollSource, scrollContext);
 assert.equal(result.moved, true);
-assert.equal(result.atEnd, true);
 result = vm.runInContext(scrollSource, scrollContext);
 assert.equal(result.moved, false);
-assert.equal(result.atEnd, true);
 
 console.log('Passed: inspection scrolling measures actual movement');
 
@@ -144,15 +140,21 @@ assert.equal(vm.runInContext(readinessSource, context).content, false,
     'Frame content must be visible through every embedding frame');
 frameElement.shown = true;
 frame.readyState = 'loading';
-assert.equal(vm.runInContext(readinessSource, context).complete, false);
+assert.equal(vm.runInContext(readinessSource, context).complete, true, 'An unfinished frame does not veto the top document');
 frame.readyState = 'complete';
+top.readyState = 'interactive';
+assert.equal(vm.runInContext(readinessSource, context).complete, true,
+    'A parsed document can be inspected while optional resources are still loading');
+top.readyState = 'loading';
+assert.equal(vm.runInContext(readinessSource, context).complete, false);
+top.readyState = 'complete';
 for ( const root of scopes ) {
     root.busy = true;
-    assert.equal(vm.runInContext(readinessSource, context).busy, true);
+    assert.equal(vm.runInContext(readinessSource, context).complete, true, 'A busy widget does not veto the page');
     root.busy = false;
 }
 closedHost.busy = true;
-assert.equal(vm.runInContext(readinessSource, context).busy, true);
+assert.equal(vm.runInContext(readinessSource, context).complete, true, 'A busy widget does not veto the page');
 closedHost.busy = false;
 const laterHost = makeElement(frame);
 const later = makeScope(frame, laterHost);
@@ -176,3 +178,8 @@ assert.equal(vm.runInContext(readinessSource, context).content, false);
 top.text = [ { textContent: 'Top article still works', parentElement: top.body } ];
 assert.equal(vm.runInContext(readinessSource, context).content, true);
 console.log('Passed: shared shadow/frame discovery, visible readiness follow current roots');
+
+top.body.shown = false;
+top.text = [ { textContent: 'Visible child of a boxless body', parentElement: makeElement(top, 'p') } ];
+assert.equal(vm.runInContext(readinessSource, context).content, true,
+    'A body without its own visible box does not hide visible children');

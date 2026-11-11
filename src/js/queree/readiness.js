@@ -16,7 +16,7 @@
     const hasContent = root => {
         const doc = root.ownerDocument || root;
         const body = root.host || doc.body;
-        if ( !body || visible(body) === false ) { return false; }
+        if ( !body ) { return false; }
         for ( let frame = doc.defaultView.frameElement; frame;
             frame = frame.ownerDocument.defaultView.frameElement ) {
             if ( visible(frame) === false ) { return false; }
@@ -50,9 +50,7 @@
     };
     return {
         url: location.href,
-        complete: roots.every(root => root.host || root.readyState === 'complete'),
+        complete: document.readyState !== 'loading',
         content: roots.some(hasContent),
-        busy: roots.some(root => Boolean(root.host?.matches('[aria-busy="true"]') ||
-            root.querySelector('[aria-busy="true"]'))),
     };
 })()
