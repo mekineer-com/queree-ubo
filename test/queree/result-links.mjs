@@ -1138,14 +1138,14 @@ function resultPresentationFixture({
     await slow;
 }
 console.log('Passed: one restored panel, dots for pending work and no progress flash for quick cache hits');
-{
+for ( const background of [ 'unchecked', 'checking', 'paused' ] ) {
     const panel=resultElement('aside');
     const strong=resultElement('strong');
     strong.after=node=>panel.append(node);
     panel.append(strong);
     const copied=[];
     const context={
-        panel, mobileInspection:{mobile:true,ready:false,tabsReady:true,background:'paused'},
+        panel, mobileInspection:{mobile:true,ready:false,tabsReady:true,background},
         mobileQ:undefined,mobileHelp:undefined,backgroundSettingsCopied:false,enabled:false,
         backgroundSettingsURL:'chrome://geckoview/content/config.xhtml?filter=dom.suspend_inactive.enabled',
         navigator:{clipboard:{writeText:async value=>{copied.push(value);}}},
@@ -1161,10 +1161,19 @@ console.log('Passed: one restored panel, dots for pending work and no progress f
         source.indexOf('    function updateStatus('))+';({renderMobileInspection,setMobileInspection})',context);
     ui.renderMobileInspection();
     assert.equal(context.mobileQ.dataset.needed,'true');
-    assert.match(context.mobileHelp.textContent,/set dom.suspend_inactive.enabled to false/);
+    if ( background === 'paused' ) {
+        assert.match(context.mobileHelp.textContent,/set dom.suspend_inactive.enabled to false/);
+    }
     await context.mobileQ.click();
     assert.deepEqual(copied,[context.backgroundSettingsURL],'The same Q copies the filtered settings address');
     assert.match(context.mobileHelp.textContent,/Settings address copied/);
+    assert.match(context.mobileHelp.textContent,/set dom.suspend_inactive.enabled to false/,
+        'Setup instructions must not depend on a new inspection or an already-started timer');
+    assert.doesNotMatch(context.mobileHelp.textContent,/Checking background execution on the next/);
+    if ( background !== 'paused' ) {
+        assert.doesNotMatch(context.mobileHelp.textContent,/Background pages are not running/,
+            'An untested background page is not a diagnosed failure');
+    }
     ui.setMobileInspection({mobile:true,tabsReady:true,background:'running',ready:true});
     assert.equal(context.mobileQ.dataset.needed,'false');
     assert.equal(context.mobileHelp.hidden,true,'A successful timer dismisses setup without a confirmation tap');

@@ -425,9 +425,11 @@
     function showBackgroundSetup() {
         mobileHelp.textContent = (backgroundSettingsCopied
             ? 'Settings address copied. '
-            : 'Background pages are not running. Tap Q to copy the settings address. ') +
+            : (mobileInspection.background === 'paused' ? 'Background pages are not running. ' : '') +
+                'Tap Q to copy the settings address. ') +
             'Paste it into the address bar and set dom.suspend_inactive.enabled to false. ' +
-            'Then return to your search. This affects all background tabs. ' + backgroundSettingsURL;
+            'Then return to your search. This affects all background tabs. ' +
+            'Q turns green after a successful check on a newly inspected page. ' + backgroundSettingsURL;
         mobileHelp.hidden = false;
     }
 
@@ -465,11 +467,7 @@
                     backgroundSettingsCopied = didCopy;
                     if ( mobileInspection.ready ) { help.hidden = true; }
                     else if ( mobileInspection.tabsReady ) {
-                        if ( mobileInspection.background === 'paused' ) {
-                            showBackgroundSetup();
-                        } else {
-                            help.textContent = 'Checking background execution on the next inspected page.';
-                        }
+                        showBackgroundSetup();
                     } else {
                         help.textContent = reply?.problem === 'private_permission_needed'
                             ? 'In Fennec Extensions, allow uBlock Origin + Quer.ee to run in private browsing. Then tap Q again.'
