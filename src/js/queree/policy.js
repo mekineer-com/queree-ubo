@@ -10,5 +10,5 @@
 
 */
 
-// Bump when a change makes saved decisions incompatible.
-export const decisionPolicyRevision = 'queree-policy-28';
+// Recheck observations that Android's automatic scriptlets may have altered.
+export const decisionPolicyRevision = 'queree-policy-29';

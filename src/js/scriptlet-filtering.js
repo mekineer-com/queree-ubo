@@ -49,6 +49,8 @@ const contentScriptRegisterer = {
         if ( browser.contentScripts === undefined ) { return false; }
         if ( hostname === '' ) { return false; }
         const cookieStoreId = ordinaryCookieStoreIds();
+        // Without containers, automatic scripts also reach inspection tabs.
+        if ( cookieStoreId === null ) { return false; }
         const details = this.hostnameToDetails.get(hostname);
         if ( cookieStoreId === undefined ) {
             if ( details?.code === code ) { return false; }
@@ -67,13 +69,13 @@ const contentScriptRegisterer = {
         }
         const id = this.id++;
         const options = {
+            cookieStoreId,
             js: [ { code } ],
             allFrames: true,
             matches: [ `*://*.${hostname}/*` ],
             matchAboutBlank: true,
             runAt: 'document_start',
         };
-        if ( cookieStoreId !== null ) { options.cookieStoreId = cookieStoreId; }
         const promise = browser.contentScripts.register(options).then(handle => {
             const details = this.hostnameToDetails.get(hostname);
             if ( details?.id === id ) { details.handle = handle; }

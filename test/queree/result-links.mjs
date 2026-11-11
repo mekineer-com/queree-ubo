@@ -129,7 +129,7 @@ const scriptletFiltering=readFileSync(root + '/src/js/scriptlet-filtering.js','u
 const inspectionContext=readFileSync(root + '/src/js/queree/inspection-context.js','utf8');
 const inspectionHistory=readFileSync(root + '/src/js/queree/inspection-history.js','utf8');
 const startup=readFileSync(root + '/src/js/start.js','utf8');
-assert.equal(decisionPolicyRevision, 'queree-policy-28');
+assert.equal(decisionPolicyRevision, 'queree-policy-29');
 assert.deepEqual(communityDomains, [
     'askubuntu.com', 'facebook.com', 'linkedin.com', 'mathoverflow.net',
     'quora.com', 'reddit.com', 'serverfault.com', 'stackapps.com',
@@ -729,13 +729,11 @@ assert.match(startCode, /hiddenTabIds\?\.includes\(tab\.id\) !== true/);
 assert.match(startCode, /kind: 'inspection_hide_failed'/);
 assert.match(startCode, /cookieStoreId/);
 assert.match(startCode, /windowId: job\.sourceWindowId/);
-assert.match(scriptletFiltering, /options\.cookieStoreId = cookieStoreId/);
 assert.doesNotMatch(scriptletFiltering, /quereeIsInspectionTab|inspectionWindowName/);
 assert.match(inspectionContext, /tabs\.query\(\{ cookieStoreId \}\)/);
 assert.match(inspectionContext, /contextualIdentities\.remove\(cookieStoreId\)/);
 assert.match(inspectionContext, /const ownedCookieStoreIds = new Set\(\)/);
 assert.match(inspectionContext, /supported === false/);
-assert.match(scriptletFiltering, /cookieStoreId !== null/);
 assert.match(controller, /function finalizeJobResources\(job\)/);
 assert.match(controller, /removeInspectionCookieStore\(cookieStoreId\)/);
 assert.match(firefoxManifest, /"permissions": \[[\s\S]*"history"/);

@@ -11,9 +11,8 @@ const registererSource = source.slice(
     source.indexOf('onOrdinaryCookieStoresChanged(')
 );
 
-function fixture() {
+function fixture({ cookieStoreId = [ 'firefox-default' ] } = {}) {
     const requests = [];
-    const cookieStoreId = [ 'firefox-default' ];
     const registerer = runInNewContext(
         `${registererSource}\ncontentScriptRegisterer;`, {
             Promise,
@@ -37,6 +36,45 @@ function fixture() {
 }
 
 const hostname = 'example.test';
+
+{
+    const { registerer, requests } = fixture({ cookieStoreId: null });
+    assert.equal(registerer.register(hostname, 'code'), false,
+        'Mobile uses the tab-specific injection fallback');
+    assert.equal(requests.length, 0,
+        'Automatic scripts must not reach shared-private inspection tabs');
+    assert.equal(registerer.hostnameToDetails.size, 0);
+
+    const injections = [];
+    const method = source.slice(source.indexOf('    injectNow(details) {'),
+        source.indexOf('    toLogger(request, details) {'));
+    const engine = runInNewContext(`new (class { ${method} })()`, {
+        contentScriptRegisterer: registerer,
+        hostnameFromURI: url => new URL(url).hostname,
+        domainFromHostname: host => host,
+        logger: { enabled: false },
+        µb: { hiddenSettings: {} },
+        vAPI: { tabs: { executeScript: (...args) => injections.push(args) } },
+    });
+    engine.retrieve = () => ({ code: 'ordinary-tab-script' });
+    const traffic = readFileSync(new URL('../../src/js/traffic.js', import.meta.url), 'utf8');
+    const respond = runInNewContext(traffic.slice(traffic.indexOf('function onResponseStarted('),
+        traffic.indexOf('onResponseStarted.start =')) + ';onResponseStarted', {
+        isInspectionTab: id => id === 91,
+        isGecko: true,
+        µb: { pageStoreFromTabId: () => ({
+            getNetFilteringSwitch: () => true,
+            getFrameAncestorDetails: () => [],
+        }) },
+        scriptletFilteringEngine: engine,
+    });
+    respond({ tabId: 91, frameId: 0, url: 'https://example.test/inspection' });
+    assert.equal(injections.length, 0, 'Inspection tabs receive no page-altering scripts');
+    respond({ tabId: 92, frameId: 0, url: 'https://example.test/ordinary' });
+    assert.equal(injections.length, 1, 'Ordinary mobile tabs retain scriptlet filtering');
+    assert.equal(injections[0][0], 92);
+    assert.equal(injections[0][1].code, 'ordinary-tab-script');
+}
 
 for ( const action of [ 'reset', 'unregister' ] ) {
     const { registerer, requests, cookieStoreId } = fixture();
@@ -114,4 +152,4 @@ for ( const resolved of [ false, true ] ) {
     assert.equal(registerer.hostnameToDetails.has(hostname), false);
 }
 
-console.log('Passed: scriptlet registration reset, replacement and rejection races');
+console.log('Passed: mobile inspection isolation, ordinary injection fallback and scriptlet registration races');
