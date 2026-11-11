@@ -11,7 +11,7 @@ function event() {
     };
 }
 
-function harness({ os = 'android', allowed = true, privateTab = true, wrongMode = false } = {}) {
+function harness({ os = 'android', allowed = true, privateTab = true, wrongMode = false, backgroundRuns = true } = {}) {
     const current = new Map([[1, { id: 1, incognito: false, active: true, url: 'https://www.google.com/search?q=test' }]]);
     if (privateTab) current.set(2, { id: 2, incognito: true, active: false, url: 'https://personal.example/' });
     const calls = [], states = [];
@@ -22,6 +22,7 @@ function harness({ os = 'android', allowed = true, privateTab = true, wrongMode 
         extension: { isAllowedIncognitoAccess: async () => allowed },
         tabs: {
             onUpdated: event(), onRemoved: event(), onActivated: event(),
+            executeScript: async id => { calls.push(['probe',id]); return [backgroundRuns]; },
             query: async query => [...current.values()].filter(t => !query.active || t.active),
             get: async id => { if (!current.has(id)) throw Error('Closed'); return { ...current.get(id) }; },
             create: async details => {
@@ -47,9 +48,11 @@ function harness({ os = 'android', allowed = true, privateTab = true, wrongMode 
             },
         },
     };
-    const options = {browser, enabled:()=>enabled, limit:()=>2, changed:state=>states.push(state)};
+    const options = {browser, enabled:()=>enabled, limit:()=>2,
+        changed:state=>states.push({...state,available:pool.available})};
     const pool = createMobileInspectionTabs(options);
-    return {pool, options, browser, current, calls, states, disable:()=>{enabled=false;}};
+    return {pool, options, browser, current, calls, states, disable:()=>{enabled=false;},
+        setBackgroundRuns:value=>{backgroundRuns=value;}};
 }
 
 for (const options of [{os:'linux'}, {allowed:false}, {privateTab:false}]) {
@@ -63,7 +66,7 @@ for (const options of [{os:'linux'}, {allowed:false}, {privateTab:false}]) {
     const [a,b] = await Promise.all([h.pool.prepare(1),h.pool.prepare(1)]);
     assert.equal(a.tabsReady,true);
     assert.equal(b.tabsReady,true);
-    assert.equal(a.ready,false,'Private tabs alone do not prove background execution');
+    assert.equal(a.ready,true,'Q runs the timer test as part of preparation');
     assert.equal(h.calls.filter(c=>c[0]==='create').length,2,'Concurrent setup shares one pool');
     assert.equal(h.current.get(1).active,true,'Return to the search');
     assert.equal(h.current.get(2).url,'https://personal.example/','Do not navigate the user private tab');
@@ -108,44 +111,34 @@ for (const options of [{os:'linux'}, {allowed:false}, {privateTab:false}]) {
 console.log('Passed: Android setup, reuse, capacity, idle recovery, permission/normal-tab rejection and disable cleanup');
 
 {
-    const h=harness();
+    const h=harness({backgroundRuns:false});
+    await h.pool.prepare();
+    assert.equal((await h.pool.status()).ready,false,'Idle extension pages alone are not proof');
+    const created=h.calls.filter(c=>c[0]==='create').length;
+    assert.equal((await h.pool.prepare(1)).background,'paused','An already-full pool still runs the Q check');
+    assert.equal(h.pool.available,2,'The probe returns its slot after failure');
+    assert.equal(h.current.get(1).active,true);
+    const notifications=h.states.length;
     await h.pool.prepare(1);
-    const id=h.pool.acquire();
-    let now=0, injections=0;
-    const callbacks=[];
-    const page={
-        location:{protocol:'moz-extension:'}, document:{hidden:true},
-        Date:{now:()=>now}, setTimeout:callback=>callbacks.push(callback),
-    };
-    vm.createContext(page);
-    h.browser.tabs.executeScript=async (_id,{code})=>{
-        injections++;
-        return [vm.runInContext(code,page)];
-    };
-    await h.pool.checkBackgroundExecution(id);
-    assert.equal(callbacks.length,0,'Idle extension pages cannot validate background execution');
-    page.location.protocol='https:';
-    page.document.hidden=false;
-    await h.pool.checkBackgroundExecution(id);
-    assert.equal(callbacks.length,0,'Never-displayed pages reporting visible cannot validate execution');
-    page.document.hidden=true;
-    await h.pool.checkBackgroundExecution(id);
-    assert.equal((await h.pool.status()).background,'checking');
-    now=7000;
-    await h.pool.checkBackgroundExecution(id);
-    assert.equal((await h.pool.status()).background,'paused');
-    assert.equal((await h.pool.status()).ready,false);
-    assert.equal(h.pool.size,2,'A stopped timer neither closes tabs nor changes inspection capacity');
-    callbacks.shift()();
-    await h.pool.checkBackgroundExecution(id);
-    assert.equal((await h.pool.status()).ready,true,'The timer result makes Q ready without confirmation');
-    const checked=injections;
-    await h.pool.checkBackgroundExecution(id);
-    assert.equal(injections,checked,'Reuse a successful check, not a permanent heartbeat');
-    for(const tabId of [id,h.pool.acquire()])await h.browser.tabs.remove(tabId);
-    assert.equal((await h.pool.status()).background,'unchecked','Losing the pool invalidates its proof');
+    assert.ok(h.states.length>notifications,'Wake queued inspections even when readiness stays paused');
+    h.setBackgroundRuns(true);
+    assert.equal((await h.pool.prepare(1)).ready,true);
+    assert.equal(h.calls.filter(c=>c[0]==='create').length,created,'Borrow a slot instead of creating another tab');
+    assert.ok(h.states.filter(s=>s.ready).every(s=>s.available>0),'Publish success after returning the probe slot');
+    const probes=h.calls.filter(c=>c[0]==='probe').length;
+    await h.pool.prepare(1);
+    assert.equal(h.calls.filter(c=>c[0]==='probe').length,probes,'Reuse a successful check');
 }
-console.log('Passed: background readiness requires a running timer in an ordinary hidden page and is reused with the pool');
+{
+    const h=harness();
+    await h.pool.prepare();
+    h.pool.acquire();h.pool.acquire();
+    const icons=h.calls.filter(c=>c[0]==='update'&&c[2].url==='https://quer.ee/favicon.svg').length;
+    assert.equal((await h.pool.prepare(1)).background,'waiting');
+    assert.equal(h.pool.available,0,'Never steal a slot from an existing inspection');
+    assert.equal(h.calls.filter(c=>c[0]==='update'&&c[2].url==='https://quer.ee/favicon.svg').length,icons);
+}
+console.log('Passed: cached-only Q setup checks a borrowed slot, releases capacity and reuses success');
 
 const controller=readFileSync(new URL('../../src/js/queree/controller.js',import.meta.url),'utf8');
 const section=(from,to)=>controller.slice(controller.indexOf(from),controller.indexOf(to,controller.indexOf(from)));

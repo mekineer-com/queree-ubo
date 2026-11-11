@@ -718,7 +718,6 @@ async function completed(job, navigationId) {
         recovery = job.recovery;
     }
     if ( job.recovery?.reason !== undefined ) { return; }
-    if ( job.mobileTab === true ) { mobileTabs.checkBackgroundExecution(job.tabId); }
     let state;
     try {
         await browser.tabs.executeScript(job.tabId, {

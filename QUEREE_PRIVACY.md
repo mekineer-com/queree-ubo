@@ -22,6 +22,8 @@ On Android, Quer.ee uses reusable private background tabs. A Q on the search
 page blinks amber when setup is needed. Tapping it can activate an existing
 private tab, prepare inspection tabs and return to the search; otherwise it
 shows instructions. Firefox must allow Quer.ee to run in private browsing.
+Setup can load Quer.ee's tiny static icon in an owned private tab to check its
+background timer. This sends no search terms or result addresses.
 These tabs remain visible in the private tab list and share cookies, logins and
 site storage with other private tabs. They do not use normal browsing cookies.
 Quer.ee returns idle inspection tabs to its blank inspection page and keeps them

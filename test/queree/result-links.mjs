@@ -310,6 +310,8 @@ for ( const [ href, supported ] of [
             messaging: { send: () => new Promise(resolve => { reply = resolve; }) },
         },
         window: { addEventListener() {}, removeEventListener: name => removed.push(name) },
+        document: { addEventListener() {}, removeEventListener: name => removed.push(name) },
+        retryMobileInspection() {},
         browser: { runtime: { onMessage: {
             addListener() {}, removeListener: () => removed.push('message'),
         } } },
@@ -321,7 +323,7 @@ for ( const [ href, supported ] of [
     const pending = vm.runInNewContext(`(async () => { ${refresh} ${boot} })()`, context);
     shutdown();
     assert.equal(stopped, 1);
-    assert.deepEqual(removed, [ 'pageshow', 'message' ]);
+    assert.deepEqual(removed, [ 'pageshow', 'visibilitychange', 'message' ]);
     reply({ enabled: true, requireSingleDomain: true });
     await pending;
     assert.equal(synced, 0, 'A settings reply after shutdown cannot restart scanning');
@@ -457,6 +459,7 @@ const { syncSearchMode, onPageShow: restoredPage } = vm.runInNewContext(
         send: async () => { modeChanges.push('settings'); return { enabled: true }; },
     } },
     onMessage: () => modeChanges.push('received'),
+    retryMobileInspection() {},
     scheduleScan: () => modeChanges.push('scan'),
     });
 syncSearchMode();
@@ -1158,7 +1161,9 @@ for ( const background of [ 'unchecked', 'checking', 'paused' ] ) {
         vAPI:{messaging:{send:async()=>context.mobileInspection}},
     };
     const ui=vm.runInNewContext(source.slice(source.indexOf('    function showBackgroundSetup('),
-        source.indexOf('    function updateStatus('))+';({renderMobileInspection,setMobileInspection})',context);
+        source.indexOf('    function updateStatus('))+
+        source.slice(source.indexOf('    function retryMobileInspection('),source.indexOf('    function syncSearchMode('))+
+        ';({renderMobileInspection,setMobileInspection,retryMobileInspection})',context);
     ui.renderMobileInspection();
     assert.equal(context.mobileQ.dataset.needed,'true');
     if ( background === 'paused' ) {
@@ -1182,6 +1187,21 @@ for ( const background of [ 'unchecked', 'checking', 'paused' ] ) {
     await context.mobileQ.click();
     assert.ok(context.mobileHelp.textContent.includes(context.backgroundSettingsURL));
     assert.doesNotMatch(context.mobileHelp.textContent,/Settings address copied/);
+    context.enabled=true;
+    context.document.hidden=false;
+    let automatic=0;
+    context.navigator.clipboard.writeText=async()=>assert.fail('Returning from settings must not overwrite the clipboard');
+    context.vAPI.messaging.send=async()=>{
+        automatic++;
+        return {mobile:true,tabsReady:true,background:'running',ready:true};
+    };
+    context.mobileQ.disabled=true;
+    await ui.retryMobileInspection();
+    assert.equal(automatic,0,'The setup action ignores its own foreground return while busy');
+    context.mobileQ.disabled=false;
+    await ui.retryMobileInspection();
+    assert.equal(automatic,1);
+    assert.equal(context.mobileQ.dataset.needed,'false','Returning from settings reuses Q and turns it green');
 }
 console.log('Passed: amber Q copies setup instructions, tolerates denied clipboard and turns green automatically');
 for ( const ready of [ false, true ] ) {
@@ -1694,6 +1714,7 @@ for ( const restoring of [ false, true ] ) {
         enabled: true, requireSingleDomain: false, excludeAdvertisingSignals: true, excludeShoppingSignals: true, generation: 1, restoreGeneration: 0, running: false, rescan: false, shuttingDown: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         activeBatchId: undefined, scanTimer: undefined, panel: undefined,
+        mobileInspection: {mobile:false},
         activeItems: new Map(), recorded, processed,
         rememberDecision: (item, decision) => { recorded.set(item.url, decision); return false; },
         isGoogleImages: () => false,
@@ -1749,6 +1770,7 @@ for ( const phase of [ 'preparation', 'reply', 'presentation' ] ) {
         activeBatchId: undefined, scanTimer: undefined, summaryTimer: undefined,
         panel: undefined, status: undefined, style: undefined, toggle: undefined,
         observer: undefined, excludedVisible: false, hidingUnavailable: false,
+        mobileInspection: {mobile:false},
         activeItems: new Map(), recorded: new Map(), processed: new WeakSet(),
         rememberDecision: (item, decision) => { scanContext.recorded.set(item.url, decision); return false; },
         selectorReasons: new Map(), exclusionStylesheets: new Map(), appliedStylesheets: new Set(),
@@ -2187,7 +2209,7 @@ function recoveryFixture(targetURL = url) {
         commerce: async () => undefined,
         safety: () => [],
         record: (_job, verdict, reasons = []) => ({ verdict, reasons }),
-        scripts: [], scrolls: 0, cleanups: 0, detachments: 0, advertising: false, backgroundChecks: 0,
+        scripts: [], scrolls: 0, cleanups: 0, detachments: 0, advertising: false,
     };
     const target = {
         tabId: 1, started: true, finished: false, loaded: true,
@@ -2213,10 +2235,6 @@ function recoveryFixture(targetURL = url) {
             controller.indexOf('browser.tabs.onRemoved.addListener(')) +
         ';({ clearRecovery, resumeAfterChallenge, recoverBeforeFailure, candidateRecord, finish, completed, scheduleCompletion, cancelJobs, filterInspectionRequest, filterInspectionHeaders, inspectionRequestFinished })', {
             ...clock, URL, withoutTextDirective, domainFromHostname,
-            mobileTabs:{checkBackgroundExecution:()=>{
-                state.backgroundChecks++;
-                return new Promise(()=>{});
-            }},
             matchMalwareRequest: () => ({ result: 0 }),
             matchMalwareHeaders: () => ({ result: 0 }),
             malwareDecision: () => undefined, recheckMalwareResult: result => result,
@@ -2269,15 +2287,6 @@ function recoveryFixture(targetURL = url) {
         hooks.inspectionRequestFinished(event);
     };
     return { clock, results, handlers, state, job: target, hooks, request, fail };
-}
-
-{
-    const {hooks,job,state,results,clock}=recoveryFixture();
-    job.mobileTab=true;
-    await hooks.completed(job,job.navigationId);
-    await clock.advance(0);
-    assert.equal(state.backgroundChecks,1);
-    assert.equal(results[0].verdict,'candidate','A pending background diagnostic never delays or fails the inspection');
 }
 
 for ( const order of [ 'tabs-first', 'history-first' ] ) {
