@@ -711,9 +711,9 @@ for ( const mandatory of [ 'scam', 'adult_domain' ] ) {
 
 const controller = readFileSync(new URL('../../src/js/queree/controller.js', import.meta.url), 'utf8');
 const prepareStart = controller.indexOf('items.map(async rawItem => {', controller.indexOf('const prepared ='));
-const prepareEnd = controller.indexOf('\n        }));', prepareStart);
+const prepareEnd = controller.indexOf('\n    }));', prepareStart);
 assert(prepareStart !== -1 && prepareEnd > prepareStart);
-const prepareSource = controller.slice(prepareStart + 'items.map('.length, prepareEnd + '\n        }'.length);
+const prepareSource = controller.slice(prepareStart + 'items.map('.length, prepareEnd + '\n    }'.length);
 const savedStart = controller.indexOf('allItems.map(async item => {');
 const savedEnd = controller.indexOf('\n    }));', savedStart);
 assert(savedStart !== -1 && savedEnd > savedStart);
@@ -899,7 +899,7 @@ console.log('Passed: actual shared-reply callback preserves cross-search freshne
 const completionStart = controller.indexOf('result => {', controller.indexOf(
     '}).map(pending => Promise.resolve(pending).then('
 ));
-const completionEnd = controller.indexOf('\n        })));', completionStart) + '\n        }'.length;
+const completionEnd = controller.indexOf('\n    })));', completionStart) + '\n    }'.length;
 assert(completionStart !== -1 && completionEnd > completionStart);
 const completedResultSource = controller.slice(completionStart, completionEnd);
 const reportSource = controller.slice(controller.indexOf('const report = result => {'),

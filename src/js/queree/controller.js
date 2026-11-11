@@ -82,7 +82,7 @@ const scrollLimit = 20;
 const observationPeriod = 20000;
 const inspectionTimeout = 90000;
 const failureGrace = 10000;
-const batchTimeoutSlack = 10000;
+const queueStallTimeout = inspectionTimeout + 10000;
 const resourceCleanupTimeout = 5000;
 const maxSimultaneousInspections = 8;
 const maxAwaySearches = 2;
@@ -170,6 +170,7 @@ const decisionCache = createDecisionCache(cacheStorage, {
 
 const inspectionTabs = new Map();
 const pendingJobs = [];
+let queueTimer;
 const sourceJobs = new Map();
 const sourceStates = new Map();
 
@@ -874,11 +875,23 @@ async function start(job) {
 
 function dispatch() {
     const limit = settings().simultaneousInspections;
+    const activeBefore = activeJobs;
     while ( activeJobs < limit && pendingJobs.length !== 0 ) {
         if ( mobileTabs.android && mobileTabs.size !== 0 && mobileTabs.available === 0 ) { break; }
         const job = pendingJobs.shift();
         if ( job.finished ) { continue; }
         start(job);
+    }
+    if ( activeJobs !== activeBefore || pendingJobs.length === 0 ) {
+        clearTimeout(queueTimer);
+        queueTimer = undefined;
+    }
+    // FIFO bounds ordinary waits. Only give up if the queue stops moving.
+    if ( pendingJobs.length !== 0 ) {
+        queueTimer ??= setTimeout(( ) => {
+            queueTimer = undefined;
+            cancelJobs(pendingJobs.splice(0), 'inspection_queue_stalled');
+        }, queueStallTimeout);
     }
 }
 
@@ -1069,9 +1082,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
     const sourceGeneration = source.generation;
     const expectedPolicyGeneration = policyGeneration;
     const expectedMalwareGeneration = getMalwareGeneration();
-    let timedOut = false;
     const staleBatchReason = ( ) => {
-        if ( timedOut ) { return 'batch_timeout'; }
         if ( source.generation !== sourceGeneration ) { return 'source_changed'; }
         if ( settings().enabled === false ) { return 'filtering_disabled'; }
         if ( policyGeneration !== expectedPolicyGeneration ||
@@ -1152,173 +1163,161 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
     }
     const seen = new Map();
     const batchJobs = new Set();
-    const waves = Math.ceil(items.length / currentSettings.simultaneousInspections);
-    let batchTimer;
-    let results;
-    try {
-        const prepared = await Promise.all(items.map(async rawItem => {
-            const item = { ...rawItem, sharedCompatibility, contributionEpoch: getContributionEpoch() };
-            try {
-                const decision = malwareDecision(item);
-                if ( decision !== undefined ) { return { decision }; }
-            } catch (reason) {
-                return { decision: record(item, 'unresolved', [ {
-                    kind: 'malware_profile_unavailable', detail: String(reason),
-                } ]) };
-            }
-            const adultReasons = safetyExclusionReasons(item.url);
-            if ( adultReasons.length !== 0 ) {
-                const decision = record(item, 'exclude', adultReasons);
-                const observation = await decisionCache.getObservation(item.url, cacheFingerprint);
-                if ( observation?.verdict === 'exclude' ) {
-                    decision.cached = true;
-                    decision.observed_at = observation.observed_at;
-                }
-                return { decision, cacheDecision: true };
-            }
-            const source = sourceDecision(item.url, currentSettings.sourceControls);
-            const categorizedItem = {
-                ...item,
-                sourceCategories: source?.categories || [],
-            };
-            if ( item.sourceReasons?.length ) {
-                // An ad result is uninspected, but known destination controls still apply.
-                const reasons = [ ...item.sourceReasons ];
-                if ( source?.verdict !== undefined ) { reasons.push(...source.reasons); }
-                if ( categorizedItem.sourceCategories.includes('community_contribution') === false ) {
-                    reasons.push(...deterministicExclusionReasons(item.url));
-                    if ( listedSourceDomainReasons(item.url, shoppingDomainLists).length !== 0 ) {
-                        categorizedItem.shoppingSignals = true;
-                    }
-                }
-                return { decision: record(categorizedItem, 'exclude', reasons) };
-            }
-            if ( source?.verdict !== undefined ) {
-                return { decision: record(categorizedItem, source.verdict, source.reasons) };
-            }
-            const reasons = categorizedItem.sourceCategories.includes('community_contribution')
-                ? []
-                : deterministicExclusionReasons(item.url);
-            if ( reasons.length !== 0 ) {
-                const decision = record(categorizedItem, 'exclude', reasons);
-                const cacheDecision = item.contributionEpoch !== undefined;
-                if ( cacheDecision && await decisionCache.get(item.url, cacheFingerprint) === 'exclude' ) {
-                    decision.cached = true;
-                }
-                return { decision, cacheDecision };
-            }
-            return { item: categorizedItem };
-        }));
-        let adFailure;
-        if ( prepared.some(entry => entry.item !== undefined) ) {
-            try {
-                await prepareProfile(loadEngine(), profileDeadline);
-            } catch (reason) {
-                adFailure = String(reason);
-            }
+    const prepared = await Promise.all(items.map(async rawItem => {
+        const item = { ...rawItem, sharedCompatibility, contributionEpoch: getContributionEpoch() };
+        try {
+            const decision = malwareDecision(item);
+            if ( decision !== undefined ) { return { decision }; }
+        } catch (reason) {
+            return { decision: record(item, 'unresolved', [ {
+                kind: 'malware_profile_unavailable', detail: String(reason),
+            } ]) };
         }
-        const profileStaleReason = staleBatchReason();
-        if ( profileStaleReason !== undefined ) {
-            return merge(items.map(item => unavailable(item, profileStaleReason)));
+        const adultReasons = safetyExclusionReasons(item.url);
+        if ( adultReasons.length !== 0 ) {
+            const decision = record(item, 'exclude', adultReasons);
+            const observation = await decisionCache.getObservation(item.url, cacheFingerprint);
+            if ( observation?.verdict === 'exclude' ) {
+                decision.cached = true;
+                decision.observed_at = observation.observed_at;
+            }
+            return { decision, cacheDecision: true };
         }
-        batchTimer = setTimeout(( ) => {
-            timedOut = true;
-            cancelJobs(batchJobs, 'batch_timeout');
-        }, waves * inspectionTimeout + batchTimeoutSlack);
-        const shared = lookupSharedObservations(
-            adFailure === undefined ? prepared.filter(entry => entry.item).map(entry => entry.item.url) : [],
-            sharedCompatibility
-        );
-        shared.then(async hits => {
-            if ( staleBatchReason() !== undefined ) { return; }
-            const byURL = new Map(hits.map(hit => [ hit.url, hit ]));
-            for ( const job of batchJobs ) {
-                if ( job.finished ) { continue; }
-                const hit = byURL.get(normalizeShareableURL(job.url));
-                if ( hit === undefined ) { continue; }
-                let cached;
-                let generation;
-                do {
-                    // Include local completions queued while the read was awaiting.
-                    generation = decisionCache.writeGeneration;
-                    cached = await decisionCache.getObservation(job.url, cacheFingerprint);
-                    if ( staleBatchReason() !== undefined ) { return; }
-                    if ( job.finished ) { break; }
-                } while ( generation !== decisionCache.writeGeneration );
-                if ( job.finished ) { continue; }
-                const newer = cached !== undefined &&
-                    Date.parse(cached.observed_at) > Date.parse(hit.observed_at);
-                const observation = newer ? cached : hit;
-                if ( observation.verdict === 'candidate' && (
-                    typeof observation.shopping_signals !== 'boolean' ||
-                    (currentSettings.requireSingleDomain &&
-                        typeof observation.single_domain !== 'boolean')
-                ) ) { continue; }
-                const wasPaused = dispatchPaused;
-                dispatchPaused = true;
-                try {
-                    finish(job, {
-                        ...record(job, observation.verdict, observation.reasons || []),
-                        ...observation,
-                        observed_at: newer ? cached.observed_at : hit.observed_at,
-                        server_sourced: newer === false, cached: true,
-                    });
-                } finally {
-                    dispatchPaused = wasPaused;
-                    if ( wasPaused === false ) { dispatch(); }
+        const source = sourceDecision(item.url, currentSettings.sourceControls);
+        const categorizedItem = {
+            ...item,
+            sourceCategories: source?.categories || [],
+        };
+        if ( item.sourceReasons?.length ) {
+            // An ad result is uninspected, but known destination controls still apply.
+            const reasons = [ ...item.sourceReasons ];
+            if ( source?.verdict !== undefined ) { reasons.push(...source.reasons); }
+            if ( categorizedItem.sourceCategories.includes('community_contribution') === false ) {
+                reasons.push(...deterministicExclusionReasons(item.url));
+                if ( listedSourceDomainReasons(item.url, shoppingDomainLists).length !== 0 ) {
+                    categorizedItem.shoppingSignals = true;
                 }
             }
-        }).catch(( ) => { });
-        results = await Promise.all(prepared.map(async entry => {
-            const staleReason = staleBatchReason();
-            if ( staleReason !== undefined ) {
-                return record(entry.item || entry.decision, 'unresolved', [ {
-                    kind: staleReason,
-                } ]);
+            return { decision: record(categorizedItem, 'exclude', reasons) };
+        }
+        if ( source?.verdict !== undefined ) {
+            return { decision: record(categorizedItem, source.verdict, source.reasons) };
+        }
+        const reasons = categorizedItem.sourceCategories.includes('community_contribution')
+            ? []
+            : deterministicExclusionReasons(item.url);
+        if ( reasons.length !== 0 ) {
+            const decision = record(categorizedItem, 'exclude', reasons);
+            const cacheDecision = item.contributionEpoch !== undefined;
+            if ( cacheDecision && await decisionCache.get(item.url, cacheFingerprint) === 'exclude' ) {
+                decision.cached = true;
             }
-            if ( entry.decision ) {
-                if ( entry.cacheDecision && entry.decision.cached !== true ) {
-                    decisionCache.put([ entry.decision ], cacheFingerprint).catch(( ) => { });
-                }
-                return entry.decision;
-            }
-            const item = entry.item;
-            if ( adFailure !== undefined ) { return unavailable(item, 'profile_unavailable', adFailure); }
-            let pending = seen.get(item.url);
-            if ( pending === undefined ) {
-                const epoch = normalizeShareableURL(item.url) === undefined
-                    ? undefined
-                    : getContributionEpoch();
-                pending = enqueue(sourceTabId, sourceTab.windowId, {
-                    ...item,
-                    captureDocument: epoch !== undefined,
-                    contributionEpoch: epoch,
-                    sourceControls: currentSettings.sourceControls,
-                }, batchJobs);
-                seen.set(item.url, pending);
-                pending.then(result => decisionCache.put([ {
-                    url: result.url,
-                    verdict: result.verdict,
-                    observed_at: result.observed_at,
-                    reasons: result.reasons,
-                    single_domain: result.single_domain,
-                    shopping_signals: result.shopping_signals,
-                } ], cacheFingerprint)).catch(( ) => { });
-            }
-            return pending.then(result => ({ ...result, id: item.id }));
-        }).map(pending => Promise.resolve(pending).then(result => {
-            result = recheckMalwareResult(result);
-            if ( result.cached !== true &&
-                result.reasons?.some(reason => reason.kind === 'search_advertising') !== true ) {
-                enqueueObservations([ result ]).catch(( ) => { });
-            }
-            return report(result);
-        })));
-    } finally {
-        clearTimeout(batchTimer);
+            return { decision, cacheDecision };
+        }
+        return { item: categorizedItem };
+    }));
+    let adFailure;
+    if ( prepared.some(entry => entry.item !== undefined) ) {
+        try {
+            await prepareProfile(loadEngine(), profileDeadline);
+        } catch (reason) {
+            adFailure = String(reason);
+        }
     }
-    results = results.map(recheckMalwareResult);
-    return merge(results.map(result => {
+    const profileStaleReason = staleBatchReason();
+    if ( profileStaleReason !== undefined ) {
+        return merge(items.map(item => unavailable(item, profileStaleReason)));
+    }
+    const shared = lookupSharedObservations(
+        adFailure === undefined ? prepared.filter(entry => entry.item).map(entry => entry.item.url) : [],
+        sharedCompatibility
+    );
+    shared.then(async hits => {
+        if ( staleBatchReason() !== undefined ) { return; }
+        const byURL = new Map(hits.map(hit => [ hit.url, hit ]));
+        for ( const job of batchJobs ) {
+            if ( job.finished ) { continue; }
+            const hit = byURL.get(normalizeShareableURL(job.url));
+            if ( hit === undefined ) { continue; }
+            let cached;
+            let generation;
+            do {
+                // Include local completions queued while the read was awaiting.
+                generation = decisionCache.writeGeneration;
+                cached = await decisionCache.getObservation(job.url, cacheFingerprint);
+                if ( staleBatchReason() !== undefined ) { return; }
+                if ( job.finished ) { break; }
+            } while ( generation !== decisionCache.writeGeneration );
+            if ( job.finished ) { continue; }
+            const newer = cached !== undefined &&
+                Date.parse(cached.observed_at) > Date.parse(hit.observed_at);
+            const observation = newer ? cached : hit;
+            if ( observation.verdict === 'candidate' && (
+                typeof observation.shopping_signals !== 'boolean' ||
+                (currentSettings.requireSingleDomain &&
+                    typeof observation.single_domain !== 'boolean')
+            ) ) { continue; }
+            const wasPaused = dispatchPaused;
+            dispatchPaused = true;
+            try {
+                finish(job, {
+                    ...record(job, observation.verdict, observation.reasons || []),
+                    ...observation,
+                    observed_at: newer ? cached.observed_at : hit.observed_at,
+                    server_sourced: newer === false, cached: true,
+                });
+            } finally {
+                dispatchPaused = wasPaused;
+                if ( wasPaused === false ) { dispatch(); }
+            }
+        }
+    }).catch(( ) => { });
+    const results = await Promise.all(prepared.map(async entry => {
+        const staleReason = staleBatchReason();
+        if ( staleReason !== undefined ) {
+            return record(entry.item || entry.decision, 'unresolved', [ {
+                kind: staleReason,
+            } ]);
+        }
+        if ( entry.decision ) {
+            if ( entry.cacheDecision && entry.decision.cached !== true ) {
+                decisionCache.put([ entry.decision ], cacheFingerprint).catch(( ) => { });
+            }
+            return entry.decision;
+        }
+        const item = entry.item;
+        if ( adFailure !== undefined ) { return unavailable(item, 'profile_unavailable', adFailure); }
+        let pending = seen.get(item.url);
+        if ( pending === undefined ) {
+            const epoch = normalizeShareableURL(item.url) === undefined
+                ? undefined
+                : getContributionEpoch();
+            pending = enqueue(sourceTabId, sourceTab.windowId, {
+                ...item,
+                captureDocument: epoch !== undefined,
+                contributionEpoch: epoch,
+                sourceControls: currentSettings.sourceControls,
+            }, batchJobs);
+            seen.set(item.url, pending);
+            pending.then(result => decisionCache.put([ {
+                url: result.url,
+                verdict: result.verdict,
+                observed_at: result.observed_at,
+                reasons: result.reasons,
+                single_domain: result.single_domain,
+                shopping_signals: result.shopping_signals,
+            } ], cacheFingerprint)).catch(( ) => { });
+        }
+        return pending.then(result => ({ ...result, id: item.id }));
+    }).map(pending => Promise.resolve(pending).then(result => {
+        result = recheckMalwareResult(result);
+        if ( result.cached !== true &&
+            result.reasons?.some(reason => reason.kind === 'search_advertising') !== true ) {
+            enqueueObservations([ result ]).catch(( ) => { });
+        }
+        return report(result);
+    })));
+    return merge(results.map(recheckMalwareResult).map(result => {
         const visible = { ...result };
         delete visible.document;
         delete visible.document_error;

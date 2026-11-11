@@ -79,7 +79,7 @@ const startupSettings = {
     ...JSON.parse(process.env.QUEREE_TEST_STARTUP_SETTINGS || '{}'),
     ...(malwareOnly ? { selectedFilterLists: [], autoUpdate: false } : {}),
 };
-const batchTimeoutSlack = 10000;
+const inspectionCleanupAllowance = 10000;
 
 let slowActive = 0;
 let maxSlowActive = 0;
@@ -1216,7 +1216,6 @@ try {
         for ( const [ from, to ] of [
             [ 'const observationPeriod = 20000;', 'const observationPeriod = 2000;' ],
             [ 'const inspectionTimeout = 90000;', 'const inspectionTimeout = 6000;' ],
-            [ 'const batchTimeoutSlack = 10000;', 'const batchTimeoutSlack = 1000;' ],
             [ 'const settleDelay = 3000;', 'const settleDelay = 250;' ],
             [ 'const scrollInterval = 750;', 'const scrollInterval = 100;' ],
             [ 'const scrollLimit = 20;', 'const scrollLimit = 3;' ],
@@ -1589,7 +1588,7 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         throw new Error(`Single-domain resource requests missing or link followed: ${JSON.stringify(Object.fromEntries(singleDomainVisits))}`);
     }
     for ( const response of singleDomainResources ) { response.end('window.fixtureResourceLoaded = true;'); }
-    await waitForResults(endpoint, session, inspectionTimeout + batchTimeoutSlack);
+    await waitForResults(endpoint, session, inspectionTimeout + inspectionCleanupAllowance);
     const completed = await waitForValue(endpoint, session, stateScript, state =>
         state.status === '2 hidden, 1 unresolved' &&
         state.results.every(result => result.hidden === ['external', 'unknown'].includes(result.kind)) &&
@@ -2102,7 +2101,7 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
     await navigate(endpoint, session, `${origin}/search-readiness`);
     const readinessTimeout =
         Math.ceil(Object.keys(readinessExpected).length / readinessConcurrency) *
-        inspectionTimeout + batchTimeoutSlack + 10000;
+        (inspectionTimeout + inspectionCleanupAllowance) + 10000;
     await waitForResults(endpoint, session, readinessTimeout);
     const readiness = await execute(endpoint, session, `
         return Object.fromEntries(Array.from(document.querySelectorAll('[id^="ready-"]'), node => [

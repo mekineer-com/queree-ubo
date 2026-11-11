@@ -1588,12 +1588,10 @@ for ( const single_domain of [ false, true ] ) {
     assert.deepEqual(refreshes, [ false ], 'New measurement replaces the old unconfirmed hiding/label');
     assert.equal(context.recorded.get(item.url).single_domain, single_domain);
 }
-assert.match(controller, /cancelJobs\(batchJobs, 'batch_timeout'\)/);
 const inspectionBatch = controller.slice(
     sourcePosition(controller, 'export async function inspectResults('),
     sourcePosition(controller, 'export function isInspectionTab(')
 );
-assert.match(inspectionBatch, /timedOut = true;\s*cancelJobs\(batchJobs, 'batch_timeout'\)/);
 assert.match(inspectionBatch, /source\.generation !== sourceGeneration/);
 assert.match(inspectionBatch, /policyGeneration !== expectedPolicyGeneration/);
 assert.ok(
@@ -1602,7 +1600,7 @@ assert.ok(
     sourcePosition(inspectionBatch, 'pending = enqueue('),
     'Stale batches must be rejected after cache lookup and before tab creation'
 );
-console.log('Passed: tab setup and the whole batch have completion deadlines');
+console.log('Passed: stale batches cannot start new inspections');
 assert.match(
     source,
     /\$\{progressCompleted\} of \$\{progressTotal\} results inspected/
@@ -1804,7 +1802,7 @@ console.log('Passed: stale scan completions preserve the replacement across ever
     lifecycle.updateSourceLocation(1, searchURL + '&sei=navigation-token');
     assert.equal(original.awayAt, undefined);
     assert.equal(original.generation, 0, 'Back must not cancel existing jobs');
-    settle([ { verdict: 'unresolved', reasons: [ { kind: 'batch_timeout' } ] } ]);
+    settle([ { verdict: 'unresolved', reasons: [ { kind: 'incomplete_load' } ] } ]);
     const results = await first;
     assert.equal(await reattached, results);
     assert.equal(await lifecycle.inspectResults(1, [], 'batch-1'), results,
@@ -2067,6 +2065,58 @@ function recoveryClock() {
     };
 }
 
+for ( const stalled of [ false, true ] ) {
+    const clock = recoveryClock();
+    const results = new Map();
+    const jobs = [1, 2, 2].map((sourceTabId, id) => ({
+        id, sourceTabId, url, started: false, finished: false,
+        resolve: result => results.set(id, result),
+    }));
+    const context = {
+        ...clock, pendingJobs: jobs.slice(), activeJobs: 0, dispatchPaused: false, queueTimer: undefined,
+        settings: () => ({ simultaneousInspections: 1 }),
+        mobileTabs: { android: true, size: 1, available: 1, acquire: () => 10 },
+        inspectionTabs: new Map(), browser: { tabs: { update: async () => {} } },
+        clearRecovery() {}, detachFromSource() {},
+        record: (_job, verdict, reasons) => ({ verdict, reasons }),
+        finalizeJobResources: job => {
+            if ( job.started === false ) { return Promise.resolve(true); }
+            return new Promise(resolve => clock.setTimeout(() => {
+                if ( stalled === false ) {
+                    context.activeJobs -= 1;
+                    dispatch();
+                }
+                resolve(!stalled);
+            }, 5000));
+        },
+    };
+    const dispatch = vm.runInNewContext(
+        controller.slice(controller.indexOf('const inspectionTimeout'), controller.indexOf('const resourceCleanupTimeout')) +
+        controller.slice(controller.indexOf('function finish('), controller.indexOf('function scheduleCompletion(')) +
+        controller.slice(controller.indexOf('async function start('), controller.indexOf('function enqueue(')) +
+        controller.slice(controller.indexOf('function cancelJobs('), controller.indexOf('function cancelSource(')) +
+        ';dispatch', context);
+    dispatch();
+    await clock.advance(100000);
+    if ( stalled ) {
+        assert.equal(results.get(1).reasons[0].kind, 'inspection_queue_stalled');
+        assert.equal(results.get(2).reasons[0].kind, 'inspection_queue_stalled');
+        assert.equal(context.activeJobs, 1, 'A stalled queue never frees an occupied slot');
+        assert.equal(jobs[1].started, false);
+    } else {
+        assert.equal(jobs[1].started, true, 'The second search starts after the first slot is released');
+        assert.equal(jobs[1].finished, false, 'Queue time does not shorten an inspection');
+        assert.equal(jobs[2].started, false, 'Only one inspection occupies the slot');
+        await clock.advance(84999);
+        assert.equal(jobs[1].finished, false, 'The second search gets its full 90 seconds');
+        await clock.advance(100001);
+        assert.equal(results.size, 3);
+        assert.ok([...results.values()].every(result => result.reasons[0].kind === 'incomplete_load'));
+    }
+    assert.equal(clock.timers.size, 0);
+}
+console.log('Passed: overlapping searches get full per-page deadlines; stalled queues still finish');
+
 function recoveryFixture(targetURL = url) {
     const clock = recoveryClock();
     const results = [];
@@ -2092,7 +2142,7 @@ function recoveryFixture(targetURL = url) {
         scrollDone: true, resolve: result => results.push(result),
     };
     const hooks = vm.runInNewContext(
-        controller.slice(controller.indexOf('const settleDelay'), controller.indexOf('const batchTimeoutSlack')) +
+        controller.slice(controller.indexOf('const settleDelay'), controller.indexOf('const queueStallTimeout')) +
         controller.slice(controller.indexOf('const challengeTitle'), controller.indexOf('const shoppingDomainLists')) +
         controller.slice(controller.indexOf('function clearRecovery('), controller.indexOf('async function advanceScroll(')) +
         candidateRecordCode +
@@ -3338,7 +3388,7 @@ const bundledContext = {
     lookupSharedObservations: async () => [],
     dispatchPaused: false, dispatch() {},
     setTimeout: () => 1, clearTimeout() {},
-    inspectionTimeout: 90000, batchTimeoutSlack: 10000,
+    inspectionTimeout: 90000,
 };
 const inspectBundled = vm.runInNewContext(controller.slice(
     controller.indexOf('export async function inspectResults(') + 'export '.length,
@@ -3424,9 +3474,7 @@ for ( const flags of [
 }
 console.log('Passed: full candidate cache reuse requires a Shopping signals observation');
 {
-    let expire;
     const queued = [];
-    bundledContext.setTimeout = callback => { expire = callback; return 1; };
     bundledContext.deterministicExclusionReasons = () => {
         assert.fail('Known social platforms skip deterministic commercial exclusions');
     };
@@ -3442,22 +3490,17 @@ console.log('Passed: full candidate cache reuse requires a Shopping signals obse
         queued.push(job);
         jobs.add(job);
     });
-    bundledContext.cancelJobs = (jobs, kind) => {
-        for ( const job of jobs ) {
-            job.resolve({ ...job.item, verdict: 'unresolved', reasons: [ { kind } ] });
-        }
-    };
     const pending = inspectBundledAgain();
     await new Promise(resolve => setTimeout(resolve, 0));
     assert.equal(queued.length, 1);
     assert.equal(classifications, 1, 'Queueing reuses the initial source classification');
     assert.deepEqual(Array.from(queued[0].item.sourceCategories), [ 'community_contribution' ]);
-    expire();
+    queued[0].resolve({ ...queued[0].item, verdict: 'unresolved', reasons: [ { kind: 'incomplete_load' } ] });
     const result = await pending;
     assert.equal(result[0].verdict, 'unresolved');
-    assert.equal(result[0].reasons[0].kind, 'batch_timeout');
+    assert.equal(result[0].reasons[0].kind, 'incomplete_load');
     assert.equal(await inspectBundled(1, [bundledItem], `bundled-batch-${bundledBatch}`), result);
-    assert.equal(queued.length, 1, 'Returning to an expired search does not restart it');
+    assert.equal(queued.length, 1, 'Returning to a completed search does not restart it');
 
     const tabLookups = [];
     bundledContext.browser.tabs.get = async id => {
@@ -3481,12 +3524,11 @@ console.log('Passed: full candidate cache reuse requires a Shopping signals obse
     assert.equal(queued[1].sourceWindowId, 23, 'Inspection uses the source tab window, not a supplied window ID');
     assert.equal(bundledContext.sourceStates.get(sender.tabId).pageURL,
         'https://www.google.com/search?q=current', 'Use the live tab URL, not the stale port URL');
-    expire();
+    queued[1].resolve({ ...queued[1].item, verdict: 'candidate' });
     await inspection;
     assert.equal(messageResult[0].id, bundledItem.id);
-    assert.equal(messageResult[0].reasons[0].kind, 'batch_timeout');
+    assert.equal(messageResult[0].verdict, 'candidate');
 }
-console.log('Passed: whole-search timeout settles queued work and survives reconnection');
 console.log('Passed: actual message handler resolves inspection tab/window and search URL from sender identity');
 
 const sourceCode = controller.slice(
@@ -3514,9 +3556,9 @@ const safetyExclusions = vm.runInNewContext(sourceCode + ';safetyExclusionReason
     scamDomainLists: domainIndexData.categories.scam_domain,
 });
 const safetyPrepareStart = controller.indexOf('items.map(async rawItem => {', controller.indexOf('const prepared ='));
-const safetyPrepareEnd = controller.indexOf('\n        }));', safetyPrepareStart);
+const safetyPrepareEnd = controller.indexOf('\n    }));', safetyPrepareStart);
 const safetyPrepareCode = controller.slice(safetyPrepareStart + 'items.map('.length,
-    safetyPrepareEnd + '\n        }'.length);
+    safetyPrepareEnd + '\n    }'.length);
 for ( const [ url, kind ] of [
     [ 'https://goodilmp.click/article', 'scam' ],
     [ 'https://sub.goodilmp.click/article', 'scam' ],
