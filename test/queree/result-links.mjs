@@ -1888,6 +1888,7 @@ console.log('Passed: stale scan completions preserve the replacement across ever
             controller.indexOf('function resetProfile(')) +
         ';({ inspectResults, updateSourceLocation, cancelSource })', {
             sourceStates, sourceJobs, maxAwaySearches: 2, policyGeneration: 0,
+            profileRefresh: undefined, pendingProfileUpdate: undefined,
             getMalwareGeneration: () => 0,
             inspectionTabs: new Map(), µb: { isReadyPromise: Promise.resolve() },
             mobileTabs: { android: false, initialize: async () => {} },
@@ -3480,6 +3481,7 @@ const bundledUploads = [];
 let bundledFingerprint = 'first-policy';
 const bundledContext = {
     URL,
+    profileRefresh: undefined,
     mobileTabs: { android: false, initialize: async () => {} },
     inspectionTabs: new Map(), µb: { isReadyPromise: Promise.resolve() },
     setInspectionHistoryEnabled() {},

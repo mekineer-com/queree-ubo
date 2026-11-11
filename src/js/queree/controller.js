@@ -179,6 +179,8 @@ let dispatchPaused = false;
 let engineReady;
 let policyGeneration = 0;
 let profile;
+let pendingProfileUpdate;
+let profileRefresh;
 
 function now() {
     return new Date().toISOString();
@@ -1021,6 +1023,7 @@ export async function inspectResults(
                 : 'private_window_unsupported',
         } ]));
     }
+    while ( profileRefresh !== undefined ) { await profileRefresh; }
     const pageURL = searchPageURL(sourceTab.url);
     const previous = sourceStates.get(sourceTabId);
     if (
@@ -1699,19 +1702,35 @@ function updateSourceLocation(tabId, url) {
 }
 
 function releaseIdleProfile() {
-    if ( settings().enabled ) { return; }
     for ( const source of sourceStates.values() ) {
         if ( source.pending ) { return; }
     }
-    resetMalwareEngine();
-    resetProfile('filtering_disabled');
+    if ( settings().enabled === false ) {
+        pendingProfileUpdate = undefined;
+        resetMalwareEngine();
+        resetProfile('filtering_disabled');
+        return;
+    }
+    if ( profileRefresh !== undefined || pendingProfileUpdate === undefined ) { return; }
+    const message = pendingProfileUpdate;
+    pendingProfileUpdate = undefined;
+    // No batch can use a frame while it is being replaced.
+    profileRefresh = Promise.allSettled([ refreshProfile(message), refreshMalwareEngine(message) ])
+        .then(results => {
+            for ( const result of results ) {
+                if ( result.status === 'rejected' ) {
+                    console.error('Quer.ee could not refresh inspection profiles', result.reason);
+                }
+            }
+        }).finally(() => {
+            profileRefresh = undefined;
+            releaseIdleProfile();
+        });
 }
 
-function cancelInspectionJobs(kind, detail = '', keepMalwareGeneration) {
+function cancelInspectionJobs(kind, detail = '') {
     const jobs = new Set();
-    for ( const [ tabId, source ] of sourceJobs ) {
-        if ( keepMalwareGeneration !== undefined &&
-            sourceStates.get(tabId)?.malwareGeneration === keepMalwareGeneration ) { continue; }
+    for ( const source of sourceJobs.values() ) {
         for ( const job of source ) { jobs.add(job); }
     }
     cancelJobs(jobs, kind, detail);
@@ -1892,20 +1911,8 @@ browser.storage.onChanged.addListener((changes, area) => {
 
 onBroadcast(message => {
     if ( message.what === 'staticFilteringDataChanged' ) {
-        refreshProfile(message);
-        refreshMalwareEngine(message).then(changed => {
-            if ( changed === false ) { return; }
-            cancelInspectionJobs('malware_profile_updated', '', getMalwareGeneration());
-        }).catch(() => {
-            resetMalwareEngine();
-            cancelInspectionJobs('malware_profile_unavailable');
-        });
-    }
-});
-
-assets.addObserver((topic, { assetKey }) => {
-    if ( topic === 'before-asset-cache-write' && requiredMalwareLists.includes(assetKey) ) {
-        cancelInspectionJobs('malware_profile_updated');
+        pendingProfileUpdate = message;
+        releaseIdleProfile();
     }
 });
 
