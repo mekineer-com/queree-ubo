@@ -112,7 +112,7 @@ export async function getMobileInspectionState() {
 export async function prepareMobileInspections(sourceId) {
     await µb.isReadyPromise;
     const tab = await browser.tabs.get(sourceId).catch(() => undefined);
-    if ( tab?.incognito !== false ||
+    if ( tab?.incognito !== false || tab.active !== true ||
         /^https:\/\/(?:www\.google\.com(?:\.pe)?|www\.bing\.com)\//.test(tab.url) === false ) {
         return { problem: 'source_unavailable' };
     }

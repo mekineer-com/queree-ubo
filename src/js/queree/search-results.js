@@ -459,11 +459,7 @@
         if ( mobileQ === undefined || mobileQ.disabled ) { return; }
         const button = mobileQ;
         const help = mobileHelp;
-        if ( mobileInspection.ready ) {
-            help.textContent = 'Inspection tabs are ready. Keep them open for future searches.';
-            help.hidden = !help.hidden;
-            return;
-        }
+        setMobileInspection({ ...mobileInspection, ready: false, background: 'unchecked' });
         const copied = copySettings
             ? navigator.clipboard.writeText(backgroundSettingsURL).then(() => true, () => false)
             : Promise.resolve(backgroundSettingsCopied);
@@ -996,7 +992,7 @@
 
     function retryMobileInspection() {
         if ( enabled && document.hidden === false && mobileInspection.tabsReady &&
-            mobileInspection.ready !== true && mobileInspection.background !== 'unchecked' ) {
+            (mobileInspection.background === 'unchecked' || mobileInspection.background === 'waiting') ) {
             return prepareMobileInspection(false);
         }
     }

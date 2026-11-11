@@ -7,7 +7,7 @@ function event() {
     const listeners = new Set();
     return {
         addListener: f => listeners.add(f), removeListener: f => listeners.delete(f),
-        emit: (...args) => { for (const f of [...listeners]) f(...args); },
+        emit: (...args) => Promise.all([...listeners].map(f=>f(...args))),
     };
 }
 
@@ -126,8 +126,13 @@ console.log('Passed: Android setup, reuse, capacity, idle recovery, permission/n
     assert.equal(h.calls.filter(c=>c[0]==='create').length,created,'Borrow a slot instead of creating another tab');
     assert.ok(h.states.filter(s=>s.ready).every(s=>s.available>0),'Publish success after returning the probe slot');
     const probes=h.calls.filter(c=>c[0]==='probe').length;
-    await h.pool.prepare(1);
-    assert.equal(h.calls.filter(c=>c[0]==='probe').length,probes,'Reuse a successful check');
+    h.setBackgroundRuns(false);
+    assert.equal((await h.pool.prepare(1)).background,'paused','A new check must discard the previous pass');
+    assert.equal(h.calls.filter(c=>c[0]==='probe').length,probes+1);
+    assert.ok(h.states.slice(-3).some(s=>s.background==='unchecked'),'The old pass is cleared before testing');
+    const freshProbes=h.calls.filter(c=>c[0]==='probe').length;
+    await h.pool.prepare();
+    assert.equal(h.calls.filter(c=>c[0]==='probe').length,freshProbes,'Private-tab discovery alone does not navigate the browser');
 }
 {
     const h=harness();
@@ -138,10 +143,53 @@ console.log('Passed: Android setup, reuse, capacity, idle recovery, permission/n
     assert.equal(h.pool.available,0,'Never steal a slot from an existing inspection');
     assert.equal(h.calls.filter(c=>c[0]==='update'&&c[2].url==='https://quer.ee/favicon.svg').length,icons);
 }
-console.log('Passed: cached-only Q setup checks a borrowed slot, releases capacity and reuses success');
+console.log('Passed: cached-only Q setup releases its slot and invalidates the previous pass before retesting');
+
+for ( const settingsURL of [
+    'about:config?filter=dom.suspend_inactive.enabled',
+    'chrome://geckoview/content/config.xhtml?filter=dom.suspend_inactive.enabled',
+] ) {
+    const h=harness({backgroundRuns:false});
+    await h.pool.prepare(1);
+    const probes=h.calls.filter(c=>c[0]==='probe').length;
+    await h.browser.tabs.onActivated.emit({tabId:1});
+    await h.browser.tabs.onUpdated.emit(1,{status:'complete'});
+    assert.equal(h.calls.filter(c=>c[0]==='probe').length,probes,'Ordinary tab returns and reloads do not retest');
+    h.current.get(1).url=settingsURL;
+    await h.browser.tabs.onUpdated.emit(1,{status:'complete'});
+    h.setBackgroundRuns(true);
+    h.current.get(1).url='https://www.google.com/search?q=test';
+    await h.browser.tabs.onUpdated.emit(1,{status:'complete'});
+    assert.equal((await h.pool.status()).ready,true,'Returning from Q settings retests without confirmation');
+    assert.equal(h.calls.filter(c=>c[0]==='probe').length,probes+1);
+    await h.browser.tabs.onActivated.emit({tabId:1});
+    await h.browser.tabs.onUpdated.emit(1,{status:'complete'});
+    assert.equal(h.calls.filter(c=>c[0]==='probe').length,probes+1,'A saved pass survives ordinary navigation');
+    h.setBackgroundRuns(false);
+    h.current.get(1).url=settingsURL;
+    await h.browser.tabs.onUpdated.emit(1,{status:'complete'});
+    h.current.get(1).url='https://www.google.com/search?q=test';
+    await h.browser.tabs.onUpdated.emit(1,{status:'complete'});
+    assert.equal(h.calls.filter(c=>c[0]==='probe').length,probes+1,'Settings outside Q instructions need a manual retest');
+    assert.equal((await h.pool.prepare(1)).ready,false,'Manual Q retesting clears the saved pass');
+}
+console.log('Passed: only Q settings returns and explicit Q requests retest; ordinary navigation keeps the pass');
 
 const controller=readFileSync(new URL('../../src/js/queree/controller.js',import.meta.url),'utf8');
 const section=(from,to)=>controller.slice(controller.indexOf(from),controller.indexOf(to,controller.indexOf(from)));
+{
+    let source={incognito:false,active:true,url:'https://www.google.com/search?q=test'};
+    const calls=[];
+    const prepare=vm.runInNewContext(section('export async function prepareMobileInspections(',
+        'const commerceConfidence').replace('export ', '')+';prepareMobileInspections',{
+        µb:{isReadyPromise:Promise.resolve()},browser:{tabs:{get:async()=>source}},
+        mobileTabs:{prepare:async id=>{calls.push(id);return {ready:true};}},
+    });
+    assert.equal((await prepare(1)).ready,true);
+    source={...source,active:false};
+    assert.equal((await prepare(2)).problem,'source_unavailable');
+    assert.deepEqual(calls,[1],'Opening an inactive search must not switch the user into private tabs');
+}
 {
     const seen=[], jobs=new Map();
     const context={

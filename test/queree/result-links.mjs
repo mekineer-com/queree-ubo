@@ -1189,6 +1189,7 @@ for ( const background of [ 'unchecked', 'checking', 'paused' ] ) {
     assert.doesNotMatch(context.mobileHelp.textContent,/Settings address copied/);
     context.enabled=true;
     context.document.hidden=false;
+    ui.setMobileInspection({mobile:true,tabsReady:true,background:'paused',ready:false});
     let automatic=0;
     context.navigator.clipboard.writeText=async()=>assert.fail('Returning from settings must not overwrite the clipboard');
     context.vAPI.messaging.send=async()=>{
@@ -1200,8 +1201,16 @@ for ( const background of [ 'unchecked', 'checking', 'paused' ] ) {
     assert.equal(automatic,0,'The setup action ignores its own foreground return while busy');
     context.mobileQ.disabled=false;
     await ui.retryMobileInspection();
-    assert.equal(automatic,1);
-    assert.equal(context.mobileQ.dataset.needed,'false','Returning from settings reuses Q and turns it green');
+    assert.equal(automatic,0,'A plain tab return while paused must not start another test');
+    ui.setMobileInspection({mobile:true,tabsReady:true,background:'unchecked',ready:false});
+    await ui.retryMobileInspection();
+    assert.equal(automatic,1,'An untested initial setup runs once');
+    assert.equal(context.mobileQ.dataset.needed,'false');
+    await ui.retryMobileInspection();
+    assert.equal(automatic,1,'Ordinary loads and tab switches retain the pass');
+    context.navigator.clipboard.writeText=async value=>{copied.push(value);};
+    await context.mobileQ.click();
+    assert.equal(automatic,2,'A green Q can be tapped for a genuine manual retest');
 }
 console.log('Passed: amber Q copies setup instructions, tolerates denied clipboard and turns green automatically');
 for ( const ready of [ false, true ] ) {

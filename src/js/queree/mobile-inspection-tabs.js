@@ -14,6 +14,7 @@ export function createMobileInspectionTabs({ browser, enabled, limit, changed })
     let preparing;
     let published;
     let background = 'unchecked';
+    let settingsReturn;
 
     function state() {
         const tabsReady = tabs.size !== 0;
@@ -48,12 +49,17 @@ export function createMobileInspectionTabs({ browser, enabled, limit, changed })
         await initialize();
         if ( android === false || enabled() === false ) { return state(); }
         if ( preparing !== undefined ) { return preparing; }
+        let source;
         preparing = (async ( ) => {
             if ( await browser.extension.isAllowedIncognitoAccess() === false ) {
                 return { ...state(), problem: 'private_permission_needed' };
             }
+            if ( sourceId !== undefined ) {
+                source = await browser.tabs.get(sourceId);
+                background = 'unchecked';
+            }
             const current = await refresh();
-            if ( tabs.size >= limit() && (sourceId === undefined || background === 'running') ) { return state(); }
+            if ( tabs.size >= limit() && sourceId === undefined ) { return state(); }
             const target = current.find(tab => tab.incognito && tab.active) ||
                 current.find(tab => tab.incognito);
             if ( target === undefined ) { return { ...state(), problem: 'private_tab_needed' }; }
@@ -88,7 +94,7 @@ export function createMobileInspectionTabs({ browser, enabled, limit, changed })
                     await new Promise(resolve => setTimeout(resolve, 500));
                     await release(tab.id);
                 }
-                if ( enabled() && sourceId !== undefined && background !== 'running' ) {
+                if ( enabled() && sourceId !== undefined ) {
                     probeId = acquire();
                     background = probeId === undefined ? 'waiting' : 'checking';
                     if ( probeId !== undefined ) {
@@ -120,6 +126,10 @@ export function createMobileInspectionTabs({ browser, enabled, limit, changed })
             return tabs.size === 0 ? { ...state(), problem: 'private_tab_needed' } : state();
         })().finally(( ) => {
             preparing = undefined;
+            if ( source !== undefined ) {
+                settingsReturn = background === 'paused'
+                    ? { id: source.id, url: source.url, visited: false } : undefined;
+            }
             // A setup slot can be freed without a readiness change; wake waiting inspections.
             changed(state());
         });
@@ -132,17 +142,31 @@ export function createMobileInspectionTabs({ browser, enabled, limit, changed })
             android = os === 'android';
             if ( android === false ) { return; }
             const check = async id => {
-                if ( enabled() === false || preparing !== undefined || tabs.size >= limit() ) { return; }
+                if ( enabled() === false || preparing !== undefined ||
+                    (settingsReturn === undefined && tabs.size >= limit()) ) { return; }
                 const tab = await browser.tabs.get(id).catch(( ) => undefined);
+                // Ordinary tab switches must not repeat the check.
+                if ( settingsReturn !== undefined ) {
+                    if ( tab?.url?.startsWith('about:config') ||
+                        tab?.url?.startsWith('chrome://geckoview/content/config.xhtml') ) {
+                        settingsReturn.visited = true;
+                    } else if ( settingsReturn.visited && tab?.active &&
+                        id === settingsReturn.id && tab.url === settingsReturn.url ) {
+                        settingsReturn = undefined;
+                        return prepare(id).catch(() => {});
+                    }
+                }
+                if ( tabs.size >= limit() ) { return; }
                 if ( tab?.incognito && tab.active && tabs.has(id) === false ) {
                     prepare().catch(( ) => {});
                 }
             };
-            browser.tabs.onActivated.addListener(({ tabId }) => { check(tabId); });
+            browser.tabs.onActivated.addListener(({ tabId }) => check(tabId));
             browser.tabs.onUpdated.addListener((id, changes) => {
-                if ( changes.status === 'complete' ) { check(id); }
+                if ( changes.status === 'complete' ) { return check(id); }
             });
             browser.tabs.onRemoved.addListener(id => {
+                if ( settingsReturn?.id === id ) { settingsReturn = undefined; }
                 if ( tabs.delete(id) ) {
                     if ( tabs.size === 0 ) { background = 'unchecked'; }
                     publish();
