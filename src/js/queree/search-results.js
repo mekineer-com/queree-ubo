@@ -524,7 +524,7 @@
     function renderProgress() {
         if ( status === undefined || summaryTimer !== undefined ) { return; }
         status.textContent =
-            `${progressCompleted} of ${progressTotal} results inspected` +
+            `${progressCompleted} of ${progressTotal} results checked` +
             '.'.repeat(progressDots);
     }
 
@@ -1046,7 +1046,7 @@
                 const item = activeItems.get(decision?.id);
                 if (
                     item !== undefined &&
-                    /^(?:candidate|exclude|unresolved)$/.test(decision.verdict)
+                    /^(?:candidate|exclude|unresolved|uninspected)$/.test(decision.verdict)
                 ) {
                     if ( rememberDecision(item, decision) ) {
                         refreshCharacteristic(false);

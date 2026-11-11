@@ -188,6 +188,8 @@ assert.equal(contributionDocument({ ...capture, document: {
     ...capture.document, body: 'text',
 } }, producer('a'), { extra: 'x'.repeat(maxDocumentBytes) }), undefined);
 assert.equal(contributionObservation({ ...capture, verdict: 'exclude' }, producer('a')), undefined);
+assert.equal(contributionObservation({ ...capture, verdict: 'uninspected' }, producer('a')), undefined,
+    'A list-only Social decision is never an inspected page contribution');
 assert.equal(contributionObservation({ ...capture, document: {
     ...capture.document, url: 'https://example.com/article?secret=1',
 } }, producer('a')).document.url, 'https://example.com/article?secret=1');

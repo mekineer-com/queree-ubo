@@ -1106,14 +1106,14 @@ function resultPresentationFixture({
     await clock.advance(399);
     assert.equal(f.context.status.textContent, 'Restoring results');
     await clock.advance(1);
-    assert.equal(f.context.status.textContent, '1 of 2 results inspected.');
+    assert.equal(f.context.status.textContent, '1 of 2 results checked.');
     await clock.advance(800);
-    assert.equal(f.context.status.textContent, '1 of 2 results inspected...');
+    assert.equal(f.context.status.textContent, '1 of 2 results checked...');
     await f.context.toggle.click();
     assert.equal(f.context.status.textContent, '1 excluded, 0 unresolved (still checking)');
     assert.equal(f.context.toggle.disabled, false);
     await clock.advance(2000);
-    assert.match(f.context.status.textContent, /^1 of 2 results inspected/);
+    assert.match(f.context.status.textContent, /^1 of 2 results checked/);
     f.onMessage({ what: 'quereeInspectionProgress', batchId: request.batchId,
         completed: 2, total: 2,
         decision: { id: 'waiting', verdict: 'candidate', shopping_signals: false } });
@@ -1123,7 +1123,7 @@ function resultPresentationFixture({
     assert.equal(f.context.status.textContent, '1 excluded, 0 unresolved (still checking)',
         'Automatic result updates stay readable across animation ticks');
     await clock.advance(1);
-    assert.match(f.context.status.textContent, /^2 of 2 results inspected/);
+    assert.match(f.context.status.textContent, /^2 of 2 results checked/);
     resolve([ decision, { id: 'waiting', verdict: 'candidate' } ]);
     await restored;
     assert.equal(f.context.toggle.disabled, false);
@@ -1153,7 +1153,7 @@ function resultPresentationFixture({
     assert.equal(f.context.status.textContent, '1 excluded, 0 unresolved',
         'A following batch does not immediately overwrite the completed summary');
     await clock.advance(1);
-    assert.match(f.context.status.textContent, /^0 of 1 results inspected/);
+    assert.match(f.context.status.textContent, /^0 of 1 results checked/);
     pending.resolve([ { id: 'slow', verdict: 'candidate' } ]);
     await slow;
 }
@@ -1274,7 +1274,7 @@ for ( const reply of [ undefined, [], new Error('Disconnected') ] ) {
     assert.equal(fixture.context.running, false);
     assert.equal(fixture.context.activeItems.size, 0);
 }
-{
+for ( const finalVerdict of [ 'unresolved', 'uninspected' ] ) {
     const fixture = resultPresentationFixture({ names: [ 'changed' ] });
     const scanning = fixture.scan();
     await new Promise(resolve => setImmediate(resolve));
@@ -1283,10 +1283,19 @@ for ( const reply of [ undefined, [], new Error('Disconnected') ] ) {
         completed: 1, total: 1, decision: { id: 'changed', verdict: 'exclude', reasons: [ { kind: 'advertising' } ] } });
     await fixture.context.stylesheetOperation;
     assert.equal(fixture.context.selectorReasons.has('#changed'), true);
-    resolve([ { id: 'changed', verdict: 'unresolved' } ]);
+    if ( finalVerdict === 'uninspected' ) {
+        fixture.onMessage({ what: 'quereeInspectionProgress', batchId: request.batchId,
+            completed: 1, total: 1, decision: { id: 'changed', verdict: finalVerdict } });
+        assert.equal(fixture.context.recorded.get(fixture.items[0].url).verdict, finalVerdict);
+    }
+    resolve([ { id: 'changed', verdict: finalVerdict } ]);
     await scanning;
-    assert.equal(fixture.styles.size, 0, 'A final unresolved result removes a provisional exclusion');
+    assert.equal(fixture.styles.size, 0, 'A nonexcluded result removes a provisional exclusion');
     assert.equal(fixture.context.selectorReasons.size, 0);
+    if ( finalVerdict === 'uninspected' ) {
+        assert.equal(fixture.items[0].heading.querySelector(statusSelector), null,
+            'Skipped Social sites are not mislabeled as unresolved');
+    }
 }
 console.log('Passed: stale selectors are pruned and incomplete replies remain visible as unresolved');
 {
@@ -1717,7 +1726,7 @@ assert.ok(
 console.log('Passed: stale batches cannot start new inspections');
 assert.match(
     source,
-    /\$\{progressCompleted\} of \$\{progressTotal\} results inspected/
+    /\$\{progressCompleted\} of \$\{progressTotal\} results checked/
 );
 assert.match(source, /progressDots = \(progressDots \+ 1\) % 4/);
 assert.match(controller, /what: 'quereeInspectionProgress'/);
@@ -2081,7 +2090,7 @@ for ( const [ finalURL, hosts, expected ] of [
     assert.equal(result.single_domain, expected, `${finalURL}: ${hosts}`);
     assert.equal(Object.hasOwn(result, 'single_domain'), expected !== undefined);
 }
-for ( const targetURL of [ url, ...communityDomains.map(host => `https://${host}/article`) ] ) {
+for ( const targetURL of [ url, 'https://ordinary.example/article' ] ) {
     captureTabURL = targetURL;
     const loadingJob = {
         ...captureJob, destinationURL: targetURL,
@@ -2335,6 +2344,11 @@ for ( const order of [ 'tabs-first', 'history-first' ] ) {
         const history = () => handlers.history({ tabId: 1, frameId: 0, url: finalURL });
         const tabs = () => handlers.updated(1, { url: finalURL });
         if ( order === 'tabs-first' ) { tabs(); history(); } else { history(); tabs(); }
+        if ( communityDomainFromHostname(new URL(original).hostname) ) {
+            await clock.advance(0);
+            assert.equal(results[0].verdict, 'uninspected', 'A restored Social destination stops without DOM checks');
+            continue;
+        }
         assert.equal(job.navigationId, previousNavigation + 1);
         assert.equal(job.committedNavigationId, job.navigationId);
         assert.equal(job.destinationURL, finalURL.split('#', 1)[0]);
@@ -2400,6 +2414,12 @@ for ( const restoredURL of [ url, 'https://reddit.com/restored' ] ) {
     job.requests.add('old-request');
     state.tab.url = restoredURL;
     handlers.committed({ tabId: 1, frameId: 0, url: restoredURL });
+    if ( communityDomainFromHostname(new URL(restoredURL).hostname) ) {
+        await clock.advance(0);
+        assert.equal(results[0].verdict, 'uninspected');
+        assert.equal(state.scrolls, 0);
+        continue;
+    }
     assert.equal(job.destinationURL, restoredURL);
     assert.equal(job.committedNavigationId, job.navigationId);
     assert.equal(job.statusCode, undefined, 'A request-less commit must not fabricate a response');
@@ -2485,6 +2505,11 @@ for ( const [ from, to ] of [
         };
         const rootDetails = { tabId: 1, type: 'main_frame', requestId: 'new-root', frameId: 0 };
         hooks.filterInspectionRequest(root, rootDetails);
+        if ( communityDomainFromHostname(new URL(to).hostname) ) {
+            await clock.advance(0);
+            assert.equal(results[0].verdict, 'uninspected');
+            continue;
+        }
         state.advertising = true;
         assert.equal(hooks.filterInspectionHeaders(ad, [], [], 200, undefined, old).cancel, true);
         assert.equal(hooks.filterInspectionRequest(ad, native('late-old-ad', from)).cancel, true);
@@ -2497,14 +2522,9 @@ for ( const [ from, to ] of [
         assert.equal(job.requestHosts.has('advertiser.example'), false, 'Old hosts are not new-page evidence');
         const current = native('current-ad', to);
         assert.equal(hooks.filterInspectionRequest(ad, current).cancel, true);
-        if ( communityDomainFromHostname(new URL(to).hostname) ) {
-            assert.equal(job.finished, false, 'The destination platform exemption still applies to its own nested ads');
-            assert.equal(job.requests.has('current-ad'), false);
-        } else {
-            assert.equal(job.finished, true, 'Genuine current subframe ads still exclude ordinary destinations');
-            await clock.advance(0);
-            assert.equal(results[0].reasons[0].kind, 'advertising');
-        }
+        assert.equal(job.finished, true, 'Genuine current subframe ads still exclude ordinary destinations');
+        await clock.advance(0);
+        assert.equal(results[0].reasons[0].kind, 'advertising');
     }
 }
 for ( const sameURL of [ false, true ] ) {
@@ -2689,7 +2709,7 @@ for ( const values of [
 }
 console.log('Passed: separate and newline-merged response cookies reach both maintained matcher inputs');
 
-for ( const targetURL of [ url, ...communityDomains.map(host => `https://${host}/article`) ] ) {
+for ( const targetURL of [ url, 'https://ordinary.example/article' ] ) {
     const { clock, hooks, job, results, state } = recoveryFixture(targetURL);
     job.contentReadyAt = undefined;
     job.scrollDone = false;
@@ -2729,19 +2749,18 @@ for ( const targetURL of [ url, ...communityDomains.map(host => `https://${host}
         };
         await checked.hooks.completed(checked.job, 1);
         await checked.clock.advance(0);
-        const platform = checked.job.sourceCategories.includes('community_contribution');
-        assert.equal(commerceCalls, platform ? 0 : 1, targetURL);
-        assert.equal(checked.results[0].verdict, platform ? 'candidate' : expected,
+        assert.equal(commerceCalls, 1, targetURL);
+        assert.equal(checked.results[0].verdict, expected,
             `${targetURL}: ${kind}`);
-        if ( platform === false && kind !== 'shopping_signals' ) {
+        if ( kind !== 'shopping_signals' ) {
             assert.equal(checked.results[0].reasons[0].kind, kind);
         }
         if ( kind === 'shopping_signals' ) {
-            assert.equal(checked.results[0].shopping_signals, platform === false);
+            assert.equal(checked.results[0].shopping_signals, true);
         }
     }
 }
-console.log('Passed: ordinary and community pages share readiness, settling, scrolling, observation and content checks');
+console.log('Passed: inspected pages share readiness, settling, scrolling, observation and content checks');
 
 {
     const { clock, hooks, job, results, request } = recoveryFixture();
@@ -2789,7 +2808,7 @@ console.log('Passed: continuous background activity cannot restart the inspectio
 }
 
 for ( const category of [ 'public_interest_organization', 'government_education',
-    'professional_publication', 'commercial_corporate', 'community_contribution' ] ) {
+    'professional_publication', 'commercial_corporate' ] ) {
     for ( const shopping_evidence of [
         { software: true, product_offer: false, purchase: false },
         { software: false, product_offer: true, purchase: false },
@@ -2816,15 +2835,9 @@ for ( const category of [ 'public_interest_organization', 'government_education'
         });
         await hooks.completed(job, 1);
         await clock.advance(0);
-        const exempt = category === 'community_contribution';
-        const store = !exempt && shopping_evidence.product_offer && shopping_evidence.purchase;
+        const store = shopping_evidence.product_offer && shopping_evidence.purchase;
         const decision = results[0];
         assert.equal(decision.verdict, store ? 'exclude' : 'candidate', `${category}: ${JSON.stringify(shopping_evidence)}`);
-        if ( exempt ) {
-            assert.equal(decision.shopping_evidence, undefined);
-            assert.equal(decision.shopping_signals, false);
-            continue;
-        }
         assert.deepEqual(decision.shopping_evidence, shopping_evidence);
         const shared = contributionObservation(decision, {});
         assert.ok(shared, 'Both candidate articles and excluded stores remain contributable');
@@ -2847,54 +2860,6 @@ for ( const kind of [ 'scam', 'adult_domain' ] ) {
     assert.equal(state.scripts.length, 0, 'Mandatory safety stops before page probes');
 }
 console.log('Passed: informational categories cannot exempt product-plus-purchase; evidence survives contribution and safety precedes social exemptions');
-
-for ( const headerMatch of [ false, true ] ) {
-    const { clock, hooks, job, results, state } = recoveryFixture('https://reddit.com/article');
-    const ad = {
-        tabId: 1, type: 'script', url: 'https://advertiser.example/ad.js',
-        isRootDocument: () => false,
-    };
-    state.advertising = headerMatch === false;
-    let canceled = hooks.filterInspectionRequest(ad, { requestId: 'ad' })?.cancel;
-    if ( headerMatch ) {
-        state.advertising = true;
-        canceled = hooks.filterInspectionHeaders(ad, [], [], 200, undefined, { requestId: 'ad' }).cancel;
-    }
-    assert.equal(canceled, true);
-    assert.equal(job.requests.size, 0);
-    hooks.inspectionRequestFinished({
-        tabId: 1, requestId: 'ad', type: 'script', error: 'NS_ERROR_FAILURE',
-    });
-    assert.equal(job.recovery, undefined, 'Canceled advertising is not a resource failure');
-    await clock.advance(23000);
-    assert.equal(results[0].verdict, 'candidate');
-    assert.equal(results[0].single_domain, false,
-        'The platform exemption does not waive the single-domain characteristic');
-}
-console.log('Passed: canceled platform request/header ads allow completion without losing external-host evidence');
-
-{
-    const { clock, hooks, job, results, state } = recoveryFixture('https://reddit.com/article');
-    const ready = state.readiness();
-    let resolveReadiness;
-    state.readiness = () => new Promise(resolve => { resolveReadiness = resolve; });
-    const inFlight = hooks.completed(job, 1);
-    await new Promise(resolve => setImmediate(resolve));
-    const ad = {
-        tabId: 1, type: 'script', url: 'https://advertiser.example/ad.js',
-        isRootDocument: () => false,
-    };
-    hooks.filterInspectionRequest(ad, { requestId: 'late-ad' });
-    await clock.advance(4000);
-    state.advertising = true;
-    hooks.filterInspectionHeaders(ad, [], [], 200, undefined, { requestId: 'late-ad' });
-    state.readiness = () => ready;
-    resolveReadiness(ready);
-    await inFlight;
-    await clock.advance(0);
-    assert.equal(results[0].verdict, 'candidate');
-}
-console.log('Passed: canceled social-platform ads do not restart a completed observation window');
 
 let tabURL = url;
 let verdict;
@@ -3481,6 +3446,7 @@ const bundledUploads = [];
 let bundledFingerprint = 'first-policy';
 const bundledContext = {
     URL,
+    communityDomainFromHostname,
     profileRefresh: undefined,
     mobileTabs: { android: false, initialize: async () => {} },
     inspectionTabs: new Map(), µb: { isReadyPromise: Promise.resolve() },
@@ -3613,15 +3579,13 @@ for ( const flags of [
 console.log('Passed: full candidate cache reuse requires a Shopping signals observation');
 {
     const queued = [];
-    bundledContext.deterministicExclusionReasons = () => {
-        assert.fail('Known social platforms skip deterministic commercial exclusions');
-    };
+    bundledContext.deterministicExclusionReasons = () => [];
     bundledContext.decisionCache.get = async () => undefined;
     bundledContext.normalizeShareableURL = () => undefined;
     let classifications = 0;
     bundledContext.sourceDecision = () => {
         classifications += 1;
-        return { categories: [ 'community_contribution' ] };
+        return { categories: [] };
     };
     bundledContext.enqueue = (sourceTabId, sourceWindowId, item, jobs) => new Promise(resolve => {
         const job = { item, resolve, sourceTabId, sourceWindowId };
@@ -3632,7 +3596,7 @@ console.log('Passed: full candidate cache reuse requires a Shopping signals obse
     await new Promise(resolve => setTimeout(resolve, 0));
     assert.equal(queued.length, 1);
     assert.equal(classifications, 1, 'Queueing reuses the initial source classification');
-    assert.deepEqual(Array.from(queued[0].item.sourceCategories), [ 'community_contribution' ]);
+    assert.deepEqual(Array.from(queued[0].item.sourceCategories), []);
     queued[0].resolve({ ...queued[0].item, verdict: 'unresolved', reasons: [ { kind: 'incomplete_load' } ] });
     const result = await pending;
     assert.equal(result[0].verdict, 'unresolved');
@@ -3685,7 +3649,7 @@ assert.equal(determineExclusions('https://goodilmp.click/').length, 0,
     'Scam domains are handled by mandatory safety, not optional shopping');
 assert.ok(determineExclusions('https://slashdot.org/content/sponsor/').some(reason =>
     reason.list === promotionSources[0].name && reason.kind === 'advertising'));
-assert.match(controller, /: deterministicExclusionReasons\(item\.url\)/);
+assert.match(controller, /const reasons = deterministicExclusionReasons\(item\.url\)/);
 assert.match(controller, /: deterministicExclusionReasons\(url\)/);
 console.log('Passed: preflight and redirect exclusion share both website-list inputs');
 
@@ -3844,47 +3808,15 @@ for ( const host of communityDomains ) {
             continue;
         }
         assert.deepEqual(Array.from(job.sourceCategories), [ 'community_contribution' ]);
-        if ( mode === 'header-ad' ) {
-            canceled = redirectHooks.filterInspectionHeaders(fctxt, [], [], 200,
-                undefined, { requestId: 'root' }).cancel;
-        }
-        if ( mode.startsWith('subresource-') ) {
-            job.observedURL = targetURL;
-            job.requests.delete('root');
-            const ad = {
-                ...fctxt, url: 'https://advertiser.example/pixel', type: 'image',
-                isRootDocument: () => false,
-            };
-            redirectMode = mode === 'subresource-ad' ? 'request-ad' : 'socket';
-            canceled = redirectHooks.filterInspectionRequest(ad, { requestId: 'ad' })?.cancel;
-            if ( mode === 'subresource-header-ad' ) {
-                redirectMode = 'header-ad';
-                canceled = redirectHooks.filterInspectionHeaders(ad, [], [], 200,
-                    undefined, { requestId: 'ad' }).cancel;
-            }
-            assert.equal(job.requests.has('ad'), false, 'Canceled ads do not remain pending');
-            assert.equal(job.requestHosts.has('advertiser.example'), true,
-                'Canceled ads still count as external domains');
-            redirectHooks.inspectionRequestFinished({
-                tabId: 1, requestId: 'ad', type: 'script', error: 'NS_ERROR_FAILURE',
-            });
-            assert.equal(job.recovery, undefined, 'Our cancellation is not a failed inspection');
-        }
-        if ( mode === 'request-ad' || mode === 'header-ad' ) {
-            assert.equal(redirectDecision.verdict, 'unresolved', `${host}: ${mode}`);
-            assert.equal(redirectDecision.reasons[0].kind, 'navigation_failed');
-        } else {
-            assert.equal(redirectDecision, undefined, `${host}: ${mode}`);
-        }
-        assert.equal(canceled, mode === 'domain' ? undefined : true, mode);
+        assert.equal(redirectDecision.verdict, 'uninspected', `${host}: ${mode}`);
+        assert.equal(canceled, true, 'A listed Social destination is not loaded');
     }
 }
-console.log('Passed: social platforms skip commercial exclusions, cancel ads without false failures, and retain scam/adult/category exclusions');
+console.log('Passed: listed Social destinations stop before loading and retain scam/adult/category exclusions');
 
-for ( const [ from, to, exempt ] of [
-    [ 'https://personal.example/article', 'https://reddit.com/article', true ],
-    [ 'https://reddit.com/article', 'https://personal.example/article', false ],
-] ) {
+{
+    const from = 'https://personal.example/article';
+    const to = 'https://reddit.com/article';
     redirectMode = 'socket';
     redirectDecision = undefined;
     const job = { id: 1, url: from, requests: new Set(), requestHosts: new Set(), navigationId: 1 };
@@ -3895,10 +3827,11 @@ for ( const [ from, to, exempt ] of [
     redirectHooks.filterInspectionRequest(request(from), { requestId: 'first' });
     redirectMode = 'domain';
     redirectHooks.filterInspectionRequest(request(to), { requestId: 'redirect' });
-    assert.deepEqual(Array.from(job.sourceCategories), exempt ? [ 'community_contribution' ] : []);
-    assert.equal(redirectDecision?.verdict, exempt ? undefined : 'exclude');
+    assert.deepEqual(Array.from(job.sourceCategories), [ 'community_contribution' ]);
+    assert.equal(redirectDecision.verdict, 'uninspected');
+    assert.equal(redirectDecision.final_url, to);
 }
-console.log('Passed: redirects acquire and lose the social-platform exemption at the destination');
+console.log('Passed: an ordinary redirect to a listed Social destination ends inspection immediately');
 
 {
     redirectMode = 'socket';
@@ -3931,14 +3864,8 @@ console.log('Passed: redirects acquire and lose the social-platform exemption at
     redirectDecision = undefined;
     assert.equal(redirectHooks.filterInspectionRequest(request, { requestId: 'ad-socket' }).cancel, true);
     assert.equal(redirectDecision.verdict, 'exclude', 'WebSocket advertising is still checked');
-    job.sourceCategories = [ 'community_contribution' ];
-    redirectDecision = undefined;
-    assert.equal(redirectHooks.filterInspectionRequest(request, { requestId: 'community-ad-socket' }).cancel, true);
-    assert.equal(job.requestHosts.has('personal.example'), true,
-        'The existing host collection sees even blocked external sockets');
-    assert.equal(redirectDecision, undefined, 'Social platform advertising does not exclude the page');
 }
-console.log('Passed: late WebSockets preserve completion and social-platform ads remain canceled without excluding the page');
+console.log('Passed: late WebSockets preserve completion and advertising remains checked on inspected pages');
 
 const decideSource = vm.runInNewContext(
     sourceCode + ';sourceDecision',

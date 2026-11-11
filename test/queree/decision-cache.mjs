@@ -7,6 +7,7 @@ import {
 } from '../../src/js/queree/decision-cache.js';
 import adultSources from '../../src/js/queree/vendor/adult-domains.js';
 import assert from 'node:assert/strict';
+import { communityDomainFromHostname } from '../../src/js/queree/community-domains.js';
 import { createHash } from 'node:crypto';
 import { decisionPolicyRevision } from '../../src/js/queree/policy.js';
 import { loadAdultSources } from '../../tools/queree-adult-sources.mjs';
@@ -701,7 +702,9 @@ for ( const mandatory of [ 'scam', 'adult_domain' ] ) {
         assert.equal(Object.hasOwn(observation, 'single_domain'), single_domain !== undefined);
         assert.equal([...storage.data.values()][0].length, 5);
     }
-    await cache.put([{ url, verdict: 'unresolved' }], fingerprint);
+    for ( const verdict of [ 'unresolved', 'uninspected' ] ) {
+        await cache.put([{ url, verdict }], fingerprint);
+    }
     assert.equal((await cache.getObservation(url, fingerprint)).single_domain, false,
         'Failed remeasurement does not overwrite a reusable intrinsic pass');
     await cache.put([{ url, verdict: 'exclude', single_domain: true }], fingerprint);
@@ -724,7 +727,7 @@ for ( const requireSingleDomain of [ false, true ] ) {
     for ( const single_domain of [ undefined, false, true ] ) {
         const observation = { verdict: 'candidate', single_domain, shopping_signals: false, observed_at: new Date(freshnessTime).toISOString() };
         const context = {
-            URL,
+            URL, communityDomainFromHostname, mobileTabs: { android: false },
             currentSettings: { requireSingleDomain },
             cacheFingerprint: fingerprint,
             decisionCache: { getObservation: async () => observation },

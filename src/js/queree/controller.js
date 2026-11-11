@@ -759,9 +759,7 @@ async function completed(job, navigationId) {
         scheduleCompletion(job, remaining);
         return;
     }
-    const commerce = job.sourceCategories.includes('community_contribution')
-        ? undefined
-        : await commerceDecision(job, navigationId, url);
+    const commerce = await commerceDecision(job, navigationId, url);
     if ( job.finished || job.navigationId !== navigationId || job.recovery !== recovery ) { return; }
     if ( commerce?.kind === 'affiliate_link' ) {
         finish(job, record(job, 'exclude', [ commerce ]));
@@ -1115,6 +1113,8 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
     const saved = await Promise.all(allItems.map(async item => {
         // Search ads are specific to this result, not to the saved destination.
         if ( item.sourceReasons?.length ) { return; }
+        // Internal Social classification supersedes old page/ad observations.
+        if ( communityDomainFromHostname(new URL(item.url).hostname) !== undefined ) { return; }
         const observation = await decisionCache.getObservation(item.url, cacheFingerprint);
         if ( observation?.verdict === 'exclude' ||
             (typeof observation?.shopping_signals === 'boolean' &&
@@ -1124,6 +1124,9 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         }
         if ( firefoxRestrictedHosts.has(new URL(item.url).hostname) ) {
             return record(item, 'unresolved', [ { kind: 'firefox_restricted' } ]);
+        }
+        if ( mobileTabs.android && mobileTabs.size === 0 ) {
+            return record(item, 'unresolved', [ { kind: 'private_tab_needed' } ]);
         }
     }));
     const unavailable = (item, kind, detail) => record(item, 'unresolved',
@@ -1139,9 +1142,6 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         return saved.map(decision => decision ?? fresh[i++]);
     };
     if ( items.length === 0 ) { return saved; }
-    if ( mobileTabs.android && mobileTabs.size === 0 ) {
-        return merge(items.map(item => unavailable(item, 'private_tab_needed')));
-    }
     const profileDeadline = Date.now() + inspectionTimeout;
     try {
         await prepareProfile(loadMalwareEngine().then(() => loadDomainIndex()), profileDeadline);
@@ -1205,9 +1205,10 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         if ( source?.verdict !== undefined ) {
             return { decision: record(categorizedItem, source.verdict, source.reasons) };
         }
-        const reasons = categorizedItem.sourceCategories.includes('community_contribution')
-            ? []
-            : deterministicExclusionReasons(item.url);
+        if ( categorizedItem.sourceCategories.includes('community_contribution') ) {
+            return { decision: record(categorizedItem, 'uninspected', source.reasons) };
+        }
+        const reasons = deterministicExclusionReasons(item.url);
         if ( reasons.length !== 0 ) {
             const decision = record(categorizedItem, 'exclude', reasons);
             const cacheDecision = item.contributionEpoch !== undefined;
@@ -1313,7 +1314,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         return pending.then(result => ({ ...result, id: item.id }));
     }).map(pending => Promise.resolve(pending).then(result => {
         result = recheckMalwareResult(result);
-        if ( result.cached !== true &&
+        if ( result.verdict !== 'uninspected' && result.cached !== true &&
             result.reasons?.some(reason => reason.kind === 'search_advertising') !== true ) {
             enqueueObservations([ result ]).catch(( ) => { });
         }
@@ -1431,7 +1432,7 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
         }
         return { cancel: true };
     }
-    if ( replay === false && fctxt.isRootDocument() && excludeDestination(job, fctxt.url) ) {
+    if ( replay === false && fctxt.isRootDocument() && finishKnownDestination(job, fctxt.url) ) {
         return { cancel: true };
     }
     let match;
@@ -1450,7 +1451,7 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
     }
     if ( match?.result === 1 ) {
         if ( current === false ) { return { cancel: true }; }
-        return cancelAdvertisingRequest(job, fctxt, match, requestId);
+        return cancelAdvertisingRequest(job, fctxt, match);
     }
     if ( details.aliasURL === undefined && match?.redirectURL !== undefined ) {
         return { redirectUrl: match.redirectURL };
@@ -1551,7 +1552,7 @@ export function filterInspectionHeaders(
     }
     if ( match?.result === 1 ) {
         if ( current === false ) { return { cancel: true }; }
-        return cancelAdvertisingRequest(job, fctxt, match, requestId);
+        return cancelAdvertisingRequest(job, fctxt, match);
     }
     return {};
 }
@@ -1579,14 +1580,18 @@ function resetDestination(job, url) {
     resetScroll(job);
 }
 
-function excludeDestination(job, url) {
+function finishKnownDestination(job, url) {
     const adultReasons = safetyExclusionReasons(url);
     const source = sourceDecision(url, job.sourceControls);
     job.sourceCategories = source?.categories || [];
+    if ( adultReasons.length === 0 && source?.verdict === undefined &&
+        job.sourceCategories.includes('community_contribution') ) {
+        finish(job, { ...record(job, 'uninspected', source.reasons), url, final_url: url });
+        return true;
+    }
     const reasons = adultReasons.length !== 0 ? adultReasons
         : source?.verdict !== undefined ? source.reasons
-            : job.sourceCategories.includes('community_contribution') ? []
-                : deterministicExclusionReasons(url);
+            : deterministicExclusionReasons(url);
     if ( reasons.length === 0 ) { return false; }
     finish(job, exclusionRecord(job, reasons));
     return true;
@@ -1612,18 +1617,8 @@ function requestFromDestination(job, fctxt, details) {
     return url === undefined || job.documentURLs.has(url.split('#', 1)[0]);
 }
 
-function cancelAdvertisingRequest(job, fctxt, match, requestId) {
-    if ( job.sourceCategories.includes('community_contribution') === false ) {
-        finish(job, exclusionRecord(job, [ advertisingReason(fctxt, match) ]));
-    } else if ( fctxt.isRootDocument() ) {
-        finish(job, record(job, 'unresolved', [ {
-            kind: 'navigation_failed', detail: 'Advertising filter canceled page navigation',
-        } ]));
-    } else {
-        // Our canceled ad is neither an unfinished request nor a loading failure.
-        job.requests.delete(requestId);
-        scheduleCompletion(job);
-    }
+function cancelAdvertisingRequest(job, fctxt, match) {
+    finish(job, exclusionRecord(job, [ advertisingReason(fctxt, match) ]));
     return { cancel: true };
 }
 
@@ -1837,7 +1832,7 @@ browser.webNavigation.onCommitted.addListener(details => {
         resetDestination(job, details.url);
     }
     job.observedURL = withoutTextDirective(details.url);
-    if ( excludeDestination(job, details.url) ) { return; }
+    if ( finishKnownDestination(job, details.url) ) { return; }
     job.navigationId += 1;
     job.contentReadyAt = undefined;
     resetScroll(job);
@@ -1867,7 +1862,7 @@ browser.webNavigation.onHistoryStateUpdated.addListener(details => {
         job.committedNavigationId = job.navigationId;
         job.contentReadyAt = undefined;
         resetScroll(job);
-        if ( excludeDestination(job, details.url) === false ) {
+        if ( finishKnownDestination(job, details.url) === false ) {
             scheduleCompletion(job);
         }
     }
