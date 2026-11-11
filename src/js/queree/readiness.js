@@ -8,28 +8,6 @@
 
 (( ) => {
     const roots = globalThis.__quereeInspectionRoots();
-    const key = '__quereeReadiness';
-    let state = globalThis[key];
-    if ( state === undefined ) {
-        state = globalThis[key] = { changedAt: Date.now(), roots: new Set() };
-        state.observer = new MutationObserver(( ) => {
-            state.changedAt = Date.now();
-        });
-    }
-    if ( roots.length !== state.roots.size || roots.some(root => !state.roots.has(root)) ) {
-        state.observer.disconnect();
-        state.roots = new Set(roots);
-        state.changedAt = Date.now();
-        for ( const root of roots ) {
-            state.observer.observe(root, {
-                childList: true,
-                subtree: true,
-                characterData: true,
-                attributes: true,
-                attributeFilter: [ 'class', 'style', 'hidden', 'aria-busy', 'src', 'href', 'rel' ],
-            });
-        }
-    }
 
     const visible = element => element.checkVisibility({
         checkOpacity: true,
@@ -76,6 +54,5 @@
         content: roots.some(hasContent),
         busy: roots.some(root => Boolean(root.host?.matches('[aria-busy="true"]') ||
             root.querySelector('[aria-busy="true"]'))),
-        quietFor: Date.now() - state.changedAt,
     };
 })()

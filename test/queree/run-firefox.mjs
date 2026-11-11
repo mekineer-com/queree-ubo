@@ -100,7 +100,7 @@ const readinessExpected = {
     changing: 'exclude',
     timer: 'exclude',
     fetching: 'exclude',
-    polling: 'unresolved',
+    polling: 'candidate',
     minimal: 'candidate',
     'failed-background-fetch': 'candidate',
     image: 'candidate',
@@ -1216,7 +1216,7 @@ try {
         for ( const [ from, to ] of [
             [ 'const observationPeriod = 20000;', 'const observationPeriod = 2000;' ],
             [ 'const inspectionTimeout = 90000;', 'const inspectionTimeout = 6000;' ],
-            [ 'const settleDelay = 3000;', 'const settleDelay = 250;' ],
+            [ 'const inspectionPollInterval = 3000;', 'const inspectionPollInterval = 250;' ],
             [ 'const scrollInterval = 750;', 'const scrollInterval = 100;' ],
             [ 'const scrollLimit = 20;', 'const scrollLimit = 3;' ],
         ] ) {

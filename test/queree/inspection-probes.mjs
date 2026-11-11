@@ -86,8 +86,6 @@ const makeScope = (doc, host) => {
     }
     return scope;
 };
-let now = 1000;
-let observer;
 const top = makeScope();
 const closedHost = makeElement(top);
 const closed = makeScope(top, closedHost);
@@ -119,18 +117,6 @@ const context = vm.createContext({
     document: top,
     location: { href: 'https://personal.example/top' },
     NodeFilter: { SHOW_TEXT: 4 },
-    Date: { now: () => now },
-    MutationObserver: class {
-        constructor(callback) { observer = this; this.callback = callback; this.targets = new Map(); }
-        disconnect() { this.targets.clear(); }
-        observe(root, options) { this.targets.set(root, options); }
-        mutate(root, attributeName) {
-            const options = this.targets.get(root);
-            if ( options && (!attributeName || options.attributeFilter.includes(attributeName)) ) {
-                this.callback();
-            }
-        }
-    },
 });
 assert.throws(() => vm.runInContext(readinessSource, context), /__quereeInspectionRoots/,
     'Readiness also requires the shared helper');
@@ -143,12 +129,6 @@ result = vm.runInContext(readinessSource, context);
 assert.equal(result.url, context.location.href);
 assert.equal(result.complete, true, 'Inaccessible frames do not force DOM readiness unresolved');
 assert.equal(result.content, false, 'An empty shadow/frame tree is not content');
-assert.equal(result.quietFor, 0);
-assert.deepEqual(Array.from(observer.targets.keys()), scopes);
-now += 100;
-result = vm.runInContext(readinessSource, context);
-assert.equal(result.quietFor, 100, 'An unchanged root set does not reset quiet time');
-
 // Text directly under a shadow root has no parentElement.
 closed.text = [ { textContent: 'Shadow-only article', parentElement: null } ];
 assert.equal(vm.runInContext(readinessSource, context).content, true);
@@ -174,36 +154,16 @@ for ( const root of scopes ) {
 closedHost.busy = true;
 assert.equal(vm.runInContext(readinessSource, context).busy, true);
 closedHost.busy = false;
-for ( const root of scopes ) {
-    now += 100;
-    observer.mutate(root);
-    assert.equal(vm.runInContext(readinessSource, context).quietFor, 0,
-        'Mutations in every scope reset quiet time');
-    for ( const name of [ 'href', 'rel' ] ) {
-        now += 100;
-        observer.mutate(root, name);
-        assert.equal(vm.runInContext(readinessSource, context).quietFor, 0,
-            `${name} changes in every scope reset quiet time`);
-    }
-}
-
 const laterHost = makeElement(frame);
 const later = makeScope(frame, laterHost);
 laterHost.openOrClosedShadowRoot = later;
 frame.elements.push(laterHost);
-now += 100;
-assert.equal(vm.runInContext(readinessSource, context).quietFor, 0,
-    'A shadow attached without a light-DOM mutation is discovered on the next poll');
-assert.equal(observer.targets.has(later), true);
+assert.equal(context.__quereeInspectionRoots().includes(later), true, 'New shadow roots remain discoverable');
 const replacement = makeScope();
 replacement.defaultView.frameElement = frameElement;
 frameElement.contentDocument = replacement;
-now += 100;
-assert.equal(vm.runInContext(readinessSource, context).quietFor, 0,
-    'A same-origin frame navigation replaces its observed document');
-assert.equal(observer.targets.has(replacement), true);
-assert.equal(observer.targets.has(frame), false);
-assert.equal(observer.targets.has(later), false, 'Detached roots no longer retain observers');
+assert.equal(context.__quereeInspectionRoots().includes(replacement), true);
+assert.equal(context.__quereeInspectionRoots().includes(frame), false);
 assert.equal(vm.runInContext(readinessSource, context).content, false);
 const image = { ...makeElement(replacement, 'img'), complete: false, naturalWidth: 10 };
 replacement.media = [ image ];
@@ -215,4 +175,4 @@ image.shown = false;
 assert.equal(vm.runInContext(readinessSource, context).content, false);
 top.text = [ { textContent: 'Top article still works', parentElement: top.body } ];
 assert.equal(vm.runInContext(readinessSource, context).content, true);
-console.log('Passed: shared shadow/frame discovery, visible readiness and quiet observation follow current roots');
+console.log('Passed: shared shadow/frame discovery, visible readiness follow current roots');

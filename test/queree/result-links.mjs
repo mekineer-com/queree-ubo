@@ -1865,7 +1865,6 @@ console.log('Passed: result URLs and volatile Google/Bing navigation tokens norm
 const url = 'https://example.net/article';
 let captureTabURL = url;
 let captureCalls = 0;
-let captureRescheduled = false;
 let duringTabLookup = () => {};
 const capturedDocument = {
     url,
@@ -1898,8 +1897,8 @@ const captureCandidate = vm.runInNewContext('(' + candidateRecordCode + ')', {
     } },
     record: (_job, verdict, reasons = []) => ({ verdict, reasons }),
     domainFromHostname,
-    settleDelay: 3000,
-    scheduleCompletion: () => { captureRescheduled = true; },
+    inspectionPollInterval: 3000,
+    scheduleCompletion() {},
     recoverBeforeFailure: () => assert.fail('Clean capture fixture unexpectedly entered recovery'),
     URL,
     withoutTextDirective,
@@ -1912,7 +1911,6 @@ const captureJob = {
     navigationId: 1,
     requestHosts: new Set([ new URL(url).hostname ]),
     requests: new Set(),
-    lastNetworkActivity: 0,
     rootHeaders: {},
     tabId: 1,
     xRobotsTags: [ 'noindex' ],
@@ -1968,21 +1966,13 @@ for ( const [ finalURL, hosts, expected ] of [
 }
 for ( const targetURL of [ url, ...communityDomains.map(host => `https://${host}/article`) ] ) {
     captureTabURL = targetURL;
-    for ( const phase of [ 'pending', 'just-finished' ] ) {
-        const loadingJob = {
-            ...captureJob, destinationURL: targetURL,
-            requests: new Set(), contentReadyAt: Date.now() - 20000,
-        };
-        captureRescheduled = false;
-        duringTabLookup = () => {
-            if ( phase === 'pending' ) { loadingJob.requests.add('late-script'); }
-            else { loadingJob.lastNetworkActivity = Date.now(); }
-        };
-        assert.equal(await captureCandidate(loadingJob, 1, targetURL), undefined,
-            'Network activity during awaited final checks cannot establish a completed candidate');
-        assert.equal(captureRescheduled, true);
-        assert.equal(loadingJob.contentReadyAt, undefined);
-    }
+    const loadingJob = {
+        ...captureJob, destinationURL: targetURL,
+        requests: new Set(), contentReadyAt: Date.now() - 20000,
+    };
+    duringTabLookup = () => { loadingJob.requests.add('late-script'); };
+    assert.equal((await captureCandidate(loadingJob, 1, targetURL)).verdict, 'candidate',
+        'Background activity during final checks does not restart observation');
 }
 captureTabURL = url;
 duringTabLookup = () => {};
@@ -2124,7 +2114,7 @@ function recoveryFixture(targetURL = url) {
     const state = {
         tab: { url: targetURL, status: 'complete', title: 'Personal article' },
         lookup: () => state.tab,
-        readiness: () => [ { url: targetURL, complete: true, content: true, quietFor: 100000 } ],
+        readiness: () => [ { url: targetURL, complete: true, content: true } ],
         capture: () => [ structuredClone({ ...capturedDocument, url: targetURL }) ],
         commerce: async () => undefined,
         safety: () => [],
@@ -2138,11 +2128,11 @@ function recoveryFixture(targetURL = url) {
         sourceCategories: communityDomainFromHostname(new URL(targetURL).hostname)
             ? [ 'community_contribution' ] : [],
         statusCode: 200, requests: new Set(), requestHosts: new Set(),
-        lastNetworkActivity: 0, contentReadyAt: clock.Date.now() - 20000,
+        contentReadyAt: clock.Date.now() - 20000,
         scrollDone: true, resolve: result => results.push(result),
     };
     const hooks = vm.runInNewContext(
-        controller.slice(controller.indexOf('const settleDelay'), controller.indexOf('const queueStallTimeout')) +
+        controller.slice(controller.indexOf('const inspectionPollInterval'), controller.indexOf('const queueStallTimeout')) +
         controller.slice(controller.indexOf('const challengeTitle'), controller.indexOf('const shoppingDomainLists')) +
         controller.slice(controller.indexOf('function clearRecovery('), controller.indexOf('async function advanceScroll(')) +
         candidateRecordCode +
@@ -2219,7 +2209,7 @@ for ( const order of [ 'tabs-first', 'history-first' ] ) {
         job.requestHosts.add(new URL(original).hostname);
         job.captureDocument = true;
         state.readiness = () => [ {
-            url: state.tab.url, complete: true, content: true, quietFor: 100000,
+            url: state.tab.url, complete: true, content: true,
         } ];
         state.capture = () => [ structuredClone({ ...capturedDocument, url: state.tab.url }) ];
         const evidence = [ job.rootHeaders, job.xRobotsTags, job.setCookies, job.requestHosts ];
@@ -2587,7 +2577,7 @@ for ( const targetURL of [ url, ...communityDomains.map(host => `https://${host}
     job.contentReadyAt = undefined;
     job.scrollDone = false;
     const ready = state.readiness;
-    for ( const unavailable of [ { content: false }, { busy: true }, { quietFor: 0 } ] ) {
+    for ( const unavailable of [ { content: false }, { busy: true } ] ) {
         state.readiness = () => [ { ...ready()[0], ...unavailable } ];
         await hooks.completed(job, 1);
         assert.equal(job.contentReadyAt, undefined, targetURL);
@@ -2596,13 +2586,7 @@ for ( const targetURL of [ url, ...communityDomains.map(host => `https://${host}
     state.readiness = ready;
     job.requests.add('pending-script');
     await hooks.completed(job, 1);
-    assert.equal(state.scrolls, 0, 'Pending resources must settle before scrolling');
-    job.requests.clear();
-    job.lastNetworkActivity = clock.Date.now();
-    await hooks.completed(job, 1);
-    await clock.advance(2999);
-    assert.equal(state.scrolls, 0, targetURL);
-    await clock.advance(1);
+    assert.equal(job.requests.size, 1, 'The background request remains in flight');
     assert.equal(state.scrolls, 1, 'Every page goes through the shared scroll flow');
     await clock.advance(3000);
     assert.equal(job.contentReadyAt, clock.Date.now(), targetURL);
@@ -2641,6 +2625,19 @@ for ( const targetURL of [ url, ...communityDomains.map(host => `https://${host}
     }
 }
 console.log('Passed: ordinary and community pages share readiness, settling, scrolling, observation and content checks');
+
+{
+    const { clock, hooks, job, results, request } = recoveryFixture();
+    job.contentReadyAt = undefined;
+    hooks.scheduleCompletion(job);
+    for ( let i = 0; i < 58; i++ ) {
+        hooks.filterInspectionRequest(request('xmlhttprequest'), { requestId: `poll-${i}` });
+        await clock.advance(400);
+    }
+    assert.equal(results[0].verdict, 'candidate', 'Continuous background requests do not postpone completion');
+    assert.ok(job.requests.size > 0, 'The page can finish inspection while background requests remain open');
+}
+console.log('Passed: continuous background activity cannot restart the inspection clock');
 
 for ( const category of [ 'public_interest_organization', 'government_education',
     'professional_publication', 'commercial_corporate', 'community_contribution' ] ) {
@@ -2745,14 +2742,10 @@ console.log('Passed: canceled platform request/header ads allow completion witho
     state.readiness = () => ready;
     resolveReadiness(ready);
     await inFlight;
-    assert.equal(job.lastNetworkActivity, clock.Date.now());
-    assert.equal(results.length, 0, 'An older completion cannot skip settling after header cancellation');
-    await clock.advance(2999);
-    assert.equal(results.length, 0);
-    await clock.advance(1);
+    await clock.advance(0);
     assert.equal(results[0].verdict, 'candidate');
 }
-console.log('Passed: delayed header cancellations restart network settling even with readiness already in flight');
+console.log('Passed: canceled social-platform ads do not restart a completed observation window');
 
 let tabURL = url;
 let verdict;
@@ -2766,7 +2759,7 @@ const browser = { tabs: {
             blockProbe = false;
             return new Promise(resolve => { resolveProbe = resolve; });
         }
-        return [{ url: tabURL, complete: true, content: true, quietFor: 100000 }];
+        return [{ url: tabURL, complete: true, content: true }];
     },
 } };
 const checkCompletion = vm.runInNewContext('(' + completionCode + ')', {
@@ -2776,7 +2769,7 @@ const checkCompletion = vm.runInNewContext('(' + completionCode + ')', {
     withoutTextDirective,
     commerceDecision: async () => undefined,
     Date,
-    settleDelay: 3000,
+    inspectionPollInterval: 3000,
     observationPeriod: 20000,
     challengeTitle: /never-matches/,
     challengeURL: /never-matches/,
@@ -2787,7 +2780,7 @@ const checkCompletion = vm.runInNewContext('(' + completionCode + ')', {
 const job = {
     finished: false, loaded: true, tabId: 1, navigationId: 2,
     committedNavigationId: 1, destinationURL: url, statusCode: 200,
-    lastNetworkActivity: 0, requests: new Set(), scrollDone: true,
+    requests: new Set(), scrollDone: true,
     requestHosts: new Set(),
     sourceCategories: [],
 };
@@ -2811,16 +2804,10 @@ assert.equal(verdict, 'candidate', 'A fragment does not change the committed doc
 verdict = undefined;
 tabURL = url;
 job.requests.add('background-request');
-job.scrollDone = false;
 await checkCompletion(job, 2, true);
-assert.equal(completionRescheduled, true);
-assert.equal(
-    verdict,
-    undefined,
-    'Pending requests cannot pass before settling'
-);
+assert.equal(verdict, 'candidate', 'A pending background request does not prevent completion');
+verdict = undefined;
 job.requests.clear();
-job.scrollDone = true;
 let committed;
 browser.webNavigation = {
     onCommitted: { addListener: callback => { committed = callback; } },
@@ -2846,7 +2833,7 @@ blockProbe = true;
 const pending = checkCompletion(job, 2, true);
 while ( resolveProbe === undefined ) { await Promise.resolve(); }
 committed({ tabId: 1, frameId: 0, url: tabURL });
-resolveProbe([{ url: tabURL, complete: true, content: true, quietFor: 100000 }]);
+resolveProbe([{ url: tabURL, complete: true, content: true }]);
 await pending;
 assert.equal(job.navigationId, 3, 'Every committed document must advance the generation');
 assert.equal(verdict, undefined, 'A probe from before a cached restoration must not pass');
@@ -3598,7 +3585,7 @@ const redirectHooks = vm.runInNewContext(
     controller.slice(controller.indexOf('export function filterInspectionRequest('),
         controller.indexOf('function cancelJobs(')).replace(/^export /gm, '') +
     ';({ filterInspectionRequest, filterInspectionHeaders, scheduleCompletion, inspectionRequestFinished })', {
-        inspectionTabs: redirectTabs, Date, URL, settleDelay: 3000,
+        inspectionTabs: redirectTabs, Date, URL, inspectionPollInterval: 3000,
         matchMalwareRequest: () => ({ result: 0 }),
         matchMalwareHeaders: () => ({ result: 0 }),
         setTimeout: callback => { redirectTimers.set(++nextRedirectTimer, callback); return nextRedirectTimer; },
@@ -3785,10 +3772,10 @@ console.log('Passed: redirects acquire and lose the social-platform exemption at
     redirectHooks.scheduleCompletion(job);
     const pendingTimer = job.settleTimer;
     redirectHooks.filterInspectionRequest({ ...request, type: 'xmlhttprequest' }, { requestId: 'fetch' });
-    assert.equal(redirectTimers.has(pendingTimer), false, 'Ordinary requests still cancel completion while pending');
+    assert.equal(redirectTimers.has(pendingTimer), true, 'Background requests leave the inspection clock running');
     assert.equal(job.requests.has('fetch'), true);
     redirectHooks.inspectionRequestFinished({ tabId: 1, requestId: 'fetch', type: 'xmlhttprequest', statusCode: 200 });
-    assert.equal(redirectTimers.has(job.settleTimer), true, 'Finishing an ordinary request reschedules completion');
+    assert.equal(job.settleTimer, pendingTimer, 'Finishing a background request does not postpone inspection');
     redirectMode = 'request-ad';
     redirectDecision = undefined;
     assert.equal(redirectHooks.filterInspectionRequest(request, { requestId: 'ad-socket' }).cancel, true);

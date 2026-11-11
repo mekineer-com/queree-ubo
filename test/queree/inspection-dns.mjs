@@ -273,14 +273,12 @@ for ( const [ malware, ownershipRemoved ] of [ [ false, false ], [ false, true ]
         url: replacementURL, proxyInfo: { proxyDNS: true },
     });
     assert.equal(await h.dispatch(replacement), undefined);
-    const activity = h.job.lastNetworkActivity;
     if ( ownershipRemoved ) { h.inspectionTabs.delete(1); }
     resolveDNS(dnsRecord(true));
     const result = await pending;
     assert.equal(result?.cancel, ownershipRemoved ? undefined : true);
     assert.equal(h.job.destinationURL, replacementURL);
     assert.equal(h.job.navigationId, 2);
-    assert.equal(h.job.lastNetworkActivity, activity);
     assert.equal(h.job.requests.adds, 2);
     assert.deepEqual(h.state.pushes, [ pageURL, replacementURL ]);
     assert.deepEqual(h.state.ordinary, []);

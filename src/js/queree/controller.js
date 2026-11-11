@@ -76,7 +76,7 @@ import publicSuffixList from '../../lib/publicsuffixlist/publicsuffixlist.js';
 import µb from '../background.js';
 
 const profileId = 'queree-ads';
-const settleDelay = 3000;
+const inspectionPollInterval = 3000;
 const scrollInterval = 750;
 const scrollLimit = 20;
 const observationPeriod = 20000;
@@ -357,13 +357,6 @@ async function candidateRecord(job, navigationId, url) {
     ) {
         return record(job, 'unresolved', [ { kind: 'stale_observation' } ]);
     }
-    if (
-        job.requests.size !== 0 || Date.now() - job.lastNetworkActivity < settleDelay
-    ) {
-        job.contentReadyAt = undefined;
-        scheduleCompletion(job);
-        return;
-    }
     const result = record(job, 'candidate');
     result.shopping_signals = job.shoppingSignals === true;
     result.url = result.final_url = withoutTextDirective(tab.url);
@@ -544,14 +537,18 @@ function finish(job, result) {
     if ( job.started === false && dispatchPaused === false ) { dispatch(); }
 }
 
-function scheduleCompletion(job, delay = settleDelay) {
-    clearTimeout(job.settleTimer);
-    if ( job.finished || job.loaded !== true || job.requests.size !== 0 ) { return; }
+function scheduleCompletion(job, delay = inspectionPollInterval) {
+    if ( job.finished || job.loaded !== true || job.settleTimer !== undefined ) { return; }
     const navigationId = job.navigationId;
-    job.settleTimer = setTimeout(( ) => completed(job, navigationId), delay);
+    job.settleTimer = setTimeout(( ) => {
+        job.settleTimer = undefined;
+        return completed(job, navigationId);
+    }, delay);
 }
 
 function resetScroll(job) {
+    clearTimeout(job.settleTimer);
+    job.settleTimer = undefined;
     job.scrollSteps = 0;
     job.scrollEndAt = undefined;
     job.scrollDone = false;
@@ -594,7 +591,7 @@ async function advanceScroll(job, navigationId) {
         scheduleCompletion(job);
         return;
     }
-    const remaining = settleDelay - (Date.now() - job.scrollEndAt);
+    const remaining = inspectionPollInterval - (Date.now() - job.scrollEndAt);
     if ( remaining > 0 ) {
         scheduleCompletion(job, remaining);
         return;
@@ -751,11 +748,9 @@ async function completed(job, navigationId) {
     if ( state?.content !== true || state.busy ) {
         job.contentReadyAt = undefined;
     }
-    const networkQuietFor = Date.now() - job.lastNetworkActivity;
     if (
         state?.url !== url || state.complete !== true || state.content !== true ||
-        state.busy || state.quietFor < settleDelay ||
-        job.requests.size !== 0 || networkQuietFor < settleDelay
+        state.busy
     ) {
         scheduleCompletion(job);
         return;
@@ -912,7 +907,6 @@ function enqueue(sourceTabId, sourceWindowId, item, batchJobs) {
             rootHeaders: {},
             xRobotsTags: [],
             setCookies: [],
-            lastNetworkActivity: Date.now(),
             sourceControls: item.sourceControls,
             cleanHistory: settings().cleanHistory,
             captureDocument: item.captureDocument === true,
@@ -1405,14 +1399,12 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
     // A persistent socket is not an unfinished document request.
     if ( replay === false && current && fctxt.type !== 'websocket' ) {
         job.requests.add(requestId);
-        clearTimeout(job.settleTimer);
     }
     if ( replay === false && current ) {
         try {
             job.requestHosts.add(new URL(fctxt.url).hostname);
         } catch {
         }
-        job.lastNetworkActivity = Date.now();
     }
     try {
         const url = replay ? details.url : fctxt.url;
@@ -1622,7 +1614,6 @@ function cancelAdvertisingRequest(job, fctxt, match, requestId) {
     } else {
         // Our canceled ad is neither an unfinished request nor a loading failure.
         job.requests.delete(requestId);
-        job.lastNetworkActivity = Date.now();
         scheduleCompletion(job);
     }
     return { cancel: true };
@@ -1634,7 +1625,6 @@ export function inspectionRequestFinished(details) {
     if ( details.type === 'main_frame' && details.redirectUrl ) {
         trackInspectionRedirect(details.tabId, details.redirectUrl);
     }
-    job.lastNetworkActivity = Date.now();
     // A failed background request isn't proof the page is incomplete.
     if ( details.type === 'main_frame' && (details.error || details.statusCode >= 400) ) {
         recoverBeforeFailure(job, {
@@ -1798,6 +1788,7 @@ browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
         clearRecovery(job);
         job.loaded = false;
         clearTimeout(job.settleTimer);
+        job.settleTimer = undefined;
         return;
     }
     if ( changeInfo.status !== 'complete' ) { return; }
@@ -1826,8 +1817,6 @@ browser.webNavigation.onCommitted.addListener(details => {
     job.navigationId += 1;
     job.contentReadyAt = undefined;
     resetScroll(job);
-    job.lastNetworkActivity = Date.now();
-    clearTimeout(job.settleTimer);
     job.committedNavigationId = job.navigationId;
     job.documentId = details.documentId;
     browser.tabs.executeScript(details.tabId, {
