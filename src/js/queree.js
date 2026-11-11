@@ -124,7 +124,8 @@ async function refreshContribution(message = { what: 'getContributionState' }) {
     const checkbox = qs$('#quereeContribute');
     checkbox.checked = state.hasKey && state.consent === true;
     checkbox.disabled = state.hasKey === false;
-    const parts = [ state.hasKey ? 'Invitation key saved' : 'Invitation key required' ];
+    qs$('#quereeRequestKey').hidden = state.hasKey;
+    const parts = state.hasKey ? [ 'Invitation key saved' ] : [];
     if ( state.queued ) { parts.push(`${state.queued} waiting to send`); }
     if ( state.discarded ) { parts.push(`${state.discarded} discarded`); }
     if ( state.lastError ) {

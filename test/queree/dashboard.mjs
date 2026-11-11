@@ -387,10 +387,12 @@ test('unsuccessful key saves and clears retain typed keys; successful ones clear
             assertUnavailable(ui);
         }
         const ui = await dashboard();
+        assert.equal(ui.get('#quereeRequestKey').hidden, false);
         ui.get('#quereeInvitationKey').value = key;
         await ui.fire(selector);
         assert.equal(ui.get('#quereeInvitationKey').value, '');
         assert.equal(ui.messages.at(-1).key, selector === '#quereeSaveKey' ? key : '');
+        assert.equal(ui.get('#quereeRequestKey').hidden, selector === '#quereeSaveKey');
     }
     const ui = await dashboard();
     ui.get('#quereeInvitationKey').value = 'not a key';
@@ -399,6 +401,10 @@ test('unsuccessful key saves and clears retain typed keys; successful ones clear
     assert.equal(ui.messages.length, count);
     assert.equal(ui.get('#quereeInvitationKey').value, 'not a key');
     assert.match(ui.get('#quereeContributionStatus').textContent, /Invitation key is invalid/);
+});
+
+test('the invitation request link opens a preaddressed email', () => {
+    assert.match(html, /href="mailto:support@quer\.ee\?subject=Quer\.ee%20invitation%20request">Request an invitation key<\/a>/);
 });
 
 test('contribution consent follows confirmed state and only removes permission after confirmation', async () => {
