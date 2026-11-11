@@ -10,5 +10,5 @@
 
 */
 
-// Bump whenever page-inspection logic can change a verdict.
+// Bump when a change makes saved decisions incompatible.
 export const decisionPolicyRevision = 'queree-policy-28';

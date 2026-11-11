@@ -121,13 +121,6 @@ export async function prepareMobileInspections(sourceId) {
 const commerceConfidence = 50;
 const challengeTitle = /(?:just a moment|attention required|verify you are human|prove your humanity)/i;
 const challengeURL = /[?&](?:captcha|challenge)=/i;
-const browserPolicyErrors = new Set([
-    'NS_ERROR_TRACKING_URI',
-    'NS_ERROR_FINGERPRINTING_URI',
-    'NS_ERROR_CRYPTOMINING_URI',
-    'NS_ERROR_SOCIALTRACKING_URI',
-    'NS_ERROR_EMAILTRACKING_URI',
-]);
 const shoppingDomainLists = domainIndexData.categories.shopping_domain;
 const scamDomainLists = domainIndexData.categories.scam_domain;
 const adultDomainLists = domainIndexData.categories.adult_domain;
@@ -1636,40 +1629,17 @@ function cancelAdvertisingRequest(job, fctxt, match, requestId) {
     return { cancel: true };
 }
 
-export function inspectionRequestFinished(details, requestHeaders = []) {
+export function inspectionRequestFinished(details) {
     const job = inspectionTabs.get(details.tabId);
     if ( job === undefined || job.requests.delete(details.requestId) === false ) { return; }
     if ( details.type === 'main_frame' && details.redirectUrl ) {
         trackInspectionRedirect(details.tabId, details.redirectUrl);
     }
     job.lastNetworkActivity = Date.now();
-    // Firefox intentionally cancelled this after Quer.ee evaluated the request.
-    if (
-        details.type !== 'main_frame' &&
-        browserPolicyErrors.has(details.error)
-    ) {
-        scheduleCompletion(job);
-        return;
-    }
-    // Loading a future page is not required to inspect the current document.
-    const prefetch = details.type !== 'main_frame' && requestHeaders.some(({ name, value }) =>
-        /^(?:sec-)?purpose$/i.test(name)
-            ? /(?:^|[;\s])prefetch(?:[;\s]|$)/i.test(value)
-            : name.toLowerCase() === 'next-router-prefetch' && value === '1'
-    );
-    if ( prefetch ) {
-        scheduleCompletion(job);
-        return;
-    }
-    if (
-        (details.error || details.statusCode >= 400) &&
-        [ 'main_frame', 'script', 'stylesheet', 'xmlhttprequest', 'sub_frame' ].includes(details.type)
-    ) {
-        const kind = details.type === 'main_frame'
-            ? details.error ? 'navigation_failed' : 'http_error'
-            : 'resource_load_failed';
+    // A failed background request isn't proof the page is incomplete.
+    if ( details.type === 'main_frame' && (details.error || details.statusCode >= 400) ) {
         recoverBeforeFailure(job, {
-            kind,
+            kind: details.error ? 'navigation_failed' : 'http_error',
             detail: details.error || String(details.statusCode),
         });
         return;

@@ -137,7 +137,6 @@ function harness(options = {}) {
         record: (_job, verdict, reasons) => ({ verdict, reasons }),
         exclusionRecord: (_job, reasons) => ({ verdict: 'exclude', reasons }),
         finish(target, result) { target.finished = true; state.finishes.push(result); },
-        browserPolicyErrors: new Set(),
         logger: { enabled: false },
         patchLocalRedirectURL: url => url.startsWith('/') ? api.getURL(url) : url,
         onBeforeRootFrameRequest(context) { ordinary('root', context); return { cancel: false }; },

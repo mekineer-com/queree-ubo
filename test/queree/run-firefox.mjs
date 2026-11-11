@@ -102,13 +102,12 @@ const readinessExpected = {
     fetching: 'exclude',
     polling: 'unresolved',
     minimal: 'candidate',
-    prefetch: 'candidate',
-    'prefetch-ad': 'exclude',
+    'failed-background-fetch': 'candidate',
     image: 'candidate',
     'empty-svg': 'unresolved',
     'empty-video': 'unresolved',
     'empty-canvas': 'unresolved',
-    'broken-style': 'unresolved',
+    'broken-style': 'candidate',
     'broken-navigation': 'unresolved',
     socket: 'candidate',
 };
@@ -301,15 +300,12 @@ const server = createServer((request, response) => {
         const kind = request.url.slice('/readiness/'.length);
         const ad = 'fetch("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js")';
         switch ( kind ) {
-        case 'prefetch':
-            response.end(page('<p>Readable page with an optional future-page fetch.</p><script>fetch("/readiness/prefetch-data",{headers:{"Next-Router-Prefetch":"1","RSC":"1"}})</script>'));
+        case 'failed-background-fetch':
+            response.end(page('<p>Readable page for signed-out visitors.</p><script>fetch("/readiness/account")</script>'));
             break;
-        case 'prefetch-data':
-            response.statusCode = 404;
-            response.end(page('<p>Future page unavailable.</p>'));
-            break;
-        case 'prefetch-ad':
-            response.end(page('<p>Advertising is still checked during prefetch.</p><script>fetch("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",{headers:{"Next-Router-Prefetch":"1"}})</script>'));
+        case 'account':
+            response.statusCode = 401;
+            response.end('Sign in to access account details.');
             break;
         case 'blank-200':
         case 'blank-202':

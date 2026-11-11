@@ -1221,27 +1221,14 @@ const requestHeadersManager = {
         }, {
             urls: [ 'http://*/*', 'https://*/*' ]
         }, extraInfoSpec);
-        browser.webRequest.onBeforeRedirect.addListener(details => {
-            const requestHeaders = this.lookup(details);
+        const finish = details => {
             this.requests.delete(details.requestId);
-            inspectionRequestFinished(details, requestHeaders);
-        }, {
-            urls: [ 'http://*/*', 'https://*/*' ]
-        });
-        browser.webRequest.onCompleted.addListener(details => {
-            const requestHeaders = this.lookup(details);
-            this.requests.delete(details.requestId);
-            inspectionRequestFinished(details, requestHeaders);
-        }, {
-            urls: [ 'http://*/*', 'https://*/*' ]
-        });
-        browser.webRequest.onErrorOccurred.addListener(details => {
-            const requestHeaders = this.lookup(details);
-            this.requests.delete(details.requestId);
-            inspectionRequestFinished(details, requestHeaders);
-        }, {
-            urls: [ 'http://*/*', 'https://*/*' ]
-        });
+            inspectionRequestFinished(details);
+        };
+        const filter = { urls: [ 'http://*/*', 'https://*/*' ] };
+        browser.webRequest.onBeforeRedirect.addListener(finish, filter);
+        browser.webRequest.onCompleted.addListener(finish, filter);
+        browser.webRequest.onErrorOccurred.addListener(finish, filter);
     },
     lookup(details) {
         return this.requests.get(details.requestId) || [];

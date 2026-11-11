@@ -1872,7 +1872,7 @@ const candidateRecordCode = controller.slice(
 );
 const challengePatterns = vm.runInNewContext(controller.slice(
     controller.indexOf('const challengeTitle'),
-    controller.indexOf('const browserPolicyErrors')
+    controller.indexOf('const shoppingDomainLists')
 ) + ';({ challengeTitle, challengeURL })');
 const captureCandidate = vm.runInNewContext('(' + candidateRecordCode + ')', {
     ...challengePatterns,
@@ -2141,7 +2141,7 @@ function recoveryFixture(targetURL = url) {
         tabId: 1, type, url: targetURL, isRootDocument: () => type === 'main_frame',
     });
     const fail = (details = {}) => {
-        const event = { tabId: 1, requestId: 'failed-request', type: 'script', statusCode: 403, ...details };
+        const event = { tabId: 1, requestId: 'failed-request', type: 'main_frame', statusCode: 403, ...details };
         target.requests.add(event.requestId);
         hooks.inspectionRequestFinished(event);
     };
@@ -2218,7 +2218,7 @@ for ( const phase of [ 'completed', 'candidateRecord' ] ) {
     handlers.history({ tabId: 1, frameId: 0, url: new URL('/new-route', url).href });
     assert.equal(job.recovery, recovery, 'A history change cannot erase a failed request in the same document');
     await clock.advance(6000);
-    assert.equal(results[0].reasons[0].kind, 'resource_load_failed');
+    assert.equal(results[0].reasons[0].kind, 'http_error');
 }
 console.log('Passed: same-document history changes retain evidence, invalidate snapshots and settle at the final route');
 
@@ -2554,14 +2554,6 @@ for ( const targetURL of [ url, ...communityDomains.map(host => `https://${host}
     assert.ok(state.scripts.every(file => /\/(?:readiness|inspection-dom)\.js$/.test(file)),
         'Generic inspection needs no target-specific parser');
 
-    const failed = recoveryFixture(targetURL);
-    failed.fail({ type: 'xmlhttprequest', statusCode: 429 });
-    await failed.hooks.completed(failed.job, 1);
-    await failed.clock.advance(10000);
-    assert.equal(failed.results[0].verdict, 'unresolved', targetURL);
-    assert.equal(failed.results[0].reasons[0].kind, 'resource_load_failed');
-    assert.equal(failed.state.scripts.length, 0, 'Failed resources cannot become clean evidence');
-
     for ( const [ kind, expected ] of [
         [ 'affiliate_link', 'exclude' ], [ 'shopping_signals', 'candidate' ],
         [ 'commerce_probe_unavailable', 'unresolved' ],
@@ -2837,115 +2829,19 @@ for ( const probe of [ 'scroll', 'readiness' ] ) {
 }
 console.log('Passed: stale script rejections cannot finish a replacement document; current failures remain unresolved');
 
-for ( const error of [
-    'NS_ERROR_TRACKING_URI',
-    'NS_ERROR_FINGERPRINTING_URI',
-    'NS_ERROR_CRYPTOMINING_URI',
-    'NS_ERROR_SOCIALTRACKING_URI',
-    'NS_ERROR_EMAILTRACKING_URI',
-] ) {
-    const { clock, hooks, job, results } = recoveryFixture();
-    job.requests.add(error);
-    hooks.inspectionRequestFinished({ tabId: 1, requestId: error, type: 'script', error });
+for ( const type of [ 'script', 'stylesheet', 'sub_frame', 'xmlhttprequest' ] ) {
+    const { clock, job, results, fail } = recoveryFixture();
+    job.contentReadyAt = undefined;
+    fail({ type, statusCode: 401 });
+    fail({ type, error: 'NS_ERROR_CONNECTION_REFUSED' });
     assert.equal(job.requests.size, 0);
-    assert.equal(job.recovery, undefined, `${error} is intentional browser cancellation`);
-    assert.equal(results.length, 0, 'Cancellation is not itself acceptance');
-    assert.equal(clock.timers.has(job.settleTimer), true, `${error} should continue inspection`);
+    assert.equal(job.recovery, undefined, 'Background failures do not fail the page');
+    await clock.advance(22999);
+    assert.equal(results.length, 0, 'Normal settling and observation still apply');
+    await clock.advance(1);
+    assert.equal(results[0].verdict, 'candidate');
 }
-console.log('Passed: intentional browser-policy cancellations continue normal inspection');
-
-const nextPrefetchHeaders = [
-    { name: 'rsc', value: '1' },
-    { name: 'next-router-segment-prefetch', value: '/_tree' },
-    { name: 'next-router-prefetch', value: '1' },
-];
-const optionalPrefetchCases = [
-    { label: 'EchoTrail Next tree 404', headers: nextPrefetchHeaders },
-    { label: 'Purpose', headers: [ { name: 'Purpose', value: 'prefetch' } ] },
-    { label: 'Sec-Purpose', headers: [ { name: 'Sec-Purpose', value: 'prefetch;prerender' } ] },
-    { label: 'case and whitespace', headers: [ { name: 'sEc-PuRpOsE', value: '  PREFETCH\t' } ] },
-    { label: 'Next header case', headers: [ { name: 'Next-Router-Prefetch', value: '1' } ] },
-];
-const nextPrefetchURL = 'https://echotrail.io/insights/__next._tree.txt/?_rsc=fixture';
-for ( const { label, headers } of optionalPrefetchCases ) {
-    for ( const failure of [ { statusCode: 404 }, { error: 'NS_ERROR_FAILURE' } ] ) {
-        const { clock, hooks, job, results, state } = recoveryFixture();
-        if ( label === 'EchoTrail Next tree 404' ) {
-            state.tab.url = job.destinationURL = 'https://echotrail.io/insights/';
-            state.readiness = () => [ {
-                url: job.destinationURL, complete: true, content: true, quietFor: 100000,
-            } ];
-        }
-        job.contentReadyAt = undefined;
-        job.requests.add('prefetch');
-        hooks.inspectionRequestFinished({
-            tabId: 1, requestId: 'prefetch', type: 'xmlhttprequest',
-            method: 'GET', url: nextPrefetchURL, ...failure,
-        }, headers);
-        assert.equal(job.requests.size, 0, `${label}: release the tracked request`);
-        assert.equal(job.lastNetworkActivity, clock.Date.now());
-        assert.equal(job.recovery, undefined, `${label}: optional prefetch failure is not page failure`);
-        assert.equal(clock.timers.has(job.settleTimer), true, `${label}: resume normal inspection`);
-        assert.equal(results.length, 0, 'Ignoring prefetch does not itself approve the page');
-        await clock.advance(22999);
-        assert.equal(results.length, 0, 'Normal settling and observation are still required');
-        await clock.advance(1);
-        assert.equal(results[0].verdict, 'candidate', `${label}: an otherwise clean page may pass`);
-    }
-}
-console.log('Passed: failed Next.js and Purpose/Sec-Purpose prefetches settle without waiving normal page checks');
-
-const malformedPrefetchHeaders = [
-    { name: 'Purpose', value: 'navigate' },
-    { name: 'Sec-Purpose', value: 'prerender' },
-    { name: 'Purpose', value: 'prefetching' },
-    { name: 'Sec-Purpose', value: 'not-prefetch' },
-    { name: 'Purpose', value: '"prefetch"' },
-    { name: 'Purpose', value: '' },
-    { name: 'Purpose' },
-    { name: 'X-Purpose', value: 'prefetch' },
-    { name: 'Next-Router-Prefetch', value: '0' },
-    { name: 'Next-Router-Prefetch', value: 'true' },
-    { name: 'Next-Router-Prefetch', value: '1;prefetch' },
-    { name: 'Next-Router-Prefetch', value: 1 },
-    { name: 'Next-Router-Prefetch' },
-];
-const requiredRequestCases = [
-    ...[ 'script', 'stylesheet', 'xmlhttprequest' ].flatMap(type => [
-        { label: `${type} without headers`, type },
-        { label: `${type} RSC without prefetch`, type, headers: nextPrefetchHeaders.slice(0, 2) },
-    ]),
-    ...malformedPrefetchHeaders.map(header => ({
-        label: JSON.stringify(header), type: 'xmlhttprequest', headers: [ header ],
-    })),
-    ...optionalPrefetchCases.map(({ label, headers }) => ({
-        label: `main frame with ${label}`, type: 'main_frame', headers,
-    })),
-];
-for ( const { label, type, headers } of requiredRequestCases ) {
-    for ( const failure of [ { statusCode: 404 }, { error: 'NS_ERROR_FAILURE' } ] ) {
-        const { clock, hooks, job, results } = recoveryFixture();
-        job.requests.add('required');
-        hooks.inspectionRequestFinished({
-            tabId: 1, requestId: 'required', type, url: nextPrefetchURL, ...failure,
-        }, headers);
-        const kind = type === 'main_frame'
-            ? failure.error ? 'navigation_failed' : 'http_error'
-            : 'resource_load_failed';
-        assert.equal(job.requests.size, 0, label);
-        assert.equal(job.recovery?.reason.kind, kind, `${label}: do not waive required request failures`);
-        await hooks.completed(job, job.navigationId);
-        await clock.advance(9999);
-        assert.equal(job.finished, false, `${label}: retain the recovery grace`);
-        assert.equal(results.length, 0);
-        await clock.advance(1);
-        assert.equal(results.length, 1);
-        assert.equal(results[0].verdict, 'unresolved', label);
-        assert.equal(results[0].reasons[0].kind, kind, label);
-        assert.equal(results[0].reasons[0].detail, failure.error || '404', label);
-    }
-}
-console.log('Passed: main frames, ordinary/RSC resources and malformed prefetch headers retain deferred failures');
+console.log('Passed: background failures settle without waiving the normal inspection');
 
 const headersManagerStart = traffic.indexOf('const requestHeadersManager =');
 const headersManagerCode = traffic.slice(headersManagerStart,
@@ -2953,71 +2849,36 @@ const headersManagerCode = traffic.slice(headersManagerStart,
 for ( const event of [ 'onBeforeRedirect', 'onCompleted', 'onErrorOccurred' ] ) {
     const { clock, hooks, job, results } = recoveryFixture();
     const listeners = {};
-    const calls = [];
-    const forwarded = [];
     const manager = vm.runInNewContext(headersManagerCode + ';requestHeadersManager', {
         isGecko: true,
         browser: { webRequest: Object.fromEntries([
             'onSendHeaders', 'onBeforeRedirect', 'onCompleted', 'onErrorOccurred',
-        ].map(name => [ name, { addListener: (callback, _filter, extraInfo) => {
-            assert.equal(listeners[name], undefined, `${name}: register once`);
-            listeners[name] = callback;
-            if ( name === 'onSendHeaders' ) {
-                assert.deepEqual(Array.from(extraInfo), [ 'requestHeaders' ]);
-            }
-        } } ])) },
-        inspectionRequestFinished: (details, headers) => {
-            calls.push([ 'handler', manager.requests.has(details.requestId) ]);
-            forwarded.push({ details, headers });
-            hooks.inspectionRequestFinished(details, headers);
+        ].map(name => [ name, { addListener: callback => { listeners[name] = callback; } } ])) },
+        inspectionRequestFinished: details => {
+            assert.equal(manager.requests.has(details.requestId), false);
+            hooks.inspectionRequestFinished(details);
         },
     });
-    const lookup = manager.lookup.bind(manager);
-    manager.lookup = details => {
-        calls.push([ 'lookup', manager.requests.has(details.requestId) ]);
-        return lookup(details);
-    };
-    const deleteRequest = manager.requests.delete.bind(manager.requests);
-    manager.requests.delete = id => {
-        calls.push([ 'delete', manager.requests.has(id) ]);
-        return deleteRequest(id);
-    };
     manager.start();
-    const headers = nextPrefetchHeaders.map(header => ({ ...header }));
-    listeners.onSendHeaders({ requestId: event, requestHeaders: headers });
-    manager.requests.set('unrelated', [ { name: 'Purpose', value: 'navigate' } ]);
+    listeners.onSendHeaders({ requestId: event, requestHeaders: [] });
+    manager.requests.set('unrelated', []);
     job.requests.add(event);
-    job.contentReadyAt = undefined;
-    const details = {
-        tabId: 1, requestId: event, type: 'xmlhttprequest', url: nextPrefetchURL,
-        // Only onSendHeaders has the real request headers.
-        requestHeaders: [ { name: 'Purpose', value: 'navigate' } ],
+    listeners[event]({
+        tabId: 1, requestId: event, type: 'xmlhttprequest',
         ...(event === 'onErrorOccurred' ? { error: 'NS_ERROR_FAILURE' }
             : event === 'onBeforeRedirect' ? { statusCode: 302, redirectUrl: url }
                 : { statusCode: 404 }),
-    };
-    listeners[event](details);
-    assert.deepEqual(calls, [ [ 'lookup', true ], [ 'delete', true ], [ 'handler', false ] ], event);
-    assert.equal(forwarded[0].details, details);
-    assert.equal(forwarded[0].headers, headers, `${event}: forward the actual stored headers, not terminal-event data`);
-    assert.equal(manager.requests.has(event), false);
-    assert.equal(manager.requests.has('unrelated'), true, 'Do not remove other requests');
-    assert.equal(job.recovery, undefined, `${event}: the real handler recognizes the prefetch`);
-    await clock.advance(23000);
+    });
+    assert.equal(job.requests.size, 0, event);
+    assert.equal(manager.requests.has('unrelated'), true);
+    await clock.advance(3000);
     assert.equal(results[0].verdict, 'candidate', event);
-
-    calls.length = 0;
-    const missing = { ...details, requestId: 'no-send-headers' };
-    listeners[event](missing);
-    assert.deepEqual(calls, [ [ 'lookup', false ], [ 'delete', false ], [ 'handler', false ] ]);
-    assert.equal(forwarded[1].headers.length, 0, `${event}: missing native headers default to an empty list`);
 }
-console.log('Passed: native redirect/completed/error callbacks look up real request headers before deleting their records');
+console.log('Passed: native request completion events release request tracking');
 
-for ( const failure of [ 'http', 'resource', 'navigation', 'completion' ] ) {
+for ( const failure of [ 'http', 'navigation', 'completion' ] ) {
     const { clock, hooks, job, results, state, fail } = recoveryFixture();
     if ( failure === 'http' ) { fail({ type: 'main_frame' }); }
-    if ( failure === 'resource' ) { fail({ error: 'NS_ERROR_FAILURE' }); }
     if ( failure === 'navigation' ) { fail({ type: 'main_frame', error: 'NS_ERROR_NET_TIMEOUT' }); }
     if ( failure === 'completion' ) {
         job.statusCode = 403;
@@ -3025,7 +2886,6 @@ for ( const failure of [ 'http', 'resource', 'navigation', 'completion' ] ) {
     }
     const reason = {
         http: [ 'http_error', '403' ],
-        resource: [ 'resource_load_failed', 'NS_ERROR_FAILURE' ],
         navigation: [ 'navigation_failed', 'NS_ERROR_NET_TIMEOUT' ],
         completion: [ 'http_error', '403' ],
     }[failure];
@@ -3044,7 +2904,7 @@ for ( const failure of [ 'http', 'resource', 'navigation', 'completion' ] ) {
     assert.equal(job.recovery, undefined);
     assert.equal(state.cleanups, 1);
 }
-console.log('Passed: HTTP, resource and navigation failures wait ten seconds without passing');
+console.log('Passed: HTTP and navigation failures wait ten seconds without passing');
 
 {
     const { clock, hooks, job, results, fail } = recoveryFixture();
@@ -3094,7 +2954,7 @@ for ( const phase of [ 'readiness', 'commerce', 'candidate' ] ) {
     await clock.advance(10000);
     assert.equal(results.length, 1);
     assert.equal(results[0].verdict, 'unresolved');
-    assert.equal(results[0].reasons[0].kind, 'resource_load_failed');
+    assert.equal(results[0].reasons[0].kind, 'http_error');
 }
 console.log('Passed: late readiness, commerce and candidate completions cannot bypass recovery');
 
@@ -3241,7 +3101,7 @@ for ( const signal of [ 'title', 'url' ] ) {
 }
 console.log('Passed: challenge-only title/URL recovery resumes scrolling and normal observation without a grace penalty');
 
-for ( const failure of [ 'http', 'resource' ] ) {
+for ( const failure of [ 'http', 'navigation' ] ) {
     const { clock, hooks, job, results, state, fail } = recoveryFixture();
     state.tab.title = 'Verify you are human';
     await hooks.completed(job, 1);
@@ -3257,11 +3117,11 @@ for ( const failure of [ 'http', 'resource' ] ) {
     assert.equal(results.length, 0);
     await clock.advance(1);
     assert.equal(results[0].verdict, 'unresolved');
-    assert.equal(results[0].reasons[0].kind, failure === 'http' ? 'http_error' : 'resource_load_failed');
+    assert.equal(results[0].reasons[0].kind, failure === 'http' ? 'http_error' : 'navigation_failed');
 }
-console.log('Passed: clearing a challenge title cannot erase HTTP or resource failure evidence');
+console.log('Passed: clearing a challenge title cannot erase HTTP or navigation failure evidence');
 
-for ( const relapse of [ 'challenge', 'resource', 'expired' ] ) {
+for ( const relapse of [ 'challenge', 'navigation', 'expired' ] ) {
     const { clock, hooks, job, results, state, fail } = recoveryFixture();
     state.tab.title = 'Just a moment';
     await hooks.completed(job, 1);
@@ -3290,7 +3150,7 @@ for ( const relapse of [ 'challenge', 'resource', 'expired' ] ) {
     assert.equal(results.length, 1);
     assert.equal(results[0].verdict, 'unresolved');
     assert.equal(results[0].reasons[0].kind,
-        relapse === 'challenge' ? 'challenge_page' : 'resource_load_failed');
+        relapse === 'challenge' ? 'challenge_page' : 'navigation_failed');
 }
 console.log('Passed: challenge clearance retains the deadline across new and already-expired recovery episodes');
 
@@ -3341,7 +3201,7 @@ for ( const phase of [ 'capture', 'lookup' ] ) {
 }
 console.log('Passed: completed and candidate snapshots reject async work crossing a cleared recovery episode');
 
-for ( const interruption of [ 'clear', 'replacement', 'cancel', 'resource' ] ) {
+for ( const interruption of [ 'clear', 'replacement', 'cancel', 'navigation' ] ) {
     const { clock, hooks, handlers, job, results, state, request, fail } = recoveryFixture();
     state.tab.title = 'Just a moment';
     await hooks.completed(job, 1);
@@ -3367,11 +3227,11 @@ for ( const interruption of [ 'clear', 'replacement', 'cancel', 'resource' ] ) {
     } else { fail({ error: 'NS_ERROR_FAILURE' }); }
     gate.resolve({ ...state.tab, title: 'Just a moment' });
     await expiring;
-    if ( interruption === 'cancel' || interruption === 'resource' ) {
+    if ( interruption === 'cancel' || interruption === 'navigation' ) {
         assert.equal(results.length, 1);
         assert.equal(results[0].verdict, 'unresolved');
         assert.equal(results[0].reasons[0].kind,
-            interruption === 'cancel' ? 'source_closed' : 'resource_load_failed');
+            interruption === 'cancel' ? 'source_closed' : 'navigation_failed');
         assert.equal(state.cleanups, 1);
     } else {
         assert.equal(results.length, 0, 'An awaited old expiry must not emit a stale or malformed unresolved result');
@@ -3691,7 +3551,6 @@ const redirectHooks = vm.runInNewContext(
         setTimeout: callback => { redirectTimers.set(++nextRedirectTimer, callback); return nextRedirectTimer; },
         clearTimeout: id => redirectTimers.delete(id),
         completed: () => { redirectDecision = 'completed'; },
-        browserPolicyErrors: new Set(),
         safetyExclusionReasons: () => redirectMode === 'adult' || redirectMode === 'scam'
             ? [ { kind: redirectMode === 'adult' ? 'adult_domain' : 'scam', list: 'hagezi_nsfw', matched_hostname: 'store.example' } ] : [],
         resetScroll: () => {},
