@@ -11,10 +11,17 @@
 */
 
 export const communityDomains = [
+    'askubuntu.com',
     'facebook.com',
     'linkedin.com',
+    'mathoverflow.net',
     'quora.com',
     'reddit.com',
+    'serverfault.com',
+    'stackapps.com',
+    'stackexchange.com',
+    'stackoverflow.com',
+    'superuser.com',
     'twitter.com',
     'x.com',
     'youtube.com',

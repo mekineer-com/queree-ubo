@@ -131,12 +131,22 @@ const inspectionHistory=readFileSync(root + '/src/js/queree/inspection-history.j
 const startup=readFileSync(root + '/src/js/start.js','utf8');
 assert.equal(decisionPolicyRevision, 'queree-policy-28');
 assert.deepEqual(communityDomains, [
-    'facebook.com', 'linkedin.com', 'quora.com', 'reddit.com', 'twitter.com', 'x.com', 'youtube.com',
+    'askubuntu.com', 'facebook.com', 'linkedin.com', 'mathoverflow.net',
+    'quora.com', 'reddit.com', 'serverfault.com', 'stackapps.com',
+    'stackexchange.com', 'stackoverflow.com', 'superuser.com',
+    'twitter.com', 'x.com', 'youtube.com',
 ]);
 assert.equal(communityDomainFromHostname('WWW.YOUTUBE.COM.'), 'youtube.com');
 assert.equal(communityDomainFromHostname('youtube.com.evil.test'), undefined);
 assert.equal(communityDomainFromHostname('WWW.QUORA.COM.'), 'quora.com');
 assert.equal(communityDomainFromHostname('quora.com.evil.test'), undefined);
+for ( const domain of communityDomains ) {
+    assert.equal(communityDomainFromHostname(`meta.${domain}`), domain);
+    assert.equal(communityDomainFromHostname(`${domain}.evil.test`), undefined);
+}
+for ( const domain of [ 'stackoverflow.co', 'stackoverflowteams.com', 'stackoverflow.blog' ] ) {
+    assert.equal(communityDomainFromHostname(domain), undefined, 'Q&A classification does not include separate company sites');
+}
 for ( const [ name, value ] of Object.entries({
     quereeIncludeCommercialCorporate: false,
     quereeIncludeCommunityContributions: true,
