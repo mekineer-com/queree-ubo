@@ -1562,7 +1562,9 @@ export function filterInspectionHeaders(
         }
         return { cancel: true };
     }
-    let downloadable = false;
+    let downloadable = current && (statusCode < 300 || statusCode >= 400) &&
+        responseHeaders.some(header => header.name.toLowerCase() === 'content-disposition' &&
+            String(header.value || '').split(';', 1)[0].trim().toLowerCase() === 'attachment');
     if ( current && fctxt.isRootDocument() ) {
         job.statusCode = statusCode;
         job.localConnection = (!proxyInfo || proxyInfo.type === 'direct') && fctxt.getIPAddress().toLowerCase().split(/\s+/).some(address =>
@@ -1572,13 +1574,6 @@ export function filterInspectionHeaders(
         job.setCookies = [];
         for ( const header of responseHeaders ) {
             const name = header.name.toLowerCase();
-            if (
-                name === 'content-disposition' &&
-                (statusCode < 300 || statusCode >= 400) &&
-                /(?:^|;)\s*attachment(?:;|$)/i.test(header.value || '')
-            ) {
-                downloadable = true;
-            }
             if ( name === 'content-type' && (statusCode < 300 || statusCode >= 400) ) {
                 const type = String(header.value || '').split(';', 1)[0].trim().toLowerCase();
                 // Leave missing types to sniffing; don't hand explicit file types
@@ -1600,12 +1595,6 @@ export function filterInspectionHeaders(
                 ? `${job.rootHeaders[name]}, ${value}`
                 : value;
         }
-        if ( downloadable ) {
-            finish(job, record(job, 'unresolved', [ {
-                kind: 'download_response',
-            } ]));
-            return { cancel: true };
-        }
     }
     let match;
     try {
@@ -1626,6 +1615,12 @@ export function filterInspectionHeaders(
     if ( match?.result === 1 ) {
         if ( current === false ) { return { cancel: true }; }
         return cancelAdvertisingRequest(job, fctxt, match);
+    }
+    if ( downloadable ) {
+        if ( fctxt.isRootDocument() ) {
+            finish(job, record(job, 'unresolved', [ { kind: 'download_response' } ]));
+        }
+        return { cancel: true };
     }
     return {};
 }
