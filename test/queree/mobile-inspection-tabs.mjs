@@ -28,7 +28,9 @@ function harness({ os = 'android', allowed = true, privateTab = true, wrongMode 
             create: async details => {
                 calls.push(['create', details]);
                 const tab = { ...details, id: nextId++, incognito: !wrongMode, status: 'complete' };
+                if (details.active) for (const t of current.values()) t.active = false;
                 current.set(tab.id, tab);
+                if (details.active) browser.tabs.onActivated.emit({ tabId: tab.id });
                 return tab;
             },
             update: async (id, details) => {
@@ -75,10 +77,6 @@ for (const options of [{os:'linux'}, {allowed:false}, {privateTab:false}]) {
     assert.equal(h.pool.acquire(),undefined,'Each tab has only one borrower');
     assert.equal(h.pool.available,0);
     await h.browser.tabs.update(first,{url:'https://fixture.example/page'});
-    assert.equal(await h.pool.release(first,true),true);
-    assert.equal(h.current.get(first).url,'https://fixture.example/page',
-        'Reusing a debug failure does not navigate through an idle page');
-    assert.equal(h.pool.acquire(),first,'The same tab ID is reused');
     assert.equal(await h.pool.release(first),true);
     assert.equal(h.current.get(first).url,'moz-extension://fixture/queree-inspection.html');
     assert.equal(h.pool.acquire(),first,'Reuse across jobs, not another tab');
@@ -114,6 +112,264 @@ for (const options of [{os:'linux'}, {allowed:false}, {privateTab:false}]) {
     assert.equal(h.current.size,2,'Disable during creation leaves no extra tab');
 }
 console.log('Passed: Android setup, reuse, capacity, idle recovery, permission/normal-tab rejection and disable cleanup');
+
+for (const backgroundRuns of [true,false]) {
+    const h=harness({backgroundRuns});
+    await h.pool.prepare(1);
+    const first=h.pool.acquire(), second=h.pool.acquire();
+    await h.browser.tabs.update(first,{url:'https://fixture.example/unresolved'});
+    const calls=h.calls.length;
+    const probes=h.calls.filter(c=>c[0]==='probe').length;
+    const refill=h.pool.keep(first);
+    assert.equal(h.pool.size,1,'keep synchronously removes the failed slot');
+    assert.equal(h.pool.available,0,'A kept tab is not reusable');
+    const concurrentRefill=h.pool.keep(second);
+    assert.equal(h.pool.size,0,'Retained tabs do not consume working capacity');
+    assert.equal(h.pool.acquire(),undefined);
+    const status=await h.pool.status();
+    assert.equal(status.tabsReady,false,'Even a retained idle page must not be rediscovered');
+    assert.equal(status.background,backgroundRuns?'running':'paused','An empty working pool preserves its check');
+    await Promise.all([refill,concurrentRefill]);
+    assert.equal(h.pool.size,2,'Replace every concurrent retirement');
+    assert.equal(h.pool.available,2);
+    assert.equal((await h.pool.status()).ready,backgroundRuns);
+    assert.equal(h.calls.filter(c=>c[0]==='create').length,4,'Only working capacity is replenished');
+    assert.equal(h.calls.filter(c=>c[0]==='probe').length,probes,'Replenishment never repeats the timer probe');
+    assert.equal(h.current.get(1).active,true,'Replacement setup returns to the previously active tab');
+    assert.equal(h.current.get(first).url,'https://fixture.example/unresolved');
+    assert.equal(h.calls.slice(calls).some(c=>c[0]==='update'&&[first,second].includes(c[1])&&c[2].url),false,
+        'Retention must not navigate failed pages, including idle-URL failures');
+    const remove=h.browser.tabs.remove;
+    h.browser.tabs.remove=async id=>{if(id===second)throw Error('Cannot close');return remove(id);};
+    assert.equal(await h.pool.release(second),false,'Report retained pages that could not be closed');
+    assert.equal((await h.pool.status()).tabsReady,true);
+    assert.equal(h.pool.size,2,'A failed close must not rediscover the retained idle page');
+    h.browser.tabs.remove=remove;
+    assert.equal(await h.pool.release(second),true,'Debug cleanup closes a retained idle page');
+    assert.equal(h.current.has(second),false);
+    await h.browser.tabs.remove(first);
+    assert.equal(await h.pool.release(first),true,'Manual closure of a retained page is already clean');
+    assert.equal(h.pool.size,2,'Retained-page closure does not remove working slots');
+    const replacement=h.pool.acquire();
+    assert.equal([first,second].includes(replacement),false);
+    assert.equal(await h.pool.release(replacement),true);
+    assert.equal(h.current.get(replacement).url,'moz-extension://fixture/queree-inspection.html');
+    assert.equal(h.pool.acquire(),replacement,'Replacement slots retain normal blank-and-reuse behavior');
+}
+{
+    const h=harness();
+    await h.pool.prepare(1);
+    const first=h.pool.acquire(), second=h.pool.acquire();
+    const create=h.browser.tabs.create;
+    let backgroundWhileCreating;
+    h.browser.tabs.create=async details=>{
+        const tab=await create(details);
+        if(backgroundWhileCreating===undefined) {
+            await h.browser.tabs.remove(first);
+            await h.browser.tabs.remove(second);
+            backgroundWhileCreating=(await h.pool.status()).background;
+        }
+        return tab;
+    };
+    await Promise.all([h.pool.keep(first),h.pool.keep(second)]);
+    assert.equal(backgroundWhileCreating,'running','Manual closure during refill must not discard the saved pass');
+    assert.equal((await h.pool.status()).ready,true);
+    assert.equal(h.pool.size,2);
+    assert.equal(h.calls.filter(c=>c[0]==='probe').length,1);
+}
+{
+    const h=harness();
+    await h.pool.prepare(1);
+    const first=h.pool.acquire(), second=h.pool.acquire();
+    h.current.set(90,{id:90,incognito:false,active:false,url:'https://other.example/'});
+    await h.browser.tabs.update(90,{active:true});
+    await h.pool.keep(first);
+    assert.equal(h.current.get(90).active,true,'Restore the actual active tab, not the original search');
+    const create=h.browser.tabs.create;
+    const replacement=h.pool.acquire();
+    h.browser.tabs.create=async details=>{
+        const tab=await create(details);
+        await h.browser.tabs.update(second,{active:true});
+        return tab;
+    };
+    const calls=h.calls.length;
+    await h.pool.keep(replacement);
+    assert.equal(h.current.get(second).active,true,'Do not undo a user switch, even to another working tab');
+    assert.equal(h.calls.slice(calls).some(c=>c[0]==='update'&&c[1]===90&&c[2].active),false);
+}
+{
+    const h=harness();
+    await h.pool.prepare(1);
+    const first=h.pool.acquire(), second=h.pool.acquire();
+    const update=h.browser.tabs.update;
+    let lateRefill;
+    h.browser.tabs.update=async (id,details)=>{
+        const tab=await update(id,details);
+        if(id===1&&details.active&&lateRefill===undefined) {
+            lateRefill=h.pool.keep(second);
+            assert.equal(h.pool.size,1,'The late retirement happens after the replacement fill loop');
+        }
+        return tab;
+    };
+    const probes=h.calls.filter(c=>c[0]==='probe').length;
+    await h.pool.keep(first);
+    await lateRefill;
+    assert.ok(lateRefill,'Exercise retirement while preparation is restoring the source');
+    assert.equal(h.pool.size,2,'A retirement after the fill loop still gets a replacement');
+    assert.equal(h.pool.available,2);
+    assert.equal(h.calls.filter(c=>c[0]==='create').length,4,'No excess replacements or retry loop');
+    assert.equal(h.calls.filter(c=>c[0]==='probe').length,probes);
+    assert.equal(h.current.get(1).active,true);
+}
+console.log('Passed: retained-tab separation, cleanup, probe preservation, focus restoration and late concurrent refill');
+
+for (const resume of ['private', 'q']) {
+    const h=harness();
+    assert.equal(h.pool.replenishing,false,'An unprepared pool is not awaiting replacements');
+    await h.pool.prepare(1);
+    const first=h.pool.acquire(), second=h.pool.acquire();
+    await h.browser.tabs.update(first,{url:'https://fixture.example/first'});
+    await h.browser.tabs.update(second,{url:'https://fixture.example/second'});
+    const update=h.browser.tabs.update;
+    let interrupted=false;
+    h.browser.tabs.update=async (id,details)=>{
+        const tab=await update(id,details);
+        if(details.active && id!==1 && interrupted===false) {
+            interrupted=true;
+            await update(1,{active:true});
+        }
+        return tab;
+    };
+    const probes=h.calls.filter(c=>c[0]==='probe').length;
+    const refill=h.pool.keep(first);
+    assert.equal(h.pool.replenishing,true,'Retirement exposes replenishment synchronously');
+    await refill;
+    assert.equal(interrupted,true);
+    assert.equal(h.pool.replenishing,true,'An interrupted refill remains pending');
+    assert.equal((await h.pool.status()).replenishing,true);
+    assert.equal(h.pool.size,1);
+    assert.equal(h.pool.available,0);
+    const calls=h.calls.length;
+    await h.browser.tabs.onActivated.emit({tabId:1});
+    await h.browser.tabs.onUpdated.emit(1,{status:'complete'});
+    assert.equal(h.calls.length,calls,'Normal-tab events do not restart a pending refill');
+    if(resume==='private') {
+        for(const tab of h.current.values()) tab.active=tab.id===second;
+        await h.browser.tabs.onActivated.emit({tabId:second});
+        assert.equal(h.current.get(second).active,true,'Even a working private tab can resume the pending fill');
+        assert.equal(h.calls.filter(c=>c[0]==='probe').length,probes,'Activation resumes without another probe');
+    } else {
+        await h.pool.keep(second);
+        assert.equal(h.pool.size,0);
+        assert.equal(h.pool.replenishing,true);
+        assert.equal(h.calls.length,calls,'Later retirements do not fight the normal-tab switch');
+        await h.pool.prepare(1);
+        assert.equal(h.current.get(1).active,true,'Explicit Q still returns to its source');
+    }
+    assert.equal(h.pool.size,2,'The existing activation/Q flow completes pending replacement work');
+    assert.equal(h.pool.replenishing,false,'A completed refill clears the pending flag');
+    assert.equal(h.states.at(-1).replenishing,false,'Notify the controller when replenishment ends');
+    assert.equal((await h.pool.status()).ready,true);
+}
+
+for (const closure of ['activation', 'snapshot']) {
+    const h=harness();
+    await h.pool.prepare(1);
+    const first=h.pool.acquire(), second=h.pool.acquire();
+    await h.browser.tabs.update(first,{url:'https://fixture.example/first',active:closure==='snapshot'});
+    await h.browser.tabs.update(second,{url:'https://fixture.example/second'});
+    let closed=false;
+    if(closure==='activation') {
+        const update=h.browser.tabs.update;
+        h.browser.tabs.update=async (id,details)=>{
+            if(id===2 && details.active && closed===false) {
+                closed=true;
+                await h.browser.tabs.remove(id);
+            }
+            return update(id,details);
+        };
+    } else {
+        const query=h.browser.tabs.query;
+        let snapshots=0;
+        h.browser.tabs.query=async options=>{
+            const snapshot=(await query(options)).map(tab=>({...tab}));
+            if(!options.active && h.pool.size===0 && ++snapshots===2) {
+                closed=true;
+                await Promise.all([h.pool.release(first),h.pool.release(second)]);
+                await h.browser.tabs.update(1,{active:true});
+            }
+            return snapshot;
+        };
+    }
+    const probes=h.calls.filter(c=>c[0]==='probe').length;
+    await Promise.all([h.pool.keep(first),h.pool.keep(second)]);
+    assert.equal(closed,true,'Close the chosen target while refill is preparing it');
+    assert.equal(h.pool.size,2,'Reselect another private tab rather than strand an empty pool');
+    assert.equal(h.pool.available,2);
+    assert.equal(h.pool.replenishing,false);
+    assert.equal(h.calls.filter(c=>c[0]==='probe').length,probes,'Target reselection does not repeat the background test');
+    if(closure==='snapshot') {
+        assert.equal(h.current.has(first)||h.current.has(second),false,'Debug-off cleanup closes both retained pages');
+        assert.equal(h.current.has(2),true,'Refill uses the remaining private seed');
+    }
+}
+
+{
+    const h=harness();
+    await h.pool.prepare(1);
+    const first=h.pool.acquire(), second=h.pool.acquire();
+    await h.browser.tabs.update(first,{url:'https://fixture.example/first'});
+    await h.browser.tabs.update(second,{url:'https://fixture.example/second'});
+    await h.browser.tabs.remove(2);
+    const refills=[h.pool.keep(first),h.pool.keep(second)];
+    await Promise.all([h.pool.release(first),h.pool.release(second)]);
+    await Promise.all(refills);
+    assert.equal(h.pool.size,0);
+    assert.equal(h.pool.replenishing,true,'No remaining private seed leaves replacement work pending');
+    assert.equal((await h.pool.status()).background,'running','Pending work preserves the saved background check');
+    const probes=h.calls.filter(c=>c[0]==='probe').length;
+    h.current.set(90,{id:90,incognito:true,active:true,url:'https://private.example/'});
+    for(const tab of h.current.values()) tab.active=tab.id===90;
+    await h.browser.tabs.onActivated.emit({tabId:90});
+    assert.equal(h.pool.size,2);
+    assert.equal(h.pool.replenishing,false);
+    assert.equal(h.current.get(90).active,true);
+    assert.equal(h.calls.filter(c=>c[0]==='probe').length,probes);
+    assert.equal((await h.pool.status()).ready,true);
+}
+console.log('Passed: interrupted refills stay pending, respect normal-tab switches and resume through private activation or Q; closed targets are reselected');
+
+{
+    const h=harness();
+    await h.pool.prepare(1);
+    const retained=h.pool.acquire();
+    await h.browser.tabs.update(retained,{url:'https://fixture.example/unresolved'});
+    const failure=Error('Replacement creation failed');
+    const create=h.browser.tabs.create, error=console.error;
+    const errors=[];
+    try {
+        h.browser.tabs.create=async ()=>{throw failure;};
+        console.error=(...args)=>errors.push(args);
+        await h.pool.keep(retained);
+    } finally {
+        h.browser.tabs.create=create;
+        console.error=error;
+    }
+    assert.deepEqual(errors,[['Quer.ee inspection tab refill failed',failure]],
+        'A rejected refill must report the actual failure');
+    assert.equal(h.pool.size,1,'A failed refill leaves a short working pool, not a reused retained tab');
+    assert.equal(h.current.get(1).active,true);
+    const probes=h.calls.filter(c=>c[0]==='probe').length;
+    for(const tab of h.current.values()) tab.active=tab.id===retained;
+    await h.browser.tabs.onActivated.emit({tabId:retained});
+    assert.equal(h.pool.size,2,'Activating a retained private tab recovers the missing working slot');
+    assert.equal(h.pool.available,2);
+    assert.equal(h.current.get(retained).active,true,'Recovery returns focus to the user-chosen retained tab');
+    assert.equal(h.current.get(retained).url,'https://fixture.example/unresolved');
+    assert.equal(h.calls.filter(c=>c[0]==='probe').length,probes,'Activation recovery does not repeat the timer probe');
+    assert.equal((await h.pool.status()).ready,true);
+}
+console.log('Passed: refill failures are reported and retained-tab activation recovers capacity without stealing focus');
 
 {
     const h=harness({backgroundRuns:false});

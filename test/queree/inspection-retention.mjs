@@ -13,6 +13,7 @@ function fixture({ mobile = false, debug = true, cancelled = false } = {}) {
     const results = [];
     const pages = new Set([ 10 ]);
     let nextTimer = 0;
+    let nextTab = 11;
     const job = { tabId: 10, started: true, finished: false, cancelled,
         mobileTab: mobile, cookieStoreId: mobile ? undefined : 'isolated',
         resolve: result => results.push(result) };
@@ -30,8 +31,10 @@ function fixture({ mobile = false, debug = true, cancelled = false } = {}) {
         finishInspectionHistory: async id => calls.push([ 'history', id ]),
         removeInspectionCookieStore: async id => { calls.push([ 'container', id ]); return true; },
         mobileTabs: { android: mobile, size: 1, available: 0,
-            release: async (id, keepPage) => {
-                calls.push([ 'mobile-release', id, keepPage ]);
+            keep: id => { calls.push([ 'mobile-keep', id ]); state.mobileTabs.available = 1; },
+            release: async id => {
+                calls.push([ 'mobile-release', id ]);
+                pages.delete(id);
                 state.mobileTabs.available = 1;
                 return true;
             },
@@ -42,11 +45,15 @@ function fixture({ mobile = false, debug = true, cancelled = false } = {}) {
         } },
         start: next => {
             state.activeJobs += 1;
-            next.tabId = mobile ? 10 : 11;
+            next.tabId = nextTab++;
+            next.started = true;
+            next.mobileTab = mobile;
+            next.resolve = result => results.push(result);
             state.inspectionTabs.set(next.tabId, next);
             pages.add(next.tabId);
             calls.push([ 'start', next.tabId ]);
-            assert.equal(pages.size, 1, 'Reuse never adds a second physical tab to a one-slot pool');
+            if ( mobile ) { state.mobileTabs.available -= 1; }
+            assert.equal(state.activeJobs, 1, 'Extra retained tabs never increase concurrent inspections');
         },
     };
     const api = vm.runInNewContext(
@@ -79,7 +86,7 @@ function fixture({ mobile = false, debug = true, cancelled = false } = {}) {
     await settle();
     assert.equal(f.job.kept, true, 'Canceled queued work must not evict retained evidence');
     assert.equal(f.state.pendingJobs.length, 0);
-    assert.equal(f.state.activeJobs, 1);
+    assert.equal(f.state.activeJobs, 0);
 }
 
 for ( const mobile of [ false, true ] ) {
@@ -87,41 +94,31 @@ for ( const mobile of [ false, true ] ) {
     f.api.finish(f.job, { verdict: 'unresolved' });
     await settle();
     assert.equal(f.job.kept, true);
-    assert.equal(f.state.activeJobs, 1, 'A retained page continues occupying its existing slot');
+    assert.equal(f.state.activeJobs, 0, 'Retained evidence is outside working capacity');
     assert.equal(f.state.inspectionTabs.get(10), f.job);
     assert.equal(f.results.length, 1, 'Keeping the page does not delay its result');
-    assert.deepEqual(f.calls, [[ 'discard-history', 10 ]]);
-    f.state.pendingJobs.push({ finished: false });
+    assert.deepEqual(f.calls, mobile ? [[ 'discard-history', 10 ], [ 'mobile-keep', 10 ]] : [[ 'discard-history', 10 ]]);
+    const second = { finished: false };
+    f.state.pendingJobs.push(second);
     f.api.dispatch();
     await settle();
-    assert.equal(f.job.kept, false);
+    assert.equal(f.job.kept, true);
     assert.equal(f.state.activeJobs, 1);
     assert.equal(f.state.pendingJobs.length, 0);
-    if ( mobile ) {
-        assert.deepEqual(f.calls.slice(1), [[ 'mobile-release', 10, true ], [ 'start', 10 ]]);
-    } else {
-        assert.ok(f.calls.findIndex(call => call[0] === 'close') <
-            f.calls.findIndex(call => call[0] === 'start'));
-        assert.ok(f.calls.some(call => call[0] === 'container'));
-    }
-    assert.equal(f.results.length, 1, 'Recycling never reports the old result twice');
-}
-
-{
-    const f = fixture({ mobile: true });
-    f.api.finish(f.job, { verdict: 'unresolved' });
+    assert.equal(f.pages.size, 2, 'The next inspection uses a different tab');
+    assert.equal(f.state.inspectionTabs.get(10), f.job);
+    f.api.finish(second, { verdict: 'unresolved' });
     await settle();
-    const next = { tabId: 10, started: true };
-    f.state.mobileTabs.release = async id => {
-        assert.equal(f.state.inspectionTabs.get(id), f.job);
-        f.state.activeJobs += 1;
-        f.state.inspectionTabs.set(id, next);
-        return true;
-    };
-    f.api.releaseKeptInspection(f.job, true);
+    assert.equal(f.state.activeJobs, 0);
+    assert.equal(f.pages.size, 2, 'Two unresolved pages pile up untouched');
+    assert.equal(f.results.length, 2, 'Each result is reported once');
+    assert.ok(f.calls.every(call => call[0] !== 'close' && call[0] !== 'mobile-release'));
+    f.api.releaseKeptInspection(f.job);
+    f.api.releaseKeptInspection(second);
     await settle();
-    assert.equal(f.state.inspectionTabs.get(10), next, 'Old cleanup cannot erase the next owner');
-    assert.equal(f.state.activeJobs, 1, 'Reused IDs do not leave the old job consuming capacity');
+    assert.equal(f.state.activeJobs, 0, 'Closing evidence never releases a working slot twice');
+    assert.equal(f.pages.size, 0);
+    assert.equal(f.state.inspectionTabs.size, 0);
 }
 
 {
@@ -136,8 +133,29 @@ for ( const mobile of [ false, true ] ) {
     release(false);
     await settle();
     assert.equal(f.state.inspectionTabs.get(10), f.job);
-    assert.equal(f.state.activeJobs, 1, 'A late failed release still occupies capacity');
-    assert.notEqual(f.job.slotReleased, true);
+    assert.equal(f.state.activeJobs, 0, 'A failed evidence-tab close never stalls working inspections');
+    assert.equal(f.job.slotReleased, true);
+}
+
+{
+    const f = fixture({ mobile: true });
+    f.api.finish(f.job, { verdict: 'unresolved' });
+    await settle();
+    f.state.mobileTabs.size = 0;
+    f.state.mobileTabs.available = 0;
+    f.state.mobileTabs.replenishing = true;
+    const next = { finished: false };
+    f.state.pendingJobs.push(next);
+    f.api.dispatch();
+    assert.equal(f.state.pendingJobs.length, 1, 'Wait for replacement tabs instead of inventing failed inspections');
+    assert.equal(f.state.activeJobs, 0);
+    assert.equal(f.state.queueTimer, undefined, 'Waiting for private-tab replacement is not a stalled page');
+    f.state.mobileTabs.available = 1;
+    f.state.mobileTabs.size = 1;
+    f.state.mobileTabs.replenishing = false;
+    f.api.dispatch();
+    assert.equal(f.state.pendingJobs.length, 0);
+    assert.equal(f.state.activeJobs, 1);
 }
 
 {
@@ -170,7 +188,7 @@ for ( const mobile of [ false, true ] ) {
     await settle();
     assert.equal(f.state.activeJobs, 0);
     assert.equal(f.state.inspectionTabs.size, 0);
-    if ( mobile ) { assert.deepEqual(f.calls.at(-1), [ 'mobile-release', 10, false ]); }
+    if ( mobile ) { assert.deepEqual(f.calls.at(-1), [ 'mobile-release', 10 ]); }
 }
 
 {
@@ -241,4 +259,4 @@ for ( const mobile of [ false, true ] ) {
     assert.equal(calls.length, 0, 'Desktop uses its native command, not a second content-script toggle');
 }
 
-console.log('Passed: unresolved-only retention, bounded slot recycling, normal cleanup and desktop/mobile debug shortcuts');
+console.log('Passed: unresolved tabs accumulate outside working capacity; normal cleanup and desktop/mobile debug shortcuts stay intact');

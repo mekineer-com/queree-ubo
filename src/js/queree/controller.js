@@ -395,22 +395,23 @@ function detachFromSource(job) {
 function releaseSlot(job, pending = Promise.resolve()) {
     if ( job.started === false ) { return; }
     Promise.resolve(pending).catch(( ) => { }).finally(( ) => {
-        if ( job.slotReleased || inspectionTabs.get(job.tabId) === job ) { return; }
+        if ( job.slotReleased || (inspectionTabs.get(job.tabId) === job && job.kept !== true) ) { return; }
         job.slotReleased = true;
         activeJobs -= 1;
         if ( dispatchPaused === false ) { dispatch(); }
     });
 }
 
-async function cleanupJobResources(job, reuse = false) {
+async function cleanupJobResources(job) {
     if ( job.kept === true ) {
         // The user may explore this page; stop inspection-only history tracking.
         discardInspectionHistory(job.tabId);
+        if ( job.mobileTab === true ) { mobileTabs.keep(job.tabId); }
         return true;
     }
     if ( job.mobileTab === true ) {
         if ( job.tabId === undefined ) { return true; }
-        const cleaned = await mobileTabs.release(job.tabId, reuse);
+        const cleaned = await mobileTabs.release(job.tabId);
         // The pool may already have lent this ID to the next job.
         if ( cleaned && inspectionTabs.get(job.tabId) === job ) { inspectionTabs.delete(job.tabId); }
         return cleaned;
@@ -462,8 +463,8 @@ async function cleanupJobResources(job, reuse = false) {
     return true;
 }
 
-function finalizeJobResources(job, reuse = false) {
-    const cleanup = cleanupJobResources(job, reuse);
+function finalizeJobResources(job) {
+    const cleanup = cleanupJobResources(job);
     cleanup.catch(( ) => { });
     if ( job.started ) { releaseSlot(job, cleanup); }
     return new Promise(resolve => {
@@ -543,9 +544,9 @@ function finish(job, result) {
     if ( (job.started === false || job.kept) && dispatchPaused === false ) { dispatch(); }
 }
 
-function releaseKeptInspection(job, reuse = false) {
+function releaseKeptInspection(job) {
     job.kept = false;
-    finalizeJobResources(job, reuse).then(cleaned => {
+    finalizeJobResources(job).then(cleaned => {
         if ( cleaned === false ) { console.error('Quer.ee could not release a retained inspection tab'); }
     });
 }
@@ -879,22 +880,20 @@ function dispatch() {
     const limit = settings().simultaneousInspections;
     const activeBefore = activeJobs;
     while ( activeJobs < limit && pendingJobs.length !== 0 ) {
-        if ( mobileTabs.android && mobileTabs.size !== 0 && mobileTabs.available === 0 ) { break; }
+        if ( mobileTabs.android && mobileTabs.available === 0 ) { break; }
         const job = pendingJobs.shift();
         if ( job.finished ) { continue; }
         start(job);
     }
     while ( pendingJobs[0]?.finished === true ) { pendingJobs.shift(); }
-    if ( pendingJobs.length !== 0 ) {
-        const kept = Array.from(inspectionTabs.values()).find(job => job.kept === true);
-        if ( kept !== undefined ) { releaseKeptInspection(kept, true); }
-    }
-    if ( activeJobs !== activeBefore || pendingJobs.length === 0 ) {
+    const awaitingPrivateTabs = mobileTabs.android && mobileTabs.size === 0 && mobileTabs.replenishing;
+    if ( activeJobs !== activeBefore || pendingJobs.length === 0 || awaitingPrivateTabs ) {
         clearTimeout(queueTimer);
         queueTimer = undefined;
     }
-    // FIFO bounds ordinary waits. Only give up if the queue stops moving.
-    if ( pendingJobs.length !== 0 ) {
+    // A paused private-tab refill is waiting for the user, not a failed page.
+    // FIFO still bounds ordinary waits if the queue stops moving.
+    if ( pendingJobs.length !== 0 && awaitingPrivateTabs !== true ) {
         queueTimer ??= setTimeout(( ) => {
             queueTimer = undefined;
             cancelJobs(pendingJobs.splice(0), 'inspection_queue_stalled');
@@ -1168,7 +1167,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         if ( firefoxRestrictedHosts.has(new URL(item.url).hostname) ) {
             return record(item, 'unresolved', [ { kind: 'firefox_restricted' } ]);
         }
-        if ( mobileTabs.android && mobileTabs.size === 0 ) {
+        if ( mobileTabs.android && mobileTabs.size === 0 && mobileTabs.replenishing !== true ) {
             return record(item, 'unresolved', [ { kind: 'private_tab_needed' } ]);
         }
     }));

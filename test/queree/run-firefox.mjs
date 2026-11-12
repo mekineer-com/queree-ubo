@@ -1243,13 +1243,17 @@ async function runRetentionMode(endpoint, session, extensionURL, origin) {
     assert(body.includes('Access denied.'), 'Failure content was not retained');
     const clean = await inspect(`${origin}/clean`);
     assert(clean.verdict === 'candidate', `A retained slot prevented the next inspection: ${JSON.stringify(clean)}`);
-    assert((await readTabs()).length === 0, 'A successful inspection was retained');
+    const afterClean = await readTabs();
+    assert(afterClean.length === 1 && afterClean[0].id === retained[0].id,
+        'Further processing replaced the unresolved page');
     assert(cleanCookieHeader.includes('queree_check=') === false, 'Desktop replacement reused failed-page cookies');
     const second = await inspect(`${origin}/waf-stuck`);
-    assert(second.verdict === 'unresolved' && (await readTabs()).length === 1,
-        'The next failure did not retain exactly one tab');
+    const accumulated = await readTabs();
+    assert(second.verdict === 'unresolved' && accumulated.length === 2 &&
+        accumulated.some(tab => tab.id === retained[0].id),
+        'Unresolved pages did not accumulate in distinct tabs');
     const cached = await inspect(`${origin}/clean`);
-    assert(cached.cached === true && (await readTabs()).length === 1,
+    assert(cached.cached === true && (await readTabs()).length === 2,
         'Saved decisions should not create tabs or erase retained evidence');
     const off = await message('queree', { what: 'toggleKeepUnresolvedTabs' });
     assert(off.keepUnresolvedTabs === false, 'Debug shortcut did not disable retention');
@@ -1260,7 +1264,7 @@ async function runRetentionMode(endpoint, session, extensionURL, origin) {
     const cleanup = await execute(endpoint, session, `return browser.storage.local.get('quereeInspectionCookieStoreIds')
         .then(state=>(state.quereeInspectionCookieStoreIds || []).length)`);
     assert(cleanup === 0 && contributionRequests.length === 0, 'Inspection state or test uploads remain');
-    console.log(JSON.stringify({passed:true,retention:{failure:failure.verdict,retained,clean:clean.verdict,
+    console.log(JSON.stringify({passed:true,retention:{failure:failure.verdict,retained,accumulated,clean:clean.verdict,
         cached:cached.cached,shortcut:shortcut.shortcut,remainingTabs:0,remainingContainers:cleanup,uploads:contributionRequests.length}}));
 }
 
