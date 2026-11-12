@@ -11,54 +11,15 @@ import {
 import {
     mkdtemp,
     readFile,
-    readdir,
     rm,
     writeFile,
 } from 'node:fs/promises';
-import { relative, resolve } from 'node:path';
+import { replaceOnce, verifyFixtureSources } from '../../tools/queree-fixture-sources.mjs';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { defaultPersonalCategories } from '../../src/js/queree/personal-categories.js';
+import { resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-
-function replaceOnce(text, from, to) {
-    const index = text.indexOf(from);
-    if ( index === -1 || text.indexOf(from, index + 1) !== -1 ) {
-        throw new Error(`Expected one fixture anchor: ${from}`);
-    }
-    return text.replace(from, () => to);
-}
-
-async function verifyFixtureSources(root, extension) {
-    const manifest = JSON.parse(await readFile(resolve(extension, 'manifest.json'), 'utf8'));
-    const version = (await readFile(resolve(root, 'dist/version'), 'utf8')).trim();
-    if ( manifest.version !== version ) { throw new Error('Rebuild the test XPI: version differs'); }
-    const files = new Map();
-    for ( const directory of [ 'js', 'lib', 'css' ] ) {
-        const base = resolve(root, 'src', directory);
-        for ( const entry of await readdir(base, { recursive: true, withFileTypes: true }) ) {
-            if ( entry.isFile() === false ) { continue; }
-            const path = resolve(entry.parentPath, entry.name);
-            const target = `${directory}/${relative(base, path).replaceAll('\\', '/')}`;
-            if ( /^js\/queree\/vendor\/(adult|commercial|corporate|institutional|public-interest)-domains\.js$/.test(target) ) { continue; }
-            files.set(target, path);
-        }
-    }
-    for ( const directory of [ 'src', 'platform/common', 'platform/firefox' ] ) {
-        for ( const name of await readdir(resolve(root, directory)) ) {
-            if ( directory === 'src' ? name.endsWith('.html') : name.endsWith('.js') ) {
-                files.set(directory === 'src' ? name : `js/${name}`, resolve(root, directory, name));
-            }
-        }
-    }
-    files.set('assets/queree/domain-index.bin', resolve(root, 'src/assets/queree/domain-index.bin'));
-    for ( const [ target, path ] of files ) {
-        const actual = await readFile(resolve(extension, target));
-        if ( actual.equals(await readFile(path)) === false ) {
-            throw new Error(`Rebuild the test XPI: stale ${target}`);
-        }
-    }
-}
 
 const root = resolve(import.meta.dirname, '../..');
 const socialFixtureCategories = defaultPersonalCategories.map(category => ({

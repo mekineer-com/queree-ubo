@@ -3,12 +3,12 @@
 import csv
 from collections import namedtuple
 from datetime import date, datetime, timezone
-import io
 import json
 from pathlib import Path
 import re
 import sys
 import zipfile
+from queree_source_inputs import source_lines
 
 
 postcards, directory, minimum_year, *returns = sys.argv[1:]
@@ -17,15 +17,15 @@ if not returns:
     raise ValueError('Full-return header tables are required; refusing a 990-N-only replacement')
 csv.field_size_limit(16 * 1024 * 1024)
 active = set()
+hashes = {}
 counts = {"bmf_rows": 0, "postcard_rows": 0, "not_current_charity": 0,
           "stale": 0, "terminated": 0, "missing_website": 0,
           "full_return_rows": 0, "ambiguous_ties": 0,
           "blank_latest_with_prior_website": 0}
 for region in range(1, 5):
-    with (Path(directory) / f"eo{region}.csv").open(
-        encoding="utf-8-sig", newline=""
-    ) as source:
-        rows = csv.DictReader(source)
+    name = f"eo{region}.csv"
+    with (Path(directory) / name).open("rb") as source:
+        rows = csv.DictReader(source_lines(source, hashes, name))
         if not {"EIN", "SUBSECTION", "STATUS"}.issubset(rows.fieldnames or []):
             raise ValueError(f"BMF region {region} lacks required columns")
         for row in rows:
@@ -66,8 +66,8 @@ def emit(ein, record):
 required = {'ORG_EIN', 'TAX_YEAR', 'TAX_PERIOD_END_DATE', 'RETURN_TIME_STAMP',
             'F9_00_ORG_WEBSITE', 'F9_00_RETURN_FINAL_X'}
 for path in returns:
-    with open(path, encoding='utf-8-sig', newline='') as source:
-        rows = csv.DictReader(source)
+    with open(path, "rb") as source:
+        rows = csv.DictReader(source_lines(source, hashes, Path(path).name))
         if not required.issubset(rows.fieldnames or []):
             raise ValueError('Full-return table lacks required columns')
         for row in rows:
@@ -103,7 +103,7 @@ counts['full_return_charities'] = len(latest)
 seen = set()
 with zipfile.ZipFile(postcards) as archive:
     with archive.open("data-download-epostcard.txt") as raw:
-        rows = csv.reader(io.TextIOWrapper(raw, encoding="utf-8-sig"),
+        rows = csv.reader(source_lines(raw, hashes, "data-download-epostcard.txt"),
                           delimiter="|", quoting=csv.QUOTE_NONE)
         for row in rows:
             if not row:
@@ -131,4 +131,4 @@ del seen, active
 while latest:
     ein, record = latest.popitem()
     emit(ein, record)
-print(json.dumps(counts))
+print(json.dumps({**counts, "input_sha256": hashes}))

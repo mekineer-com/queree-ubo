@@ -9,6 +9,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { ownershipCategories, ownershipHostnameKind, withoutSharedHostDeclarations } from '../../tools/queree-ownership-sources.mjs';
 import HNTrieContainer from '../../src/js/hntrie.js';
 import assert from 'node:assert/strict';
+import { buildTaxonomy } from '../../tools/queree-taxonomy.mjs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
@@ -21,7 +22,7 @@ const output = join(work, 'sources.mjs');
 const input = join(work, 'input.json');
 const read = () => JSON.parse(readFileSync(output, 'utf8').split('export default ')[1].trim().slice(0, -1));
 const generate = (...args) => execFileSync(process.execPath, [
-    'tools/make-queree-corporate-domains.mjs', ...args, input, output,
+    'tools/make-queree-corporate-domains.mjs', ...args, input, '2026-11-12', output,
 ]);
 
 for ( const url of [
@@ -50,7 +51,6 @@ const guarded = withoutSharedHostDeclarations({
 });
 assert.deepEqual(guarded.domains, [ 'inaturalist.org', 'charity.wordpress.com' ]);
 assert.equal(guarded.shared_host_excluded, 2);
-assert.deepEqual(Object.keys(guarded.items_by_domain), guarded.domains);
 
 try {
     writeFileSync(output, 'export default [{"name":"preserved_source","domains":["example.net"]}];\n');
@@ -85,6 +85,9 @@ try {
     assert.equal(yc.excluded.nonexclusive_host, 5);
     assert.equal(yc.excluded.profile_address, 1);
     assert.equal(yc.license, 'No license declared');
+    const firstYC = readFileSync(output, 'utf8');
+    generate('--yc');
+    assert.equal(readFileSync(output, 'utf8'), firstYC);
 
     const binding = (id, url) => ({
         item: { value: `http://www.wikidata.org/entity/Q${id}` },
@@ -105,25 +108,46 @@ try {
         'Updating Wikidata must preserve the YC source');
     assert.deepEqual(sources.find(source => source.name === 'wikidata_public_companies').domains,
         [ 'example.org', 'ruhr-uni-bochum.de' ]);
+    const firstWikidata = readFileSync(output, 'utf8');
+    generate();
+    assert.equal(readFileSync(output, 'utf8'), firstWikidata);
     execFileSync(process.execPath, [
-        'tools/make-queree-wikidata-public-interest-domains.mjs', input, output,
+        'tools/make-queree-wikidata-public-interest-domains.mjs', input, '2026-11-12', output,
     ]);
     const museums = read().find(source => source.name === 'wikidata_museums_botanical_gardens');
     assert.deepEqual(museums.domains, [ 'example.org', 'ruhr-uni-bochum.de' ]);
     assert.deepEqual(museums.items_by_domain['ruhr-uni-bochum.de'], [ 'Q124', 'Q125' ]);
     assert.equal(museums.excluded.invalid, 1);
+    const museumSnapshot = readFileSync(output, 'utf8');
+    execFileSync(process.execPath, [
+        'tools/make-queree-wikidata-public-interest-domains.mjs', input, '2026-11-12', output,
+    ]);
+    assert.equal(readFileSync(output, 'utf8'), museumSnapshot);
     const firstMuseum = join(work, 'first-museum.mjs');
     execFileSync(process.execPath, [
-        'tools/make-queree-wikidata-public-interest-domains.mjs', input, firstMuseum,
+        'tools/make-queree-wikidata-public-interest-domains.mjs', input, '2026-11-12', firstMuseum,
     ]);
     assert.deepEqual((await import(firstMuseum)).default[0].domains, museums.domains);
     const acncInput = join(work, 'acnc.csv');
     const firstACNC = join(work, 'first-acnc.mjs');
-    writeFileSync(acncInput, 'ABN,Charity_Website\n12345678901,https://museum.example.org\n12345678902,https://inaturalist.org/people/charity\n');
-    execFileSync(process.execPath, [ 'tools/make-queree-acnc-domains.mjs', acncInput, firstACNC ]);
+    const acncCSV = '\ufeffABN,Charity_Website\r\n12345678901,https://museum.example.org\r\n12345678902,https://inaturalist.org/people/charity\r\n';
+    writeFileSync(acncInput, acncCSV);
+    const generateACNC = () => execFileSync(process.execPath,
+        [ 'tools/make-queree-acnc-domains.mjs', acncInput, '2026-11-12', firstACNC ], { stdio: 'pipe' });
+    generateACNC();
     assert.deepEqual((await import(firstACNC)).default[0].domains, [ 'museum.example.org' ]);
     assert.equal((await import(firstACNC)).default[0].excluded.profile_address, 1);
-    const charityJSON = join(work, 'charities.json');
+    assert.equal((await import(firstACNC)).default[0].sha256,
+        createHash('sha256').update(acncCSV).digest('hex'));
+    const acncOutput = readFileSync(firstACNC, 'utf8');
+    generateACNC();
+    assert.equal(readFileSync(firstACNC, 'utf8'), acncOutput);
+    for ( const tail of [ '12345678903', '12345678903,"https://truncated.example.org' ] ) {
+        writeFileSync(acncInput, 'ABN,Charity_Website\n12345678901,https://museum.example.org\n' + tail);
+        assert.throws(generateACNC, /ACNC CSV extraction failed/);
+        assert.equal(readFileSync(firstACNC, 'utf8'), acncOutput);
+    }
+    const charityJSON = join(work, 'publicextract.charity.json');
     const charityZIP = join(work, 'charities.zip');
     const charity = host => ({
         date_of_extract: '2026-11-04',
@@ -142,6 +166,9 @@ try {
         ]));
         rmSync(charityZIP, { force: true });
         execFileSync('zip', [ '-qj', charityZIP, charityJSON ]);
+        const unrelated = join(work, 'unrelated.json');
+        writeFileSync(unrelated, JSON.stringify([ charity('forged.example.org') ]));
+        execFileSync('zip', [ '-qj', charityZIP, unrelated ]);
         execFileSync(process.execPath, [ 'tools/make-queree-charity-domains.mjs', charityZIP, output ]);
         const charities = read().find(source => source.name === 'charity_commission_england_wales');
         assert.deepEqual(charities.domains, [ 'museum.example.org', 'ruhr-uni-bochum.de' ], last);
@@ -335,46 +362,25 @@ for ( const category of ownership ) {
 }
 console.log('Passed: bundled Squarespace ownership boundary, vendor roots and ordinary corporate inheritance');
 
-const taxonomyGenerator = readSource('tools/make-queree-source-taxonomy.mjs');
-const metadataCode = taxonomyGenerator.match(/^const sourceBoundaries = \{[\s\S]*?^\};/m)[0];
-const exportCode = taxonomyGenerator.slice(
-    taxonomyGenerator.indexOf('for ( const [ category, categorySources ] of Object.entries(groups) )'),
-    taxonomyGenerator.indexOf('\nrows.sort(')
-);
-const boundaries = JSON.parse(JSON.stringify(runInNewContext(exportCode + metadataCode + ';sourceBoundaries', {
-    groups: {
-        public_interest_organization: [ { name: 'university', domains: [ 'ruhr-uni-bochum.de' ] } ],
-        government_education: [ { name: 'namespaces', domains: [ 'gov.uk' ] } ],
-        shopping_domain: [ { name: 'shops', domains: [ 'myshopify.com', 'listed.myshopify.com' ] } ],
-    },
-    rows: [], sources: {}, exactHosts: new Set(nonExclusiveHosts),
-    nonExclusiveHostSuffixes, ownershipCategories, ownershipHostnameKind,
-})));
-assert.deepEqual(boundaries, {
+const groups = {
+    public_interest_organization: [ { name: 'university', domains: [ 'ruhr-uni-bochum.de' ] } ],
+    government_education: [ { name: 'namespaces', domains: [ 'gov.uk' ] } ],
+    shopping_domain: [ { name: 'shops', domains: [ 'myshopify.com', 'listed.myshopify.com' ] } ],
+};
+const taxonomyOptions = { nonExclusiveHosts, nonExclusiveHostSuffixes, ownershipCategories, ownershipHostnameKind };
+const taxonomy = buildTaxonomy(groups, taxonomyOptions);
+assert.deepEqual(taxonomy.sourceBoundaries, {
     nonexclusive_hosts: [ ...nonExclusiveHosts, 'myshopify.com', 'ruhr-uni-bochum.de' ].sort(),
     nonexclusive_host_suffixes: [ ...nonExclusiveHostSuffixes ].sort(),
 });
-assert.throws(( ) => runInNewContext(exportCode, {
-    groups: { commercial_corporate: [ { name: 'invalid', domains: [ 'fr' ] } ] },
-    rows: [], sources: {}, exactHosts: new Set(), ownershipCategories, ownershipHostnameKind,
-}), /Invalid ownership domain/);
-const digestCode = taxonomyGenerator.slice(
-    taxonomyGenerator.indexOf("const logicalDigest = createHash('sha256');"),
-    taxonomyGenerator.indexOf('\nmkdirSync(dirname(output)')
-);
-const revision = sourceBoundaries => runInNewContext(digestCode + ';revision', {
-    createHash, precedence: ownership, sources: {}, rows: [ [ ownership[0], 'squarespace.com' ] ],
-    sourceBoundaries,
-});
-const currentRevision = revision(boundaries);
-for ( const key of Object.keys(boundaries) ) {
-    assert.notEqual(currentRevision, revision({ ...boundaries, [key]: [ ...boundaries[key], 'added.example' ] }),
-        `${key} changes must force server reclassification`);
+assert.throws(() => buildTaxonomy({
+    commercial_corporate: [ { name: 'invalid', domains: [ 'fr' ] } ],
+}, taxonomyOptions), /Invalid ownership domain/);
+for ( const key of [ 'nonExclusiveHosts', 'nonExclusiveHostSuffixes' ] ) {
+    assert.notEqual(taxonomy.revision, buildTaxonomy(groups, {
+        ...taxonomyOptions, [key]: [ ...taxonomyOptions[key], 'added.example' ],
+    }).revision, `${key} changes must force server reclassification`);
 }
-assert.match(taxonomyGenerator, /insertMetadata\.run\('schema', '1'\)/);
-assert.match(taxonomyGenerator, /insertMetadata\.run\('source_boundaries', JSON\.stringify\(sourceBoundaries\)\)/);
-assert.match(taxonomyGenerator.slice(taxonomyGenerator.indexOf('const manifest = {')),
-    /source_boundaries: sourceBoundaries/);
 console.log('Passed: schema-1 taxonomy shares existing guards and boundary changes alter its revision');
 
 const doaj = domainIndexData.categories.professional_publication.find(source => source.name === 'doaj_journals');

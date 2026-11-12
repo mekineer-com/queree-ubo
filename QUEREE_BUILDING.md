@@ -31,8 +31,9 @@ unchanged vendored uBlacklist library.
 ## Isolated Firefox Checks
 
 `test/queree/run-firefox.mjs` accepts `QUEREE_TEST_XPI` to choose the package.
-Before starting Firefox, it checks the package version, copied JavaScript,
-libraries, CSS, HTML and domain index against this source tree; rebuild if stale.
+Before starting Firefox, it checks the complete manifest, copied JavaScript,
+libraries, CSS, HTML, domain index and bundled filter assets against this source
+tree; rebuild if stale.
 It accepts `QUEREE_TEST_STARTUP_SETTINGS` as a JSON object of stored settings
 applied before startup in its disposable copy. `--startup-only` checks startup
 and observes it for a minute.
@@ -67,6 +68,16 @@ Release preparation compares against the latest completed `queree-v<version>`
 tag. The private-release script creates the next tag only after verification.
 Bump `decisionPolicyRevision` when saved decisions become incompatible. The gate
 lists changed policy files for review; routine ad snapshot refreshes need no bump.
+
+Private release preparation also needs Git, Node 24 and `flock`. Set
+`QUEREE_SERVER_TAXONOMY_MANIFEST` to the matching server taxonomy's JSON sidecar;
+the gate rejects changed classification inputs since its `source_commit`.
+Coordinate a new export separately when this check fails. The release rebuilds
+the website lists, domain index and commerce pair from archived pinned sources
+and compares every output before testing or packaging. Check these locally with
+`node tools/check-queree-generated.mjs`; it writes only disposable outputs.
+Cached dependencies must match the lock and have no tracked, untracked or ignored
+changes. Source archives use their included `SOURCE-MANIFEST.txt` instead of Git.
 
 ## Commerce Fingerprint Provenance
 
@@ -114,6 +125,10 @@ record the snapshot hash and the number of omitted profile addresses. Updates
 replace that snapshot, retain its MIT notice, and rerun the source tests before
 regenerating affected lists. Disabled entries and subdomain templates are skipped;
 subdomain boundaries continue to use the existing public-suffix handling.
+Corporate (including `--yc`), Wikidata public-interest and ACNC imports take
+`INPUT YYYY-MM-DD [OUTPUT]`. Supply the original retrieval day, not today's date
+when rerunning the same snapshot. The Charity Commission importer reads only
+`publicextract.charity.json` from its ZIP; other members are not records.
 
 DOAJ journal hosts are imported from its public CC0 journal CSV. Pass the
 snapshot's date explicitly; the source hash, date and selected DOAJ records are
@@ -134,7 +149,7 @@ Download `F9-P00-T00-HEADER-YYYY.CSV` from the
 and save each as `nccs-header-YYYY.csv`:
 
 ```sh
-node tools/make-queree-irs-domains.mjs /path/to/990n.zip /path/to/inputs 2026
+node tools/make-queree-irs-domains.mjs /path/to/990n.zip /path/to/inputs 2026 YYYY-MM-DD
 node tools/make-queree-domain-index.mjs
 ```
 
@@ -142,6 +157,8 @@ The year argument is the snapshot year, not the minimum tax year. Missing
 annual tables fail rather than silently reverting to older declarations.
 Keep matching `eoN.headers` and `nccs-header-YYYY.headers` from
 `curl --dump-header` to record source dates; input hashes are always recorded.
+CSV hashes cover the exact bytes consumed by the parser. IRS also records the
+uncompressed postcard member's `content_sha256`, separately from its ZIP hash.
 The latest tax period wins, then the UTC filing timestamp. A newer blank or
 final return does not revive an older website. Other charity sources are
 preserved. The importer requires Python's standard library,

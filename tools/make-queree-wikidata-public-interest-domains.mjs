@@ -10,15 +10,17 @@ import { createHash } from 'node:crypto';
 import { isNonExclusiveHost } from '../src/js/queree/nonexclusive-hosts.js';
 import { ownershipHostnameKind } from './queree-ownership-sources.mjs';
 import { resolve } from 'node:path';
+import { snapshotDate } from './queree-snapshot-date.mjs';
 import { withStagedOutputs } from './queree-generated-files.mjs';
 
-const [ inputArgument, outputArgument ] = process.argv.slice(2);
+const [ inputArgument, dateArgument, outputArgument ] = process.argv.slice(2);
 if ( inputArgument === undefined ) {
     throw new Error(
         'Usage: tools/make-queree-wikidata-public-interest-domains.mjs ' +
-        'wikidata.json [output.js]'
+        'wikidata.json YYYY-MM-DD [output.js]'
     );
 }
+const retrievedAt = snapshotDate(dateArgument);
 
 const inputPath = resolve(inputArgument);
 const outputPath = resolve(
@@ -127,7 +129,7 @@ const data = [ ...existing, {
     profile_address_source: profileAddressSource,
     sha256: createHash('sha256').update(input).digest('hex'),
     public_suffix_sha256: createHash('sha256').update(pslText).digest('hex'),
-    retrieved_at: new Date().toISOString(),
+    retrieved_at: retrievedAt,
     query,
     excluded,
     domains: sortedDomains,

@@ -1,29 +1,16 @@
 #!/usr/bin/env node
 
-/* globals Buffer */
+/* globals Buffer, process */
 
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { ownershipCategories, ownershipHostnameKind, withoutSharedHostDeclarations } from './queree-ownership-sources.mjs';
+import { ownershipCategories, ownershipHostnameKind } from './queree-ownership-sources.mjs';
 import HNTrieContainer from '../src/js/hntrie.js';
-import commercial from '../src/js/queree/vendor/commercial-domains.js';
-import corporate from '../src/js/queree/vendor/corporate-domains.js';
 import { createHash } from 'node:crypto';
-import institutional from '../src/js/queree/vendor/institutional-domains.js';
-import { loadAdultSources } from './queree-adult-sources.mjs';
-import publicInterest from '../src/js/queree/vendor/public-interest-domains.js';
-import { storefrontSources } from '../src/js/queree/vendor/website-lists.js';
+import { sourceGroups as groups } from './queree-source-groups.mjs';
 import { withStagedOutputs } from './queree-generated-files.mjs';
 
-const outputBinary = 'src/assets/queree/domain-index.bin';
-const outputManifest = 'src/js/queree/vendor/domain-index-data.js';
-const groups = {
-    adult_domain: loadAdultSources(),
-    shopping_domain: commercial.filter(source => source.name !== 'ut1_bank'),
-    scam_domain: storefrontSources,
-    commercial_corporate: [ ...corporate, ...commercial.filter(source => source.name === 'ut1_bank') ],
-    professional_publication: institutional,
-    public_interest_organization: publicInterest.map(withoutSharedHostDeclarations),
-};
+const outputBinary = process.argv[2] || 'src/assets/queree/domain-index.bin';
+const outputManifest = process.argv[3] || 'src/js/queree/vendor/domain-index-data.js';
 const container = new HNTrieContainer();
 const categories = {};
 

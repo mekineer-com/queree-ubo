@@ -14,13 +14,15 @@ import { ownershipHostnameKind } from './queree-ownership-sources.mjs';
 import process from 'node:process';
 import publicSuffixList from '../src/lib/publicsuffixlist/publicsuffixlist.js';
 import { resolve } from 'node:path';
+import { snapshotDate } from './queree-snapshot-date.mjs';
 import { spawn } from 'node:child_process';
 import { withStagedOutputs } from './queree-generated-files.mjs';
 
-const [ zipArgument, bmfArgument, yearArgument, outputArgument ] = process.argv.slice(2);
+const [ zipArgument, bmfArgument, yearArgument, dateArgument, outputArgument ] = process.argv.slice(2);
 if ( !zipArgument || !bmfArgument || !/^20\d{2}$/.test(yearArgument || '') ) {
-    throw new Error('Usage: tools/make-queree-irs-domains.mjs 990n.zip input-directory snapshot-year [output.js]');
+    throw new Error('Usage: tools/make-queree-irs-domains.mjs 990n.zip input-directory snapshot-year YYYY-MM-DD [output.js]');
 }
+const retrievedAt = snapshotDate(dateArgument);
 const zipPath = resolve(zipArgument);
 const bmfPath = resolve(bmfArgument);
 const minimumYear = Number(yearArgument) - 3;
@@ -76,7 +78,7 @@ for ( const domain of [ ...commercial, ...corporate ].flatMap(source => source.d
 const commercialRoot = knownCommercial.createTrieFromIterable(inheritedCommercial);
 const domains = new Map();
 const excluded = { invalid: 0, platform: 0, nonexclusive_host: 0, known_commercial: 0, profile_address: 0 };
-const extract = spawn('python3', [
+const extract = spawn('python3', [ '-B',
     fileURLToPath(new URL('./queree-irs-websites.py', import.meta.url)),
     zipPath, bmfPath, String(minimumYear),
     ...returnInputs.map(name => resolve(bmfPath, name)),
@@ -116,13 +118,15 @@ for await ( const line of lines ) {
 if ( await extractExited !== 0 || counts === undefined || domains.size === 0 ) {
     throw new Error('IRS extraction failed or contained no usable domains; output unchanged');
 }
+const inputSHA256 = counts.input_sha256;
+delete counts.input_sha256;
 
 const statusSources = [];
 for ( let region = 1; region <= 4; region++ ) {
     const headers = resolve(bmfPath, `eo${region}.headers`);
     statusSources.push({
         source: `https://www.irs.gov/pub/irs-soi/eo${region}.csv`,
-        sha256: await sha256(resolve(bmfPath, `eo${region}.csv`)),
+        sha256: inputSHA256[`eo${region}.csv`],
         last_modified: existsSync(headers)
             ? readFileSync(headers, 'utf8').match(/^last-modified:\s*(.+)$/im)?.[1].trim()
             : undefined,
@@ -135,7 +139,7 @@ for ( const name of returnInputs ) {
     const headers = resolve(bmfPath, name.replace(/\.csv$/, '.headers'));
     returnSources.push({
         source: `https://nccs-efile.s3.us-east-1.amazonaws.com/public/efile_v3_1/F9-P00-T00-HEADER-${year}.CSV`,
-        sha256: await sha256(resolve(bmfPath, name)),
+        sha256: inputSHA256[name],
         last_modified: existsSync(headers)
             ? readFileSync(headers, 'utf8').match(/^last-modified:\s*(.+)$/im)?.[1].trim()
             : undefined,
@@ -153,10 +157,11 @@ const data = [ ...existing.filter(source =>
     attribution: 'NCCS IRS 990 Efile Data, Jesse Lecy, Urban Institute, 2026, v3.1',
     license_url: 'https://opendatacommons.org/licenses/by/1-0/',
     sha256: await sha256(zipPath),
+    content_sha256: inputSHA256['data-download-epostcard.txt'],
     status_sources: statusSources,
     return_sources: returnSources,
     public_suffix_sha256: createHash('sha256').update(pslText).digest('hex'),
-    retrieved_at: new Date().toISOString(),
+    retrieved_at: retrievedAt,
     snapshot_year: Number(yearArgument),
     minimum_tax_year: minimumYear,
     profile_address_source: profileAddressSource,

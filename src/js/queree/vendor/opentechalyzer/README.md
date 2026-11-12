@@ -36,9 +36,10 @@ node tools/make-queree-commerce-fingerprints.mjs \
   src/js/queree/vendor/commerce-fingerprints.js
 ```
 
-The generator uses the compiled importer if present, otherwise its TypeScript
-source (requires a Node version with native type stripping, such as Node 24).
+The generator uses the pinned TypeScript importer directly, with Node 24's native
+type stripping; it never uses compiled importer leftovers. Cached inputs must
+match their pinned revisions and be clean.
 `../commerce-signals.js` is a deterministic, ordered, deduplicated projection of
-the final fingerprint bundle's DOM selectors and JavaScript object paths,
+the final fingerprint bundle's JavaScript object paths,
 including dependencies. `commerceFingerprintsSHA256` hashes that bundle and thus
 identifies both outputs; no separate probe definitions or overrides are used.

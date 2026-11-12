@@ -10,17 +10,19 @@ import { createHash } from 'node:crypto';
 import { isNonExclusiveHost } from '../src/js/queree/nonexclusive-hosts.js';
 import { ownershipHostnameKind } from './queree-ownership-sources.mjs';
 import { resolve } from 'node:path';
+import { snapshotDate } from './queree-snapshot-date.mjs';
 import { withStagedOutputs } from './queree-generated-files.mjs';
 
 const args = process.argv.slice(2);
 const ycMode = args[0] === '--yc';
 if ( ycMode ) { args.shift(); }
-const [ inputArgument, outputArgument ] = args;
+const [ inputArgument, dateArgument, outputArgument ] = args;
 if ( inputArgument === undefined ) {
     throw new Error(
-        'Usage: tools/make-queree-corporate-domains.mjs [--yc] input.json [output.js]'
+        'Usage: tools/make-queree-corporate-domains.mjs [--yc] input.json YYYY-MM-DD [output.js]'
     );
 }
+const retrievedAt = snapshotDate(dateArgument);
 
 const inputPath = resolve(inputArgument);
 const outputPath = resolve(
@@ -139,7 +141,7 @@ sources.set(name, {
     sha256: createHash('sha256').update(input).digest('hex'),
     profile_address_source: profileAddressSource,
     public_suffix_sha256: createHash('sha256').update(pslText).digest('hex'),
-    retrieved_at: new Date().toISOString(),
+    retrieved_at: retrievedAt,
     excluded,
     domains: sortedDomains,
     items_by_domain: itemsByDomain,

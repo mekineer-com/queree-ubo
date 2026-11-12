@@ -12,16 +12,8 @@ checkout_commit() {
     repository=$1
     commit=$2
     destination=$3
-    if [ -d "$destination/.git" ]; then
-        actual=$(git -C "$destination" rev-parse HEAD)
-        [ "$actual" = "$commit" ] || {
-            echo "Wrong cached revision in $destination" >&2
-            exit 1
-        }
-        [ -z "$(git -C "$destination" status --porcelain --untracked-files=all --ignored)" ] || {
-            echo "Modified source cache: $destination; preserve changes and use a clean checkout" >&2
-            exit 1
-        }
+    if [ -e "$destination/.git" ]; then
+        sh "$ROOT/tools/check-queree-source.sh" "$destination" "$4"
         return
     fi
     [ ! -e "$destination" ] || {
@@ -37,9 +29,9 @@ checkout_commit() {
 mkdir -p "$DES"
 checkout_commit \
     "$OPENTECHALYZER_REPOSITORY" "$OPENTECHALYZER_COMMIT" \
-    "$DES/opentechalyzer"
+    "$DES/opentechalyzer" OPENTECHALYZER_COMMIT
 checkout_commit \
     "$WEBAPPANALYZER_REPOSITORY" "$WEBAPPANALYZER_COMMIT" \
-    "$DES/webappanalyzer"
+    "$DES/webappanalyzer" WEBAPPANALYZER_COMMIT
 
 echo "Pinned release sources are ready in $DES"

@@ -6,9 +6,8 @@ import assert from 'node:assert/strict';
 import { contributionObservation } from '../../src/js/queree/contribution-core.js';
 import { createHash } from 'node:crypto';
 import { detect } from '../../src/js/queree/vendor/opentechalyzer/detect/engine.js';
-import { execFileSync } from 'node:child_process';
+import { generateCommerceFingerprints } from '../../tools/make-queree-commerce-fingerprints.mjs';
 import { join } from 'node:path';
-import process from 'node:process';
 import { tmpdir } from 'node:os';
 import vm from 'node:vm';
 
@@ -67,7 +66,7 @@ try {
         xhr: [ 'xhr.example' ], dom: { link: { text: 'store' } },
         js: { 'Store.version': '', sharedGlobal: '' }, requires: [ 'Dependency' ],
     };
-    const generate = (name, space) => {
+    const generate = async (name, space) => {
         writeFileSync(join(technologies, 'a.json'), JSON.stringify({
             Store: technology,
             Dependency: { categories: [ 'cms' ], js: { 'Dependency.ready': '', sharedGlobal: '' } },
@@ -76,10 +75,8 @@ try {
         }, null, space));
         mkdirSync(join(temporary, name));
         const output = join(temporary, name, 'commerce-fingerprints.js');
-        execFileSync(process.execPath, [
-            new URL('tools/make-queree-commerce-fingerprints.mjs', root).pathname,
-            upstream, temporary, output,
-        ]);
+        const { convertWappalyzerTech } = await import(join(upstream, 'src/fingerprints/external.ts'));
+        await generateCommerceFingerprints(convertWappalyzerTech, temporary, output);
         const module = readFileSync(output, 'utf8');
         const payload = module.split('export default ')[1].slice(0, -2);
         const sha256 = module.match(/commerceFingerprintsSHA256 = '([a-f0-9]{64})'/)[1];
@@ -96,17 +93,17 @@ try {
         assert.deepEqual(fingerprints.map(item => item.name), [ 'Store', 'Kajabi', 'Zapiet', 'Dependency' ]);
         return { module, payload, signals, profile: profileFor(sha256) };
     };
-    const original = generate('original');
-    const unchanged = generate('unchanged', 2);
+    const original = await generate('original');
+    const unchanged = await generate('unchanged', 2);
     assert.equal(unchanged.module, original.module, 'Input formatting/output path must not affect the digest');
     assert.deepEqual(unchanged.signals, original.signals);
     technology.html[0] = 'changed';
-    const changed = generate('changed');
+    const changed = await generate('changed');
     technology.html.reverse();
-    const reordered = generate('reordered');
+    const reordered = await generate('reordered');
     delete technology.js['Store.version'];
     technology.js['Store.nextVersion'] = '';
-    const differentSignals = generate('different-signals');
+    const differentSignals = await generate('different-signals');
     assert.notDeepEqual(differentSignals.signals, reordered.signals);
     const policy = value => decisionPolicyFingerprint(value.profile, {});
     const compatibility = async value => (await sharedDecisionCompatibility(value.profile)).page_observation;

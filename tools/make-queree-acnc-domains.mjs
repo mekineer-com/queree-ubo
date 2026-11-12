@@ -2,25 +2,26 @@
 
 /* globals process */
 
-import { createReadStream, existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { domainToASCII, pathToFileURL } from 'node:url';
+import { domainToASCII, fileURLToPath, pathToFileURL } from 'node:url';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { isProfileAddress, profileAddressSource } from './queree-profile-addresses.mjs';
 import { communityDomainFromHostname } from '../src/js/queree/community-domains.js';
 import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
-import { finished } from 'node:stream/promises';
 import { isNonExclusiveHost } from '../src/js/queree/nonexclusive-hosts.js';
 import { ownershipHostnameKind } from './queree-ownership-sources.mjs';
 import { resolve } from 'node:path';
+import { snapshotDate } from './queree-snapshot-date.mjs';
 import { spawn } from 'node:child_process';
 import { withStagedOutputs } from './queree-generated-files.mjs';
 
-const [ inputArgument, outputArgument ] = process.argv.slice(2);
+const [ inputArgument, dateArgument, outputArgument ] = process.argv.slice(2);
 if ( inputArgument === undefined ) {
     throw new Error(
-        'Usage: tools/make-queree-acnc-domains.mjs acnc.csv [output.js]'
+        'Usage: tools/make-queree-acnc-domains.mjs acnc.csv YYYY-MM-DD [output.js]'
     );
 }
+const retrievedAt = snapshotDate(dateArgument);
 
 const inputPath = resolve(inputArgument);
 const outputPath = resolve(
@@ -31,14 +32,6 @@ const pslPath = resolve(
     'effective_tld_names.dat'
 );
 const pslText = readFileSync(pslPath, 'utf8');
-
-async function sha256(path) {
-    const hash = createHash('sha256');
-    const input = createReadStream(path);
-    input.on('data', chunk => hash.update(chunk));
-    await finished(input);
-    return hash.digest('hex');
-}
 
 function normalizeWebsite(raw) {
     const value = raw.trim();
@@ -59,19 +52,19 @@ function normalizeWebsite(raw) {
     return hostname;
 }
 
-const extract = spawn('python3', [ '-c', [
-    'import csv,json,sys',
-    'with open(sys.argv[1], encoding="utf-8-sig", newline="") as source:',
-    ' for row in csv.DictReader(source):',
-    '  print(json.dumps([row.get("ABN", ""), row.get("Charity_Website", "")]))',
-].join('\n'), inputPath ], { stdio: [ 'ignore', 'pipe', 'inherit' ] });
+const extract = spawn('python3', [ '-B',
+    fileURLToPath(new URL('./queree-acnc-websites.py', import.meta.url)), inputPath,
+], { stdio: [ 'ignore', 'pipe', 'inherit' ] });
 const extractExited = new Promise(resolveStatus => extract.on('exit', resolveStatus));
 const domains = new Map();
 const excluded = { invalid: 0, missing_website: 0, platform: 0, nonexclusive_host: 0, profile_address: 0 };
 const lines = createInterface({ input: extract.stdout, crlfDelay: Infinity });
+let inputSHA256;
 
 for await ( const line of lines ) {
-    const [ abn, website ] = JSON.parse(line);
+    const row = JSON.parse(line);
+    if ( Array.isArray(row) === false ) { inputSHA256 = row.sha256; continue; }
+    const [ abn, website ] = row;
     if ( website.trim() === '' ) {
         excluded.missing_website += 1;
         continue;
@@ -116,9 +109,9 @@ const data = [ ...existing, {
     name: 'acnc_australia',
     source: 'https://data.gov.au/data/dataset/acnc-register',
     license: 'CC-BY-3.0-AU',
-    sha256: await sha256(inputPath),
+    sha256: inputSHA256,
     public_suffix_sha256: createHash('sha256').update(pslText).digest('hex'),
-    retrieved_at: new Date().toISOString(),
+    retrieved_at: retrievedAt,
     rule: 'registered_charity_website',
     profile_address_source: profileAddressSource,
     excluded,

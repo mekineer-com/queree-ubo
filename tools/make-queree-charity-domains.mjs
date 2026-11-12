@@ -69,7 +69,7 @@ function normalizeEmailDomain(raw) {
     return hostname;
 }
 
-const unzip = spawn('unzip', [ '-p', zipPath ], { stdio: [ 'ignore', 'pipe', 'inherit' ] });
+const unzip = spawn('unzip', [ '-p', zipPath, 'publicextract.charity.json' ], { stdio: [ 'ignore', 'pipe', 'inherit' ] });
 const unzipExited = new Promise(resolveStatus => unzip.on('exit', resolveStatus));
 const jq = spawn('jq', [
     '--stream',

@@ -16,30 +16,20 @@ RELEASES="$ROOT/dist/releases"
 }
 version=$(cat "$ROOT/dist/version")
 tag="queree-v$version"
+exec 9>"$ROOT/dist/build/.queree-release.lock"
+flock -n 9 || { echo 'Another private release is running' >&2; exit 1; }
 if git -C "$ROOT" rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
     echo "Release tag already exists: $tag" >&2
     exit 1
 fi
 "$ROOT/tools/check-queree-policy-revision.sh"
+node "$ROOT/tools/check-queree-generated.mjs" --server-taxonomy \
+    "${QUEREE_SERVER_TAXONOMY_MANIFEST:?Set QUEREE_SERVER_TAXONOMY_MANIFEST to the matching server taxonomy JSON manifest}"
 
-verify_revision() {
-    directory=$1
-    expected=$2
-    [ -d "$directory/.git" ] || {
-        echo "Missing pinned source checkout: $directory" >&2
-        exit 1
-    }
-    actual=$(git -C "$directory" rev-parse HEAD)
-    [ "$actual" = "$expected" ] || {
-        echo "Wrong revision in $directory: $actual" >&2
-        exit 1
-    }
-}
-
-verify_revision "$ASSETS/main" "$UASSETS_MAIN_COMMIT"
-verify_revision "$ASSETS/prod" "$UASSETS_PROD_COMMIT"
-verify_revision "$SOURCE_DEPS/opentechalyzer" "$OPENTECHALYZER_COMMIT"
-verify_revision "$SOURCE_DEPS/webappanalyzer" "$WEBAPPANALYZER_COMMIT"
+sh "$ROOT/tools/check-queree-source.sh" "$ASSETS/main" UASSETS_MAIN_COMMIT
+sh "$ROOT/tools/check-queree-source.sh" "$ASSETS/prod" UASSETS_PROD_COMMIT
+sh "$ROOT/tools/check-queree-source.sh" "$SOURCE_DEPS/opentechalyzer" OPENTECHALYZER_COMMIT
+sh "$ROOT/tools/check-queree-source.sh" "$SOURCE_DEPS/webappanalyzer" WEBAPPANALYZER_COMMIT
 
 commit=$(git -C "$ROOT" rev-parse HEAD)
 upstream_base=$(git -C "$ROOT" merge-base "$commit" upstream/master)
@@ -55,7 +45,16 @@ release="$RELEASES/$release_name"
 # Stage on the release filesystem so publication is a directory rename.
 mkdir -p "$RELEASES"
 work=$(mktemp -d "$RELEASES/.queree-release.XXXXXX")
-cleanup() { chmod -R u+w "$work"; rm -rf "$work"; }
+cleanup() {
+    # A published directory without its completion tag is retryable, including
+    # a signal between the final rename and tag creation.
+    if [ -d "$release" ] && ! git -C "$ROOT" rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+        chmod -R u+w "$release"
+        rm -rf "$release"
+    fi
+    chmod -R u+w "$work"
+    rm -rf "$work"
+}
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 staged_release="$work/$release_name"
@@ -121,6 +120,7 @@ console.log('URL matcher: @ublacklist/match-pattern 2.0.0 | MIT | sha256:' +
         'src/js/queree/vendor/ublacklist/match-pattern.js'))).digest('hex'));
 EOF
 
+(cd "$source_root" && node tools/check-queree-generated.mjs)
 (cd "$source_root" && npm test)
 (cd "$source_root" && bash tools/make-firefox.sh all)
 xpi="$source_root/dist/build/uBlock0.firefox.xpi"

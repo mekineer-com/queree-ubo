@@ -8,6 +8,21 @@ echo "*** uBlock0.firefox: Creating web store package"
 
 BLDIR=dist/build
 DES="$BLDIR"/uBlock0.firefox
+package="${1-}"
+if [ "$package" = all ]; then
+    xpi="$BLDIR/uBlock0.firefox.xpi"
+elif [ -n "$package" ]; then
+    xpi="$BLDIR/uBlock0_$package.firefox.xpi"
+fi
+if [ -n "$package" ]; then
+    # An unsuccessful attempt must not leave a previous build at its target.
+    rm -f "$xpi" "$BLDIR/uBlock0.firefox.xpi"
+    mkdir -p "$BLDIR"
+    archive=$(mktemp "$(pwd)/$BLDIR/.queree-xpi.XXXXXX.zip")
+    rm "$archive"
+    trap 'rm -f "$archive"' EXIT
+    trap 'exit 1' HUP INT TERM
+fi
 mkdir -p $DES
 rm -rf $DES/*
 
@@ -34,19 +49,12 @@ rm $DES/img/icon_128.png
 echo "*** uBlock0.firefox: Generating meta..."
 python3 tools/make-firefox-meta.py $DES/
 
-if [ "$1" = all ]; then
+if [ -n "$package" ]; then
     echo "*** uBlock0.firefox: Creating package..."
-    rm -f "$BLDIR/uBlock0.firefox.xpi"
     pushd $DES > /dev/null
-    zip ../$(basename $DES).xpi -qr *
+    zip "$archive" -qr *
     popd > /dev/null
-elif [ -n "$1" ]; then
-    echo "*** uBlock0.firefox: Creating versioned package..."
-    rm -f "$BLDIR/uBlock0.firefox.xpi"
-    pushd $DES > /dev/null
-    zip ../$(basename $DES).xpi -qr *
-    popd > /dev/null
-    mv "$BLDIR"/uBlock0.firefox.xpi "$BLDIR"/uBlock0_"$1".firefox.xpi
+    mv "$archive" "$xpi"
 fi
 
 echo "*** uBlock0.firefox: Package done."

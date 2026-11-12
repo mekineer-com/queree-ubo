@@ -1,9 +1,12 @@
-import { domainToASCII } from 'node:url';
+import { domainToASCII, fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
 import { isIP } from 'node:net';
 import { isNonExclusiveHost } from '../src/js/queree/nonexclusive-hosts.js';
 import publicSuffixList from '../src/lib/publicsuffixlist/publicsuffixlist.js';
 import { readFileSync } from 'node:fs';
 
+execFileSync('sh', [ fileURLToPath(new URL('./check-queree-source.sh', import.meta.url)),
+    fileURLToPath(new URL('../dist/build/uAssets/main', import.meta.url)), 'UASSETS_MAIN_COMMIT' ]);
 const pslText = readFileSync(new URL(
     '../dist/build/uAssets/main/thirdparties/publicsuffix.org/list/effective_tld_names.dat',
     import.meta.url
@@ -24,9 +27,6 @@ export function withoutSharedHostDeclarations(source) {
     return {
         ...source,
         domains,
-        ...(source.items_by_domain ? { items_by_domain: Object.fromEntries(
-            domains.map(domain => [ domain, source.items_by_domain[domain] ])
-        ) } : {}),
         shared_host_excluded: source.domains.length - domains.length,
     };
 }

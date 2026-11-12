@@ -10,24 +10,26 @@ import { ownershipHostnameKind } from './queree-ownership-sources.mjs';
 import process from 'node:process';
 import publicSuffixList from '../src/lib/publicsuffixlist/publicsuffixlist.js';
 import { resolve } from 'node:path';
+import { snapshotDate as validateSnapshotDate } from './queree-snapshot-date.mjs';
 import { withStagedOutputs } from './queree-generated-files.mjs';
 
 const [ inputArgument, snapshotDate, outputArgument ] = process.argv.slice(2);
-if ( !inputArgument || !/^\d{4}-\d{2}-\d{2}$/.test(snapshotDate || '') ||
-    new Date(snapshotDate).toISOString().slice(0, 10) !== snapshotDate ) {
+if ( !inputArgument ) {
     throw new Error('Usage: node tools/make-queree-doaj-domains.mjs CSV SNAPSHOT_DATE [OUTPUT]');
 }
+validateSnapshotDate(snapshotDate);
 const inputPath = resolve(inputArgument);
+const input = readFileSync(inputPath);
 const outputPath = resolve(outputArgument || 'src/js/queree/vendor/institutional-domains.js');
 const rows = JSON.parse(execFileSync('python3', [ '-c', [
-    'import csv,json,sys',
-    'with open(sys.argv[1], encoding="utf-8-sig", newline="") as source:',
+    'import csv,io,json,sys',
+    'with io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8-sig", newline="") as source:',
     ' reader = csv.DictReader(source)',
     ' fields = ("Journal URL", "URL in DOAJ")',
     ' if any((reader.fieldnames or []).count(field) != 1 for field in fields):',
     '  raise ValueError("DOAJ CSV must contain Journal URL and URL in DOAJ columns")',
     ' print(json.dumps([[row[field] for field in fields] for row in reader]))',
-].join('\n'), inputPath ], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }));
+].join('\n') ], { input, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }));
 
 const domains = new Map();
 const excluded = { invalid: 0, non_root_url: 0, platform: 0, shared_host: 0 };
@@ -71,7 +73,7 @@ const data = [ ...existing.filter(source => source.name !== 'doaj_journals'), {
     license: 'CC0-1.0',
     license_url: 'https://doaj.org/terms/',
     attribution: 'Directory of Open Access Journals (DOAJ)',
-    sha256: createHash('sha256').update(readFileSync(inputPath)).digest('hex'),
+    sha256: createHash('sha256').update(input).digest('hex'),
     public_suffix_sha256: createHash('sha256').update(pslText).digest('hex'),
     snapshot_date: snapshotDate,
     rule: 'journal_root_url; exclude shared hosts and social platforms; retain tenant subdomains',

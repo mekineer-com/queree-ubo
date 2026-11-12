@@ -1,5 +1,6 @@
 import { appendFileSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { isNonExclusiveHost } from '../../src/js/queree/nonexclusive-hosts.js';
 import { join } from 'node:path';
@@ -26,7 +27,7 @@ const makeZip = () => execFileSync('python3', [ '-c',
     input, JSON.stringify(rows),
 ]);
 const generate = () => execFileSync(process.execPath, [
-    'tools/make-queree-irs-domains.mjs', input, work, '2026', output,
+    'tools/make-queree-irs-domains.mjs', input, work, '2026', '2026-11-12', output,
 ], { stdio: 'pipe' });
 
 try {
@@ -84,7 +85,14 @@ try {
     assert.equal(irs.counts.missing_website, 1);
     assert.deepEqual(irs.excluded, { invalid: 4, platform: 1, nonexclusive_host: 2, known_commercial: 1, profile_address: 1 });
     assert.equal(irs.profile_address_source.license, 'MIT');
+    const sha256 = value => createHash('sha256').update(value).digest('hex');
+    assert.equal(irs.content_sha256, sha256(rows.map(row => row.join('|')).join('\n') + '\n\n'));
+    assert.equal(irs.sha256, sha256(readFileSync(input)));
+    assert.equal(irs.status_sources[0].sha256, sha256(readFileSync(join(work, 'eo1.csv'))));
+    assert.equal(irs.return_sources[0].sha256, sha256(readFileSync(join(work, 'nccs-header-2023.csv'))));
     assert.doesNotMatch(text, /PRIVATE OFFICER/);
+    generate();
+    assert.equal(readFileSync(output, 'utf8'), text, 'Identical inputs must retain the revision');
 
     appendFileSync(join(work, 'eo4.csv'), '000000018,Full filer,03,01\n000000019,Full filer,03,01\n000000020,Full filer,03,01\n');
     const fullRows = [

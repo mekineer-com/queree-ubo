@@ -180,6 +180,10 @@ echo "Passed: compatible watched changes, numeric policy revisions, completed ba
 # Run the release lifecycle in the disposable repo with simulated test/build
 # output, not the extension build or its dependency checkouts.
 cp tools/make-queree-private-release.sh "$work/tools/"
+cp tools/check-queree-source.sh "$work/tools/"
+# Lifecycle tests simulate generated inputs as well as tests/build output.
+printf '// Generated inputs are simulated in this lifecycle fixture.\n' >"$work/tools/check-queree-generated.mjs"
+export QUEREE_SERVER_TAXONOMY_MANIFEST="$work/bin/server-taxonomy.json"
 deps="$work/dist/build"
 mkdir -p "$deps/uAssets/main/src/technologies" "$work/bin" \
     "$work/src/js/queree/vendor" "$work/test/queree/fixtures"
@@ -222,6 +226,10 @@ for kind in tracked untracked ignored; do
         exit 1
     fi
     printf '%s\n' "$output" | grep -q 'Modified source cache'
+    if output=$(sh "$work/tools/check-queree-source.sh" "$cache" OPENTECHALYZER_COMMIT 2>&1); then
+        echo "Generator accepted $kind changes in pinned source cache" >&2; exit 1
+    fi
+    printf '%s\n' "$output" | grep -q 'Modified source cache'
     if [ "$kind" = tracked ]; then
         cp "$deps/uAssets/main/LICENSE" "$changed"
     else
@@ -230,6 +238,17 @@ for kind in tracked untracked ignored; do
 done
 "$work/tools/pull-queree-release-sources.sh"
 echo "Passed: pinned source caches reject altered, untracked and ignored files"
+archive="$work/archive-check"
+mkdir -p "$archive/tools" "$archive/third_party_sources/opentechalyzer" "$archive/unpinned"
+cp tools/check-queree-source.sh "$archive/tools/"
+cp "$work/tools/queree-release-sources.lock" "$archive/tools/"
+printf 'OpenTechalyzer: %s\n' "$dependency_commit" >"$archive/SOURCE-MANIFEST.txt"
+sh "$archive/tools/check-queree-source.sh" "$archive/third_party_sources/opentechalyzer" OPENTECHALYZER_COMMIT
+if sh "$archive/tools/check-queree-source.sh" "$archive/unpinned" OPENTECHALYZER_COMMIT >/dev/null 2>&1; then
+    echo 'Accepted arbitrary non-Git sources as a release archive' >&2; exit 1
+fi
+find "$archive" -depth -delete
+echo "Passed: archived pinned sources work without Git; arbitrary directories do not"
 printf 'dist/build/\ndist/releases/\nbin/\n' >"$work/.gitignore"
 printf '{"type":"module"}\n' >"$work/package.json"
 printf 'export default { categories: {} };\n' \
@@ -245,6 +264,12 @@ done
 cat >"$work/bin/npm" <<'EOF'
 #!/bin/sh
 [ -z "${TEST_RELEASE_LOG:-}" ] || printf 'tests ran\n' >>"$TEST_RELEASE_LOG"
+if [ "${TEST_RELEASE_CONCURRENT:-0}" = 1 ]; then
+    if output=$(TEST_RELEASE_CONCURRENT=0 bash "$TEST_RELEASE_ROOT/tools/make-queree-private-release.sh" 2>&1); then
+        echo 'Concurrent release was accepted' >&2; exit 1
+    fi
+    printf '%s\n' "$output" | grep -q 'Another private release is running' || exit 1
+fi
 exit "${TEST_RELEASE_FAILURE:-0}"
 EOF
 chmod +x "$work/bin/npm"
@@ -311,10 +336,15 @@ if [ "$(basename "$0")" = mv ]; then
     [ -f "$1/SHA256SUMS" ] && [ ! -e "$2" ]
 fi
 EOF
-    printf 'exec "%s" "$@"\n' "$real_command" >>"$work/bin/$command"
+    if [ "$command" = mv ]; then
+        printf '"%s" "$@"\n' "$real_command" >>"$work/bin/$command"
+        printf '[ "${TEST_RELEASE_FAILURE_STEP-}" != signal ] || kill -TERM "$PPID"\n' >>"$work/bin/$command"
+    else
+        printf 'exec "%s" "$@"\n' "$real_command" >>"$work/bin/$command"
+    fi
     chmod +x "$work/bin/$command"
 done
-for failure in zip checksum publish tag; do
+for failure in zip checksum publish tag signal; do
     if output=$(PATH="$work/bin:$PATH" TEST_RELEASE_FAILURE_STEP="$failure" \
         bash "$work/tools/make-queree-private-release.sh" 2>&1); then
         echo "Release ignored failing $failure" >&2
@@ -323,7 +353,8 @@ for failure in zip checksum publish tag; do
     [ -z "$(git -C "$work" tag -l queree-v2.2.10)" ]
     [ -z "$(find "$work/dist/releases" -mindepth 1 -print)" ]
 done
-PATH="$work/bin:$PATH" bash "$work/tools/make-queree-private-release.sh"
+PATH="$work/bin:$PATH" TEST_RELEASE_CONCURRENT=1 TEST_RELEASE_ROOT="$work" \
+    bash "$work/tools/make-queree-private-release.sh"
 [ "$(git -C "$work" rev-parse queree-v2.2.10)" = \
     "$(git -C "$work" rev-parse HEAD)" ]
 release=$(find "$work/dist/releases" -name SHA256SUMS)
@@ -456,13 +487,8 @@ echo "Passed: Firefox locale identity preserves other upstream translations"
 node --input-type=module - <<'JS'
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
 import process from 'node:process';
 
-const generator = readFileSync('tools/make-queree-source-taxonomy.mjs', 'utf8');
-const code = generator.slice(
-    generator.indexOf('rows.sort('), generator.indexOf('\nmkdirSync(dirname(output)')
-);
 const expected = [
     [ 'adult_domain', 'aa.dk' ],
     [ 'adult_domain', 'bc.dk' ],
@@ -472,13 +498,11 @@ const expected = [
     [ 'public_interest_organization', 'bc.dk' ],
 ];
 const script = `
-    import { createHash } from 'node:crypto';
-    import { runInNewContext } from 'node:vm';
-    const result = runInNewContext(${JSON.stringify(code)} + ';({ rows, revision })', {
-        rows: ${JSON.stringify(expected.toReversed())},
-        exactHosts: new Set(), nonExclusiveHostSuffixes: [],
-        precedence: [], sources: {}, createHash,
-    });
+    import { buildTaxonomy } from './tools/queree-taxonomy.mjs';
+    const result = buildTaxonomy({
+        adult_domain: [ { name: 'adult', domains: [ 'bc.dk', 'aa.dk' ] } ],
+        public_interest_organization: [ { name: 'public', domains: [ 'bc.dk', 'aa.dk', 'a.dk', 'a-b.dk' ] } ],
+    }, { nonExclusiveHosts: [], nonExclusiveHostSuffixes: [], ownershipCategories: new Set() });
     console.log(JSON.stringify({ ...result,
         control: [ 'bc.dk', 'aa.dk' ].sort((a, b) => a.localeCompare(b)),
     }));
@@ -509,6 +533,7 @@ cp tools/make-firefox.sh "$package/tools/"
 cat >"$package/tools/copy-common-files.sh" <<'EOF'
 #!/bin/sh
 set -eu
+[ "${TEST_PACKAGE_FAIL_PREP:-0}" = 0 ] || exit 1
 cp -R input/. "$1/"
 EOF
 printf '# Metadata preparation is not under test.\n' >"$package/tools/make-firefox-meta.py"
@@ -573,3 +598,26 @@ with ZipFile(sys.argv[1]) as archive:
 PY
 done
 echo "Passed: both Firefox packaging branches discard stale ZIP entries and retain current inputs"
+
+mkdir -p "$package/bin"
+printf '#!/bin/sh\nprintf "partial ZIP\\n" >"$1"\nexit 1\n' >"$package/bin/zip"
+chmod +x "$package/bin/zip"
+for branch in all 1.2.3; do
+    for failure in preparation zip; do
+        (cd "$package" && bash tools/make-firefox.sh "$branch") >/dev/null
+        if [ "$failure" = preparation ]; then
+            if (cd "$package" && TEST_PACKAGE_FAIL_PREP=1 bash tools/make-firefox.sh "$branch") >/dev/null 2>&1; then
+                echo 'Packager ignored preparation failure' >&2; exit 1
+            fi
+        else
+            if (cd "$package" && PATH="$package/bin:$PATH" bash tools/make-firefox.sh "$branch") >/dev/null 2>&1; then
+                echo 'Packager ignored ZIP failure' >&2; exit 1
+            fi
+        fi
+        if [ "$branch" = all ]; then target=uBlock0.firefox.xpi; else target="uBlock0_$branch.firefox.xpi"; fi
+        [ ! -e "$package/dist/build/$target" ]
+        [ ! -e "$package/dist/build/uBlock0.firefox.xpi" ]
+        [ -z "$(find "$package/dist/build" -name '.queree-xpi.*' -print)" ]
+    done
+done
+echo "Passed: failed Firefox preparation and ZIP creation leave no stale or partial target"
