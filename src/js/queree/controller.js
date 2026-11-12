@@ -410,10 +410,9 @@ async function cleanupJobResources(job, reuse = false) {
     }
     if ( job.mobileTab === true ) {
         if ( job.tabId === undefined ) { return true; }
-        // Relinquish ownership before the pool can lend this ID to another job.
-        inspectionTabs.delete(job.tabId);
         const cleaned = await mobileTabs.release(job.tabId, reuse);
-        if ( cleaned === false ) { inspectionTabs.set(job.tabId, job); }
+        // The pool may already have lent this ID to the next job.
+        if ( cleaned && inspectionTabs.get(job.tabId) === job ) { inspectionTabs.delete(job.tabId); }
         return cleaned;
     }
     let cookieStoreId = job.cookieStoreId;

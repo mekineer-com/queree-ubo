@@ -55,7 +55,7 @@ function fixture({ mobile = false, debug = true, cancelled = false } = {}) {
         section('function dispatch(', 'function enqueue(') +
         section('browser.tabs.onRemoved.addListener(', 'browser.storage.onChanged.addListener(') +
         ';({finish,dispatch,releaseKeptInspection})', state);
-    return { state, api, job, calls, results, pages };
+    return { state, api, job, calls, results, pages, timers };
 }
 
 {
@@ -113,7 +113,7 @@ for ( const mobile of [ false, true ] ) {
     await settle();
     const next = { tabId: 10, started: true };
     f.state.mobileTabs.release = async id => {
-        assert.equal(f.state.inspectionTabs.has(id), false, 'Release ownership before making the tab available');
+        assert.equal(f.state.inspectionTabs.get(id), f.job);
         f.state.activeJobs += 1;
         f.state.inspectionTabs.set(id, next);
         return true;
@@ -122,6 +122,22 @@ for ( const mobile of [ false, true ] ) {
     await settle();
     assert.equal(f.state.inspectionTabs.get(10), next, 'Old cleanup cannot erase the next owner');
     assert.equal(f.state.activeJobs, 1, 'Reused IDs do not leave the old job consuming capacity');
+}
+
+{
+    const f = fixture({ mobile: true });
+    f.api.finish(f.job, { verdict: 'unresolved' });
+    await settle();
+    let release;
+    f.state.mobileTabs.release = () => new Promise(resolve => { release = resolve; });
+    f.api.releaseKeptInspection(f.job);
+    f.timers.values().next().value();
+    await settle();
+    release(false);
+    await settle();
+    assert.equal(f.state.inspectionTabs.get(10), f.job);
+    assert.equal(f.state.activeJobs, 1, 'A late failed release still occupies capacity');
+    assert.notEqual(f.job.slotReleased, true);
 }
 
 {

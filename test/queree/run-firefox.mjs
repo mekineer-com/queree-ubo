@@ -79,7 +79,7 @@ const startupSettings = {
     ...(startupOnly ? { quereeEnabled: false } : {}),
     ...JSON.parse(process.env.QUEREE_TEST_STARTUP_SETTINGS || '{}'),
     ...(malwareOnly ? { selectedFilterLists: [], autoUpdate: false } : {}),
-    ...(retentionOnly ? { selectedFilterLists: [ 'adguard-generic' ], autoUpdate: false } : {}),
+    ...(retentionOnly ? { selectedFilterLists: [ 'adguard-generic', 'ublock-badware', 'urlhaus-1' ], autoUpdate: false } : {}),
 };
 const inspectionCleanupAllowance = 10000;
 
@@ -1189,7 +1189,7 @@ async function runRetentionMode(endpoint, session, extensionURL, origin) {
     assert(failure.verdict === 'unresolved', `Failure was not unresolved: ${JSON.stringify(failure)}`);
     const retained = await readTabs();
     assert(retained.length === 1 && retained[0].url === `${origin}/waf-stuck` && retained[0].marked === true,
-        `Failed page was cleared or extra tabs accumulated: ${JSON.stringify(retained)}`);
+        `Failed page was cleared or extra tabs accumulated: ${JSON.stringify({retained,verdict:failure.verdict,reasons:failure.reasons})}`);
     const body = await execute(endpoint, session, `return browser.tabs.executeScript(${retained[0].id},
         {code:'document.body.innerText'}).then(value=>value[0])`);
     assert(body.includes('Access denied.'), 'Failure content was not retained');
