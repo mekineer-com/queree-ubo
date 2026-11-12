@@ -2579,7 +2579,8 @@ function recoveryFixture(targetURL = url) {
                     onHistoryStateUpdated: { addListener: callback => { handlers.history = callback; } },
                 },
             },
-            inspectionTabs: new Map([[ 1, target ]]), sourceAdmissions: new Map(), sourceStates: new Map(),
+            inspectionTabs: new Map([[ 1, target ]]), inspectionPopups: new Set(),
+            sourceAdmissions: new Map(), sourceStates: new Map(),
             safetyExclusionReasons: (...args) => state.safety(...args),
             record: (...args) => state.record(...args),
             exclusionRecord: (_job, reasons) => ({ verdict: 'exclude', reasons }),
@@ -4075,7 +4076,8 @@ const redirectHooks = vm.runInNewContext(
     controller.slice(controller.indexOf('export function filterInspectionRequest('),
         controller.indexOf('function cancelJobs(')).replace(/^export /gm, '') +
     ';({ filterInspectionRequest, filterInspectionHeaders, scheduleCompletion, inspectionRequestFinished })', {
-        inspectionTabs: redirectTabs, Date, URL, communityDomainFromHostname, firefoxRestrictedHosts,
+        inspectionTabs: redirectTabs, inspectionPopups: new Set(),
+        Date, URL, communityDomainFromHostname, firefoxRestrictedHosts,
         matchPersonalCategory, settings: () => ({ personalCategories: [] }), inspectionPollInterval: 3000,
         matchMalwareRequest: () => ({ result: 0 }),
         matchMalwareHeaders: () => ({ result: 0 }),
