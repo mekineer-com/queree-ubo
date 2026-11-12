@@ -28,6 +28,7 @@
     let requireSingleDomain = false;
     let excludeAdvertisingSignals = true;
     let excludeShoppingSignals = true;
+    let keepUnresolvedTabs = false;
     let generation = 0;
     let restoreGeneration = 0;
     let settingsGeneration = 0;
@@ -366,6 +367,7 @@
         panel = document.createElement('aside');
         panel.id = 'queree-results-control';
         panel.innerHTML = '<strong>Quer.ee</strong> <span role="status"></span> <button type="button">Show excluded</button>';
+        renderInspectionDebugMode();
         status = panel.querySelector('span');
         if ( previous.length !== 0 ) { status.textContent = 'Restoring results'; }
         toggle = panel.querySelector('button');
@@ -486,6 +488,11 @@
         } finally {
             button.disabled = false;
         }
+    }
+
+    function renderInspectionDebugMode() {
+        const heading = panel?.querySelector('strong');
+        if ( heading ) { heading.textContent = keepUnresolvedTabs ? 'Quer.ee (debug)' : 'Quer.ee'; }
     }
 
     function setMobileInspection(next) {
@@ -1024,6 +1031,15 @@
         }
     }
 
+    function onDebugShortcut(event) {
+        // Firefox Android has no commands API; handle a connected keyboard here.
+        if ( mobileInspection.mobile !== true || event.isTrusted !== true || event.repeat ||
+            event.ctrlKey !== true || event.shiftKey !== true || event.altKey || event.metaKey ||
+            event.code !== 'Digit9' ) { return; }
+        event.preventDefault();
+        vAPI.messaging.send('queree', { what: 'toggleKeepUnresolvedTabs' });
+    }
+
     async function onPageShow(event) {
         if ( event.persisted !== true ) { return; }
         restoreGeneration += 1;
@@ -1065,6 +1081,8 @@
             settingsGeneration += 1;
             const wasEnabled = enabled;
             settingEnabled = message.enabled === true;
+            keepUnresolvedTabs = message.keepUnresolvedTabs === true;
+            renderInspectionDebugMode();
             if ( message.mobileInspection ) { setMobileInspection(message.mobileInspection); }
             const changed = requireSingleDomain !== (message.requireSingleDomain === true) ||
                 excludeAdvertisingSignals !== (message.excludeAdvertisingSignals !== false) ||
@@ -1083,12 +1101,14 @@
     }
 
     window.addEventListener('pageshow', onPageShow);
+    document.addEventListener('keydown', onDebugShortcut, true);
     document.addEventListener('visibilitychange', retryMobileInspection);
     browser.runtime.onMessage.addListener(onMessage);
     vAPI.shutdown.add(( ) => {
         shuttingDown = true;
         stop();
         window.removeEventListener('pageshow', onPageShow);
+        document.removeEventListener('keydown', onDebugShortcut, true);
         document.removeEventListener('visibilitychange', retryMobileInspection);
         browser.runtime.onMessage.removeListener(onMessage);
     });

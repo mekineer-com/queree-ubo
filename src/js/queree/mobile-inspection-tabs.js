@@ -208,9 +208,9 @@ export function createMobileInspectionTabs({ browser, enabled, limit, changed })
         }
     }
 
-    async function release(id) {
+    async function release(id, keepPage = false) {
         try {
-            await navigate(id, idleURL);
+            if ( keepPage === false ) { await navigate(id, idleURL); }
             if ( tabs.has(id) ) { tabs.set(id, false); }
             publish();
             return true;

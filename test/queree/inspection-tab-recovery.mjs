@@ -85,6 +85,7 @@ let removeContext = true;
 let onRemoved;
 const cleanupWarnings = [];
 const lifecycle = vm.createContext({
+    µb: { hiddenSettings: {} },
     console: { error: (...args) => cleanupWarnings.push(args) },
     mobileTabs: { android: false },
     inspectionTabs: ownedTabs,

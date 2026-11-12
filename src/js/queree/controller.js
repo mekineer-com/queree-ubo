@@ -395,18 +395,25 @@ function detachFromSource(job) {
 function releaseSlot(job, pending = Promise.resolve()) {
     if ( job.started === false ) { return; }
     Promise.resolve(pending).catch(( ) => { }).finally(( ) => {
-        if ( job.slotReleased || inspectionTabs.has(job.tabId) ) { return; }
+        if ( job.slotReleased || inspectionTabs.get(job.tabId) === job ) { return; }
         job.slotReleased = true;
         activeJobs -= 1;
         if ( dispatchPaused === false ) { dispatch(); }
     });
 }
 
-async function cleanupJobResources(job) {
+async function cleanupJobResources(job, reuse = false) {
+    if ( job.kept === true ) {
+        // The user may explore this page; stop inspection-only history tracking.
+        discardInspectionHistory(job.tabId);
+        return true;
+    }
     if ( job.mobileTab === true ) {
         if ( job.tabId === undefined ) { return true; }
-        const cleaned = await mobileTabs.release(job.tabId);
-        if ( cleaned ) { inspectionTabs.delete(job.tabId); }
+        // Relinquish ownership before the pool can lend this ID to another job.
+        inspectionTabs.delete(job.tabId);
+        const cleaned = await mobileTabs.release(job.tabId, reuse);
+        if ( cleaned === false ) { inspectionTabs.set(job.tabId, job); }
         return cleaned;
     }
     let cookieStoreId = job.cookieStoreId;
@@ -456,8 +463,8 @@ async function cleanupJobResources(job) {
     return true;
 }
 
-function finalizeJobResources(job) {
-    const cleanup = cleanupJobResources(job);
+function finalizeJobResources(job, reuse = false) {
+    const cleanup = cleanupJobResources(job, reuse);
     cleanup.catch(( ) => { });
     if ( job.started ) { releaseSlot(job, cleanup); }
     return new Promise(resolve => {
@@ -523,6 +530,8 @@ function finish(job, result) {
     if ( job.finished ) { return; }
     if ( result.verdict === 'candidate' && job.recovery?.reason !== undefined ) { return; }
     job.finished = true;
+    job.kept = result.verdict === 'unresolved' && job.cancelled !== true &&
+        inspectionTabs.get(job.tabId) === job && µb.hiddenSettings.quereeKeepUnresolvedTabs === true;
     clearRecovery(job);
     clearTimeout(job.timeout);
     clearTimeout(job.settleTimer);
@@ -532,7 +541,14 @@ function finish(job, result) {
     }, reason => {
         console.error('Quer.ee inspection cleanup failed', reason);
     }).finally(( ) => job.resolve(result));
-    if ( job.started === false && dispatchPaused === false ) { dispatch(); }
+    if ( (job.started === false || job.kept) && dispatchPaused === false ) { dispatch(); }
+}
+
+function releaseKeptInspection(job, reuse = false) {
+    job.kept = false;
+    finalizeJobResources(job, reuse).then(cleaned => {
+        if ( cleaned === false ) { console.error('Quer.ee could not release a retained inspection tab'); }
+    });
 }
 
 function scheduleCompletion(job, delay = inspectionPollInterval) {
@@ -868,6 +884,11 @@ function dispatch() {
         const job = pendingJobs.shift();
         if ( job.finished ) { continue; }
         start(job);
+    }
+    while ( pendingJobs[0]?.finished === true ) { pendingJobs.shift(); }
+    if ( pendingJobs.length !== 0 ) {
+        const kept = Array.from(inspectionTabs.values()).find(job => job.kept === true);
+        if ( kept !== undefined ) { releaseKeptInspection(kept, true); }
     }
     if ( activeJobs !== activeBefore || pendingJobs.length === 0 ) {
         clearTimeout(queueTimer);
@@ -1342,6 +1363,13 @@ export async function clearDecisionCache() {
     return { count: 0 };
 }
 
+export async function toggleKeepUnresolvedTabs() {
+    await µb.isReadyPromise;
+    const keepUnresolvedTabs = µb.hiddenSettings.quereeKeepUnresolvedTabs !== true;
+    µb.changeHiddenSettings({ ...µb.hiddenSettings, quereeKeepUnresolvedTabs: keepUnresolvedTabs });
+    return { keepUnresolvedTabs };
+}
+
 function contextDetails(fctxt) {
     return {
         ipaddress: fctxt.getIPAddress(),
@@ -1398,7 +1426,7 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
     const { requestId } = details;
     const job = inspectionTabs.get(fctxt.tabId);
     if ( job === undefined ) { return; }
-    if ( job.finished ) { return { cancel: true }; }
+    if ( job.finished ) { return job.kept ? {} : { cancel: true }; }
     if ( replay === false && fctxt.isRootDocument() ) {
         resetDestination(job, fctxt.url);
         job.navigationId += 1;
@@ -1469,7 +1497,7 @@ export function filterInspectionHeaders(
     const { requestId } = details;
     const job = inspectionTabs.get(fctxt.tabId);
     if ( job === undefined ) { return; }
-    if ( job.finished ) { return { cancel: true }; }
+    if ( job.finished ) { return job.kept ? {} : { cancel: true }; }
     const current = requestFromDestination(job, fctxt, details) && (
         fctxt.type === 'websocket' || job.requests.has(requestId)
     );
@@ -1642,6 +1670,7 @@ export function inspectionRequestFinished(details) {
 function cancelJobs(jobs, kind, detail = '') {
     dispatchPaused = true;
     for ( const job of Array.from(jobs) ) {
+        job.cancelled = true;
         finish(job, record(job, 'unresolved', [ { kind, detail } ]));
     }
     dispatchPaused = false;
@@ -1748,6 +1777,7 @@ async function notifyEnabledChanged(enabled) {
             requireSingleDomain: µb.userSettings.quereeRequireSingleDomain === true,
             excludeAdvertisingSignals: µb.userSettings.quereeExcludeAdvertisingSignals === true,
             excludeShoppingSignals: µb.userSettings.quereeExcludeShoppingSignals === true,
+            keepUnresolvedTabs: µb.hiddenSettings.quereeKeepUnresolvedTabs === true,
         }).catch(( ) => { });
     }
 }
@@ -1873,7 +1903,8 @@ browser.tabs.onRemoved.addListener(tabId => {
     const job = inspectionTabs.get(tabId);
     if ( job !== undefined ) {
         inspectionTabs.delete(tabId);
-        finish(job, record(job, 'unresolved', [ { kind: 'inspection_closed' } ]));
+        if ( job.kept ) { releaseKeptInspection(job); }
+        else { finish(job, record(job, 'unresolved', [ { kind: 'inspection_closed' } ])); }
         releaseSlot(job);
     }
     cancelSource(tabId);
@@ -1892,6 +1923,9 @@ browser.storage.onChanged.addListener((changes, area) => {
             : µb.userSettings.quereeEnabled === true;
         notifyEnabledChanged(enabled);
         if ( enabled === false ) {
+            for ( const job of inspectionTabs.values() ) {
+                if ( job.kept ) { releaseKeptInspection(job); }
+            }
             resetMalwareEngine();
             resetProfile('filtering_disabled');
         }
@@ -1905,6 +1939,14 @@ browser.storage.onChanged.addListener((changes, area) => {
 });
 
 onBroadcast(message => {
+    if ( message.what === 'hiddenSettingsChanged' ) {
+        if ( µb.hiddenSettings.quereeKeepUnresolvedTabs !== true ) {
+            for ( const job of inspectionTabs.values() ) {
+                if ( job.kept ) { releaseKeptInspection(job); }
+            }
+        }
+        notifyEnabledChanged(settings().enabled);
+    }
     if ( message.what === 'staticFilteringDataChanged' ) {
         pendingProfileUpdate = message;
         releaseIdleProfile();
@@ -1912,5 +1954,8 @@ onBroadcast(message => {
 });
 
 const recoverInspectionTabs = typeof browser.tabs.hide === 'function'
-    ? startInspectionTabRecovery(tabId => inspectionTabs.get(tabId)?.finished === false)
+    ? startInspectionTabRecovery(tabId => {
+        const job = inspectionTabs.get(tabId);
+        return job?.finished === false || job?.kept === true;
+    })
     : () => {};

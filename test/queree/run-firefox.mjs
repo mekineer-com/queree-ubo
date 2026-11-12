@@ -74,10 +74,12 @@ const singleDomainOnly = process.argv.includes('--single-domain-only');
 const explanationsOnly = process.argv.includes('--explanations-only');
 const shoppingOnly = process.argv.includes('--shopping-only');
 const malwareOnly = process.argv.includes('--malware-only');
+const retentionOnly = process.argv.includes('--retention-only');
 const startupSettings = {
     ...(startupOnly ? { quereeEnabled: false } : {}),
     ...JSON.parse(process.env.QUEREE_TEST_STARTUP_SETTINGS || '{}'),
     ...(malwareOnly ? { selectedFilterLists: [], autoUpdate: false } : {}),
+    ...(retentionOnly ? { selectedFilterLists: [ 'adguard-generic' ], autoUpdate: false } : {}),
 };
 const inspectionCleanupAllowance = 10000;
 
@@ -1161,6 +1163,59 @@ async function runMalwareMode(endpoint, session, extensionURL, origin) {
     console.log(JSON.stringify({ passed: true, malware: { profile, exclusions, allowed, accepted, fresh, cleanup: state } }, null, 2));
 }
 
+async function runRetentionMode(endpoint, session, extensionURL, origin) {
+    const message = (channel, request) => webdriverRequest(endpoint, `/session/${session}/execute/async`, {
+        script: `const done = arguments[arguments.length - 1];
+            vAPI.messaging.send(${JSON.stringify(channel)}, ${JSON.stringify(request)})
+                .then(done).catch(error => done({error:String(error)}));`, args: [],
+    }).then(reply => {
+        if ( reply?.error ) { throw Error(reply.error); }
+        return reply;
+    });
+    const assert = (condition, detail) => { if ( !condition ) { throw Error(detail); } };
+    const readTabs = () => execute(endpoint, session, `return browser.tabs.query({hidden:true}).then(tabs =>
+        Promise.all(tabs.map(async tab => ({id:tab.id,url:tab.url,cookieStoreId:tab.cookieStoreId,
+            marked:await browser.sessions.getTabValue(tab.id,'quereeInspection')}))))`);
+    let batch = 0;
+    const inspect = async url => {
+        const results = await message('queree', { what: 'inspectResults',
+            batchId: `retention-${++batch}`, items: [ { id: 'retention', url } ] });
+        assert(results.length === 1, `Missing retention verdict: ${JSON.stringify(results)}`);
+        return results[0];
+    };
+    const on = await message('queree', { what: 'toggleKeepUnresolvedTabs' });
+    assert(on.keepUnresolvedTabs === true, 'Debug shortcut did not enable retention');
+    const failure = await inspect(`${origin}/waf-stuck`);
+    assert(failure.verdict === 'unresolved', `Failure was not unresolved: ${JSON.stringify(failure)}`);
+    const retained = await readTabs();
+    assert(retained.length === 1 && retained[0].url === `${origin}/waf-stuck` && retained[0].marked === true,
+        `Failed page was cleared or extra tabs accumulated: ${JSON.stringify(retained)}`);
+    const body = await execute(endpoint, session, `return browser.tabs.executeScript(${retained[0].id},
+        {code:'document.body.innerText'}).then(value=>value[0])`);
+    assert(body.includes('Access denied.'), 'Failure content was not retained');
+    const clean = await inspect(`${origin}/clean`);
+    assert(clean.verdict === 'candidate', `A retained slot prevented the next inspection: ${JSON.stringify(clean)}`);
+    assert((await readTabs()).length === 0, 'A successful inspection was retained');
+    assert(cleanCookieHeader.includes('queree_check=') === false, 'Desktop replacement reused failed-page cookies');
+    const second = await inspect(`${origin}/waf-stuck`);
+    assert(second.verdict === 'unresolved' && (await readTabs()).length === 1,
+        'The next failure did not retain exactly one tab');
+    const cached = await inspect(`${origin}/clean`);
+    assert(cached.cached === true && (await readTabs()).length === 1,
+        'Saved decisions should not create tabs or erase retained evidence');
+    const off = await message('queree', { what: 'toggleKeepUnresolvedTabs' });
+    assert(off.keepUnresolvedTabs === false, 'Debug shortcut did not disable retention');
+    await waitForValue(endpoint, session, `return browser.tabs.query({hidden:true}).then(tabs=>tabs.length)`, count => count === 0);
+    const shortcut = await execute(endpoint, session,
+        `return browser.commands.getAll().then(commands=>commands.find(c=>c.name==='queree-toggle-keep-unresolved'))`);
+    assert(shortcut?.shortcut === 'Ctrl+Shift+9', `Debug key was not assigned: ${JSON.stringify(shortcut)}`);
+    const cleanup = await execute(endpoint, session, `return browser.storage.local.get('quereeInspectionCookieStoreIds')
+        .then(state=>(state.quereeInspectionCookieStoreIds || []).length)`);
+    assert(cleanup === 0 && contributionRequests.length === 0, 'Inspection state or test uploads remain');
+    console.log(JSON.stringify({passed:true,retention:{failure:failure.verdict,retained,clean:clean.verdict,
+        cached:cached.cached,shortcut:shortcut.shortcut,remainingTabs:0,remainingContainers:cleanup,uploads:contributionRequests.length}}));
+}
+
 await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', resolve);
@@ -1172,7 +1227,7 @@ console.error('Firefox fixture: work directory', work);
 try {
     execFileSync('unzip', [ '-q', sourceXPI, '-d', extension ]);
     await verifyFixtureSources(root, extension);
-    if ( startupOnly || malwareOnly || process.env.QUEREE_TEST_STARTUP_SETTINGS !== undefined ) {
+    if ( startupOnly || malwareOnly || retentionOnly || process.env.QUEREE_TEST_STARTUP_SETTINGS !== undefined ) {
         const startupPath = resolve(extension, 'js/start.js');
         const startup = await readFile(startupPath, 'utf8');
         await writeFile(startupPath,
@@ -1211,11 +1266,11 @@ try {
         'isLANAddress(address) ||',
         "(isLANAddress(address) && address !== '127.0.0.1' && address !== '::1') ||"
     );
-    if ( historyNavigationOnly ) {
+    if ( historyNavigationOnly || retentionOnly ) {
         // Exercise real cleanup and navigation with short local-fixture deadlines.
         for ( const [ from, to ] of [
             [ 'const observationPeriod = 20000;', 'const observationPeriod = 2000;' ],
-            [ 'const inspectionTimeout = 90000;', 'const inspectionTimeout = 6000;' ],
+            [ 'const inspectionTimeout = 90000;', `const inspectionTimeout = ${retentionOnly ? 15000 : 6000};` ],
             [ 'const inspectionPollInterval = 3000;', 'const inspectionPollInterval = 250;' ],
             [ 'const scrollInterval = 750;', 'const scrollInterval = 100;' ],
             [ 'const scrollLimit = 20;', 'const scrollLimit = 3;' ],
@@ -1418,6 +1473,9 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         const final = await readState();
         verify(final);
         console.log(JSON.stringify({ passed: true, startup: { initial, final, observedSeconds: 60 } }));
+    } else if ( retentionOnly ) {
+        await configure(endpoint, session, extensionURL, { settings: { quereeSimultaneousInspections: 1 } });
+        await runRetentionMode(endpoint, session, extensionURL, `http://localhost:${server.address().port}`);
     } else {
     await configure(endpoint, session, extensionURL, {
         ...(malwareOnly ? {} : { userFilters: 'localhost##+js(set-constant, quereePersonalScriptlet, 1)\n' }),

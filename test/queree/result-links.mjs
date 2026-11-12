@@ -182,7 +182,7 @@ const quereeMessagingContext = {
     },
     getMobileInspectionState: async () => ({ mobile: false, ready: false }),
     prepareMobileInspections: async () => ({ mobile: true, ready: true }),
-    µb: { userSettings: { quereeEnabled: true }, isReadyPromise: Promise.resolve() },
+    µb: { userSettings: { quereeEnabled: true }, hiddenSettings: {}, isReadyPromise: Promise.resolve() },
     vAPI: { messaging: {
         UNHANDLED: unhandledMessage,
         listen: registration => messageRegistrations.push(registration),
@@ -245,7 +245,7 @@ for ( const enabled of [ true, false, 'true' ] ) {
     await pending;
     assert.deepEqual(messageReplies.splice(0).map(value => ({ ...value })), [ {
         enabled: false, requireSingleDomain: true, excludeAdvertisingSignals: false,
-        excludeShoppingSignals: false,
+        excludeShoppingSignals: false, keepUnresolvedTabs: false,
         mobileInspection: { mobile: false, ready: false },
     } ]);
     quereeMessagingContext.µb.isReadyPromise = Promise.resolve();
@@ -335,7 +335,7 @@ for ( const [ href, supported ] of [
     const pending = vm.runInNewContext(`(async () => { ${refresh} ${boot} })()`, context);
     shutdown();
     assert.equal(stopped, 1);
-    assert.deepEqual(removed, [ 'pageshow', 'visibilitychange', 'message' ]);
+    assert.deepEqual(removed, [ 'pageshow', 'keydown', 'visibilitychange', 'message' ]);
     reply({ enabled: true, requireSingleDomain: true });
     await pending;
     assert.equal(synced, 0, 'A settings reply after shutdown cannot restart scanning');
@@ -734,7 +734,6 @@ assert.match(inspectionContext, /tabs\.query\(\{ cookieStoreId \}\)/);
 assert.match(inspectionContext, /contextualIdentities\.remove\(cookieStoreId\)/);
 assert.match(inspectionContext, /const ownedCookieStoreIds = new Set\(\)/);
 assert.match(inspectionContext, /supported === false/);
-assert.match(controller, /function finalizeJobResources\(job\)/);
 assert.match(controller, /removeInspectionCookieStore\(cookieStoreId\)/);
 assert.match(firefoxManifest, /"permissions": \[[\s\S]*"history"/);
 assert.doesNotMatch(firefoxManifest, /"optional_permissions"/);
@@ -990,6 +989,7 @@ function resultPresentationFixture({
     let onMessage;
     const context = {
         enabled: true, settingEnabled: true, requireSingleDomain, excludeAdvertisingSignals: true, excludeShoppingSignals: true, shuttingDown: false,
+        keepUnresolvedTabs: false, renderInspectionDebugMode() {},
         mobileInspection: { mobile: false, ready: false }, mobileHelp: undefined, renderMobileInspection() {},
         generation: 1, restoreGeneration: 0, settingsGeneration: 0, running: false, rescan: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
@@ -2191,6 +2191,7 @@ for ( const stalled of [ false, true ] ) {
         settings: () => ({ simultaneousInspections: 1 }),
         mobileTabs: { android: true, size: 1, available: 1, acquire: () => 10 },
         inspectionTabs: new Map(), browser: { tabs: { update: async () => {} } },
+        µb: { hiddenSettings: {} },
         clearRecovery() {}, detachFromSource() {},
         record: (_job, verdict, reasons) => ({ verdict, reasons }),
         finalizeJobResources: job => {
@@ -2269,6 +2270,7 @@ function recoveryFixture(targetURL = url) {
             controller.indexOf('browser.tabs.onRemoved.addListener(')) +
         ';({ clearRecovery, resumeAfterChallenge, recoverBeforeFailure, candidateRecord, finish, completed, scheduleCompletion, cancelJobs, filterInspectionRequest, filterInspectionHeaders, inspectionRequestFinished })', {
             ...clock, URL, withoutTextDirective, domainFromHostname,
+            µb: { hiddenSettings: {} },
             matchMalwareRequest: () => ({ result: 0 }),
             matchMalwareHeaders: () => ({ result: 0 }),
             malwareDecision: () => undefined, recheckMalwareResult: result => result,

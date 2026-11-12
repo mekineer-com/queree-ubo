@@ -81,6 +81,7 @@ const hiddenSettingsDefault = {
     popupPanelHeightMode: 0,
     popupPanelLockedSections: 0,
     popupPanelOrientation: 'unset',
+    quereeKeepUnresolvedTabs: false,
     requestJournalProcessPeriod: 1000,
     requestStatsDisabled: false,
     selfieDelayInSeconds: 53,

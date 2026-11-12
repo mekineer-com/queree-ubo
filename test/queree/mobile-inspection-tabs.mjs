@@ -75,7 +75,12 @@ for (const options of [{os:'linux'}, {allowed:false}, {privateTab:false}]) {
     assert.equal(h.pool.acquire(),undefined,'Each tab has only one borrower');
     assert.equal(h.pool.available,0);
     await h.browser.tabs.update(first,{url:'https://fixture.example/page'});
+    assert.equal(await h.pool.release(first,true),true);
+    assert.equal(h.current.get(first).url,'https://fixture.example/page',
+        'Reusing a debug failure does not navigate through an idle page');
+    assert.equal(h.pool.acquire(),first,'The same tab ID is reused');
     assert.equal(await h.pool.release(first),true);
+    assert.equal(h.current.get(first).url,'moz-extension://fixture/queree-inspection.html');
     assert.equal(h.pool.acquire(),first,'Reuse across jobs, not another tab');
     await h.pool.release(first);
     await h.pool.release(second);

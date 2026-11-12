@@ -69,7 +69,7 @@ try {
         }
         await vm.runInNewContext(`(async () => { ${rewrites} })()`, {
             readFile, writeFile, resolve, extension, replaceOnce, historyNavigationOnly,
-            malwareOnly: false, server: { address: () => ({ port: 1234 }) },
+            malwareOnly: false, retentionOnly: false, server: { address: () => ({ port: 1234 }) },
         });
         assert.ok((await readFile(resolve(extension, 'js/background.js'), 'utf8')).includes('autoUpdate: false'));
     }

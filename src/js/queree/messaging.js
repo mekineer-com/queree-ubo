@@ -12,6 +12,7 @@ import {
     getMobileInspectionState,
     inspectResults,
     prepareMobileInspections,
+    toggleKeepUnresolvedTabs,
 } from './controller.js';
 import {
     getContributionState,
@@ -38,8 +39,11 @@ const onMessage = function(request, sender, callback) {
             requireSingleDomain: µb.userSettings.quereeRequireSingleDomain === true,
             excludeAdvertisingSignals: µb.userSettings.quereeExcludeAdvertisingSignals === true,
             excludeShoppingSignals: µb.userSettings.quereeExcludeShoppingSignals === true,
+            keepUnresolvedTabs: µb.hiddenSettings.quereeKeepUnresolvedTabs === true,
             mobileInspection: await getMobileInspectionState(),
         }));
+    case 'toggleKeepUnresolvedTabs':
+        return toggleKeepUnresolvedTabs().then(callback);
     case 'prepareMobileInspections':
         return prepareMobileInspections(sender.tabId).then(callback,
             reason => callback({ problem: String(reason) }));
