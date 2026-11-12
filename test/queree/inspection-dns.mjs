@@ -1,6 +1,7 @@
 import { domainFromHostname, hostnameFromNetworkURL, hostnameFromURI, originFromURI } from '../../src/js/uri-utils.js';
 import { FilteringContext } from '../../src/js/filtering-context.js';
 import assert from 'node:assert/strict';
+import { communityDomainFromHostname } from '../../src/js/queree/community-domains.js';
 import { domainToASCII } from 'node:url';
 import publicSuffixList from '../../src/lib/publicsuffixlist/publicsuffixlist.js';
 import { readFileSync } from 'node:fs';
@@ -107,7 +108,7 @@ function harness(options = {}) {
         '({ net, inspectionRequestFinished });',
     ].join('\n').replace(/^export /gm, ''), {
         FilteringContext, URL, Promise, domainFromHostname, hostnameFromURI,
-        hostnameFromNetworkURL, originFromURI,
+        hostnameFromNetworkURL, originFromURI, communityDomainFromHostname,
         Date: class extends Date { static now() { return ++now; } },
         vAPI: api, µBlock: ub, µb: ub, inspectionTabs,
         browser: {

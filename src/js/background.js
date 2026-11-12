@@ -30,6 +30,7 @@ import {
 } from './uri-utils.js';
 
 import { FilteringContext } from './filtering-context.js';
+import { defaultPersonalCategories } from './queree/personal-categories.js';
 import logger from './logger.js';
 import { ubologSet } from './console.js';
 
@@ -126,7 +127,7 @@ const userSettingsDefault = {
     quereeExcludeAdvertisingSignals: true,
     quereeExcludeShoppingSignals: true,
     quereeIncludeCommercialCorporate: false,
-    quereeIncludeCommunityContributions: true,
+    quereePersonalCategories: defaultPersonalCategories,
     quereeIncludeGovernmentEducation: true,
     quereeIncludeProfessionalPublications: true,
     quereeIncludePublicInterestOrganizations: true,

@@ -5,6 +5,7 @@ import {
     decisionPolicyFingerprint,
     sharedDecisionCompatibility,
 } from '../../src/js/queree/decision-cache.js';
+import { matchPersonalCategory, personalDisplayRecord } from '../../src/js/queree/personal-categories.js';
 import adultSources from '../../src/js/queree/vendor/adult-domains.js';
 import assert from 'node:assert/strict';
 import { communityDomainFromHostname } from '../../src/js/queree/community-domains.js';
@@ -727,8 +728,9 @@ for ( const requireSingleDomain of [ false, true ] ) {
     for ( const single_domain of [ undefined, false, true ] ) {
         const observation = { verdict: 'candidate', single_domain, shopping_signals: false, observed_at: new Date(freshnessTime).toISOString() };
         const context = {
-            URL, communityDomainFromHostname, mobileTabs: { android: false },
-            currentSettings: { requireSingleDomain },
+            URL, communityDomainFromHostname, matchPersonalCategory, mobileTabs: { android: false },
+            loadDomainIndex: async () => {}, sourceDecision: () => undefined,
+            currentSettings: { requireSingleDomain, personalCategories: [] },
             cacheFingerprint: fingerprint,
             decisionCache: { getObservation: async () => observation },
         };
@@ -830,7 +832,8 @@ for ( const scenario of [ 'completed', 'local-excluded', 'pending-write', 'no-ca
     let reads = 0;
     const context = {
         batchJobs: new Set([ searchB ]),
-        currentSettings: { requireSingleDomain: [ 'measured', 'measurement-needed' ].includes(scenario) },
+        currentSettings: { requireSingleDomain: [ 'measured', 'measurement-needed' ].includes(scenario), personalCategories: [] },
+        matchPersonalCategory,
         cacheFingerprint: fingerprint,
         normalizeShareableURL: canonicalPageURL,
         staleBatchReason: () => enabled ? stale : 'filtering_disabled',
@@ -943,7 +946,8 @@ for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled
     const context = {
         batchJobs: new Set([ searchB ]), cacheFingerprint: fingerprint,
         recheckMalwareResult: result => result,
-        currentSettings: { requireSingleDomain: false },
+        currentSettings: { requireSingleDomain: false, personalCategories: [] },
+        matchPersonalCategory, personalDisplayRecord,
         normalizeShareableURL: canonicalPageURL,
         staleBatchReason: () => enabled ? stale : 'filtering_disabled',
         decisionCache: {

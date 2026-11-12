@@ -5,6 +5,7 @@ import {
     listedSourceDomainReasons,
     loadDomainIndexFromBuffer,
 } from '../../src/js/queree/domain-index.js';
+import { matchPersonalCategory, personalDisplayRecord } from '../../src/js/queree/personal-categories.js';
 import { promotionSources, storefrontSources } from '../../src/js/queree/vendor/website-lists.js';
 import { Buffer } from 'node:buffer';
 import assert from 'node:assert/strict';
@@ -149,7 +150,6 @@ for ( const domain of [ 'stackoverflow.co', 'stackoverflowteams.com', 'stackover
 }
 for ( const [ name, value ] of Object.entries({
     quereeIncludeCommercialCorporate: false,
-    quereeIncludeCommunityContributions: true,
     quereeIncludeGovernmentEducation: true,
     quereeIncludeProfessionalPublications: true,
     quereeIncludePublicInterestOrganizations: true,
@@ -157,6 +157,8 @@ for ( const [ name, value ] of Object.entries({
     assert.match(background, new RegExp(`${name}: ${value}`));
     assert.match(quereePage, new RegExp(`data-setting-name="${name}"`));
 }
+assert.match(background, /quereePersonalCategories: defaultPersonalCategories/);
+assert.doesNotMatch(background, /quereeIncludeCommunityContributions/);
 const privilegedOperations = [
     [ 'clearDecisionCache', {}, [] ],
     [ 'getDecisionCacheState', {}, [] ],
@@ -182,7 +184,7 @@ const quereeMessagingContext = {
     },
     getMobileInspectionState: async () => ({ mobile: false, ready: false }),
     prepareMobileInspections: async () => ({ mobile: true, ready: true }),
-    µb: { userSettings: { quereeEnabled: true }, hiddenSettings: {}, isReadyPromise: Promise.resolve() },
+    µb: { userSettings: { quereeEnabled: true, quereePersonalCategories: [] }, hiddenSettings: {}, isReadyPromise: Promise.resolve() },
     vAPI: { messaging: {
         UNHANDLED: unhandledMessage,
         listen: registration => messageRegistrations.push(registration),
@@ -240,12 +242,14 @@ for ( const enabled of [ true, false, 'true' ] ) {
     const pending = quereeMessageListener({ what: 'getSettings' }, {}, messageCallback);
     await Promise.resolve();
     assert.equal(messageReplies.length, 0, 'Do not answer with startup defaults');
-    quereeMessagingContext.µb.userSettings = { quereeEnabled: false, quereeRequireSingleDomain: true };
+    quereeMessagingContext.µb.userSettings = {
+        quereeEnabled: false, quereeRequireSingleDomain: true, quereePersonalCategories: [],
+    };
     finishStartup();
     await pending;
     assert.deepEqual(messageReplies.splice(0).map(value => ({ ...value })), [ {
         enabled: false, requireSingleDomain: true, excludeAdvertisingSignals: false,
-        excludeShoppingSignals: false, keepUnresolvedTabs: false,
+        excludeShoppingSignals: false, keepUnresolvedTabs: false, personalCategories: [],
         mobileInspection: { mobile: false, ready: false },
     } ]);
     quereeMessagingContext.µb.isReadyPromise = Promise.resolve();
@@ -893,6 +897,40 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         assert.equal(heading.querySelector(statusSelector), null, 'A completed inspection removes the warning');
         context[setting] = true;
     }
+    context.requireSingleDomain = true;
+    context.selectorsForExcludedResult = () => [ '#personal-result' ];
+    for ( const [ kind, expected ] of [
+        [ 'advertising', 'Advertising' ], [ 'commercial_store', 'Shopping' ],
+        [ 'adult_domain', 'Adult content' ], [ 'scam', 'Fake store / scam' ],
+        [ 'malware', 'Malware' ],
+    ] ) {
+        // Disabled signal controls must not erase evidence on a personally shown page.
+        context.excludeAdvertisingSignals = false;
+        context.excludeShoppingSignals = false;
+        const decision = { verdict: 'exclude', reasons: [ { kind } ], single_domain: false,
+            shopping_signals: true, personal_category: { name: 'My pages', enabled: true } };
+        const before = JSON.stringify(decision);
+        const selectors = [];
+        apply(item, decision, selectors);
+        assert.equal(selectors.length, 0, 'Checked personal matches override exclusions and characteristics');
+        const observed = heading.querySelector(statusSelector);
+        assert.equal(observed.className, 'queree-characteristic');
+        assert.equal(observed.textContent, expected);
+        assert.equal(resultTitle(heading), title, 'Observed labels stay out of contributed titles');
+        assert.equal(JSON.stringify(decision), before, 'Showing an exclusion never promotes its verdict');
+        apply(item, { ...decision, personal_category: { name: 'My pages', enabled: false } }, selectors);
+        assert.equal(selectors.length, 1, 'Unchecked personal matches hide regardless of other controls');
+        assert.equal(selectors[0][1], 'Hidden by setting: My pages');
+        assert.equal(heading.querySelector(statusSelector), null, 'Hidden matches do not claim an unfinished inspection');
+    }
+    context.excludeShoppingSignals = true;
+    const selectors = [];
+    for ( const verdict of [ 'candidate', 'uninspected' ] ) {
+        apply(item, { verdict, single_domain: false, shopping_signals: true,
+            personal_category: { name: 'My pages', enabled: true } }, selectors);
+        assert.equal(selectors.length, 0);
+        assert.equal(heading.querySelector(statusSelector), null);
+    }
 }
 assert.match(source, /\.queree-unresolved, \.queree-characteristic\s*\{\s*display: block;/);
 console.log('Passed: Google and Bing statuses are heading children, update without duplicates and never pollute recollected titles');
@@ -989,7 +1027,7 @@ function resultPresentationFixture({
     let onMessage;
     const context = {
         enabled: true, settingEnabled: true, requireSingleDomain, excludeAdvertisingSignals: true, excludeShoppingSignals: true, shuttingDown: false,
-        keepUnresolvedTabs: false, renderInspectionDebugMode() {},
+        keepUnresolvedTabs: false, personalCategories: undefined, renderInspectionDebugMode() {},
         mobileInspection: { mobile: false, ready: false }, mobileHelp: undefined, renderMobileInspection() {},
         generation: 1, restoreGeneration: 0, settingsGeneration: 0, running: false, rescan: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
@@ -1313,6 +1351,29 @@ console.log('Passed: stale selectors are pruned and incomplete replies remain vi
     assert.equal(fixture.context.recorded.get(fixture.items[0].url).verdict, 'candidate');
 }
 console.log('Passed: in-page search changes retire old replies and reinspect repeated results');
+{
+    const f = resultPresentationFixture({ names: [ 'personal' ] });
+    const categories = [ { name: 'My pages', enabled: false, entries: [ f.items[0].url ] } ];
+    f.onMessage({ what: 'quereeSettingsChanged', enabled: true, personalCategories: categories });
+    const previous = f.scan();
+    await new Promise(resolve => setImmediate(resolve));
+    const generation = f.context.generation;
+    f.onMessage({ what: 'quereeSettingsChanged', enabled: true,
+        personalCategories: [ { ...categories[0], enabled: true } ] });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(f.context.generation > generation);
+    assert.equal(f.replies.length, 2, 'Personal category edits request fresh display decisions');
+    f.replies[0].resolve([ { id: 'personal', verdict: 'exclude',
+        personal_category: { name: 'My pages', enabled: false } } ]);
+    await previous;
+    assert.equal(f.context.recorded.size, 0, 'A reply from before a category edit cannot restore old hiding');
+    f.replies[1].resolve([ { id: 'personal', verdict: 'uninspected',
+        personal_category: { name: 'My pages', enabled: true } } ]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.context.recorded.get(f.items[0].url).personal_category.enabled, true);
+    assert.equal(f.styles.size, 0);
+}
+console.log('Passed: personal category changes retire stale replies and refresh visibility');
 for ( const previouslyEnabled of [ false, true ] ) {
     const fixture = resultPresentationFixture({ names: [ 'restored' ] });
     fixture.context.enabled = previouslyEnabled;
@@ -1327,6 +1388,46 @@ for ( const previouslyEnabled of [ false, true ] ) {
     await new Promise(resolve => setImmediate(resolve));
 }
 console.log('Passed: Back applies settings changed while the page was cached, including re-enabling');
+for ( const [ before, after ] of [ [ false, true ], [ true, false ], [ false, undefined ], [ true, true ] ] ) {
+    const f = resultPresentationFixture({ names: [ 'personal-back' ] });
+    const category = { name: 'My pages', enabled: before, entries: [ f.items[0].url ] };
+    const initialSettings = { enabled: true, requireSingleDomain: false,
+        excludeAdvertisingSignals: true, excludeShoppingSignals: true,
+        personalCategories: [ category ] };
+    f.onMessage({ what: 'quereeSettingsChanged', ...initialSettings });
+    const pending = f.scan();
+    await new Promise(resolve => setImmediate(resolve));
+    f.replies.shift().resolve([ { id: f.items[0].id, verdict: before ? 'candidate' : 'exclude',
+        personal_category: { name: category.name, enabled: before } } ]);
+    await pending;
+    assert.equal(f.context.selectorReasons.has('#personal-back'), !before);
+    const generation = f.context.generation;
+    f.context.backgroundSettings = { ...initialSettings,
+        personalCategories: after === undefined ? []
+            : [ { ...category, enabled: after, entries: category.entries.slice() } ] };
+    await f.onPageShow({ persisted: true });
+    await new Promise(resolve => setImmediate(resolve));
+    if ( before === after ) {
+        await f.scan();
+        assert.equal(f.context.generation, generation, 'Equal category snapshots retain the current batch');
+        assert.equal(f.replies.length, 0, 'Back with unchanged categories must not request new decisions');
+        assert.equal(f.context.recorded.get(f.items[0].url).personal_category.enabled, before);
+        continue;
+    }
+    assert.ok(f.context.generation > generation, 'Back detects changed or deleted personal categories without a broadcast');
+    assert.equal(f.replies.length, 1, 'Back requests current display decisions after a missed category change');
+    assert.equal(f.context.recorded.size, 0, 'Stale personal overrides are retired before the new reply');
+    f.replies.shift().resolve([ { id: f.items[0].id,
+        verdict: after === false ? 'exclude' : 'candidate',
+        ...(after === undefined ? {} : { personal_category: { name: category.name, enabled: after } }),
+    } ]);
+    await new Promise(resolve => setImmediate(resolve));
+    await f.context.stylesheetOperation;
+    assert.equal(f.context.selectorReasons.has('#personal-back'), after === false);
+    assert.equal(f.styles.size > 0, after === false, 'Native hiding CSS follows the refreshed personal choice');
+    assert.equal(f.context.recorded.get(f.items[0].url).personal_category?.enabled, after);
+}
+console.log('Passed: Back refreshes changed and deleted personal categories but preserves equal snapshots');
 {
     const fixture = resultPresentationFixture({ names: [ 'software', 'offer', 'ordinary', 'ad' ] });
     const { context, items } = fixture;
@@ -1418,6 +1519,25 @@ console.log('Passed: advertising and shopping controls are independent and mixed
 }
 console.log('Passed: incremental and replacement marker CSS is bounded and conflicting selectors stay generic');
 {
+    const f = resultPresentationFixture({ names: [ 'escaped-name', 'ordinary-label' ] });
+    const name = 'Notes "quoted"\\files\nnext line';
+    f.context.excludedVisible = true;
+    f.context.recorded.set(f.items[0].url, { verdict: 'exclude',
+        personal_category: { name, enabled: false } });
+    f.context.recorded.set(f.items[1].url, { verdict: 'exclude', reasons: [ { kind: 'advertising' } ] });
+    await f.refreshCharacteristic(false);
+    const label = `Hidden by setting: ${name}`;
+    assert.equal(f.context.selectorReasons.get('#escaped-name'), label);
+    const [ [ hidden, marker ] ] = f.context.exclusionStylesheets;
+    assert.ok(hidden.includes('#escaped-name'), 'Names cannot break the hiding selector');
+    assert.ok(f.styles.has(marker), 'Show excluded uses the escaped explanation stylesheet');
+    assert.ok(marker.includes('content: "Hidden by setting: Notes \\22 quoted\\22 \\5c files\\a next line" !important;'),
+        'Quotes, backslashes and newlines must remain text inside the CSS string');
+    assert.equal(marker.includes(label), false, 'Raw category text must not be interpolated into CSS');
+    assert.match(marker, /content: "Advertising" !important;/, 'Other result labels remain intact');
+}
+console.log('Passed: personal category marker labels escape quotes, backslashes and newlines without breaking hiding');
+{
     const fixture = resultPresentationFixture();
     const { context, styles, addExclusionSelectors, exclusionMarkerCSS } = fixture;
     const labels = [ 'Advertising', 'Affiliate links', 'Storefront', 'Paid promotion',
@@ -1478,6 +1598,26 @@ for ( const [ requireSingleDomain, maxSelectors ] of [ [ false, 256 ], [ true, 2
     assert.match(applied[0].join(''), /#excluded/);
 }
 console.log('Passed: single-domain presentation preserves intrinsic decisions and restores retained observations');
+for ( const refresh of [ false, true ] ) {
+    const f = resultPresentationFixture({ names: [ 'personal', 'ordinary' ], requireSingleDomain: true });
+    const personal = { verdict: 'candidate', cached: true, shopping_signals: false,
+        personal_category: { name: 'My pages', enabled: true } };
+    f.context.recorded.set(f.items[0].url, personal);
+    f.context.recorded.set(f.items[1].url, { verdict: 'candidate', cached: true, shopping_signals: false });
+    if ( refresh ) { await f.refreshCharacteristic(); }
+    const scanning = f.scan();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.replies.length, 1);
+    assert.deepEqual(Array.from(f.replies[0].request.items, item => item.id), [ 'ordinary' ],
+        'Only ordinary candidates lacking single-domain are remeasured');
+    assert.equal(f.context.recorded.get(f.items[0].url), personal);
+    assert.equal(f.context.processed.has(f.items[0].anchor), true);
+    assert.equal(f.context.selectorReasons.has('#personal'), false);
+    assert.equal(f.items[0].heading.querySelector(statusSelector), null);
+    f.replies[0].resolve([ { id: 'ordinary', verdict: 'candidate', single_domain: true } ]);
+    await scanning;
+}
+console.log('Passed: scan and characteristic refresh never remeasure personally shown candidates for missing single-domain');
 for ( const initiallyRequired of [ false, true ] ) {
     for ( const replyMode of [ 'progress', 'final' ] ) {
         const fixture = resultPresentationFixture({
@@ -1900,7 +2040,8 @@ console.log('Passed: stale scan completions preserve the replacement across ever
             inspectionTabs: new Map(), µb: { isReadyPromise: Promise.resolve() },
             mobileTabs: { android: false, initialize: async () => {} },
             setInspectionHistoryEnabled() {},
-            settings: () => ({ enabled: true }), recoverInspectionTabs() {},
+            personalDisplayRecord,
+            settings: () => ({ personalCategories: [], enabled: true }), recoverInspectionTabs() {},
             browser: { tabs: {
                 get: async id => ({ id, url: searchURL }),
                 sendMessage: async () => {},
@@ -2188,7 +2329,7 @@ for ( const stalled of [ false, true ] ) {
     }));
     const context = {
         ...clock, pendingJobs: jobs.slice(), activeJobs: 0, dispatchPaused: false, queueTimer: undefined,
-        settings: () => ({ simultaneousInspections: 1 }),
+        settings: () => ({ personalCategories: [], simultaneousInspections: 1 }),
         mobileTabs: { android: true, size: 1, available: 1, acquire: () => 10 },
         inspectionTabs: new Map(), browser: { tabs: { update: async () => {} } },
         µb: { hiddenSettings: {} },
@@ -2269,7 +2410,8 @@ function recoveryFixture(targetURL = url) {
         controller.slice(controller.indexOf('browser.webNavigation.onHistoryStateUpdated.addListener('),
             controller.indexOf('browser.tabs.onRemoved.addListener(')) +
         ';({ clearRecovery, resumeAfterChallenge, recoverBeforeFailure, candidateRecord, finish, completed, scheduleCompletion, cancelJobs, filterInspectionRequest, filterInspectionHeaders, inspectionRequestFinished })', {
-            ...clock, URL, withoutTextDirective, domainFromHostname,
+            ...clock, URL, withoutTextDirective, domainFromHostname, communityDomainFromHostname,
+            matchPersonalCategory, settings: () => ({ personalCategories: [] }),
             µb: { hiddenSettings: {} },
             matchMalwareRequest: () => ({ result: 0 }),
             matchMalwareHeaders: () => ({ result: 0 }),
@@ -2850,16 +2992,16 @@ for ( const category of [ 'public_interest_organization', 'government_education'
     }
 }
 for ( const kind of [ 'scam', 'adult_domain' ] ) {
-    const { clock, hooks, job, state, results } = recoveryFixture('https://reddit.com/article');
+    const { clock, hooks, job, state, results } = recoveryFixture('https://personal.example/article');
     state.safety = () => [ { kind } ];
-    state.commerce = async () => { throw new Error('Safety must precede the social exemption'); };
+    state.commerce = async () => { throw new Error('Excluded pages need no commerce processing'); };
     await hooks.completed(job, 1);
     await clock.advance(0);
     assert.equal(results[0].verdict, 'exclude');
     assert.equal(results[0].reasons[0].kind, kind);
     assert.equal(state.scripts.length, 0, 'Mandatory safety stops before page probes');
 }
-console.log('Passed: informational categories cannot exempt product-plus-purchase; evidence survives contribution and safety precedes social exemptions');
+console.log('Passed: informational categories cannot exempt product-plus-purchase; evidence survives contribution and ordinary index exclusions precede page probes');
 
 let tabURL = url;
 let verdict;
@@ -3446,7 +3588,7 @@ const bundledUploads = [];
 let bundledFingerprint = 'first-policy';
 const bundledContext = {
     URL,
-    communityDomainFromHostname,
+    communityDomainFromHostname, matchPersonalCategory, personalDisplayRecord,
     profileRefresh: undefined,
     mobileTabs: { android: false, initialize: async () => {} },
     inspectionTabs: new Map(), µb: { isReadyPromise: Promise.resolve() },
@@ -3456,7 +3598,7 @@ const bundledContext = {
         sendMessage: async () => {},
     } },
     recoverInspectionTabs() {},
-    settings: () => ({ enabled: true, simultaneousInspections: 2, sourceControls: {} }),
+    settings: () => ({ personalCategories: [], enabled: true, simultaneousInspections: 2, sourceControls: {} }),
     sourceStates: new Map(), sourceJobs: new Map(), policyGeneration: 0,
     cancelSource() {},
     releaseIdleProfile() {},
@@ -3552,7 +3694,7 @@ for ( const flags of [
     const context = {
         ...bundledContext,
         sourceStates: new Map(), sourceJobs: new Map(),
-        settings: () => ({ enabled: true, requireSingleDomain: false, simultaneousInspections: 2, sourceControls: {} }),
+        settings: () => ({ personalCategories: [], enabled: true, requireSingleDomain: false, simultaneousInspections: 2, sourceControls: {} }),
         deterministicExclusionReasons: () => [],
         decisionCache: {
             getObservation: async () => ({ verdict: 'candidate', ...flags }),
@@ -3700,7 +3842,8 @@ const redirectHooks = vm.runInNewContext(
     controller.slice(controller.indexOf('export function filterInspectionRequest('),
         controller.indexOf('function cancelJobs(')).replace(/^export /gm, '') +
     ';({ filterInspectionRequest, filterInspectionHeaders, scheduleCompletion, inspectionRequestFinished })', {
-        inspectionTabs: redirectTabs, Date, URL, inspectionPollInterval: 3000,
+        inspectionTabs: redirectTabs, Date, URL, communityDomainFromHostname,
+        matchPersonalCategory, settings: () => ({ personalCategories: [] }), inspectionPollInterval: 3000,
         matchMalwareRequest: () => ({ result: 0 }),
         matchMalwareHeaders: () => ({ result: 0 }),
         setTimeout: callback => { redirectTimers.set(++nextRedirectTimer, callback); return nextRedirectTimer; },
@@ -3715,10 +3858,10 @@ const redirectHooks = vm.runInNewContext(
             name: 'hagezi_nsfw', sha256: 'a'.repeat(64),
         } ] },
         sharedCompatibility: { adult_domain: `sha256:${'b'.repeat(64)}` },
-        sourceDecision: rawURL => redirectMode === 'category'
-            ? { verdict: 'exclude', reasons: [ { kind: 'source_category' } ] }
-            : communityDomainFromHostname(new URL(rawURL).hostname)
-                ? { categories: [ 'community_contribution' ] }
+        sourceDecision: rawURL => communityDomainFromHostname(new URL(rawURL).hostname)
+            ? { categories: [ 'community_contribution' ] }
+            : redirectMode === 'category'
+                ? { verdict: 'exclude', reasons: [ { kind: 'source_category' } ] }
                 : undefined,
         deterministicExclusionReasons: () => redirectMode === 'domain'
             ? [ { kind: 'commercial_store', matched_hostname: 'store.example' } ] : [],
@@ -3801,18 +3944,12 @@ for ( const host of communityDomains ) {
             isRootDocument: () => true, getIPAddress: () => '203.0.113.10',
         };
         let canceled = redirectHooks.filterInspectionRequest(fctxt, { requestId: 'root' })?.cancel;
-        if ( mode === 'adult' || mode === 'scam' || mode === 'category' ) {
-            assert.equal(redirectDecision.verdict, 'exclude');
-            assert.equal(redirectDecision.reasons[0].kind,
-                mode === 'adult' ? 'adult_domain' : mode === 'scam' ? 'scam' : 'source_category');
-            continue;
-        }
-        assert.deepEqual(Array.from(job.sourceCategories), [ 'community_contribution' ]);
+        assert.equal(redirectDecision.reasons[0].category, 'community_contribution');
         assert.equal(redirectDecision.verdict, 'uninspected', `${host}: ${mode}`);
         assert.equal(canceled, true, 'A listed Social destination is not loaded');
     }
 }
-console.log('Passed: listed Social destinations stop before loading and retain scam/adult/category exclusions');
+console.log('Passed: listed Social destinations stop before loading regardless of page exclusions or source controls');
 
 {
     const from = 'https://personal.example/article';
@@ -3827,7 +3964,7 @@ console.log('Passed: listed Social destinations stop before loading and retain s
     redirectHooks.filterInspectionRequest(request(from), { requestId: 'first' });
     redirectMode = 'domain';
     redirectHooks.filterInspectionRequest(request(to), { requestId: 'redirect' });
-    assert.deepEqual(Array.from(job.sourceCategories), [ 'community_contribution' ]);
+    assert.equal(redirectDecision.reasons[0].category, 'community_contribution');
     assert.equal(redirectDecision.verdict, 'uninspected');
     assert.equal(redirectDecision.final_url, to);
 }
@@ -3885,7 +4022,6 @@ const decideSource = vm.runInNewContext(
 );
 const defaultSources = {
     commercial_corporate: false,
-    community_contribution: false,
     government_education: true,
     professional_publication: true,
     public_interest_organization: true,
@@ -3944,7 +4080,7 @@ assert.doesNotMatch(controller, /company-filter|companyDomainReason|loadCompanyF
 console.log('Passed: removed PDL cannot classify Wikipedia, Wikimedia or abuse.ch');
 const communityDefault = decideSource(
     'https://www.reddit.com/r/example',
-    { ...defaultSources, community_contribution: true }
+    { ...defaultSources, commercial_corporate: true }
 );
 assert.equal(communityDefault.verdict, undefined);
 assert.deepEqual(Array.from(communityDefault.categories), [ 'community_contribution' ]);
@@ -3952,7 +4088,7 @@ const communityDisabled = decideSource(
     'https://www.reddit.com/r/example',
     defaultSources
 );
-assert.equal(communityDisabled.verdict, 'exclude');
+assert.equal(communityDisabled.verdict, undefined, 'Internal Social classification never controls visibility');
 assert.equal(communityDisabled.reasons[0].kind, 'source_category');
 const governmentDefault = decideSource('https://www.nps.gov/example', defaultSources);
 assert.equal(governmentDefault.verdict, undefined);
@@ -4270,7 +4406,7 @@ console.log('Passed: sponsored links exclude while ordinary Spotify and newslett
     const state = {
         engineReady: Promise.resolve(),
         sourceStates: new Map([[1, { pending: true }]]),
-        settings: () => ({ enabled: false }),
+        settings: () => ({ personalCategories: [], enabled: false }),
         resetMalwareEngine: () => { malwareResets += 1; },
         resetProfile: kind => {
             resets.push(kind);
@@ -4303,7 +4439,7 @@ console.log('Passed: sponsored links exclude while ordinary Spotify and newslett
         ...bundledContext,
         sourceStates: new Map(), sourceJobs: new Map(),
         policyGeneration: 0,
-        settings: () => ({ enabled: true, simultaneousInspections: 2, sourceControls: {} }),
+        settings: () => ({ personalCategories: [], enabled: true, simultaneousInspections: 2, sourceControls: {} }),
         loadEngine: () => sharedLoad,
         setTimeout: callback => { expire = callback; return 1; },
     };

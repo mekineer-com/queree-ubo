@@ -18,6 +18,7 @@ import {
 import { relative, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
+import { defaultPersonalCategories } from '../../src/js/queree/personal-categories.js';
 import { tmpdir } from 'node:os';
 
 function replaceOnce(text, from, to) {
@@ -60,6 +61,9 @@ async function verifyFixtureSources(root, extension) {
 }
 
 const root = resolve(import.meta.dirname, '../..');
+const socialFixtureCategories = defaultPersonalCategories.map(category => ({
+    ...category, entries: [ ...category.entries, 'community.localhost/*' ],
+}));
 const sourceXPI = resolve(root, process.env.QUEREE_TEST_XPI || 'dist/build/uBlock0.firefox.xpi');
 const geckodriver = process.env.GECKODRIVER || 'geckodriver';
 const firefoxBinary = process.env.FIREFOX_BINARY || '/usr/bin/firefox-esr';
@@ -92,6 +96,7 @@ let adVisits = 0;
 let cachePageVisits = 0;
 let cleanCookieHeader = '';
 let historyConcurrentVisits = 0;
+let communityVisits = 0;
 const readinessExpected = {
     // These never contain clean content: catch the ads or leave them unresolved.
     'blank-200': [ 'exclude', 'unresolved' ],
@@ -176,8 +181,8 @@ const server = createServer((request, response) => {
         return;
     }
     if ( request.url === '/search-single-domain' ) {
-        // Categorized pages must use the same resource inspection as other sites.
-        const origin = `http://community.localhost:${server.address().port}`;
+        // Ordinary pages exercise resource inspection; internal Social skips it.
+        const origin = `http://localhost:${server.address().port}`;
         response.end(page(`<main id="search">${['own', 'linked', 'external', 'unknown'].map(kind =>
             `<div class="MjjYud" id="single-${kind}"><a href="${origin}/single-domain/${kind}"><h3>${kind}</h3></a></div>`
         ).join('')}</main>`, 'Single-domain fixture'));
@@ -199,7 +204,7 @@ const server = createServer((request, response) => {
             return;
         }
         const kind = request.url.slice('/single-domain/'.length);
-        const host = kind === 'external' ? '127.0.0.1' : 'community.localhost';
+        const host = kind === 'external' ? '127.0.0.1' : 'localhost';
         response.end(page(`<p>A personal garden notebook.</p>
             <script src="http://${host}:${server.address().port}/single-domain/resource.js?${kind}"></script>
             ${kind === 'linked' ? `<a href="http://127.0.0.1:${server.address().port}/single-domain/link-target">Another notebook</a>` : ''}`,
@@ -450,6 +455,7 @@ const server = createServer((request, response) => {
         return;
     }
     if ( request.url === '/community/plain' || request.url === '/community/ad' ) {
+        communityVisits += 1;
         response.end(page(`<p>An independent contributor's garden notebook.</p>
             ${request.url === '/community/ad'
                 ? '<script>fetch("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js")</script>'
@@ -1128,7 +1134,7 @@ async function runMalwareMode(endpoint, session, extensionURL, origin) {
     };
     const socialOrigin = origin.replace('localhost', 'community.localhost');
     const excludedURLs = [ `${origin}/malware/root/payload`, `${origin}/malware/redirect`,
-        `${socialOrigin}/malware/subresource`, `${origin}/malware/header` ];
+        `${origin}/malware/subresource`, `${origin}/malware/header` ];
     const exclusions = await inspect(excludedURLs);
     assert(exclusions.every(result => result.verdict === 'exclude' &&
         result.reasons?.some(reason => reason.kind === 'malware' && reason.rule)),
@@ -1136,6 +1142,11 @@ async function runMalwareMode(endpoint, session, extensionURL, origin) {
     assert((malwareVisits.get('/malware/root/payload') || 0) === 0 &&
         (malwareVisits.get('/malware/script.js') || 0) === 0,
     `Blocked local fixture reached the server: ${JSON.stringify([...malwareVisits])}`);
+    const visitsBeforeSocial = JSON.stringify([...malwareVisits]);
+    const social = await inspect([ `${socialOrigin}/malware/root/payload`, `${socialOrigin}/malware/subresource` ]);
+    assert(social.every(result => result.verdict === 'uninspected' && result.personal_category?.enabled === true),
+        `Internal Social must skip malware processing: ${JSON.stringify(social)}`);
+    assert(JSON.stringify([...malwareVisits]) === visitsBeforeSocial, 'Internal Social opened a page');
     const allowedURLs = [ `${origin}/malware/good`, `${origin}/malware/root/payload-clean`, `${origin}/malware/cache` ];
     const allowed = await inspect(allowedURLs);
     assert(allowed.every(result => result.verdict === 'candidate'),
@@ -1160,7 +1171,7 @@ async function runMalwareMode(endpoint, session, extensionURL, origin) {
     assert(state.inspectionTabs === 0 && state.containers === 0 && state.owned === 0 &&
         state.cookies === 0 && state.scriptletRegistrations === 0 && state.visits.every(count => count === 0),
     `Malware fixture leaked inspection resources: ${JSON.stringify(state)}`);
-    console.log(JSON.stringify({ passed: true, malware: { profile, exclusions, allowed, accepted, fresh, cleanup: state } }, null, 2));
+    console.log(JSON.stringify({ passed: true, malware: { profile, exclusions, social, allowed, accepted, fresh, cleanup: state } }, null, 2));
 }
 
 async function runRetentionMode(endpoint, session, extensionURL, origin) {
@@ -1285,7 +1296,8 @@ try {
 const malwareFixtureOrigin = ${JSON.stringify(`http://localhost:${server.address().port}`)};
 const malwareFixtureRules = [
     '|'+malwareFixtureOrigin+'/malware/root/payload|$all',
-    '|'+malwareFixtureOrigin.replace('localhost', 'community.localhost')+'/malware/script.js|$script',
+    '|'+malwareFixtureOrigin+'/malware/script.js|$script',
+    '|'+malwareFixtureOrigin.replace('localhost', 'community.localhost')+'/malware/root/payload|$all',
     '|'+malwareFixtureOrigin+'/malware/header|$all,header=x-queree-malware:payload',
     '||googletagmanager.com/queree-malware-fixture$all',
 ];
@@ -1481,7 +1493,7 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         ...(malwareOnly ? {} : { userFilters: 'localhost##+js(set-constant, quereePersonalScriptlet, 1)\n' }),
         settings: {
             autoUpdate: false,
-            ...(malwareOnly ? { quereeIncludeCommunityContributions: true } : {}),
+            quereePersonalCategories: socialFixtureCategories,
             ...(historyNavigationOnly ? { quereeSimultaneousInspections: 2 } : {}),
             ...(singleDomainOnly ? { quereeSimultaneousInspections: 4 } : {}),
         },
@@ -1599,11 +1611,11 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
     }
     await configureAside(endpoint, session, extensionURL, {
         requireSingleDomain: true,
-        settings: { quereeIncludeCommunityContributions: true },
+        settings: { quereePersonalCategories: [] },
     });
     const reportsBefore = exclusionRequests.length;
     const contributionsBefore = contributionRequests.length;
-    const communityOrigin = `http://community.localhost:${server.address().port}`;
+    const singleDomainOrigin = origin;
     await navigate(endpoint, session, `${origin}/search-single-domain`);
     const stateScript = `
         return {
@@ -1632,12 +1644,12 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
     }
     const port = server.address().port;
     const expectedVisits = {
-        [`community.localhost:${port}/single-domain/own`]: 1,
-        [`community.localhost:${port}/single-domain/linked`]: 1,
-        [`community.localhost:${port}/single-domain/external`]: 1,
-        [`community.localhost:${port}/single-domain/unknown`]: 1,
-        [`community.localhost:${port}/single-domain/resource.js?own`]: 1,
-        [`community.localhost:${port}/single-domain/resource.js?linked`]: 1,
+        [`localhost:${port}/single-domain/own`]: 1,
+        [`localhost:${port}/single-domain/linked`]: 1,
+        [`localhost:${port}/single-domain/external`]: 1,
+        [`localhost:${port}/single-domain/unknown`]: 1,
+        [`localhost:${port}/single-domain/resource.js?own`]: 1,
+        [`localhost:${port}/single-domain/resource.js?linked`]: 1,
         [`127.0.0.1:${port}/single-domain/resource.js?external`]: 1,
     };
     const visitsMatch = () => singleDomainVisits.size === Object.keys(expectedVisits).length &&
@@ -1659,7 +1671,7 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
     }
     const contributions = contributionRequests.slice(contributionsBefore);
     if ( contributions.length !== 3 || ['own', 'linked', 'external'].some(kind => {
-        const matches = contributions.filter(({body}) => body.document?.url === `${communityOrigin}/single-domain/${kind}`);
+        const matches = contributions.filter(({body}) => body.document?.url === `${singleDomainOrigin}/single-domain/${kind}`);
         const body = matches[0]?.body;
         return matches.length !== 1 || body.schema !== 2 ||
             body.decision?.verdict !== 'candidate' ||
@@ -2120,7 +2132,7 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
     }
 
     await configureAside(endpoint, session, extensionURL, {
-        settings: { quereeIncludeCommunityContributions: true },
+        settings: { quereePersonalCategories: socialFixtureCategories },
     });
     await navigate(endpoint, session, `${origin}/search-errors`);
     const errors = await waitForResults(endpoint, session);
@@ -2181,7 +2193,7 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
 
     await clearDecisionCacheAside(endpoint, session, extensionURL);
     await configureAside(endpoint, session, extensionURL, {
-        settings: { quereeIncludeCommunityContributions: true },
+        settings: { quereePersonalCategories: socialFixtureCategories },
     });
     await navigate(endpoint, session, `${origin}/search-community`);
     const communityDefault = await waitForResults(endpoint, session);
@@ -2191,10 +2203,10 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         communityDefault.status !== '0 excluded, 0 unresolved' ||
         communityDefault.unresolved !== 0
     ) {
-        throw new Error(`Community shared inspection failed: ${JSON.stringify(communityDefault)}`);
+        throw new Error(`Social starter visibility failed: ${JSON.stringify(communityDefault)}`);
     }
     await configureAside(endpoint, session, extensionURL, {
-        settings: { quereeIncludeCommunityContributions: false },
+        settings: { quereePersonalCategories: socialFixtureCategories.map(category => ({ ...category, enabled: false })) },
     });
     await navigate(endpoint, session, `${origin}/search-community?community=off`);
     const communityDisabled = await waitForResults(endpoint, session);
@@ -2209,7 +2221,16 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         );
     `, markers => markers.every(marker => marker.includes('Hidden by setting: Social platforms')));
     await configureAside(endpoint, session, extensionURL, {
-        settings: { quereeIncludeCommunityContributions: true },
+        settings: { quereePersonalCategories: [] },
+    });
+    await navigate(endpoint, session, `${origin}/search-community?category=removed`);
+    const communityRemoved = await waitForResults(endpoint, session);
+    if ( communityRemoved.communityPlainHidden !== false || communityRemoved.communityAdHidden !== false ||
+        communityRemoved.status !== '0 excluded, 0 unresolved' || communityVisits !== 0 ) {
+        throw new Error(`Editing the Social starter changed the internal no-inspection rule: ${JSON.stringify({ communityRemoved, communityVisits })}`);
+    }
+    await configureAside(endpoint, session, extensionURL, {
+        settings: { quereePersonalCategories: socialFixtureCategories },
     });
 
     await clearDecisionCacheAside(endpoint, session, extensionURL);
@@ -2252,6 +2273,7 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         readiness,
         communityDefault,
         communityDisabled,
+        communityRemoved,
         inspectionCleanup: inspectionState,
         disabledHistoryCleanup: disabledHistoryState,
         disabled: true,

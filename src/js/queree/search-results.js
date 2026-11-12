@@ -29,6 +29,7 @@
     let excludeAdvertisingSignals = true;
     let excludeShoppingSignals = true;
     let keepUnresolvedTabs = false;
+    let personalCategories;
     let generation = 0;
     let restoreGeneration = 0;
     let settingsGeneration = 0;
@@ -259,7 +260,10 @@
             const matching = selectors.filter(selector => reasons.get(selector) === label);
             const others = selectors.filter(selector => reasons.get(selector) !== label);
             const unambiguous = others.length === 0 ? '' : `:not(:is(${others.join(',\n')}))`;
-            css += `\n:is(${matching.join(',\n')})${unambiguous}::before { content: "${label}" !important; }\n`;
+            // Personal category names are text, not CSS syntax.
+            const content = label.replace(/["\\\x00-\x1f\x7f]/g,
+                character => `\\${character.charCodeAt(0).toString(16)} `);
+            css += `\n:is(${matching.join(',\n')})${unambiguous}::before { content: "${content}" !important; }\n`;
         }
         return css;
     }
@@ -639,13 +643,19 @@
     }
 
     function excludedBySettings(decision) {
+        if ( decision?.personal_category !== undefined ) {
+            return decision.personal_category.enabled === false;
+        }
         if ( decision?.verdict !== 'exclude' ) { return false; }
         const reasons = decision.reasons || [];
         return reasons.length === 0 || reasons.some(reasonApplies);
     }
 
-    function exclusionLabel(decision, characteristicMismatch, item) {
-        if ( excludedBySettings(decision) === false && excludeShoppingSignals &&
+    function exclusionLabel(decision, characteristicMismatch, item, observed = false) {
+        if ( decision?.personal_category?.enabled === false ) {
+            return `Hidden by setting: ${decision.personal_category.name}`;
+        }
+        if ( observed === false && excludedBySettings(decision) === false && excludeShoppingSignals &&
             decision?.shopping_signals === true ) {
             return 'Hidden by setting: Shopping signals';
         }
@@ -671,7 +681,8 @@
             commercial_corporate: 'Corporations',
         };
         for ( const reason of decision?.reasons || [] ) {
-            if ( reasonApplies(reason) === false ) { continue; }
+            if ( observed && reason?.kind === 'source_category' ) { continue; }
+            if ( observed === false && reasonApplies(reason) === false ) { continue; }
             if ( reason?.kind === 'search_advertising' &&
                 item.sourceReasons?.some(source => source.kind === 'search_advertising') !== true ) {
                 return 'Excluded by Quer.ee';
@@ -681,15 +692,16 @@
             }
             if ( Object.hasOwn(labels, reason?.kind) ) { return labels[reason.kind]; }
         }
-        return 'Excluded by Quer.ee';
+        return observed ? 'Excluded from Quer.ee index' : 'Excluded by Quer.ee';
     }
 
     function apply(item, decision, pendingSelectors) {
         const verdict = decision?.verdict;
         const excluded = excludedBySettings(decision);
-        const characteristicMismatch = requireSingleDomain &&
+        const personal = decision?.personal_category !== undefined;
+        const characteristicMismatch = personal === false && requireSingleDomain &&
             excluded === false && decision?.single_domain !== true;
-        const shoppingMismatch = excludeShoppingSignals && decision?.shopping_signals === true;
+        const shoppingMismatch = personal === false && excludeShoppingSignals && decision?.shopping_signals === true;
         if ( excluded || characteristicMismatch || shoppingMismatch ) {
             const selectors = selectorsForExcludedResult(item.anchor);
             if ( selectors.length === 0 ) {
@@ -702,8 +714,9 @@
         // Keep status in the title's orientation when result wrappers are transformed.
         const existing = item.heading.querySelector('.queree-unresolved, .queree-characteristic');
         const incomplete = verdict === 'unresolved' ||
-            (verdict === 'exclude' && excluded === false);
-        if ( incomplete === false && characteristicMismatch === false ) {
+            (verdict === 'exclude' && excluded === false && personal === false);
+        const observedExclusion = personal && excluded === false && verdict === 'exclude';
+        if ( incomplete === false && characteristicMismatch === false && observedExclusion === false ) {
             existing?.remove();
             return;
         }
@@ -713,12 +726,13 @@
         const reason = decision?.reasons?.[0];
         label.dataset.reason = reason?.kind || 'unresolved';
         label.title = reason?.detail || '';
-        const text = reason?.kind === 'private_tab_needed' ? 'Private inspection tab needed'
-            : reason?.kind === 'firefox_restricted' ? 'Firefox does not allow inspection'
-                : characteristicMismatch
-                    ? decision?.single_domain === false ? 'Not single-domain' : 'Single-domain unconfirmed'
-                    : verdict === 'exclude' ? 'Quer.ee did not finish inspecting this result'
-                        : 'Quer.ee could not inspect this result';
+        const text = observedExclusion ? exclusionLabel(decision, false, item, true)
+            : reason?.kind === 'private_tab_needed' ? 'Private inspection tab needed'
+                : reason?.kind === 'firefox_restricted' ? 'Firefox does not allow inspection'
+                    : characteristicMismatch
+                        ? decision?.single_domain === false ? 'Not single-domain' : 'Single-domain unconfirmed'
+                        : verdict === 'exclude' ? 'Quer.ee did not finish inspecting this result'
+                            : 'Quer.ee could not inspect this result';
         if ( label.textContent !== text ) { label.textContent = text; }
         if ( existing === null ) { item.heading.append(label); }
     }
@@ -747,7 +761,8 @@
         }
         if ( requireSingleDomain && remeasure ) {
             for ( const [ url, decision ] of recorded ) {
-                if ( decision.verdict === 'candidate' && typeof decision.single_domain !== 'boolean' ) {
+                if ( decision.personal_category === undefined &&
+                    decision.verdict === 'candidate' && typeof decision.single_domain !== 'boolean' ) {
                     // Keep the observation hidden while requesting its missing measurement.
                     recorded.set(url, { ...decision, cached: true });
                 }
@@ -757,7 +772,7 @@
         const pendingSelectors = [];
         for ( const item of collect() ) {
             const decision = recorded.get(item.url);
-            if ( decision === undefined || (requireSingleDomain &&
+            if ( decision === undefined || (decision.personal_category === undefined && requireSingleDomain &&
                 decision.verdict === 'candidate' && decision.cached === true &&
                 typeof decision.single_domain !== 'boolean') ) {
                 processed.delete(item.anchor);
@@ -864,7 +879,7 @@
             const freshItems = [];
             for ( const item of items ) {
                 const decision = recorded.get(item.url);
-                if ( decision === undefined || (requireSingleDomain &&
+                if ( decision === undefined || (decision.personal_category === undefined && requireSingleDomain &&
                     decision.verdict === 'candidate' && decision.cached === true &&
                     typeof decision.single_domain !== 'boolean') ) {
                     freshItems.push(item);
@@ -1080,6 +1095,9 @@
         if ( message?.what === 'quereeSettingsChanged' ) {
             settingsGeneration += 1;
             const wasEnabled = enabled;
+            const nextCategories = JSON.stringify(message.personalCategories);
+            const categoriesChanged = personalCategories !== undefined && nextCategories !== personalCategories;
+            personalCategories = nextCategories;
             settingEnabled = message.enabled === true;
             keepUnresolvedTabs = message.keepUnresolvedTabs === true;
             renderInspectionDebugMode();
@@ -1090,6 +1108,7 @@
             requireSingleDomain = message.requireSingleDomain === true;
             excludeAdvertisingSignals = message.excludeAdvertisingSignals !== false;
             excludeShoppingSignals = message.excludeShoppingSignals !== false;
+            if ( categoriesChanged && wasEnabled ) { stop(); }
             syncSearchMode();
             if ( changed && wasEnabled && enabled ) { refreshCharacteristic(); }
             return;

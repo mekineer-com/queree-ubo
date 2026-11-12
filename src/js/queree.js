@@ -13,6 +13,7 @@
 /* globals browser */
 
 import { dom, qs$, qsa$ } from './dom.js';
+import { validatePersonalCategories } from './queree/personal-categories.js';
 
 const contributionDataPermissions = [
     'browsingActivity',
@@ -25,10 +26,10 @@ let unavailable = false;
 
 function settingsUnavailable() {
     unavailable = true;
-    for ( const control of qsa$('input, button') ) {
+    for ( const control of qsa$('input, button, textarea, fieldset') ) {
         control.disabled = true;
     }
-    for ( const id of [ '#quereeHistoryStatus', '#quereeContributionStatus' ] ) {
+    for ( const id of [ '#quereeHistoryStatus', '#quereeContributionStatus', '#quereePersonalStatus' ] ) {
         qs$(id).textContent =
             'Settings unavailable. Changes could not be confirmed. Reload this pane to try again.';
     }
@@ -106,6 +107,131 @@ function updateHistoryStatus(enabled) {
     qs$('#quereeHistoryStatus').textContent = enabled
         ? 'History cleanup is on'
         : 'History cleanup is off';
+}
+
+async function setupPersonalCategories() {
+    const settings = await vAPI.messaging.send('queree', { what: 'getSettings' });
+    let categories = validatePersonalCategories(settings.personalCategories);
+    const controls = qs$('#quereePersonalControls');
+    const listControls = qs$('#quereePersonalListControls');
+    const list = qs$('#quereePersonalList');
+    const editor = qs$('#quereePersonalEditor');
+    const name = qs$('#quereeCategoryName');
+    const entries = qs$('#quereeCategoryEntries');
+    const status = qs$('#quereePersonalStatus');
+    let editingIndex = -1;
+
+    function showError(message) {
+        status.textContent = message;
+        status.classList.toggle('error', true);
+    }
+
+    function closeEditor() {
+        editor.hidden = true;
+        listControls.disabled = false;
+        status.textContent = '';
+        status.classList.toggle('error', false);
+    }
+
+    function editCategory(index) {
+        editingIndex = index;
+        name.value = index === -1 ? '' : categories[index].name;
+        entries.value = index === -1 ? '' : categories[index].entries.join('\n');
+        editor.hidden = false;
+        listControls.disabled = true;
+        status.textContent = '';
+        status.classList.toggle('error', false);
+        name.focus();
+    }
+
+    async function saveCategories(value) {
+        let normalized;
+        try {
+            normalized = validatePersonalCategories(value);
+        } catch ( error ) {
+            showError(error.message);
+            return false;
+        }
+        controls.disabled = true;
+        try {
+            const reply = await vAPI.messaging.send('queree', {
+                what: 'setPersonalCategories', categories: normalized,
+            });
+            if ( unavailable ) { return false; }
+            if ( typeof reply?.error === 'string' ) {
+                showError(reply.error);
+                return false;
+            }
+            categories = validatePersonalCategories(reply.categories);
+            renderCategories();
+            closeEditor();
+            status.textContent = 'Personal categories saved.';
+            return true;
+        } catch {
+            settingsUnavailable();
+            return false;
+        } finally {
+            controls.disabled = unavailable;
+        }
+    }
+
+    function renderCategories() {
+        dom.clear(list);
+        categories.forEach((category, index) => {
+            const row = qs$('#quereePersonalRow').content.firstElementChild.cloneNode(true);
+            const checkbox = qs$(row, 'input');
+            const edit = qs$(row, '.queree-category-edit');
+            const remove = qs$(row, '.queree-category-delete');
+            qs$(row, '.queree-category-name').textContent = category.name;
+            checkbox.checked = category.enabled;
+            dom.attr(edit, 'aria-label', `Edit ${category.name}`);
+            dom.attr(remove, 'aria-label', `Delete ${category.name}`);
+            dom.on(checkbox, 'change', async ( ) => {
+                const next = categories.map((item, i) => i === index
+                    ? { ...item, enabled: checkbox.checked }
+                    : item);
+                if ( await saveCategories(next) === false ) {
+                    checkbox.checked = categories[index].enabled;
+                } else {
+                    qs$(list.children[index], 'input').focus();
+                }
+            });
+            dom.on(edit, 'click', ( ) => editCategory(index));
+            dom.on(remove, 'click', async ( ) => {
+                if ( await saveCategories(categories.filter((item, i) => i !== index)) ) {
+                    qs$('#quereeAddCategory').focus();
+                }
+            });
+            list.append(row);
+        });
+    }
+
+    dom.on('#quereeAddCategory', 'click', ( ) => editCategory(-1));
+    dom.on('#quereeCancelCategory', 'click', ( ) => {
+        closeEditor();
+        qs$('#quereeAddCategory').focus();
+    });
+    dom.on(editor, 'submit', async ev => {
+        ev.preventDefault();
+        const category = {
+            name: name.value,
+            enabled: editingIndex === -1 ? true : categories[editingIndex].enabled,
+            entries: entries.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean),
+        };
+        const next = categories.slice();
+        if ( editingIndex === -1 ) {
+            next.push(category);
+        } else {
+            next[editingIndex] = category;
+        }
+        if ( await saveCategories(next) ) { qs$('#quereeAddCategory').focus(); }
+    });
+    self.hasUnsavedData = ( ) => editor.hidden === false && (
+        name.value !== (editingIndex === -1 ? '' : categories[editingIndex].name) ||
+        entries.value !== (editingIndex === -1 ? '' : categories[editingIndex].entries.join('\n'))
+    );
+    renderCategories();
+    controls.disabled = unavailable;
 }
 
 async function refreshContribution(message = { what: 'getContributionState' }) {
@@ -211,6 +337,7 @@ async function loadSettings() {
         }
         bindSettings(details);
         setupContribution();
+        await setupPersonalCategories();
     } catch {
         settingsUnavailable();
     }

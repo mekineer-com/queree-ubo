@@ -57,6 +57,65 @@ body {
     align-items: flex-start;
 }
 
+.queree-personal-categories {
+    margin: 1rem 0;
+}
+
+.queree-personal-categories h3 {
+    margin: 0;
+    font-size: 1em;
+}
+
+.queree-personal-categories fieldset {
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.queree-category-row {
+    flex-wrap: wrap;
+    gap: 0.4em;
+}
+
+.queree-category-row label {
+    flex: 1 1 10rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+#quereePersonalEditor:not([hidden]) {
+    display: grid;
+    gap: 0.5em;
+    margin-top: 1em;
+}
+
+#quereePersonalEditor input,
+#quereePersonalEditor textarea {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+}
+
+#quereePersonalEditor textarea {
+    resize: vertical;
+}
+
+.queree-category-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5em;
+}
+
+#quereePersonalStatus {
+    margin: 0.5em 0;
+    overflow-wrap: anywhere;
+}
+
+#quereePersonalStatus.error {
+    color: var(--info3-ink);
+}
+
 .queree-corporate-option {
     gap: 0.4em;
 }

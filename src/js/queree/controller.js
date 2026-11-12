@@ -58,6 +58,7 @@ import {
     markInspectionTab,
     startInspectionTabRecovery,
 } from './inspection-tab-recovery.js';
+import { matchPersonalCategory, personalDisplayRecord } from './personal-categories.js';
 import {
     restrictedSourceNamespaceFromHostname,
     restrictedSourceNamespaces,
@@ -191,11 +192,10 @@ function settings() {
         enabled: µb.userSettings.quereeEnabled === true,
         requireSingleDomain: µb.userSettings.quereeRequireSingleDomain === true,
         cleanHistory: µb.userSettings.quereeCleanHistory === true,
+        personalCategories: µb.userSettings.quereePersonalCategories,
         sourceControls: {
             commercial_corporate:
                 µb.userSettings.quereeIncludeCommercialCorporate === true,
-            community_contribution:
-                µb.userSettings.quereeIncludeCommunityContributions === true,
             government_education:
                 µb.userSettings.quereeIncludeGovernmentEducation === true,
             professional_publication:
@@ -954,7 +954,6 @@ function sourceDecision(rawURL, controls) {
         return {
             categories: [ category ],
             reasons: [ { kind: 'source_category', category, matched_hostname: communityDomain } ],
-            verdict: controls[category] ? undefined : 'exclude',
         };
     }
     const hostname = url.hostname.toLowerCase().replace(/\.$/, '');
@@ -1062,6 +1061,7 @@ export async function inspectResults(
         .catch(reason => items.map(item => record(item, 'unresolved', [ {
             kind: 'inspection_failed', detail: String(reason),
         } ])))
+        .then(results => results.map(result => personalDisplayRecord(result, currentSettings.personalCategories)))
         .finally(( ) => {
             source.pending = false;
             releaseIdleProfile();
@@ -1126,20 +1126,43 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
                 reasons: result.reasons,
                 single_domain: result.single_domain,
                 shopping_signals: result.shopping_signals,
+                personal_category: personalDisplayRecord(result, currentSettings.personalCategories).personal_category,
             },
         }).catch(( ) => { });
         return result;
     };
     const saved = await Promise.all(allItems.map(async item => {
+        const personal = matchPersonalCategory(item.url, currentSettings.personalCategories);
+        if ( personal?.enabled === false ) {
+            return record(item, 'exclude', [ { kind: 'personal_category', category: personal.name } ]);
+        }
+        // Internal Social addresses never need eligibility or malware processing.
+        const community = communityDomainFromHostname(new URL(item.url).hostname);
+        if ( community !== undefined ) {
+            return record(item, 'uninspected', [ {
+                kind: 'source_category', category: 'community_contribution', matched_hostname: community,
+            } ]);
+        }
         // Search ads are specific to this result, not to the saved destination.
         if ( item.sourceReasons?.length ) { return; }
-        // Internal Social classification supersedes old page/ad observations.
-        if ( communityDomainFromHostname(new URL(item.url).hostname) !== undefined ) { return; }
         const observation = await decisionCache.getObservation(item.url, cacheFingerprint);
+        // A saved category-only hide is not an inspection of a personally shown page.
+        if ( personal?.enabled && observation?.verdict === 'exclude' &&
+            observation.reasons?.every(reason => reason.kind === 'source_category') ) { return; }
         if ( observation?.verdict === 'exclude' ||
             (typeof observation?.shopping_signals === 'boolean' &&
-                (currentSettings.requireSingleDomain === false ||
+                (personal?.enabled === true || currentSettings.requireSingleDomain === false ||
                     typeof observation.single_domain === 'boolean')) ) {
+            if ( personal === undefined ) {
+                await loadDomainIndex();
+                const source = sourceDecision(item.url, currentSettings.sourceControls);
+                if ( source?.verdict !== undefined ) {
+                    return cachedRecord(item, {
+                        ...observation, verdict: source.verdict,
+                        reasons: [ ...(observation.reasons || []), ...source.reasons ],
+                    });
+                }
+            }
             return cachedRecord(item, observation);
         }
         if ( firefoxRestrictedHosts.has(new URL(item.url).hostname) ) {
@@ -1214,19 +1237,15 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             // An ad result is uninspected, but known destination controls still apply.
             const reasons = [ ...item.sourceReasons ];
             if ( source?.verdict !== undefined ) { reasons.push(...source.reasons); }
-            if ( categorizedItem.sourceCategories.includes('community_contribution') === false ) {
-                reasons.push(...deterministicExclusionReasons(item.url));
-                if ( listedSourceDomainReasons(item.url, shoppingDomainLists).length !== 0 ) {
-                    categorizedItem.shoppingSignals = true;
-                }
+            reasons.push(...deterministicExclusionReasons(item.url));
+            if ( listedSourceDomainReasons(item.url, shoppingDomainLists).length !== 0 ) {
+                categorizedItem.shoppingSignals = true;
             }
             return { decision: record(categorizedItem, 'exclude', reasons) };
         }
-        if ( source?.verdict !== undefined ) {
+        if ( source?.verdict !== undefined &&
+            matchPersonalCategory(item.url, currentSettings.personalCategories)?.enabled !== true ) {
             return { decision: record(categorizedItem, source.verdict, source.reasons) };
-        }
-        if ( categorizedItem.sourceCategories.includes('community_contribution') ) {
-            return { decision: record(categorizedItem, 'uninspected', source.reasons) };
         }
         const reasons = deterministicExclusionReasons(item.url);
         if ( reasons.length !== 0 ) {
@@ -1275,9 +1294,13 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             const newer = cached !== undefined &&
                 Date.parse(cached.observed_at) > Date.parse(hit.observed_at);
             const observation = newer ? cached : hit;
+            if ( matchPersonalCategory(job.url, currentSettings.personalCategories)?.enabled &&
+                observation.verdict === 'exclude' &&
+                observation.reasons?.every(reason => reason.kind === 'source_category') ) { continue; }
             if ( observation.verdict === 'candidate' && (
                 typeof observation.shopping_signals !== 'boolean' ||
-                (currentSettings.requireSingleDomain &&
+                (matchPersonalCategory(job.url, currentSettings.personalCategories)?.enabled !== true &&
+                    currentSettings.requireSingleDomain &&
                     typeof observation.single_domain !== 'boolean')
             ) ) { continue; }
             const wasPaused = dispatchPaused;
@@ -1333,6 +1356,10 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         }
         return pending.then(result => ({ ...result, id: item.id }));
     }).map(pending => Promise.resolve(pending).then(result => {
+        const staleReason = staleBatchReason();
+        if ( staleReason !== undefined ) {
+            return report(result.verdict === 'unresolved' ? result : unavailable(result, staleReason));
+        }
         result = recheckMalwareResult(result);
         if ( result.verdict !== 'uninspected' && result.cached !== true &&
             result.reasons?.some(reason => reason.kind === 'search_advertising') !== true ) {
@@ -1340,8 +1367,8 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         }
         return report(result);
     })));
-    return merge(results.map(recheckMalwareResult).map(result => {
-        const visible = { ...result };
+    return merge(results.map(result => {
+        const visible = { ...(staleBatchReason() === undefined ? recheckMalwareResult(result) : result) };
         delete visible.document;
         delete visible.document_error;
         delete visible.contribution_epoch;
@@ -1407,7 +1434,8 @@ function malwareDecision(item, url = item.url) {
 }
 
 function recheckMalwareResult(result) {
-    if ( result.reasons?.some(reason => reason?.kind === 'malware') ) { return result; }
+    if ( result.verdict === 'uninspected' ||
+        result.reasons?.some(reason => reason?.kind === 'malware') ) { return result; }
     let decision;
     try {
         decision = malwareDecision(result);
@@ -1441,6 +1469,13 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
             job.requestHosts.add(new URL(fctxt.url).hostname);
         } catch {
         }
+    }
+    if ( replay === false && fctxt.isRootDocument() &&
+        communityDomainFromHostname(new URL(fctxt.url).hostname) !== undefined ) {
+        finish(job, { ...record(job, 'uninspected', [ {
+            kind: 'source_category', category: 'community_contribution',
+        } ]), url: fctxt.url, final_url: fctxt.url });
+        return { cancel: true };
     }
     try {
         const url = replay ? details.url : fctxt.url;
@@ -1608,16 +1643,16 @@ function resetDestination(job, url) {
 }
 
 function finishKnownDestination(job, url) {
-    const adultReasons = safetyExclusionReasons(url);
     const source = sourceDecision(url, job.sourceControls);
     job.sourceCategories = source?.categories || [];
-    if ( adultReasons.length === 0 && source?.verdict === undefined &&
-        job.sourceCategories.includes('community_contribution') ) {
+    if ( job.sourceCategories.includes('community_contribution') ) {
         finish(job, { ...record(job, 'uninspected', source.reasons), url, final_url: url });
         return true;
     }
+    const adultReasons = safetyExclusionReasons(url);
     const reasons = adultReasons.length !== 0 ? adultReasons
-        : source?.verdict !== undefined ? source.reasons
+        : source?.verdict !== undefined &&
+            matchPersonalCategory(job.url, settings().personalCategories)?.enabled !== true ? source.reasons
             : deterministicExclusionReasons(url);
     if ( reasons.length === 0 ) { return false; }
     finish(job, exclusionRecord(job, reasons));
@@ -1777,6 +1812,7 @@ async function notifyEnabledChanged(enabled) {
             excludeAdvertisingSignals: µb.userSettings.quereeExcludeAdvertisingSignals === true,
             excludeShoppingSignals: µb.userSettings.quereeExcludeShoppingSignals === true,
             keepUnresolvedTabs: µb.hiddenSettings.quereeKeepUnresolvedTabs === true,
+            personalCategories: µb.userSettings.quereePersonalCategories,
         }).catch(( ) => { });
     }
 }
@@ -1914,6 +1950,10 @@ browser.tabs.onRemoved.addListener(tabId => {
 
 browser.storage.onChanged.addListener((changes, area) => {
     if ( area !== 'local' ) { return; }
+    if ( changes.quereePersonalCategories !== undefined ) {
+        for ( const tabId of sourceStates.keys() ) { cancelSource(tabId, 'source_changed'); }
+        notifyEnabledChanged(settings().enabled);
+    }
     if ( changes.quereeEnabled !== undefined || changes.quereeRequireSingleDomain !== undefined ||
         changes.quereeExcludeAdvertisingSignals !== undefined ||
         changes.quereeExcludeShoppingSignals !== undefined ) {

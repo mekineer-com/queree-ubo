@@ -19,6 +19,7 @@ import {
     setContributionConsent,
     setContributionKey,
 } from './contribution.js';
+import { validatePersonalCategories } from './personal-categories.js';
 import µb from '../background.js';
 
 const onMessage = function(request, sender, callback) {
@@ -40,8 +41,24 @@ const onMessage = function(request, sender, callback) {
             excludeAdvertisingSignals: µb.userSettings.quereeExcludeAdvertisingSignals === true,
             excludeShoppingSignals: µb.userSettings.quereeExcludeShoppingSignals === true,
             keepUnresolvedTabs: µb.hiddenSettings.quereeKeepUnresolvedTabs === true,
+            personalCategories: µb.userSettings.quereePersonalCategories,
             mobileInspection: await getMobileInspectionState(),
         }));
+    case 'setPersonalCategories':
+        if ( extensionPage === false ) { return vAPI.messaging.UNHANDLED; }
+        return µb.isReadyPromise.then(async ( ) => {
+            const previous = µb.userSettings.quereePersonalCategories;
+            try {
+                const categories = validatePersonalCategories(request.categories);
+                // Await the native storage write before confirming the editor save.
+                µb.userSettings.quereePersonalCategories = categories;
+                await vAPI.storage.set({ quereePersonalCategories: categories });
+                callback({ categories });
+            } catch (reason) {
+                µb.userSettings.quereePersonalCategories = previous;
+                callback({ error: reason.message });
+            }
+        });
     case 'toggleKeepUnresolvedTabs':
         return toggleKeepUnresolvedTabs().then(callback);
     case 'prepareMobileInspections':
