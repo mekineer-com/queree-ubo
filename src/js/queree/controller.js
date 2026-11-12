@@ -174,6 +174,7 @@ const pendingJobs = [];
 let queueTimer;
 const sourceJobs = new Map();
 const sourceStates = new Map();
+const sourceAdmissions = new Map();
 
 let activeJobs = 0;
 let dispatchPaused = false;
@@ -1021,25 +1022,40 @@ function searchPageURL(rawURL) {
 export async function inspectResults(
     sourceTabId,
     items,
-    batchId
+    batchId,
+    sourceURL
 ) {
     if ( inspectionTabs.has(sourceTabId) ) { return []; }
     recoverInspectionTabs();
-    await µb.isReadyPromise;
-    const currentSettings = settings();
-    setInspectionHistoryEnabled(currentSettings.cleanHistory);
-    if ( currentSettings.enabled === false ) { return []; }
-    await mobileTabs.initialize();
-    if ( mobileTabs.android ) { await mobileTabs.status(); }
-    const sourceTab = await browser.tabs.get(sourceTabId).catch(( ) => undefined);
-    if ( sourceTab === undefined || sourceTab.incognito === true ) {
-        return items.map(item => record(item, 'unresolved', [ {
-            kind: sourceTab === undefined
-                ? 'source_closed'
-                : 'private_window_unsupported',
-        } ]));
+    const admission = { kind: 'source_changed' };
+    sourceAdmissions.set(sourceTabId, admission);
+    let sourceTab;
+    let currentSettings;
+    try {
+        await µb.isReadyPromise;
+        if ( settings().enabled === false ) { return []; }
+        await mobileTabs.initialize();
+        if ( mobileTabs.android ) { await mobileTabs.status(); }
+        do {
+            while ( profileRefresh !== undefined ) { await profileRefresh; }
+            sourceTab = await browser.tabs.get(sourceTabId).catch(( ) => undefined);
+        } while ( profileRefresh !== undefined );
+        const kind = sourceAdmissions.get(sourceTabId) !== admission ? admission.kind
+            : sourceTab === undefined ? 'source_closed'
+                : sourceTab.incognito === true ? 'private_window_unsupported'
+                    : sourceURL !== undefined && searchPageURL(sourceTab.url) !== searchPageURL(sourceURL)
+                        ? 'source_changed' : undefined;
+        if ( kind !== undefined ) {
+            return items.map(item => record(item, 'unresolved', [ { kind } ]));
+        }
+        currentSettings = settings();
+        if ( currentSettings.enabled === false ) { return []; }
+        setInspectionHistoryEnabled(currentSettings.cleanHistory);
+    } finally {
+        if ( sourceAdmissions.get(sourceTabId) === admission ) {
+            sourceAdmissions.delete(sourceTabId);
+        }
     }
-    while ( profileRefresh !== undefined ) { await profileRefresh; }
     const pageURL = searchPageURL(sourceTab.url);
     const previous = sourceStates.get(sourceTabId);
     if (
@@ -1325,9 +1341,6 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             } ]);
         }
         if ( entry.decision ) {
-            if ( entry.cacheDecision && entry.decision.cached !== true ) {
-                decisionCache.put([ entry.decision ], cacheFingerprint).catch(( ) => { });
-            }
             return entry.decision;
         }
         const item = entry.item;
@@ -1344,14 +1357,6 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
                 sourceControls: currentSettings.sourceControls,
             }, batchJobs);
             seen.set(item.url, pending);
-            pending.then(result => decisionCache.put([ {
-                url: result.url,
-                verdict: result.verdict,
-                observed_at: result.observed_at,
-                reasons: result.reasons,
-                single_domain: result.single_domain,
-                shopping_signals: result.shopping_signals,
-            } ], cacheFingerprint)).catch(( ) => { });
         }
         return pending.then(result => ({ ...result, id: item.id }));
     }).map(pending => Promise.resolve(pending).then(result => {
@@ -1366,11 +1371,19 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         }
         return report(result);
     })));
-    return merge(results.map(result => {
-        const visible = { ...(staleBatchReason() === undefined ? recheckMalwareResult(result) : result) };
+    return merge(results.map((result, index) => {
+        const current = staleBatchReason() === undefined;
+        const visible = { ...(current ? recheckMalwareResult(result) : result) };
         delete visible.document;
         delete visible.document_error;
         delete visible.contribution_epoch;
+        // Another result may finish later and change the final malware verdict.
+        if ( current &&
+            (visible.verdict === 'candidate' || visible.verdict === 'exclude') &&
+            (prepared[index].item !== undefined ||
+                (prepared[index].cacheDecision && visible.cached !== true)) ) {
+            decisionCache.put([ visible ], cacheFingerprint).catch(( ) => { });
+        }
         return visible;
     }));
 }
@@ -1452,6 +1465,8 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
     const { requestId } = details;
     const job = inspectionTabs.get(fctxt.tabId);
     if ( job === undefined ) { return; }
+    if ( replay && details.quereeJob !== job ) { return; }
+    if ( replay === false ) { details.quereeJob = job; }
     if ( job.finished ) { return job.kept ? {} : { cancel: true }; }
     if ( replay === false && fctxt.isRootDocument() ) {
         resetDestination(job, fctxt.url);
@@ -1711,6 +1726,11 @@ function cancelJobs(jobs, kind, detail = '') {
 }
 
 function cancelSource(tabId, kind = 'source_closed', detail = '') {
+    const admission = sourceAdmissions.get(tabId);
+    if ( admission !== undefined ) {
+        admission.kind = kind;
+        sourceAdmissions.delete(tabId);
+    }
     const source = sourceStates.get(tabId);
     if ( source !== undefined ) {
         clearTimeout(source.navigationTimer);
@@ -1801,12 +1821,13 @@ function resetProfile(kind, detail = '') {
     profile = undefined;
 }
 
-async function notifyEnabledChanged(enabled) {
+async function notifyEnabledChanged(enabled, sourceControlsChanged = false) {
     const tabs = await browser.tabs.query({});
     for ( const tab of tabs ) {
         browser.tabs.sendMessage(tab.id, {
             what: 'quereeSettingsChanged',
             enabled,
+            sourceControlsChanged,
             requireSingleDomain: µb.userSettings.quereeRequireSingleDomain === true,
             excludeAdvertisingSignals: µb.userSettings.quereeExcludeAdvertisingSignals === true,
             excludeShoppingSignals: µb.userSettings.quereeExcludeShoppingSignals === true,
@@ -1950,16 +1971,22 @@ browser.tabs.onRemoved.addListener(tabId => {
 browser.storage.onChanged.addListener((changes, area) => {
     if ( area !== 'local' ) { return; }
     if ( changes.quereePersonalCategories !== undefined ) {
-        for ( const tabId of sourceStates.keys() ) { cancelSource(tabId, 'source_changed'); }
+        for ( const tabId of new Set([ ...sourceStates.keys(), ...sourceAdmissions.keys() ]) ) {
+            cancelSource(tabId, 'source_changed');
+        }
         notifyEnabledChanged(settings().enabled);
     }
+    const sourceControlsChanged = changes.quereeIncludeCommercialCorporate !== undefined ||
+        changes.quereeIncludeGovernmentEducation !== undefined ||
+        changes.quereeIncludeProfessionalPublications !== undefined ||
+        changes.quereeIncludePublicInterestOrganizations !== undefined;
     if ( changes.quereeEnabled !== undefined || changes.quereeRequireSingleDomain !== undefined ||
         changes.quereeExcludeAdvertisingSignals !== undefined ||
-        changes.quereeExcludeShoppingSignals !== undefined ) {
+        changes.quereeExcludeShoppingSignals !== undefined || sourceControlsChanged ) {
         const enabled = changes.quereeEnabled !== undefined
             ? changes.quereeEnabled.newValue !== false
             : µb.userSettings.quereeEnabled === true;
-        notifyEnabledChanged(enabled);
+        notifyEnabledChanged(enabled, sourceControlsChanged);
         if ( enabled === false ) {
             for ( const job of inspectionTabs.values() ) {
                 if ( job.kept ) { releaseKeptInspection(job); }

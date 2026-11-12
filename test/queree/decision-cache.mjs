@@ -782,17 +782,28 @@ assert.deepEqual(cachedRecord({ id: 'one', url: 'https://cached.example/' }, cac
     cachedObservation.reasons, 'Cache hits pass reasons to the presentation layer');
 assert.equal(cachedRecord({ id: 'two', url: 'https://cached.example/' }, { verdict: 'exclude' }).reasons.length, 0,
     'Old cached exclusions keep their generic reason');
-const writeStart = controller.indexOf('pending.then(result => decisionCache.put(');
-const writeEnd = controller.indexOf(').catch(', writeStart);
+const writeStart = controller.indexOf('return merge(results.map(');
+const writeEnd = controller.indexOf('\n}\n\nexport function isInspectionTab(', writeStart);
 assert(writeStart !== -1 && writeEnd > writeStart);
-const writeCompleted = vm.runInNewContext(`(${controller.slice(writeStart + 'pending.then('.length, writeEnd)})`, {
+let malwareMatch = () => ({ result: 0 });
+const finalize = vm.runInNewContext(
+    controller.slice(controller.indexOf('function malwareReason('), controller.indexOf('export function filterInspectionRequest(')) +
+    `\nfunction finalize(results, prepared) { ${controller.slice(writeStart, writeEnd)} }\nfinalize`, {
     decisionCache: redirectCache, cacheFingerprint: adultFingerprint,
-    item: { url: 'https://clean.example/original' },
-});
-await writeCompleted({
+    staleBatchReason: () => undefined, merge: results => results,
+    record: (item, verdict, reasons) => ({ ...item, verdict, reasons }),
+    matchMalwareRequest: (...args) => malwareMatch(...args),
+    });
+const [ finalized ] = finalize([ {
     url: adultURL, verdict: 'exclude', reasons: adultReasons,
     observed_at: new Date(freshnessTime).toISOString(),
-});
+    document: { body: 'Private captured text' }, document_error: 'private error', contribution_epoch: 1,
+    cached: true, server_sourced: true,
+} ], [ { item: { url: 'https://clean.example/original' } } ]);
+assert.equal(finalized.url, adultURL);
+for ( const field of [ 'document', 'document_error', 'contribution_epoch' ] ) {
+    assert.equal(Object.hasOwn(finalized, field), false, 'Final replies and cache writes omit private capture fields');
+}
 assert.equal(await redirectCache.get(adultURL, adultFingerprint), 'exclude');
 assert.equal(await redirectCache.get('https://clean.example/original', adultFingerprint), undefined,
     'A forwarding address cannot inherit the inspected destination\'s verdict');
@@ -800,6 +811,20 @@ assert.deepEqual(await redirectCache.getObservation(adultURL, adultFingerprint),
     verdict: 'exclude', observed_at: new Date(freshnessTime).toISOString(),
     reasons: [ { kind: 'adult_domain' } ],
 });
+for ( const failure of [ false, true ] ) {
+    malwareMatch = () => {
+        if ( failure ) { throw new Error('Synthetic final malware failure'); }
+        return { result: 1, raw: 'synthetic-final-malware' };
+    };
+    for ( const prepared of [ { item: {} }, { cacheDecision: true } ] ) {
+        const url = `https://fresh.example/${failure}/${prepared.cacheDecision ? 'upfront' : 'job'}`;
+        const [ result ] = finalize([ { url, verdict: 'candidate', reasons: [] } ], [ prepared ]);
+        assert.equal(result.verdict, failure ? 'unresolved' : 'exclude');
+        assert.equal(result.reasons[0].kind, failure ? 'malware_profile_unavailable' : 'malware');
+        assert.equal(await redirectCache.get(url, adultFingerprint), undefined,
+            'A candidate overturned by the final malware check never enters the reusable cache');
+    }
+}
 console.log('Passed: adult preparation and destination-only caching retain reason kinds');
 
 const lookupStart = controller.indexOf('shared.then(async hits =>');
@@ -986,17 +1011,19 @@ for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled
     }
     assert.notEqual(replyCache.serial, beforeRead, 'Metadata read is queued behind suspended storage');
     const cacheCompletedLocal = vm.runInNewContext(
-        `(${controller.slice(writeStart + 'pending.then('.length, writeEnd)})`, {
-            decisionCache: replyCache, cacheFingerprint: fingerprint, item: { url },
+        `function finalize(results, prepared) { ${controller.slice(writeStart, writeEnd)} }\nfinalize`, {
+            decisionCache: replyCache, cacheFingerprint: fingerprint,
+            staleBatchReason: () => undefined, recheckMalwareResult: result => result, merge: results => results,
         }
     );
     const local = { url, verdict: scenario === 'exclude' ? 'exclude' : 'candidate',
         ...(scenario === 'exclude' ? {} : { shopping_signals: false }),
         observed_at: new Date(freshnessTime).toISOString(),
     };
-    const localWrite = cacheCompletedLocal(local);
+    cacheCompletedLocal([ local ], [ { item: { url } } ]);
+    const localWrite = replyCache.serial;
     assert.equal(replyCache.writeGeneration, 2,
-        'The actual completed-job callback advances generation while storage is still suspended');
+        'Actual result finalization advances generation while storage is still suspended');
     releaseStorage();
     await Promise.all([ unrelatedWrite, localWrite, replying ]);
     assert.deepEqual(await replyCache.getObservation(url, fingerprint), {

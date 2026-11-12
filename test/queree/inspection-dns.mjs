@@ -289,6 +289,39 @@ for ( const [ malware, ownershipRemoved ] of [ [ false, false ], [ false, true ]
     }
 }
 
+// A reused private tab can inspect the very same URL under a different job.
+for ( const malware of [ false, true ] ) {
+    for ( const cname of [ false, true ] ) {
+        for ( const type of [ 'script', 'sub_frame' ] ) {
+            let resolveDNS;
+            const pendingDNS = new Promise(resolve => { resolveDNS = resolve; });
+            const h = harness({
+                resolveDNS: () => pendingDNS,
+                [malware ? 'malwareMatch' : 'match']: details => ({
+                    result: Number(cname ? details.url.includes(aliasHost) : details.ipaddress === ip),
+                    raw: 'previous-job-dns-evidence',
+                }),
+            });
+            const pending = h.dispatch(request(type));
+            const replacement = {
+                ...h.job, navigationId: 0, rootRequestId: undefined,
+                documentId: undefined, committedNavigationId: undefined,
+                requests: new CountedSet(), requestHosts: new CountedSet(),
+            };
+            h.inspectionTabs.set(1, replacement);
+            const before = [ h.state.matches.length, h.state.malwareMatches.length ];
+            resolveDNS(dnsRecord(cname));
+            assert.equal(await pending, undefined, 'An old DNS replay belongs to neither the new job nor ordinary uBO');
+            assert.deepEqual([ h.state.matches.length, h.state.malwareMatches.length ], before);
+            assert.deepEqual(h.state.finishes, []);
+            assert.deepEqual(h.state.ordinary, []);
+            assert.equal(replacement.requests.size, 0);
+            assert.equal(replacement.requestHosts.size, 0);
+            assert.equal(replacement.finished, false);
+        }
+    }
+}
+
 // Ordinary requests retain their original routes, outcomes and frame bookkeeping.
 for ( const result of [ 0, 1, 2 ] ) {
     const h = harness({ ordinary: true, result });

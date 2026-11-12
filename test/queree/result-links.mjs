@@ -5,7 +5,7 @@ import {
     listedSourceDomainReasons,
     loadDomainIndexFromBuffer,
 } from '../../src/js/queree/domain-index.js';
-import { matchPersonalCategory, personalDisplayRecord } from '../../src/js/queree/personal-categories.js';
+import { matchPersonalCategory, personalDisplayRecord, validatePersonalCategories } from '../../src/js/queree/personal-categories.js';
 import { promotionSources, storefrontSources } from '../../src/js/queree/vendor/website-lists.js';
 import { Buffer } from 'node:buffer';
 import assert from 'node:assert/strict';
@@ -258,7 +258,7 @@ for ( const enabled of [ true, false, 'true' ] ) {
 for ( const privileged of [ true, false, undefined, 'true' ] ) {
     for ( const captureDocuments of [ true, false, undefined, 'true' ] ) {
         const items = [ { id: 'message-item', url: 'https://personal.example/' } ];
-        const sender = { privileged, tabId: 17, tabURL: 'https://www.google.com/search?q=birds' };
+        const sender = { privileged, tabId: 17, url: 'https://www.google.com/search?q=birds' };
         await quereeMessageListener({
             what: 'inspectResults', items, batchId: 'message-batch', captureDocuments,
             tabId: 99, sourceTabId: 99, windowId: 99, sourceWindowId: 99,
@@ -267,14 +267,62 @@ for ( const privileged of [ true, false, undefined, 'true' ] ) {
         assert.equal(messageCalls.length, 1);
         const { what, args } = messageCalls.pop();
         assert.equal(what, 'inspectResults');
-        assert.equal(args.length, 3, 'Inspection accepts no worker capture options');
+        assert.equal(args.length, 4, 'Inspection accepts the sender URL, not worker capture options');
         assert.equal(args[0], sender.tabId);
         assert.equal(args[1], items);
         assert.equal(args[2], 'message-batch');
+        assert.equal(args[3], sender.url);
         assert.deepEqual(messageReplies.splice(0), [ messageResponse ]);
     }
 }
 console.log('Passed: deferred Quer.ee registration preserves native order, privileged callbacks and sender identity');
+{
+    const inspect = quereeMessagingContext.inspectResults;
+    quereeMessagingContext.inspectResults = async () => { throw new Error('Synthetic inspection rejection'); };
+    const replies = [];
+    await quereeMessageListener({ what: 'inspectResults', items: [], batchId: 'failed' },
+        { tabId: 17, url: 'https://www.google.com/search?q=birds' }, reply => replies.push(reply));
+    assert.deepEqual(replies, [ undefined ], 'Rejected inspections still answer exactly once');
+    quereeMessagingContext.inspectResults = inspect;
+}
+{
+    const previous = quereeMessagingContext.µb.userSettings.quereePersonalCategories;
+    const writes = [];
+    quereeMessagingContext.validatePersonalCategories = validatePersonalCategories;
+    quereeMessagingContext.browser = { storage: { local: { set: values => {
+        const gate = Promise.withResolvers();
+        writes.push({ values, ...gate });
+        return gate.promise;
+    } } } };
+    const categories = name => [ { name, enabled: true, entries: [ 'https://personal.example/' ] } ];
+    const replies = [];
+    const save = name => quereeMessageListener({ what: 'setPersonalCategories', categories: categories(name) },
+        { privileged: true }, reply => replies.push(reply));
+    const failed = save('Failed');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(replies.length, 0, 'Do not report success before native storage finishes');
+    writes[0].reject(new Error('Synthetic native write failure'));
+    await failed;
+    assert.equal(replies.pop().error, 'Synthetic native write failure');
+    assert.equal(quereeMessagingContext.µb.userSettings.quereePersonalCategories, previous);
+
+    const older = save('Older');
+    await new Promise(resolve => setImmediate(resolve));
+    const newer = save('Newer');
+    await new Promise(resolve => setImmediate(resolve));
+    writes[2].resolve();
+    await newer;
+    const saved = replies.pop().categories;
+    assert.equal(saved[0].name, 'Newer');
+    assert.equal(writes[2].values.quereePersonalCategories, saved);
+    writes[1].reject(new Error('Older save failed late'));
+    await older;
+    assert.equal(replies.pop().error, 'Older save failed late');
+    assert.equal(quereeMessagingContext.µb.userSettings.quereePersonalCategories, saved,
+        'A stale failed write must not roll back a newer successful save');
+    quereeMessagingContext.µb.userSettings.quereePersonalCategories = previous;
+}
+console.log('Passed: inspection rejection answers the caller and native category-save failures preserve newer saves');
 {
     let listener;
     const cleanup = [];
@@ -889,9 +937,9 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
     ] ) {
         context[setting] = false;
         apply(item, { verdict: 'exclude', reasons: [ { kind } ] }, []);
-        const incomplete = heading.querySelector(statusSelector);
-        assert.equal(incomplete.className, 'queree-unresolved');
-        assert.equal(incomplete.textContent, 'Quer.ee did not finish inspecting this result');
+        const finding = heading.querySelector(statusSelector);
+        assert.equal(finding.className, 'queree-characteristic');
+        assert.equal(finding.textContent, kind === 'advertising' ? 'Advertising' : 'Shopping');
         assert.equal(resultTitle(heading), title, 'Inspection status never enters the contributed title');
         apply(item, { verdict: 'candidate' }, []);
         assert.equal(heading.querySelector(statusSelector), null, 'A completed inspection removes the warning');
@@ -1168,7 +1216,8 @@ function resultPresentationFixture({
     await clock.advance(800);
     assert.equal(f.context.status.textContent, '1 of 2 results inspected...');
     await f.context.toggle.click();
-    assert.equal(f.context.status.textContent, '1 excluded, 0 unresolved (still checking)');
+    assert.equal(f.context.status.textContent, '1 excluded, 0 unresolved (still checking)',
+        'A manual visibility toggle briefly shows the current summary');
     assert.equal(f.context.toggle.disabled, false);
     await clock.advance(2000);
     assert.match(f.context.status.textContent, /^1 of 2 results inspected/);
@@ -1176,10 +1225,11 @@ function resultPresentationFixture({
         completed: 2, total: 2,
         decision: { id: 'waiting', verdict: 'candidate', shopping_signals: false } });
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(f.context.status.textContent, '1 excluded, 0 unresolved (still checking)');
+    assert.match(f.context.status.textContent, /^1 of 2 results inspected/,
+        'Automatic updates leave the progress text to its existing timer');
     await clock.advance(1999);
-    assert.equal(f.context.status.textContent, '1 excluded, 0 unresolved (still checking)',
-        'Automatic result updates stay readable across animation ticks');
+    assert.match(f.context.status.textContent, /^2 of 2 results inspected/,
+        'Automatic result updates keep the progress indicator until the batch finishes');
     await clock.advance(1);
     assert.match(f.context.status.textContent, /^2 of 2 results inspected/);
     resolve([ decision, { id: 'waiting', verdict: 'candidate' } ]);
@@ -1410,6 +1460,27 @@ console.log('Passed: in-page search changes retire old replies and reinspect rep
     assert.equal(f.styles.size, 0);
 }
 console.log('Passed: personal category changes retire stale replies and refresh visibility');
+{
+    const f = resultPresentationFixture({ names: [ 'source-category' ] });
+    const settings = { what: 'quereeSettingsChanged', enabled: true, personalCategories: [] };
+    f.onMessage(settings);
+    const previous = f.scan();
+    await new Promise(resolve => setImmediate(resolve));
+    const generation = f.context.generation;
+    f.onMessage({ ...settings, sourceControlsChanged: true });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(f.context.generation > generation, 'Source controls must restart classification even with unchanged display flags');
+    assert.equal(f.replies.length, 2);
+    f.replies[0].resolve([ { id: 'source-category', verdict: 'exclude',
+        reasons: [ { kind: 'source_category', category: 'commercial_corporate' } ] } ]);
+    await previous;
+    assert.equal(f.context.recorded.size, 0, 'An old category hide must not survive the settings change');
+    f.replies[1].resolve([ { id: 'source-category', verdict: 'candidate' } ]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.context.recorded.get(f.items[0].url).verdict, 'candidate');
+    assert.equal(f.styles.size, 0);
+}
+console.log('Passed: source-category notifications retire stale replies and request updated classification');
 for ( const previouslyEnabled of [ false, true ] ) {
     const fixture = resultPresentationFixture({ names: [ 'restored' ] });
     fixture.context.enabled = previouslyEnabled;
@@ -2075,7 +2146,7 @@ console.log('Passed: stale scan completions preserve the replacement across ever
         controller.slice(controller.indexOf('function cancelSource('),
             controller.indexOf('function resetProfile(')) +
         ';({ inspectResults, updateSourceLocation, cancelSource })', {
-            sourceStates, sourceJobs, maxAwaySearches: 2, policyGeneration: 0,
+            sourceAdmissions: new Map(), sourceStates, sourceJobs, maxAwaySearches: 2, policyGeneration: 0,
             profileRefresh: undefined, pendingProfileUpdate: undefined,
             getMalwareGeneration: () => 0,
             inspectionTabs: new Map(), µb: { isReadyPromise: Promise.resolve() },
@@ -2475,7 +2546,7 @@ function recoveryFixture(targetURL = url) {
                     onHistoryStateUpdated: { addListener: callback => { handlers.history = callback; } },
                 },
             },
-            inspectionTabs: new Map([[ 1, target ]]), sourceStates: new Map(),
+            inspectionTabs: new Map([[ 1, target ]]), sourceAdmissions: new Map(), sourceStates: new Map(),
             safetyExclusionReasons: (...args) => state.safety(...args),
             record: (...args) => state.record(...args),
             exclusionRecord: (_job, reasons) => ({ verdict: 'exclude', reasons }),
@@ -2790,7 +2861,7 @@ for ( const replacement of [ 'identity', 'generation', 'none' ] ) {
         controller.slice(controller.indexOf('function cancelSource('), controller.indexOf('function releaseIdleProfile(')) +
         controller.slice(controller.indexOf('browser.tabs.onUpdated.addListener('),
             controller.indexOf('browser.webNavigation.onCommitted.addListener(')), {
-            ...clock, URL, sourceStates, sourceJobs: new Map([[ 1, new Set([ 'current-job' ]) ]]),
+            ...clock, URL, sourceAdmissions: new Map(), sourceStates, sourceJobs: new Map([[ 1, new Set([ 'current-job' ]) ]]),
             inspectionTabs: new Map(), maxAwaySearches: 2,
             cancelJobs: (_jobs, reason) => cancelled.push(reason),
             browser: { tabs: {
@@ -3640,7 +3711,7 @@ const bundledContext = {
     } },
     recoverInspectionTabs() {},
     settings: () => ({ personalCategories: [], enabled: true, simultaneousInspections: 2, sourceControls: {} }),
-    sourceStates: new Map(), sourceJobs: new Map(), policyGeneration: 0,
+    sourceAdmissions: new Map(), sourceStates: new Map(), sourceJobs: new Map(), policyGeneration: 0,
     cancelSource() {},
     releaseIdleProfile() {},
     searchPageURL: value => value,
@@ -3734,7 +3805,7 @@ for ( const flags of [
     let enqueued = 0;
     const context = {
         ...bundledContext,
-        sourceStates: new Map(), sourceJobs: new Map(),
+        sourceAdmissions: new Map(), sourceStates: new Map(), sourceJobs: new Map(),
         settings: () => ({ personalCategories: [], enabled: true, requireSingleDomain: false, simultaneousInspections: 2, sourceControls: {} }),
         deterministicExclusionReasons: () => [],
         decisionCache: {
@@ -3794,27 +3865,94 @@ console.log('Passed: full candidate cache reuse requires a Shopping signals obse
     };
     quereeMessagingContext.inspectResults = inspectBundled;
     const sender = {
-        tabId: 17, tabURL: 'https://www.google.com/search?q=sender', windowId: 99,
+        tabId: 17, url: 'https://www.google.com/search?q=sender', windowId: 99,
     };
     let messageResult;
-    const inspection = quereeMessageListener({
+    const request = {
         what: 'inspectResults', items: [ bundledItem ], batchId: 'sender-window-batch',
         tabId: 99, sourceTabId: 99, windowId: 99, sourceWindowId: 99,
         tabURL: 'https://spoof.example/', sourceURL: 'https://spoof.example/',
-    }, sender, result => { messageResult = result; });
+    };
+    await quereeMessageListener(request, sender, result => { messageResult = result; });
+    assert.equal(messageResult[0].reasons[0].kind, 'source_changed');
+    assert.equal(queued.length, 1, 'A stale port URL must not admit work for the new search');
+    sender.url = 'https://www.google.com/search?q=current';
+    const inspection = quereeMessageListener(request, sender, result => { messageResult = result; });
     await new Promise(resolve => setTimeout(resolve, 0));
-    assert.deepEqual(tabLookups, [ sender.tabId ]);
+    assert.deepEqual(tabLookups, [ sender.tabId, sender.tabId ]);
     assert.equal(queued.length, 2);
     assert.equal(queued[1].sourceTabId, sender.tabId);
     assert.equal(queued[1].sourceWindowId, 23, 'Inspection uses the source tab window, not a supplied window ID');
     assert.equal(bundledContext.sourceStates.get(sender.tabId).pageURL,
-        'https://www.google.com/search?q=current', 'Use the live tab URL, not the stale port URL');
+        sender.url, 'The live tab URL must agree with the message sender URL');
     queued[1].resolve({ ...queued[1].item, verdict: 'candidate' });
     await inspection;
     assert.equal(messageResult[0].id, bundledItem.id);
     assert.equal(messageResult[0].verdict, 'candidate');
 }
 console.log('Passed: actual message handler resolves inspection tab/window and search URL from sender identity');
+
+{
+    const f = resultPresentationFixture({ names: [ 'category-restart' ] });
+    const controlsRead = [];
+    const notifications = [];
+    let storageChanged;
+    const searchURL = 'https://www.google.com/search?q=birds';
+    const context = {
+        ...bundledContext,
+        sourceAdmissions: new Map(), sourceStates: new Map(), sourceJobs: new Map(),
+        maxSimultaneousInspections: 8,
+        µb: { isReadyPromise: Promise.resolve(), hiddenSettings: {}, userSettings: {
+            quereeEnabled: true, quereePersonalCategories: [],
+            quereeExcludeAdvertisingSignals: true, quereeExcludeShoppingSignals: true,
+            quereeIncludeCommercialCorporate: false,
+        } },
+        sourceDecision: (_url, controls) => {
+            controlsRead.push(controls.commercial_corporate);
+            return controls.commercial_corporate ? { categories: [ 'commercial_corporate' ] } : {
+                categories: [ 'commercial_corporate' ], verdict: 'exclude',
+                reasons: [ { kind: 'source_category', category: 'commercial_corporate' } ],
+            };
+        },
+        decisionCache: { getObservation: async () => ({ verdict: 'candidate', shopping_signals: false }) },
+        browser: {
+            storage: { onChanged: { addListener: listener => { storageChanged = listener; } } },
+            tabs: {
+                get: async id => ({ id, windowId: 1, url: searchURL }),
+                query: async () => [ { id: 1 } ],
+                sendMessage: async (_id, message) => {
+                    notifications.push(message);
+                    f.onMessage(message);
+                },
+            },
+        },
+    };
+    const { inspectResults: inspect, notifyEnabledChanged: notify } = vm.runInNewContext(
+        controller.slice(controller.indexOf('function settings()'), controller.indexOf('async function sha256(')) +
+        controller.slice(controller.indexOf('async function notifyEnabledChanged('), controller.indexOf('async function refreshProfile(')) +
+        controller.slice(controller.indexOf('browser.storage.onChanged.addListener('), controller.indexOf('\nonBroadcast(message =>')) +
+        controller.slice(controller.indexOf('export async function inspectResults('), controller.indexOf('export function isInspectionTab('))
+            .replace(/^export /gm, '') + ';({ inspectResults, notifyEnabledChanged })', context);
+    f.context.vAPI.messaging.send = (_channel, request) => inspect(1, request.items, request.batchId, searchURL);
+    await notify(true);
+    await f.scan();
+    assert.equal(f.context.recorded.get(f.items[0].url).verdict, 'exclude');
+    assert.equal(f.context.selectorReasons.has('#category-restart'), true);
+    Object.assign(f.context, { paginationAuto: false, paginationTarget: 30, paginationNext: 'next-page', paginationSource: 'same-search' });
+    context.µb.userSettings.quereeIncludeCommercialCorporate = true;
+    storageChanged({ quereeIncludeCommercialCorporate: { oldValue: false, newValue: true } }, 'local');
+    await new Promise(resolve => setImmediate(resolve));
+    await f.context.stylesheetOperation;
+    assert.equal(notifications.find(message => message.sourceControlsChanged)?.what, 'quereeSettingsChanged');
+    assert.deepEqual(controlsRead, [ false, true ], 'Restarted inspection rereads the actual controller source controls');
+    assert.equal(f.context.recorded.get(f.items[0].url).verdict, 'candidate');
+    assert.equal(f.styles.size, 0, 'A changed source control releases the old hide without reloading the page');
+    assert.equal(f.context.paginationAuto, false, 'A source-control restart must not undo Stop loading');
+    assert.equal(f.context.paginationTarget, 30);
+    assert.equal(f.context.paginationNext, 'next-page');
+    assert.equal(f.context.paginationSource, 'same-search');
+}
+console.log('Passed: actual source-control storage notifications restart classification without unpausing pagination');
 
 const sourceCode = controller.slice(
     controller.indexOf('function sourceDecision('),
@@ -4478,7 +4616,7 @@ console.log('Passed: sponsored links exclude while ordinary Spotify and newslett
         .then(() => { loadFinished = true; });
     const context = {
         ...bundledContext,
-        sourceStates: new Map(), sourceJobs: new Map(),
+        sourceAdmissions: new Map(), sourceStates: new Map(), sourceJobs: new Map(),
         policyGeneration: 0,
         settings: () => ({ personalCategories: [], enabled: true, simultaneousInspections: 2, sourceControls: {} }),
         loadEngine: () => sharedLoad,

@@ -1360,7 +1360,7 @@
             requireSingleDomain = message.requireSingleDomain === true;
             excludeAdvertisingSignals = message.excludeAdvertisingSignals !== false;
             excludeShoppingSignals = message.excludeShoppingSignals !== false;
-            if ( categoriesChanged && wasEnabled ) { stop(); }
+            if ( (categoriesChanged || message.sourceControlsChanged === true) && wasEnabled ) { stop(); }
             syncSearchMode();
             if ( changed && wasEnabled && enabled ) { refreshCharacteristic(); }
             return;

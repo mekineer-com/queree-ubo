@@ -6,6 +6,8 @@
 
 */
 
+/* globals browser */
+
 import {
     clearDecisionCache,
     getDecisionCacheState,
@@ -48,14 +50,17 @@ const onMessage = function(request, sender, callback) {
         if ( extensionPage === false ) { return vAPI.messaging.UNHANDLED; }
         return µb.isReadyPromise.then(async ( ) => {
             const previous = µb.userSettings.quereePersonalCategories;
+            let categories;
             try {
-                const categories = validatePersonalCategories(request.categories);
+                categories = validatePersonalCategories(request.categories);
                 // Await the native storage write before confirming the editor save.
                 µb.userSettings.quereePersonalCategories = categories;
-                await vAPI.storage.set({ quereePersonalCategories: categories });
+                await browser.storage.local.set({ quereePersonalCategories: categories });
                 callback({ categories });
             } catch (reason) {
-                µb.userSettings.quereePersonalCategories = previous;
+                if ( µb.userSettings.quereePersonalCategories === categories ) {
+                    µb.userSettings.quereePersonalCategories = previous;
+                }
                 callback({ error: reason.message });
             }
         });
@@ -68,8 +73,9 @@ const onMessage = function(request, sender, callback) {
         return inspectResults(
             sender.tabId,
             request.items,
-            request.batchId
-        ).then(callback);
+            request.batchId,
+            sender.url
+        ).then(callback, ( ) => callback());
     case 'setContributionConsent':
         if ( extensionPage === false ) { return vAPI.messaging.UNHANDLED; }
         return setContributionConsent(request.consent).then(callback, ( ) => callback());
