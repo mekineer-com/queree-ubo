@@ -428,10 +428,11 @@ console.log('Passed: native reinjection respects supported URLs and shutdown rej
 console.log('Passed: startup settings retry once and cannot overwrite a newer notification');
 {
     const firefoxFixture = readFileSync(root + '/test/queree/run-firefox.mjs', 'utf8');
-    const helperStart = sourcePosition(firefoxFixture, 'function replaceOnce(');
-    const helperEnd = sourcePosition(firefoxFixture, '\n}', helperStart) + '\n}'.length;
+    const fixtureHelpers = readFileSync(root + '/tools/queree-fixture-sources.mjs', 'utf8');
+    const helperStart = sourcePosition(fixtureHelpers, 'function replaceOnce(');
+    const helperEnd = sourcePosition(fixtureHelpers, '\n}', helperStart) + '\n}'.length;
     const replaceOnce = vm.runInNewContext(
-        firefoxFixture.slice(helperStart, helperEnd) + ';replaceOnce'
+        fixtureHelpers.slice(helperStart, helperEnd) + ';replaceOnce'
     );
     const rewrite = firefoxFixture.slice(sourcePosition(firefoxFixture, '    const fixtureScope = replaceOnce(results,'),
         sourcePosition(firefoxFixture, '    await writeFile(resultsPath, fixtureResults);'));
@@ -554,10 +555,14 @@ const collectCode=source.slice(
 );
 const statusSelector = '.queree-unresolved, .queree-characteristic';
 function resultElement(tagName, text = '', selectors = []) {
+    let textNode = { textContent: text };
     return {
         tagName: tagName.toUpperCase(), children: [], dataset: {},
         get textContent() { return text + this.children.map(child => child.textContent).join(''); },
-        set textContent(value) { text = value; this.children = []; },
+        set textContent(value) { text = value; textNode = { textContent: value }; this.children = []; },
+        get firstChild() { return text ? textNode : this.children[0] || null; },
+        get lastElementChild() { return this.children.at(-1) || null; },
+        setAttribute(name, value) { this[name] = value; },
         matches(selector) {
             return selector.split(',').some(part => {
                 const value = part.trim();
@@ -614,7 +619,7 @@ const headings=rawURLs.map(href=>{
 headings.push({closest:()=>({href:'https://not-a-result.example/',closest:()=>null})});
 const context={
     document:{querySelectorAll:()=>headings,querySelector:()=>null},
-    location:new URL('https://www.google.com/search?q=test'),processed:new WeakSet(),URL,Date,
+    location:new URL('https://www.google.com/search?q=test'),processed:new WeakMap(),URL,Date,
 };
 vm.createContext(context);
 const results=vm.runInContext('(function(){'+collectCode+';return collect()})()',context);
@@ -660,7 +665,7 @@ const bingHeadings=[bingRedirect,bingURLs[1],bingURLs[2],malformedBingRedirect].
 bingHeadings.push({querySelector:()=>null});
 const bingResults=vm.runInNewContext('(function(){'+collectCode+';return collect()})()',{
     document:{querySelectorAll:()=>bingHeadings,querySelector:()=>null},
-    location:new URL('https://www.bing.com/search?q=test'),processed:new WeakSet(),URL,Date,
+    location:new URL('https://www.bing.com/search?q=test'),processed:new WeakMap(),URL,Date,
     atob,TextDecoder,Uint8Array,
 });
 assert.deepEqual(Array.from(bingResults,x=>x.url),[
@@ -694,7 +699,7 @@ const sourceStatus=(title,text,pathname='/search',noResults=/no results found fo
     }
 );
 assert.equal(sourceStatus('Google','No results found for this query'),'no_results');
-assert.equal(sourceStatus('Google','Our systems detected unusual traffic'),'challenge');
+assert.equal(sourceStatus('Google','Our systems detected unusual traffic','/sorry/index'),'challenge');
 assert.equal(sourceStatus('Google','Unexpected page'),'unrecognized_markup');
 assert.equal(sourceStatus(
     'Bing', 'There are no results for this query', '/search',
@@ -870,7 +875,7 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
             },
         },
         location: new URL(`https://www.${google ? 'google' : 'bing'}.com/search?q=test`),
-        processed: new WeakSet(), URL, Date,
+        processed: new WeakMap(), URL, Date,
     };
     vm.createContext(context);
     const { collect, resultTitle } = vm.runInContext(
@@ -900,7 +905,7 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
     const assertCleanTitle = () => {
         assert.equal(heading.textContent, originalText + label.textContent);
         assert.equal(resultTitle(heading), title);
-        context.processed = new WeakSet();
+        context.processed = new WeakMap();
         const [ recollected ] = collect();
         assert.equal(recollected.result_title, title, 'Recollection never includes status metadata');
         assert.equal(heading.querySelector(statusSelector), label, 'Title extraction leaves the live label intact');
@@ -929,7 +934,7 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
     assert.equal(heading.querySelector(statusSelector), null, 'A later pass removes the label');
     assert.equal(heading.textContent, originalText);
     assert.deepEqual(heading.children, originalChildren);
-    context.processed = new WeakSet();
+    context.processed = new WeakMap();
     assert.equal(collect()[0].result_title, title);
     for ( const [ kind, setting ] of [
         [ 'advertising', 'excludeAdvertisingSignals' ],
@@ -992,7 +997,7 @@ const exclusionLabel = vm.runInNewContext(source.slice(
 for ( const [ kind, expected ] of [
     [ 'advertising', 'Advertising' ], [ 'search_advertising', 'Ad result' ],
     [ 'affiliate_link', 'Affiliate links' ],
-    [ 'paid_promotion', 'Paid promotion' ],
+    [ 'malware', 'Malware' ],
     [ 'commercial_store', 'Shopping' ], [ 'adult_domain', 'Adult content' ],
 ] ) {
     const item = { sourceReasons: [ { kind: 'search_advertising' } ] };
@@ -1066,7 +1071,8 @@ function resultPresentationFixture({
 } = {}) {
     const items = names.map(id => {
         const heading = resultElement('h3');
-        return { id, url: `https://personal.example/${id}`, anchor: { id }, heading };
+        const url = `https://personal.example/${id}`;
+        return { id, url, sourceHref: url, anchor: { id, href: url }, heading };
     });
     const styles = new Set(oldRules ? [ 'old hide' ] : []);
     const applied = [];
@@ -1090,7 +1096,7 @@ function resultPresentationFixture({
         selectorReasons: new Map(oldRules ? [ [ '#old', 'Excluded by Quer.ee' ] ] : []),
         exclusionStylesheets: new Map(oldRules ? [ [ 'old hide', 'old mark' ] ] : []),
         appliedStylesheets: new Set(styles),
-        processed: new WeakSet(),
+        processed: new WeakMap(),
         document: {
             documentElement: { removeAttribute() {} },
             querySelectorAll: () => items.flatMap(item => item.heading.querySelectorAll(statusSelector)),
@@ -1098,8 +1104,8 @@ function resultPresentationFixture({
         },
         selectorsForExcludedResult: anchor => [ `#${anchor.id}` ],
         collect: () => items.filter(item => {
-            if ( context.processed.has(item.anchor) ) { return false; }
-            context.processed.add(item.anchor);
+            if ( context.processed.get(item.anchor) === item.anchor.href ) { return false; }
+            context.processed.set(item.anchor, item.anchor.href);
             return true;
         }),
         stylesheetOperation: Promise.resolve(), stylesheetOperationsPending: 0,
@@ -1215,7 +1221,7 @@ function resultPresentationFixture({
     assert.equal(f.context.status.textContent, '1 of 2 results inspected.');
     await clock.advance(800);
     assert.equal(f.context.status.textContent, '1 of 2 results inspected...');
-    await f.context.toggle.click();
+    await f.context.toggle.click({ isTrusted: true });
     assert.equal(f.context.status.textContent, '1 excluded, 0 unresolved (still checking)',
         'A manual visibility toggle briefly shows the current summary');
     assert.equal(f.context.toggle.disabled, false);
@@ -1238,7 +1244,8 @@ function resultPresentationFixture({
     assert.equal(f.context.status.textContent, '1 excluded, 0 unresolved');
     assert.equal(f.context.recorded.get(f.items[0].url).cached, true);
 
-    f.items.push({ id: 'new', url: 'https://personal.example/new', anchor: {}, heading: resultElement('h3') });
+    f.items.push({ id: 'new', url: 'https://personal.example/new', sourceHref: 'https://personal.example/new',
+        anchor: { id: 'new', href: 'https://personal.example/new' }, heading: resultElement('h3') });
     const next = f.scan();
     await new Promise(resolve => setImmediate(resolve));
     const cached = f.replies.shift();
@@ -1253,7 +1260,8 @@ function resultPresentationFixture({
     assert.equal(f.context.status.textContent, '1 excluded, 0 unresolved');
     assert.equal(f.context.progressTimer, undefined);
 
-    f.items.push({ id: 'slow', url: 'https://personal.example/slow', anchor: {}, heading: resultElement('h3') });
+    f.items.push({ id: 'slow', url: 'https://personal.example/slow', sourceHref: 'https://personal.example/slow',
+        anchor: { id: 'slow', href: 'https://personal.example/slow' }, heading: resultElement('h3') });
     const slow = f.scan();
     await new Promise(resolve => setImmediate(resolve));
     const pending = f.replies.shift();
@@ -1293,7 +1301,10 @@ for ( const background of [ 'unchecked', 'checking', 'paused' ] ) {
         document:{createElement(tag){
             return Object.assign(resultElement(tag),{
                 setAttribute(name,value){this[name]=value;},
-                addEventListener(_name,listener){this.click=listener;},
+                addEventListener(_name,listener){this.click=async event=>{
+                    listener(event);
+                    await new Promise(resolve=>setImmediate(resolve));
+                };},
             });
         }},
         vAPI:{messaging:{send:async()=>context.mobileInspection}},
@@ -1307,7 +1318,7 @@ for ( const background of [ 'unchecked', 'checking', 'paused' ] ) {
     if ( background === 'paused' ) {
         assert.match(context.mobileHelp.textContent,/set dom.suspend_inactive.enabled to false/);
     }
-    await context.mobileQ.click();
+    await context.mobileQ.click({ isTrusted: true });
     assert.deepEqual(copied,[context.backgroundSettingsURL],'The same Q copies the filtered settings address');
     assert.match(context.mobileHelp.textContent,/Settings address copied/);
     assert.match(context.mobileHelp.textContent,/set dom.suspend_inactive.enabled to false/,
@@ -1322,7 +1333,7 @@ for ( const background of [ 'unchecked', 'checking', 'paused' ] ) {
     assert.equal(context.mobileHelp.hidden,true,'A successful timer dismisses setup without a confirmation tap');
     ui.setMobileInspection({mobile:true,tabsReady:true,background:'paused',ready:false});
     context.navigator.clipboard.writeText=async()=>{throw Error('Clipboard unavailable');};
-    await context.mobileQ.click();
+    await context.mobileQ.click({ isTrusted: true });
     assert.ok(context.mobileHelp.textContent.includes(context.backgroundSettingsURL));
     assert.doesNotMatch(context.mobileHelp.textContent,/Settings address copied/);
     context.enabled=true;
@@ -1347,7 +1358,7 @@ for ( const background of [ 'unchecked', 'checking', 'paused' ] ) {
     await ui.retryMobileInspection();
     assert.equal(automatic,1,'Ordinary loads and tab switches retain the pass');
     context.navigator.clipboard.writeText=async value=>{copied.push(value);};
-    await context.mobileQ.click();
+    await context.mobileQ.click({ isTrusted: true });
     assert.equal(automatic,2,'A green Q can be tapped for a genuine manual retest');
 }
 console.log('Passed: amber Q copies setup instructions, tolerates denied clipboard and turns green automatically');
@@ -1372,8 +1383,10 @@ for ( const ready of [ false, true ] ) {
     context.recorded.set(items[0].url, { verdict: 'exclude', reasons: [ { kind: 'malware' } ] });
     await fixture.addExclusionSelectors([ [ '#gone', 'Advertising' ] ]);
     await fixture.addExclusionSelectors([ [ '#current', 'Malware' ] ]);
+    assert.equal(context.exclusionStylesheets.size, 2, 'The per-sheet bound splits rather than drops exclusions');
+    await fixture.refreshCharacteristic(false);
     assert.deepEqual([...context.selectorReasons.keys()], [ '#current' ],
-        'Hitting the bound rebuilds from current results instead of discarding a new exclusion');
+        'Presentation refresh rebuilds from current results instead of discarding a new exclusion');
     assert.equal(context.hidingUnavailable, false);
     const previousApplies = applied.length;
     await fixture.refreshCharacteristic(false);
@@ -1567,7 +1580,7 @@ console.log('Passed: Shopping signals toggles reuse software/offer observations 
 {
     const reasons = {
         ad: [ 'advertising' ], affiliate: [ 'affiliate_link' ],
-        paid: [ 'paid_promotion' ], search: [ 'search_advertising' ],
+        promotion: [ 'advertising' ], search: [ 'search_advertising' ],
         shop: [ 'commercial_store' ], scam: [ 'scam' ], adult: [ 'adult_domain' ],
         malware: [ 'malware' ], bank: [ 'source_category' ],
         mixed: [ 'advertising', 'commercial_store', 'scam' ],
@@ -1592,7 +1605,7 @@ console.log('Passed: Shopping signals toggles reuse software/offer observations 
             await context.stylesheetOperation;
             const expected = Object.keys(reasons).filter(name =>
                 [ 'scam', 'adult', 'malware', 'bank', 'mixed', 'unknown', 'empty' ].includes(name) ||
-                (advertising && [ 'ad', 'affiliate', 'paid', 'search', 'optional' ].includes(name)) ||
+                (advertising && [ 'ad', 'affiliate', 'promotion', 'search', 'optional' ].includes(name)) ||
                 (shopping && [ 'shop', 'optional' ].includes(name)));
             assert.deepEqual([...context.selectorReasons.keys()], expected.map(name => `#${name}`));
             assert.equal(context.selectorReasons.get('#mixed'), advertising ? 'Advertising' : shopping ? 'Shopping' : 'Fake store / scam');
@@ -1678,7 +1691,10 @@ console.log('Passed: personal category marker labels escape quotes, backslashes 
 }
 console.log('Passed: oversized explanations fall back to bounded generic markers without losing hiding');
 for ( const [ requireSingleDomain, maxSelectors ] of [ [ false, 256 ], [ true, 256 ], [ true, 1 ] ] ) {
-    const fixture = resultPresentationFixture({ requireSingleDomain, maxSelectors, oldRules: true });
+    const fixture = resultPresentationFixture({ requireSingleDomain, maxSelectors, oldRules: true,
+        names: [ `measured${requireSingleDomain && maxSelectors === 1
+            ? 'x'.repeat(presentationLimits.maxExclusionCSSLength / 2) : ''}`, 'unknown', 'excluded' ],
+    });
     const { context, items, applied } = fixture;
     for ( const [ index, decision ] of [
         { verdict: 'candidate', single_domain: false }, { verdict: 'candidate' }, { verdict: 'exclude' },
@@ -1840,7 +1856,8 @@ console.log('Passed: a provisional marker becomes the completed exclusion reason
     const firstScan = fixture.scan();
     await flush();
     const later = {
-        id: 'later', url: 'https://personal.example/later', anchor: { id: 'later' },
+        id: 'later', url: 'https://personal.example/later', sourceHref: 'https://personal.example/later',
+        anchor: { id: 'later', href: 'https://personal.example/later' },
         heading: resultElement('h3'),
     };
     items.push(later);
@@ -1884,7 +1901,10 @@ for ( const refreshAlreadyRunning of [ false, true ] ) {
     assert.equal(presentationLimits.maxExcludedSelectors, 256, 'Exercise the real production selector limit');
     const fixture = resultPresentationFixture({
         oldRules: true,
-        names: Array.from({ length: presentationLimits.maxExcludedSelectors + 1 }, (_, i) => `nonmatch-${i}`),
+        // Batching handles 257 ordinary selectors; one oversized selector must still reject atomically.
+        names: Array.from({ length: presentationLimits.maxExcludedSelectors + 1 }, (_, i) =>
+            `nonmatch-${i}${i === presentationLimits.maxExcludedSelectors
+                ? 'x'.repeat(presentationLimits.maxExclusionCSSLength / 2) : ''}`),
     });
     const { context, items, styles, applied, onMessage } = fixture;
     for ( const item of items ) {
@@ -1964,7 +1984,7 @@ assert.match(inspectionBatch, /source\.generation !== sourceGeneration/);
 assert.match(inspectionBatch, /policyGeneration !== expectedPolicyGeneration/);
 assert.ok(
     sourcePosition(inspectionBatch, 'const staleReason = staleBatchReason();',
-        sourcePosition(inspectionBatch, 'decisionCache.get(')) <
+        sourcePosition(inspectionBatch, 'decisionCache.getObservation(')) <
     sourcePosition(inspectionBatch, 'pending = enqueue('),
     'Stale batches must be rejected after cache lookup and before tab creation'
 );
@@ -1982,11 +2002,14 @@ for ( const restoring of [ false, true ] ) {
         { id: 'done', url: 'https://personal.example/done', anchor: {} },
         { id: 'pending', url: 'https://personal.example/pending', anchor: {} },
     ];
-    const processed = new WeakSet();
+    const processed = new WeakMap();
     const recorded = new Map();
     const requests = [];
     let settle;
     const scanCode = source.slice(
+        source.indexOf('    function needsSingleDomainMeasurement('),
+        source.indexOf('    async function refreshCharacteristic(')
+    ) + source.slice(
         source.indexOf('    async function scan('),
         source.indexOf('    function stop(')
     );
@@ -2001,7 +2024,7 @@ for ( const restoring of [ false, true ] ) {
         isGoogleImages: () => false,
         collect: () => items.filter(item => {
             if ( processed.has(item.anchor) ) { return false; }
-            processed.add(item.anchor);
+            processed.set(item.anchor, item.anchor.href);
             return true;
         }),
         ensurePanel() {}, startProgress() {}, stopProgress() {}, updateStatus() {}, holdStatusSummary() {},
@@ -2059,13 +2082,13 @@ for ( const phase of [ 'preparation', 'reply', 'presentation' ] ) {
         paginationSource: undefined,
         maybeLoadMore() {}, renderPagination() {},
         mobileInspection: {mobile:false},
-        activeItems: new Map(), recorded: new Map(), processed: new WeakSet(),
+        activeItems: new Map(), recorded: new Map(), processed: new WeakMap(),
         rememberDecision: (item, decision) => { scanContext.recorded.set(item.url, decision); return false; },
         selectorReasons: new Map(), exclusionStylesheets: new Map(), appliedStylesheets: new Set(),
         isGoogleImages: () => false,
         collect: () => items.filter(item => {
             if ( scanContext.processed.has(item.anchor) ) { return false; }
-            scanContext.processed.add(item.anchor);
+            scanContext.processed.set(item.anchor, item.anchor.href);
             return true;
         }),
         ensurePanel() {}, updateStatus() {}, holdStatusSummary() {}, apply() {}, changeStylesheets() {},
@@ -2090,6 +2113,8 @@ for ( const phase of [ 'preparation', 'reply', 'presentation' ] ) {
         }) } },
     };
     const lifecycle = vm.runInNewContext(
+        source.slice(source.indexOf('    function needsSingleDomainMeasurement('),
+            source.indexOf('    async function refreshCharacteristic(')) +
         source.slice(source.indexOf('    async function scan('),
             source.indexOf('    function syncSearchMode(')) +
         source.slice(source.indexOf('    function onMessage('),
