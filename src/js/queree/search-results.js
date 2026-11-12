@@ -767,7 +767,7 @@
     function renderProgress() {
         if ( status === undefined || summaryTimer !== undefined ) { return; }
         status.textContent =
-            `Checking new results: ${progressCompleted} of ${progressTotal}` +
+            `${progressCompleted} of ${progressTotal} results inspected` +
             '.'.repeat(progressDots);
     }
 
@@ -782,19 +782,19 @@
         progressTimer = setTimeout(animateProgress, 400);
     }
 
-    function startProgress(total) {
+    function startProgress(items) {
         stopProgress();
-        progressCompleted = 0;
-        progressTotal = total;
+        progressCompleted = recorded.size;
+        progressTotal = new Set([ ...recorded.keys(), ...items.map(item => item.url) ]).size;
         progressDots = 0;
         // A quick cache reply can finish before the first visible tick.
         progressTimer = setTimeout(animateProgress, 400);
     }
 
-    function updateProgress(completed, total) {
+    function updateProgress() {
         if ( progressTimer === undefined ) { return; }
-        progressCompleted = completed;
-        progressTotal = total;
+        // Batch counters restart for each appended page; saved decisions cover the whole search.
+        progressCompleted = recorded.size;
     }
 
     function holdStatusSummary() {
@@ -1128,7 +1128,7 @@
             activeBatchId = batchId;
             activeItems.clear();
             for ( const item of freshItems ) { activeItems.set(item.id, item); }
-            startProgress(freshItems.length);
+            startProgress(freshItems);
             let decisions;
             let replyError = 'Background returned no decision';
             try {
@@ -1319,14 +1319,14 @@
                 ) {
                     if ( rememberDecision(item, decision) ) {
                         refreshCharacteristic(false);
-                        updateProgress(message.completed, message.total);
+                        updateProgress();
                         return;
                     }
                     const pendingSelectors = [];
                     apply(item, decision, pendingSelectors);
                     addExclusionSelectors(pendingSelectors).catch(( ) => { });
                 }
-                updateProgress(message.completed, message.total);
+                updateProgress();
             }
             return;
         }

@@ -1163,14 +1163,14 @@ function resultPresentationFixture({
     await clock.advance(399);
     assert.equal(f.context.status.textContent, 'Restoring results');
     await clock.advance(1);
-    assert.equal(f.context.status.textContent, 'Checking new results: 1 of 2.');
+    assert.equal(f.context.status.textContent, '1 of 2 results inspected.');
     await clock.advance(800);
-    assert.equal(f.context.status.textContent, 'Checking new results: 1 of 2...');
+    assert.equal(f.context.status.textContent, '1 of 2 results inspected...');
     await f.context.toggle.click();
     assert.equal(f.context.status.textContent, '1 excluded, 0 unresolved (still checking)');
     assert.equal(f.context.toggle.disabled, false);
     await clock.advance(2000);
-    assert.match(f.context.status.textContent, /^Checking new results: 1 of 2/);
+    assert.match(f.context.status.textContent, /^1 of 2 results inspected/);
     f.onMessage({ what: 'quereeInspectionProgress', batchId: request.batchId,
         completed: 2, total: 2,
         decision: { id: 'waiting', verdict: 'candidate', shopping_signals: false } });
@@ -1180,7 +1180,7 @@ function resultPresentationFixture({
     assert.equal(f.context.status.textContent, '1 excluded, 0 unresolved (still checking)',
         'Automatic result updates stay readable across animation ticks');
     await clock.advance(1);
-    assert.match(f.context.status.textContent, /^Checking new results: 2 of 2/);
+    assert.match(f.context.status.textContent, /^2 of 2 results inspected/);
     resolve([ decision, { id: 'waiting', verdict: 'candidate' } ]);
     await restored;
     assert.equal(f.context.toggle.disabled, false);
@@ -1210,9 +1210,22 @@ function resultPresentationFixture({
     assert.equal(f.context.status.textContent, '1 excluded, 0 unresolved',
         'A following batch does not immediately overwrite the completed summary');
     await clock.advance(1);
-    assert.match(f.context.status.textContent, /^Checking new results: 0 of 1/);
+    assert.match(f.context.status.textContent, /^3 of 4 results inspected/,
+        'A later page adds to the whole-search count instead of restarting at zero');
+    f.onMessage({ what: 'quereeInspectionProgress', batchId: pending.request.batchId,
+        completed: 1, total: 1, decision: { id: 'slow', verdict: 'candidate' } });
+    await clock.advance(400);
+    assert.match(f.context.status.textContent, /^4 of 4 results inspected/,
+        'A later batch completion cannot overwrite the cumulative total with its own size');
     pending.resolve([ { id: 'slow', verdict: 'candidate' } ]);
     await slow;
+
+    const duplicate = { url: f.items[0].url };
+    const extra = { url: 'https://personal.example/extra' };
+    f.context.startProgress([ duplicate, extra, extra ]);
+    assert.equal(f.context.progressCompleted, 4);
+    assert.equal(f.context.progressTotal, 5, 'Rechecks and duplicate links do not inflate the overall total');
+    f.context.stopProgress();
 }
 console.log('Passed: one restored panel, dots for pending work and no progress flash for quick cache hits');
 for ( const background of [ 'unchecked', 'checking', 'paused' ] ) {
@@ -1886,7 +1899,7 @@ assert.ok(
 console.log('Passed: stale batches cannot start new inspections');
 assert.match(
     source,
-    /Checking new results: \$\{progressCompleted\} of \$\{progressTotal\}/
+    /\$\{progressCompleted\} of \$\{progressTotal\} results inspected/
 );
 assert.match(source, /progressDots = \(progressDots \+ 1\) % 4/);
 assert.match(controller, /what: 'quereeInspectionProgress'/);
