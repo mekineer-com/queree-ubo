@@ -79,11 +79,12 @@ const explanationsOnly = process.argv.includes('--explanations-only');
 const shoppingOnly = process.argv.includes('--shopping-only');
 const malwareOnly = process.argv.includes('--malware-only');
 const retentionOnly = process.argv.includes('--retention-only');
+const personalOnly = process.argv.includes('--personal-only');
 const startupSettings = {
     ...(startupOnly ? { quereeEnabled: false } : {}),
     ...JSON.parse(process.env.QUEREE_TEST_STARTUP_SETTINGS || '{}'),
     ...(malwareOnly ? { selectedFilterLists: [], autoUpdate: false } : {}),
-    ...(retentionOnly ? { selectedFilterLists: [ 'adguard-generic', 'ublock-badware', 'urlhaus-1' ], autoUpdate: false } : {}),
+    ...(retentionOnly || personalOnly ? { selectedFilterLists: [ 'adguard-generic', 'ublock-badware', 'urlhaus-1' ], autoUpdate: false } : {}),
 };
 const inspectionCleanupAllowance = 10000;
 
@@ -518,6 +519,14 @@ const server = createServer((request, response) => {
         response.end(page(`<main id="search">
             <div class="MjjYud"><a href="${origin}/cache-page"><h3>Cache page</h3></a></div>
         </main>`, 'Cache fixture'));
+        return;
+    }
+    if ( request.url?.startsWith('/search-personal') ) {
+        const origin = `http://localhost:${server.address().port}`;
+        response.end(page(`<main id="search">
+            <div class="MjjYud" id="clean-result"><a href="${origin}/cache-page"><h3>Garden notebook</h3></a></div>
+            <div class="MjjYud" id="ad-result"><a href="${origin}/ad"><h3>Advertising page</h3></a></div>
+        </main>`, 'Personal categories fixture'));
         return;
     }
     if ( request.url?.startsWith('/search') ) {
@@ -1227,6 +1236,102 @@ async function runRetentionMode(endpoint, session, extensionURL, origin) {
         cached:cached.cached,shortcut:shortcut.shortcut,remainingTabs:0,remainingContainers:cleanup,uploads:contributionRequests.length}}));
 }
 
+async function runPersonalMode(endpoint, session, extensionURL, origin) {
+    const assert = (condition, detail) => { if ( !condition ) { throw Error(detail); } };
+    const ready = () => waitForValue(endpoint, session,
+        `return document.querySelector('#quereePersonalControls')?.disabled`, value => value === false, 60000);
+    const stateScript = `return {
+        status: document.querySelector('#queree-results-control span')?.textContent || '',
+        ad: getComputedStyle(document.querySelector('#ad-result')).display === 'none',
+        clean: getComputedStyle(document.querySelector('#clean-result')).display === 'none',
+        label: document.querySelector('#ad-result .queree-characteristic')?.textContent || '',
+    };`;
+    const settled = (excluded, label) => waitForValue(endpoint, session, stateScript,
+        state => state.status === `${excluded} excluded, 0 unresolved` &&
+            (label === undefined || state.label === label), 120000);
+    const editAside = async script => {
+        const current = await webdriverRequest(endpoint, `/session/${session}/window`);
+        const created = await webdriverRequest(endpoint, `/session/${session}/window/new`, { type: 'tab' });
+        await webdriverRequest(endpoint, `/session/${session}/window`, { handle: created.handle });
+        try {
+            await navigate(endpoint, session, `${extensionURL}/queree.html`);
+            await ready();
+            await execute(endpoint, session, script);
+            await waitForValue(endpoint, session,
+                `return document.querySelector('#quereePersonalStatus').textContent`,
+                value => value === 'Personal categories saved.');
+        } finally {
+            await fetch(`${endpoint}/session/${session}/window`, { method: 'DELETE' });
+            await webdriverRequest(endpoint, `/session/${session}/window`, { handle: current });
+        }
+    };
+    await configure(endpoint, session, extensionURL, { settings: { quereeSimultaneousInspections: 2 } });
+    await ready();
+    const name = 'Garden "notes" \\ pages';
+    await execute(endpoint, session, `
+        document.querySelector('#quereeAddCategory').click();
+        document.querySelector('#quereeCategoryName').value = ${JSON.stringify(name)};
+        document.querySelector('#quereeCategoryEntries').value = ${JSON.stringify(`${origin}/cache-page\n${origin}/ad`)};
+        document.querySelector('#quereePersonalEditor').requestSubmit();
+    `);
+    await waitForValue(endpoint, session, `return document.querySelector('#quereePersonalStatus').textContent`,
+        value => value === 'Personal categories saved.');
+    await execute(endpoint, session, `document.querySelector('#quereeAddCategory').click();
+        document.querySelector('#quereeCategoryName').value = 'Duplicate';
+        document.querySelector('#quereeCategoryEntries').value = ${JSON.stringify(`${origin}/ad`)};
+        document.querySelector('#quereePersonalEditor').requestSubmit();`);
+    await waitForValue(endpoint, session, `return document.querySelector('#quereePersonalStatus').textContent`,
+        value => value === `Page already in ${name}.`);
+    await execute(endpoint, session, `document.querySelector('#quereeCancelCategory').click();
+        document.querySelector('#quereePersonalList .queree-category-row:last-child input').click();`);
+    await waitForValue(endpoint, session, `return document.querySelector('#quereePersonalStatus').textContent`,
+        value => value === 'Personal categories saved.');
+
+    await navigate(endpoint, session, `${origin}/search-personal`);
+    const hidden = await settled(2);
+    assert(hidden.ad && hidden.clean && adVisits === 0 && cachePageVisits === 0,
+        `Personal hide opened pages: ${JSON.stringify({hidden,adVisits,cachePageVisits})}`);
+    await execute(endpoint, session, `document.querySelector('#queree-results-control button').click();`);
+    const marker = await waitForValue(endpoint, session,
+        `return getComputedStyle(document.querySelector('#ad-result'), '::before').content`,
+        value => value.includes('Garden') && value.includes('notes'));
+    await editAside(`document.querySelector('#quereePersonalList .queree-category-row:last-child input').click();`);
+    const shown = await settled(0, 'Advertising');
+    assert(shown.ad === false && shown.clean === false && adVisits === 1 && cachePageVisits === 1,
+        `Personal show lost inspection evidence: ${JSON.stringify({shown,adVisits,cachePageVisits})}`);
+    await editAside(`document.querySelector('#quereePersonalList .queree-category-row:last-child input').click();`);
+    await settled(2);
+    await editAside(`document.querySelector('#quereePersonalList .queree-category-row:last-child input').click();`);
+    await settled(0, 'Advertising');
+    await navigate(endpoint, session, `${origin}/search-personal?reload=1`);
+    const cached = await settled(0, 'Advertising');
+    assert(adVisits === 1 && cachePageVisits === 1,
+        `Category edits or reload repeated inspections: ${JSON.stringify({adVisits,cachePageVisits})}`);
+    await editAside(`document.querySelector('#quereePersonalList .queree-category-row:last-child .queree-category-delete').click();`);
+    const removed = await settled(1);
+    assert(removed.ad && removed.clean === false && adVisits === 1 && cachePageVisits === 1,
+        'Deleting the override did not restore the cached Advertising exclusion');
+    await navigate(endpoint, session, `${origin}/search-community`);
+    await waitForValue(endpoint, session,
+        `return document.querySelector('#queree-results-control span')?.textContent`,
+        value => value === '0 excluded, 0 unresolved');
+    await editAside(`document.querySelector('#quereePersonalList .queree-category-row:first-child input').click();`);
+    await waitForValue(endpoint, session,
+        `return document.querySelector('#queree-results-control span')?.textContent`,
+        value => value === '2 excluded, 0 unresolved');
+    assert(communityVisits === 0, 'Internal Social opened inspection pages');
+    await navigate(endpoint, session, `${extensionURL}/queree.html`);
+    const cleanup = await execute(endpoint, session, `return Promise.all([
+        browser.tabs.query({hidden:true}),
+        browser.storage.local.get('quereeInspectionCookieStoreIds'),
+    ]).then(([tabs,state])=>({tabs:tabs.length,containers:(state.quereeInspectionCookieStoreIds || []).length}));`);
+    assert(cleanup.tabs === 0 && cleanup.containers === 0 &&
+        contributionRequests.length === 0 && exclusionRequests.length === 0,
+        `Personal fixture leaked resources or uploaded: ${JSON.stringify(cleanup)}`);
+    console.log(JSON.stringify({passed:true,personal:{hidden,shown,cached,removed,marker,
+        adVisits,cachePageVisits,communityVisits,cleanup,uploads:contributionRequests.length}}));
+}
+
 await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', resolve);
@@ -1238,7 +1343,7 @@ console.error('Firefox fixture: work directory', work);
 try {
     execFileSync('unzip', [ '-q', sourceXPI, '-d', extension ]);
     await verifyFixtureSources(root, extension);
-    if ( startupOnly || malwareOnly || retentionOnly || process.env.QUEREE_TEST_STARTUP_SETTINGS !== undefined ) {
+    if ( startupOnly || malwareOnly || retentionOnly || personalOnly || process.env.QUEREE_TEST_STARTUP_SETTINGS !== undefined ) {
         const startupPath = resolve(extension, 'js/start.js');
         const startup = await readFile(startupPath, 'utf8');
         await writeFile(startupPath,
@@ -1485,6 +1590,8 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         const final = await readState();
         verify(final);
         console.log(JSON.stringify({ passed: true, startup: { initial, final, observedSeconds: 60 } }));
+    } else if ( personalOnly ) {
+        await runPersonalMode(endpoint, session, extensionURL, `http://localhost:${server.address().port}`);
     } else if ( retentionOnly ) {
         await configure(endpoint, session, extensionURL, { settings: { quereeSimultaneousInspections: 1 } });
         await runRetentionMode(endpoint, session, extensionURL, `http://localhost:${server.address().port}`);
