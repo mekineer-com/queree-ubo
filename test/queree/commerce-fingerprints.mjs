@@ -192,6 +192,7 @@ for ( const [ softwareDetections, activeCommerce, expected ] of [
     [ [], [ 'add-to-cart' ], false ],
     [ [], [ 'merchant-offer', 'add-to-cart' ], true ],
     [ [ software ], [ 'merchant-offer', 'add-to-cart-api' ], true ],
+    [ [], [ 'merchant-offer', 'add-to-cart', 'merchant-purchase' ], true ],
 ] ) {
     detections = softwareDetections;
     state.activeCommerce = activeCommerce;
@@ -201,11 +202,12 @@ for ( const [ softwareDetections, activeCommerce, expected ] of [
     const shopping_evidence = {
         software: softwareDetections.includes(software),
         product_offer: activeCommerce.includes('merchant-offer'),
-        purchase: activeCommerce.some(signal => [ 'add-to-cart', 'add-to-cart-api' ].includes(signal)),
+        purchase: activeCommerce.includes('merchant-purchase'),
     };
     assert.deepEqual(JSON.parse(JSON.stringify(observation)), {
         kind: 'shopping_signals', shopping_signals: expected,
         shopping_evidence,
+        sponsored_links: [],
     });
     const shared = contributionObservation({
         url, verdict: 'candidate', observed_at: new Date(1000).toISOString(),

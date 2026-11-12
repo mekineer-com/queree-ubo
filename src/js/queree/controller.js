@@ -639,13 +639,6 @@ async function commerceDecision(job, navigationId, url) {
         job.loaded !== true
     ) { return; }
     if ( state?.url !== url ) { return { kind: 'stale_observation' }; }
-    if ( state.sponsoredLinks.length !== 0 ) {
-        return {
-            kind: 'affiliate_link',
-            relation: 'sponsored',
-            links: state.sponsoredLinks,
-        };
-    }
     let detections;
     try {
         detections = detect(commerceFingerprints, {
@@ -679,15 +672,14 @@ async function commerceDecision(job, navigationId, url) {
     const shoppingEvidence = {
         software: selectCommerceDetection(detections) !== undefined,
         product_offer: state.activeCommerce.includes('merchant-offer'),
-        purchase: state.activeCommerce.some(signal =>
-            signal === 'add-to-cart' || signal === 'add-to-cart-api'
-        ),
+        purchase: state.activeCommerce.includes('merchant-purchase'),
     };
     return {
         kind: 'shopping_signals',
         shopping_signals: shoppingEvidence.software || shoppingEvidence.product_offer ||
             listedSourceDomainReasons(url, shoppingDomainLists).length !== 0,
         shopping_evidence: shoppingEvidence,
+        sponsored_links: state.sponsoredLinks,
     };
 }
 
@@ -778,17 +770,22 @@ async function completed(job, navigationId) {
     }
     const commerce = await commerceDecision(job, navigationId, url);
     if ( job.finished || job.navigationId !== navigationId || job.recovery !== recovery ) { return; }
-    if ( commerce?.kind === 'affiliate_link' ) {
-        finish(job, record(job, 'exclude', [ commerce ]));
-        return;
-    }
     if ( commerce?.kind === 'shopping_signals' ) {
         job.shoppingSignals = commerce.shopping_signals;
         job.shoppingEvidence = commerce.shopping_evidence;
+        const reasons = [];
+        if ( commerce.sponsored_links.length !== 0 ) {
+            reasons.push({
+                kind: 'affiliate_link', relation: 'sponsored', links: commerce.sponsored_links,
+            });
+        }
         if ( commerce.shopping_evidence.product_offer && commerce.shopping_evidence.purchase ) {
-            finish(job, record(job, 'exclude', [ {
+            reasons.push({
                 kind: 'commercial_store', rule: 'product-offer-and-purchase',
-            } ]));
+            });
+        }
+        if ( reasons.length !== 0 ) {
+            finish(job, record(job, 'exclude', reasons));
             return;
         }
     } else if ( commerce !== undefined ) {

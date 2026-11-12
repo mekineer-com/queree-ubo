@@ -130,7 +130,7 @@ const scriptletFiltering=readFileSync(root + '/src/js/scriptlet-filtering.js','u
 const inspectionContext=readFileSync(root + '/src/js/queree/inspection-context.js','utf8');
 const inspectionHistory=readFileSync(root + '/src/js/queree/inspection-history.js','utf8');
 const startup=readFileSync(root + '/src/js/start.js','utf8');
-assert.equal(decisionPolicyRevision, 'queree-policy-29');
+assert.equal(decisionPolicyRevision, 'queree-policy-30');
 assert.deepEqual(communityDomains, [
     'askubuntu.com', 'facebook.com', 'linkedin.com', 'mathoverflow.net',
     'quora.com', 'reddit.com', 'serverfault.com', 'stackapps.com',
@@ -3001,7 +3001,9 @@ for ( const targetURL of [ url, 'https://ordinary.example/article' ] ) {
         let commerceCalls = 0;
         checked.state.commerce = async () => {
             commerceCalls += 1;
-            return { kind, shopping_signals: true,
+            return { kind: kind === 'affiliate_link' ? 'shopping_signals' : kind,
+                sponsored_links: kind === 'affiliate_link' ? [ 'https://merchant.example/paid' ] : [],
+                shopping_signals: true,
                 shopping_evidence: { software: true, product_offer: false, purchase: false } };
         };
         await checked.hooks.completed(checked.job, 1);
@@ -3088,7 +3090,7 @@ for ( const category of [ 'public_interest_organization', 'government_education'
         });
         state.commerce = async () => ({
             kind: 'shopping_signals', shopping_signals: shopping_evidence.software || shopping_evidence.product_offer,
-            shopping_evidence,
+            shopping_evidence, sponsored_links: [],
         });
         await hooks.completed(job, 1);
         await clock.advance(0);
@@ -4473,7 +4475,6 @@ const broadDom = detect(
 assert.equal(broadDom.some(item => item.name === 'SummerCart'), false);
 console.log('Passed: upstream commerce fingerprints require concrete artifacts');
 assert.match(commerceProbe, /a\[href\]\[rel~="sponsored"\]/);
-assert.match(controller, /commerce\?\.kind === 'affiliate_link'/);
 console.log('Passed: declared sponsored links are page-level affiliate evidence');
 
 const commercialDomains = url => listedDomainReasons(
@@ -4567,7 +4568,7 @@ console.log('Passed: shopping software observation ignores generic cart evidence
         probe.url = listedURL;
         probe.html = '';
         probe.sponsoredLinks = [];
-        probe.activeCommerce = purchase ? [ 'merchant-offer', 'add-to-cart' ] : [];
+        probe.activeCommerce = purchase ? [ 'merchant-offer', 'add-to-cart', 'merchant-purchase' ] : [];
         const { hooks, job, clock, state, results } = recoveryFixture(listedURL);
         Object.assign(job, { rootHeaders: {}, setCookies: [] });
         state.commerce = observe;
@@ -4579,6 +4580,16 @@ console.log('Passed: shopping software observation ignores generic cart evidence
         assert.equal(job.shoppingEvidence.purchase, purchase);
         assert.equal(results[0].reasons[0]?.kind, purchase ? 'commercial_store' : undefined);
     }
+    probe.sponsoredLinks = [ 'https://sponsor.example/offer' ];
+    const { hooks, job, clock, state, results } = recoveryFixture(listedURL);
+    Object.assign(job, { rootHeaders: {}, setCookies: [] });
+    state.commerce = observe;
+    await hooks.completed(job, 1);
+    await clock.advance(0);
+    assert.deepEqual(Array.from(results[0].reasons, reason => reason.kind),
+        [ 'affiliate_link', 'commercial_store' ]);
+    assert.equal(job.shoppingSignals, true, 'Sponsored links do not discard shopping evidence');
+    assert.equal(job.shoppingEvidence.purchase, true);
 }
 console.log('Passed: sponsored links exclude while ordinary Spotify and newsletter links remain candidates');
 

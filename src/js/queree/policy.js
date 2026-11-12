@@ -10,5 +10,5 @@
 
 */
 
-// Recheck observations that Android's automatic scriptlets may have altered.
-export const decisionPolicyRevision = 'queree-policy-29';
+// Recheck shopping observations made with empty prices or unrelated frame carts.
+export const decisionPolicyRevision = 'queree-policy-30';

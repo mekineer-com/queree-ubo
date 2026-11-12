@@ -13,9 +13,9 @@
     const htmlLimit = 512 * 1024;
     const itemLimit = 256;
     const valueLimit = 2048;
-    const queryAll = function*(selector, limit = Infinity) {
+    const queryAll = function*(selector, limit = Infinity, scopes = roots) {
         let count = 0;
-        for ( const root of roots ) {
+        for ( const root of scopes ) {
             for ( const element of root.querySelectorAll(selector) ) {
                 if ( count++ === limit ) { return; }
                 yield element;
@@ -42,6 +42,9 @@
         return true;
     };
 
+    const commerceRoots = roots.filter(root => visible(root.host || root.documentElement));
+    const purchaseDocuments = new Set();
+    const offerDocuments = new Set();
     const jsGlobals = {};
     let purchaseAPI = false;
     for ( const root of roots ) {
@@ -51,7 +54,10 @@
             : root.defaultView.wrappedJSObject;
         if ( page === undefined ) { continue; }
         try {
-            if ( page.wc_add_to_cart_params !== undefined ) { purchaseAPI = true; }
+            if ( page.wc_add_to_cart_params !== undefined && commerceRoots.includes(root) ) {
+                purchaseAPI = true;
+                purchaseDocuments.add(root);
+            }
         } catch {
         }
         for ( const path of signals.js ) {
@@ -85,12 +91,17 @@
         '[name="add-to-cart"]', '[data-product_id]',
         '.add_to_cart_button', '[class*="add-to-cart" i]',
     ].join(',');
-    if ( roots.some(root => root.querySelector(purchaseSelector)) ) {
+    for ( const control of queryAll(purchaseSelector, itemLimit, commerceRoots) ) {
+        if ( visible(control) === false ) { continue; }
+        purchaseDocuments.add(control.ownerDocument);
         activeCommerce.push('add-to-cart');
     }
     if ( purchaseAPI ) {
         activeCommerce.push('add-to-cart-api');
     }
+    const hasPrice = value => typeof value === 'number'
+        ? Number.isFinite(value)
+        : typeof value === 'string' && value.trim() !== '';
     const hasMerchantOffer = value => {
         if ( Array.isArray(value) ) { return value.some(hasMerchantOffer); }
         if ( value === null || typeof value !== 'object' ) { return false; }
@@ -103,20 +114,25 @@
                     ? offer['@type']
                     : [ offer['@type'] ];
                 return offerType.includes('Offer') &&
-                    (offer.price !== undefined || offer.priceSpecification !== undefined);
+                    (hasPrice(offer.price) || [].concat(offer.priceSpecification || [])
+                        .some(spec => hasPrice(spec?.price)));
             }) ) { return true; }
         }
         return Object.values(value).some(hasMerchantOffer);
     };
-    for ( const script of queryAll('script[type="application/ld+json"]', 32) ) {
+    for ( const script of queryAll('script[type="application/ld+json"]', 32, commerceRoots) ) {
         if ( script.textContent.length > 256 * 1024 ) { continue; }
         try {
             if ( hasMerchantOffer(JSON.parse(script.textContent)) ) {
-                activeCommerce.push('merchant-offer');
-                break;
+                offerDocuments.add(script.ownerDocument);
             }
         } catch {
         }
+    }
+    if ( offerDocuments.size !== 0 ) { activeCommerce.push('merchant-offer'); }
+    // An article's product markup and an unrelated frame's cart are not a shop.
+    if ( [ ...offerDocuments ].some(doc => purchaseDocuments.has(doc)) ) {
+        activeCommerce.push('merchant-purchase');
     }
 
     const sponsoredLinks = [];
