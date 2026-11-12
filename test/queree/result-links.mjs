@@ -2404,6 +2404,10 @@ const destinationHelpersCode = controller.slice(
     controller.indexOf('function resetDestination('),
     controller.indexOf('function cancelAdvertisingRequest(')
 );
+const firefoxRestrictedHosts = vm.runInNewContext(controller.slice(
+    controller.indexOf('const firefoxRestrictedHosts ='),
+    controller.indexOf('async function prepareProfile(')
+) + ';firefoxRestrictedHosts');
 
 function recoveryClock() {
     let now = 100000;
@@ -2526,6 +2530,7 @@ function recoveryFixture(targetURL = url) {
             controller.indexOf('browser.tabs.onRemoved.addListener(')) +
         ';({ clearRecovery, resumeAfterChallenge, recoverBeforeFailure, candidateRecord, finish, completed, scheduleCompletion, cancelJobs, filterInspectionRequest, filterInspectionHeaders, inspectionRequestFinished })', {
             ...clock, URL, withoutTextDirective, domainFromHostname, communityDomainFromHostname,
+            firefoxRestrictedHosts,
             matchPersonalCategory, settings: () => ({ personalCategories: [] }),
             µb: { hiddenSettings: {} },
             matchMalwareRequest: () => ({ result: 0 }),
@@ -2580,6 +2585,22 @@ function recoveryFixture(targetURL = url) {
         hooks.inspectionRequestFinished(event);
     };
     return { clock, results, handlers, state, job: target, hooks, request, fail };
+}
+
+for ( const path of [ 'request', 'commit' ] ) {
+    const h = recoveryFixture();
+    const destination = 'https://support.mozilla.org/questions/fictional';
+    h.state.tab.url = destination;
+    if ( path === 'request' ) {
+        h.hooks.filterInspectionRequest({ ...h.request('main_frame'), url: destination },
+            { requestId: 'protected-redirect' });
+    } else {
+        h.handlers.committed({ tabId: 1, frameId: 0, url: destination });
+    }
+    await h.clock.advance(0);
+    assert.equal(h.results[0].reasons[0].kind, 'firefox_restricted');
+    assert.equal(h.results[0].final_url, destination);
+    assert.equal(h.state.scripts.length, 0, 'Protected redirects stop before probes and the 90-second timeout');
 }
 
 for ( const order of [ 'tabs-first', 'history-first' ] ) {
@@ -3191,6 +3212,7 @@ vm.runInNewContext(recoveryHelpersCode + destinationHelpersCode + controller.sli
 ), {
     browser,
     URL,
+    firefoxRestrictedHosts,
     safetyExclusionReasons: () => [],
     sourceDecision: () => undefined, deterministicExclusionReasons: () => [],
     inspectionTabs: new Map([[1, job]]),
@@ -4026,7 +4048,7 @@ const redirectHooks = vm.runInNewContext(
     controller.slice(controller.indexOf('export function filterInspectionRequest('),
         controller.indexOf('function cancelJobs(')).replace(/^export /gm, '') +
     ';({ filterInspectionRequest, filterInspectionHeaders, scheduleCompletion, inspectionRequestFinished })', {
-        inspectionTabs: redirectTabs, Date, URL, communityDomainFromHostname,
+        inspectionTabs: redirectTabs, Date, URL, communityDomainFromHostname, firefoxRestrictedHosts,
         matchPersonalCategory, settings: () => ({ personalCategories: [] }), inspectionPollInterval: 3000,
         matchMalwareRequest: () => ({ result: 0 }),
         matchMalwareHeaders: () => ({ result: 0 }),

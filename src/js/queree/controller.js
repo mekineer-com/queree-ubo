@@ -239,7 +239,7 @@ async function loadEngine() {
         await initializeAdProfileAssets(µb, assets);
         const frame = await waitForPolicyEngine();
         const lists = await Promise.all(requiredLists.map(key =>
-            µb.getCompiledFilterList(key)
+            µb.getCompiledFilterList(key, { favorLocal: true })
         ));
         if ( lists.some(details =>
             typeof details.content !== 'string' ||
@@ -1649,6 +1649,11 @@ function resetDestination(job, url) {
 }
 
 function finishKnownDestination(job, url) {
+    if ( firefoxRestrictedHosts.has(new URL(url).hostname) ) {
+        finish(job, { ...record(job, 'unresolved', [ { kind: 'firefox_restricted' } ]),
+            url, final_url: url });
+        return true;
+    }
     const source = sourceDecision(url, job.sourceControls);
     job.sourceCategories = source?.categories || [];
     if ( job.sourceCategories.includes('community_contribution') ) {
@@ -1836,7 +1841,7 @@ async function refreshProfile(message) {
     try {
         await ready;
         const lists = await Promise.all(requiredLists.map(key =>
-            µb.getCompiledFilterList(key)
+            µb.getCompiledFilterList(key, { favorLocal: true })
         ));
         const version = await sha256(profileCompiledLists(lists));
         if ( profile?.version === version ) { return; }
