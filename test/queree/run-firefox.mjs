@@ -537,14 +537,24 @@ const server = createServer((request, response) => {
         urls.push(`http://blocked.localhost:${server.address().port}/entry/${index}`);
         if ( index === 0 ) { urls.push('https://support.mozilla.org/en-US/questions/1303336'); }
         if ( index === 1 ) { urls.push(`http://community.localhost:${server.address().port}/entry/0`); }
-        const rows = urls.map((href,i) => bing
-            ? `<li class="b_algo"><h2><a href="${href}">Result ${i}</a></h2><div class="b_caption"><p>Notebook</p></div></li>`
-            : `<div class="MjjYud"><a href="${href}"><h3>Result ${i}</h3></a><div class="VwiC3b">Notebook</div></div>`).join('');
+        const icon = '<img class="native-icon" width="16" height="16" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">';
+        const rows = urls.map((href,i) => {
+            const address = `<div class="native-address">${icon}<cite>${new URL(href).host}</cite></div>`;
+            const widget = '<button onclick="window.remoteWidget = true">About this result</button>';
+            return bing
+                ? `<li class="b_algo">${address}<h2><a href="${href}">Result ${i}</a></h2><div class="b_caption"><p>Notebook</p></div>${widget}</li>`
+                : `<div class="MjjYud"><a href="${href}">${address}<h3>Result ${i}</h3></a><div class="VwiC3b">Notebook</div>${widget}</div>`;
+        }).join('');
         const next = new URL(url);
         next.searchParams.set(bing ? 'first' : 'start', String((index + 1) * 10 + (bing ? 1 : 0)));
         const link = index < 3 ? `<a ${bing ? 'class="sb_pagN"' : 'id="pnnext"'} href="${next.href}">Next</a>` : '';
-        const html = page(bing ? `<main id="b_content"><ol id="b_results">${rows}</ol>${link}</main>`
-            : `<main id="search"><div id="rso">${rows}</div>${link}</main>`, 'Pagination fixture');
+        const nativeStyle = `<style>
+            #rso > .MjjYud, #b_results > .b_algo { margin-block: 0 24px; padding: 0 8px; }
+            #rso .VwiC3b, #b_results .b_caption p { font: 14px/22px serif; }
+            .native-address { display: flex; gap: 6px; font: 12px/18px sans-serif; }
+        </style>`;
+        const html = page(nativeStyle + (bing ? `<main id="b_content"><ol id="b_results">${rows}</ol>${link}</main>`
+            : `<main id="search"><div id="rso">${rows}</div>${link}</main>`), 'Pagination fixture');
         if ( index === 3 ) { setTimeout(() => response.end(html), 2000); }
         else { response.end(html); }
         return;
@@ -1390,6 +1400,23 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
             state => state.good === 10 && state.status === '3 excluded, 1 unresolved' && state.frames === 0 && state.button === 'More results', 30000);
         const visited = paginationVisits.filter(page => page.engine.toLowerCase() === engine).map(page => page.index);
         if ( JSON.stringify(visited) !== '[0,1,2]' ) { throw Error(`Wrong automatic paging: ${JSON.stringify(visited)}`); }
+        const appearance = await execute(endpoint, session, `
+            const original = document.querySelector('#rso > .MjjYud, #b_results > .b_algo');
+            const appended = document.querySelector('.queree-appended-result');
+            const metrics = row => {
+                const style = getComputedStyle(row);
+                const caption = getComputedStyle(row.querySelector('.VwiC3b, .b_caption p'));
+                return [style.margin, style.padding, caption.font].join('|');
+            };
+            return {sameStyle:metrics(original) === metrics(appended),
+                icon:appended.querySelector('img.native-icon')?.complete,
+                address:appended.querySelector('cite')?.textContent,
+                widgets:appended.querySelectorAll('button, [onclick], script').length};
+        `);
+        if ( appearance.sameStyle !== true || appearance.icon !== true ||
+            !appearance.address || appearance.widgets !== 0 ) {
+            throw Error(`Result appearance changed: ${JSON.stringify(appearance)}`);
+        }
         await execute(endpoint, session, `document.querySelector('.queree-more-results').click();`);
         await waitForValue(endpoint, session, stateScript, state => state.frames === 1 && state.button === 'Stop loading');
         await execute(endpoint, session, `document.querySelector('.queree-more-results').click();`);
@@ -1397,7 +1424,7 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
         await execute(endpoint, session, `document.querySelector('.queree-more-results').click();`);
         const more = await waitForValue(endpoint, session, stateScript,
             state => state.good === 20 && state.status === '4 excluded, 1 unresolved' && state.frames === 0 && state.hidden === true, 30000);
-        results.push({engine,first,stopped,more});
+        results.push({engine,first,appearance,stopped,more});
     }
     if ( communityVisits !== 0 || contributionRequests.length !== 0 || exclusionRequests.length !== 0 ) {
         throw Error('Paging opened Social pages or uploaded test data');

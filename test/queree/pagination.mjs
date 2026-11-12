@@ -15,13 +15,17 @@ function helper(name) {
 // A small DOM double for the adapter shapes, not a remote-HTML parser.
 function element(tag, text = '') {
     return {
-        tagName: tag.toUpperCase(), children: [], style: {}, attributes: {},
+        tagName: tag.toUpperCase(), children: [], style: {}, attributeValues: {},
+        get attributes() { return Object.entries(this.attributeValues).map(([name, value]) => ({ name, value })); },
+        get classList() { return { add: name => { this.className += ` ${name}`; } }; },
         get textContent() { return text + this.children.map(node => node.textContent).join(''); },
         set textContent(value) { text = value; this.children = []; },
-        setAttribute(name, value) { this.attributes[name] = value; this[name] = value; },
-        getAttribute(name) { return this.attributes[name] ?? this[name] ?? null; },
-        removeAttribute(name) { delete this.attributes[name]; delete this[name]; },
+        setAttribute(name, value) { this.attributeValues[name] = value; this[name] = value; },
+        getAttribute(name) { return this.attributeValues[name] ?? this[name] ?? null; },
+        removeAttribute(name) { delete this.attributeValues[name]; delete this[name]; },
         matches(selector) {
+            if ( selector === '*' ) { return true; }
+            if ( selector === '[role="button"]' ) { return this.getAttribute('role') === 'button'; }
             if ( selector === '#b_results > li.b_algo h2' ) {
                 return tag === 'h2' && this.closest('li.b_algo') !== null;
             }
@@ -64,6 +68,7 @@ function element(tag, text = '') {
         },
         cloneNode(deep) {
             const clone = Object.assign(element(tag, text), { className: this.className, href: this.href });
+            for ( const [ name, value ] of Object.entries(this.attributeValues) ) { clone.setAttribute(name, value); }
             if ( deep ) { clone.append(...this.children.map(node => node.cloneNode(true))); }
             return clone;
         },
@@ -194,6 +199,18 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         page.result('https://personal.example/article#other');
         page.result('javascript:alert(1)');
         first.row.append(element('script', 'remoteCode()'));
+        first.anchor.setAttribute('onclick', 'remoteCode()');
+        first.row.setAttribute('jscontroller', 'remoteController');
+        const widget = element('div', 'About this result');
+        widget.setAttribute('role', 'button');
+        first.row.append(widget);
+        const favicon = element('img');
+        favicon.setAttribute('src', 'https://personal.example/favicon.ico');
+        first.anchor.append(favicon);
+        const address = element('cite', 'personal.example › article');
+        first.row.append(address);
+        first.heading.className = 'native-title';
+        first.row.querySelector(f.api.adapter.descriptionSelector).className += ' native-caption';
         first.anchor.onclick = () => assert.fail('Remote event handler was copied');
         assert.equal(f.api.appendResultPage(page.state.document, page.state.location.href), 2);
         const items = Array.from(f.api.collect());
@@ -202,9 +219,17 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
             'https://personal.example/article#other',
         ]);
         assert.equal(items[0].anchor, old.anchor, 'Already loaded results survive appending');
-        assert.equal(items[1].result_title, '<b>Plain title</b>', 'Title markup is copied as text');
+        assert.equal(items[1].result_title, '<b>Plain title</b>');
         assert.equal(items[1].result_description, 'Search description');
         assert.equal(items[1].anchor.onclick, undefined);
+        const copy = items[1].anchor.closest(f.api.adapter.containerSelector);
+        assert.equal(copy.getAttribute('jscontroller'), null);
+        assert.equal(copy.querySelector('[role="button"]'), null);
+        assert.equal(copy.querySelector('img').getAttribute('src'), favicon.getAttribute('src'));
+        assert.equal(copy.querySelector('cite').textContent, address.textContent);
+        assert.equal(copy.querySelector(engine === 'Bing' ? 'h2' : 'h3').className, 'native-title');
+        assert.ok(copy.querySelector('.native-caption'));
+        assert.notEqual(copy, first.row, 'Copy the display without moving the rendered page');
         assert.equal(f.root.querySelectorAll('script').length, 0);
         assert.equal(f.api.appendResultPage(page.state.document), 0, 'Repeating a page adds nothing');
         f.state.recorded.set(items[0].url, { verdict: 'candidate' });

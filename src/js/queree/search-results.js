@@ -364,32 +364,30 @@
             }
         }
         let added = 0;
+        const copied = new Set();
         for ( const heading of doc.querySelectorAll(adapter.headingSelector) ) {
             const anchor = resultAnchor(heading);
             const url = anchor && resultURL(anchor);
             if ( url === undefined ) { continue; }
             if ( urls.has(url.href) ) { continue; }
+            const original = heading.closest(adapter.containerSelector);
+            if ( original === null || copied.has(original) ) { continue; }
             urls.add(url.href);
-            const bing = adapter.name === 'Bing';
-            const row = document.createElement(bing ? 'li' : 'div');
-            row.className = bing ? 'b_algo queree-appended-result' : 'MjjYud queree-appended-result';
-            const title = document.createElement(bing ? 'h2' : 'h3');
-            title.textContent = resultTitle(heading);
-            const link = document.createElement('a');
-            link.href = url.href;
-            if ( bing ) { link.textContent = title.textContent; title.textContent = ''; title.append(link); }
-            else { link.append(title); }
-            row.append(bing ? title : link);
-            const description = heading.closest(adapter.containerSelector)?.querySelector(adapter.descriptionSelector)?.textContent;
-            if ( description ) {
-                const caption = document.createElement('div');
-                caption.className = bing ? 'b_caption' : 'VwiC3b';
-                const text = document.createElement('p');
-                text.textContent = description;
-                caption.append(text);
-                row.append(caption);
+            copied.add(original);
+            // Keep native favicon, address, typography and spacing under the source page's CSS.
+            // cloneNode does not copy registered listeners; remove inline behavior and widgets too.
+            const row = original.cloneNode(true);
+            row.classList.add('queree-appended-result');
+            for ( const widget of row.querySelectorAll(
+                'script, iframe, object, embed, form, button, input, select, textarea, [role="button"]'
+            ) ) { widget.remove(); }
+            for ( const node of [ row, ...row.querySelectorAll('*') ] ) {
+                for ( const attribute of [ ...node.attributes ] ) {
+                    if ( /^on/i.test(attribute.name) || /^js(?:action|controller|data|name|model)$/.test(attribute.name) ) {
+                        node.removeAttribute(attribute.name);
+                    }
+                }
             }
-            // Copy text and addresses, not remote event handlers or widgets.
             root.insertBefore(row, root.querySelector(':scope > .b_pag'));
             added += 1;
         }
@@ -638,7 +636,6 @@
             }
             #queree-results-control button { flex: none; margin-left: auto; }
             #queree-results-control .queree-more-results { margin-left: 0; }
-            .queree-appended-result { margin-block: 1.5em; }
             #queree-results-control .queree-mobile-q {
                 margin-left: 0; color: #17251b; background: #9ed6ad;
                 border: 2px solid #275b36; border-radius: 50%; font-weight: bold;
