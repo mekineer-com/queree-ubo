@@ -91,6 +91,92 @@ function fixture({ mobile = false, debug = true, cancelled = false } = {}) {
 
 for ( const mobile of [ false, true ] ) {
     const f = fixture({ mobile });
+    Object.assign(f.job, {
+        navigationId: 1, committedNavigationId: 1, loaded: true,
+        destinationURL: 'https://evidence.example/',
+        documentURLs: new Set([ 'https://evidence.example/' ]),
+    });
+    f.api.finish(f.job, { verdict: 'unresolved' });
+    await settle();
+    const before = { ...f.job, documentURLs: new Set(f.job.documentURLs) };
+    const handlers = {};
+    const noInspection = () => assert.fail('Finished evidence must not restart inspection');
+    vm.runInNewContext(section('browser.tabs.onUpdated.addListener(', 'browser.tabs.onRemoved.addListener('), {
+        inspectionTabs: f.state.inspectionTabs, sourceStates: new Map(),
+        updateSourceLocation() {}, observeHistoryCommit() {},
+        clearRecovery: noInspection, resetDestination: noInspection,
+        resetScroll: noInspection, scheduleCompletion: noInspection,
+        finishKnownDestination: noInspection, withoutTextDirective: url => url,
+        browser: {
+            tabs: {
+                onUpdated: { addListener: callback => { handlers.updated = callback; } },
+                executeScript: noInspection,
+            },
+            webNavigation: {
+                onCommitted: { addListener: callback => { handlers.committed = callback; } },
+                onHistoryStateUpdated: { addListener: callback => { handlers.history = callback; } },
+            },
+        },
+    });
+    handlers.updated(10, { url: 'https://evidence.example/#exploring', status: 'loading' });
+    handlers.updated(10, { status: 'complete' });
+    handlers.committed({ tabId: 10, frameId: 0, url: 'https://another.example/' });
+    handlers.history({ tabId: 10, frameId: 0, url: 'https://another.example/route' });
+    assert.deepEqual(f.job, before, 'Browsing retained evidence leaves the finished job untouched');
+    assert.equal(f.pages.has(10), true);
+    assert.equal(f.state.inspectionTabs.get(10), f.job);
+    assert.equal(f.results.length, 1);
+}
+
+for ( const outcome of [ 'retry', 'failed', 'query_failed', 'already_closed' ] ) {
+    const f = fixture({ debug: false });
+    const errors = [];
+    f.state.console = { error: message => errors.push(message) };
+    let attempts = 0;
+    let queries = 0;
+    let releaseRetry;
+    f.state.browser.tabs.remove = async id => {
+        attempts += 1;
+        if ( outcome === 'already_closed' ) { f.pages.delete(id); }
+        if ( attempts === 2 && outcome === 'retry' ) {
+            await new Promise(resolve => { releaseRetry = resolve; });
+            f.pages.delete(id);
+            return;
+        }
+        throw new Error('Close failed');
+    };
+    f.state.browser.tabs.query = async () => {
+        queries += 1;
+        if ( outcome === 'query_failed' ) { throw new Error('Query failed'); }
+        return Array.from(f.pages, id => ({ id }));
+    };
+    const next = { finished: false };
+    f.state.pendingJobs.push(next);
+    f.api.finish(f.job, { verdict: 'candidate' });
+    await settle();
+    assert.equal(f.results.length, 1, 'Cleanup does not replace or delay the inspection verdict');
+    assert.equal(attempts, outcome === 'already_closed' ? 1 : 2);
+    if ( outcome === 'retry' ) {
+        assert.equal(queries, 1);
+        assert.equal(f.state.inspectionTabs.get(10), f.job);
+        assert.equal(f.job.slotReleased, undefined, 'Keep capacity until the retry really closes the tab');
+        assert.equal(next.started, undefined);
+        releaseRetry();
+        await settle();
+    }
+    const closed = outcome === 'retry' || outcome === 'already_closed';
+    assert.equal(f.pages.has(10), !closed);
+    assert.equal(f.state.inspectionTabs.has(10), !closed);
+    assert.equal(f.job.slotReleased === true, closed);
+    assert.equal(next.started === true, closed, 'Only a confirmed close frees capacity for queued work');
+    assert.equal(f.state.activeJobs, 1);
+    assert.equal(errors.length, closed ? 0 : 1, 'Permanent cleanup failure is reported separately');
+    assert.ok(f.calls.some(call => call[0] === 'container'));
+    assert.equal(f.calls.some(call => call[0] === 'history'), closed);
+}
+
+for ( const mobile of [ false, true ] ) {
+    const f = fixture({ mobile });
     f.api.finish(f.job, { verdict: 'unresolved' });
     await settle();
     assert.equal(f.job.kept, true);

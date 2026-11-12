@@ -439,15 +439,17 @@ async function cleanupJobResources(job) {
     if ( tabId !== undefined ) {
         // Late tab creation still owns capacity until that tab really closes.
         inspectionTabs.set(tabId, job);
-        let tabClosed = true;
-        try {
-            await browser.tabs.remove(tabId);
-        } catch {
+        let tabClosed = false;
+        for ( let attempt = 0; attempt < 2 && tabClosed === false; attempt++ ) {
             try {
-                const tabs = await browser.tabs.query({});
-                tabClosed = tabs.some(tab => tab.id === tabId) === false;
+                await browser.tabs.remove(tabId);
+                tabClosed = true;
             } catch {
-                tabClosed = false;
+                try {
+                    const tabs = await browser.tabs.query({});
+                    tabClosed = tabs.some(tab => tab.id === tabId) === false;
+                } catch {
+                }
             }
         }
         if ( tabClosed === false ) {
@@ -573,6 +575,11 @@ function resetScroll(job) {
 }
 
 async function advanceScroll(job, navigationId) {
+    if ( job.scrollPending || job.scrollDone ) {
+        scheduleCompletion(job);
+        return;
+    }
+    job.scrollPending = true;
     const recovery = job.recovery;
     let state;
     try {
@@ -587,6 +594,8 @@ async function advanceScroll(job, navigationId) {
         ) { return; }
         finish(job, record(job, 'unresolved', [ { kind: 'scroll_unavailable' } ]));
         return;
+    } finally {
+        job.scrollPending = false;
     }
     if (
         job.finished || job.navigationId !== navigationId || job.recovery !== recovery ||
@@ -864,7 +873,7 @@ async function start(job) {
             return;
         }
         finish(job, record(job, 'unresolved', [ {
-            kind: job.tabPromise === undefined
+            kind: job.mobileTab !== true && job.tabPromise === undefined
                 ? 'inspection_context_failed'
                 : 'navigation_failed',
             detail: reason instanceof Error ? reason.message : String(reason),
@@ -1915,7 +1924,7 @@ browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
         updateSourceLocation(tabId, changeInfo.url);
     }
     const job = inspectionTabs.get(tabId);
-    if ( job === undefined ) { return; }
+    if ( job === undefined || job.finished ) { return; }
     if ( typeof changeInfo.url === 'string' && /^https?:/.test(changeInfo.url) &&
         changeInfo.url.split('#', 1)[0] === job.destinationURL ) {
         job.observedURL = withoutTextDirective(changeInfo.url);
@@ -1937,7 +1946,7 @@ browser.webNavigation.onCommitted.addListener(details => {
     observeHistoryCommit(details);
     updateSourceLocation(details.tabId, details.url);
     const job = inspectionTabs.get(details.tabId);
-    if ( job === undefined ) { return; }
+    if ( job === undefined || job.finished ) { return; }
     if ( /^https?:/.test(details.url) === false ) { return; }
     clearRecovery(job);
     // History restoration can commit a new document without a network request.
@@ -1971,7 +1980,8 @@ browser.webNavigation.onHistoryStateUpdated.addListener(details => {
     if ( details.frameId !== 0 ) { return; }
     updateSourceLocation(details.tabId, details.url);
     const job = inspectionTabs.get(details.tabId);
-    if ( job !== undefined && job.committedNavigationId === job.navigationId ) {
+    if ( job === undefined || job.finished ) { return; }
+    if ( job.committedNavigationId === job.navigationId ) {
         job.observedURL = withoutTextDirective(details.url);
         job.destinationURL = details.url.split('#', 1)[0];
         job.documentURLs.add(job.destinationURL);

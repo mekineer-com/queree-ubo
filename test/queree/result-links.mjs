@@ -2463,6 +2463,39 @@ function recoveryClock() {
     };
 }
 
+for ( const failure of [ 'mobile_navigation', 'desktop_navigation', 'desktop_context' ] ) {
+    const clock = recoveryClock();
+    const results = [];
+    const job = { url, finished: false };
+    const failNavigation = async () => { throw new Error('Navigation failed'); };
+    const start = vm.runInNewContext(startCode + ';start', {
+        ...clock, activeJobs: 0, inspectionTimeout: 90000,
+        mobileTabs: { android: failure === 'mobile_navigation', acquire: () => 10 },
+        inspectionTabs: new Map(),
+        createInspectionCookieStore: async () => {
+            if ( failure === 'desktop_context' ) { throw new Error('Context failed'); }
+            return 'isolated';
+        },
+        browser: { tabs: {
+            create: async () => ({ id: 10 }), hide: async () => [ 10 ], update: failNavigation,
+        } },
+        markInspectionTab: async () => {}, beginInspectionHistory: async () => {},
+        record: (_job, verdict, reasons) => ({ verdict, reasons }),
+        finish: (target, result) => {
+            target.finished = true;
+            clock.clearTimeout(target.timeout);
+            results.push(result);
+        },
+    });
+    await start(job);
+    assert.equal(results.length, 1);
+    assert.equal(results[0].verdict, 'unresolved');
+    assert.equal(results[0].reasons[0].kind, failure === 'desktop_context'
+        ? 'inspection_context_failed' : 'navigation_failed', failure);
+    assert.equal(clock.timers.size, 0);
+}
+console.log('Passed: Android and desktop navigation failures are not mislabeled as context failures');
+
 for ( const stalled of [ false, true ] ) {
     const clock = recoveryClock();
     const results = new Map();
@@ -3096,6 +3129,42 @@ console.log('Passed: continuous background activity cannot restart the inspectio
     assert.equal(state.tab.status, 'loading');
 }
 
+for ( const interruption of [ 'none', 'navigation', 'recovery' ] ) {
+    const clock = recoveryClock();
+    const target = { finished: false, loaded: true, navigationId: 1, scrollSteps: 19 };
+    const probes = [];
+    const scheduled = [];
+    const advance = vm.runInNewContext(controller.slice(controller.indexOf('async function advanceScroll('),
+        controller.indexOf('async function commerceDecision(')) + ';advanceScroll', {
+        ...clock, inspectionPollInterval: 3000, scrollLimit: 20, scrollInterval: 750,
+        browser: { tabs: { executeScript: () => new Promise(resolve => probes.push(resolve)) } },
+        scheduleCompletion: () => scheduled.push(true),
+        finish: () => assert.fail('A delayed successful probe must not fail inspection'),
+    });
+    const pending = advance(target, 1);
+    if ( interruption === 'navigation' ) { target.navigationId += 1; }
+    if ( interruption === 'recovery' ) { target.recovery = { deadline: clock.Date.now() + 10000 }; }
+    const overlap = advance(target, target.navigationId);
+    assert.equal(probes.length, 1, 'Concurrent completion polls share one in-flight scroll');
+    assert.ok(scheduled.length > 0, 'A blocked poll schedules another check, including after navigation or recovery');
+    probes.shift()([ { moved: true } ]);
+    await Promise.all([ pending, overlap ]);
+    assert.equal(target.scrollPending, false);
+    assert.equal(target.scrollSteps, interruption === 'none' ? 20 : 19,
+        'Only the current document and recovery may consume a scroll step');
+    if ( interruption !== 'none' ) {
+        const current = advance(target, target.navigationId);
+        assert.equal(probes.length, 1, 'The new document or recovered page can resume scrolling');
+        probes.shift()([ { moved: true } ]);
+        await current;
+    }
+    assert.equal(target.scrollSteps, 20);
+    assert.equal(target.scrollDone, true);
+    await advance(target, target.navigationId);
+    assert.equal(probes.length, 0, 'A late overlapping poll cannot exceed the 20-step limit');
+}
+console.log('Passed: overlapping scroll probes stay within the sample limit and resume after navigation or recovery');
+
 {
     const clock = recoveryClock();
     const target = { finished: false, loaded: true, navigationId: 1, scrollSteps: 0 };
@@ -3289,6 +3358,7 @@ for ( const probe of [ 'scroll', 'readiness' ] ) {
         if ( interruption === 'finished' ) { target.finished = true; }
         reject(new Error('Document unloaded'));
         await pending;
+        if ( probe === 'scroll' ) { assert.equal(target.scrollPending, false, 'Rejected probes release the in-flight scroll'); }
         if ( interruption === 'none' ) {
             assert.equal(outcome.verdict, 'unresolved');
             assert.equal(outcome.reasons[0].kind, `${probe}_unavailable`);
