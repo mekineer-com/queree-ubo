@@ -897,6 +897,7 @@
                 id: `${Date.now()}-${out.length}`,
                 url: url.href,
                 anchor,
+                sourceHref: anchor.href,
                 heading,
                 result_title: Array.from(resultTitle(heading)).slice(0, 512).join(''),
                 result_description: Array.from(container?.querySelector(adapter.descriptionSelector)?.textContent?.trim() || '').slice(0, 1024).join(''),
@@ -979,6 +980,7 @@
     }
 
     function apply(item, decision, pendingSelectors) {
+        if ( item.anchor.href !== item.sourceHref ) { return; }
         const verdict = decision?.verdict;
         const excluded = excludedBySettings(decision);
         const personal = decision?.personal_category !== undefined;

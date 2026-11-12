@@ -948,8 +948,10 @@ test('The following request uses the fetched page next link, not the original pa
 for ( const engine of [ 'Google', 'Bing' ] ) {
     test(`${engine}: reusing a title anchor inspects its new address`, () => {
         const f = fixture(engine);
+        const p = presentation(f);
         const { anchor, heading } = f.result('https://personal.example/old');
-        assert.equal(f.api.collect().length, 1);
+        const [ previous ] = f.api.collect();
+        assert.ok(previous);
         assert.equal(f.api.collect().length, 0);
         const oldLabel = element('span', 'Old finding');
         oldLabel.className = 'queree-characteristic';
@@ -959,6 +961,11 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         assert.equal(item.url, anchor.href);
         assert.equal(item.result_title.includes('Old finding'), false);
         assert.equal(f.api.collect().length, 0, 'An unchanged address is not inspected twice');
+        const pending = [];
+        p.apply(previous, { verdict: 'exclude', reasons: [ { kind: 'advertising' } ] }, pending);
+        assert.equal(pending.length, 0, 'A late old decision cannot hide the replacement address');
+        p.apply(item, { verdict: 'candidate' }, pending);
+        assert.equal(heading.querySelector('.queree-characteristic'), null);
     });
 
     test(`${engine}: a grouped wrapper cannot reappend an already retained title`, () => {
