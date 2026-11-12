@@ -28,6 +28,8 @@ for ( const url of [
     'https://medium.com/@charity', 'https://linktr.ee/charity',
     'https://www.inaturalist.org/people/charity/', 'https://discourse.mozilla.org/u/charity',
     'https://www.inaturalist.org/people/charity?utm_source=directory',
+    'https://www.inaturalist.org/%70eople/charity',
+    'https://www.inaturalist.org/p%65ople/charity',
     'https://tieba.baidu.com/i/sys/user_json?utm_source=directory&ie=utf-8&un=charity',
     'www.patreon.com/charity', 'https://blog.naver.com/charity',
 ] ) { assert.equal(isProfileAddress(url), true, url); }

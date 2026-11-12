@@ -13,6 +13,10 @@ const patterns = new Map();
 const normalizedHost = url => url.hostname.toLowerCase().replace(/\.$/, '').replace(/^www\./, '');
 const escape = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const expression = value => new RegExp(`^${value.split('QUEREEPROFILETOKEN').map(escape).join('[^/?#]+')}$`);
+const profilePath = value => value.replace(/%([\da-f]{2})/gi, (encoded, hex) => {
+    const character = String.fromCharCode(Number.parseInt(hex, 16));
+    return /^[a-z\d._~-]$/i.test(character) ? character : encoded;
+});
 for ( const entry of Object.values(data.sites) ) {
     const site = { ...data.engines[entry.engine]?.site, ...entry };
     if ( site.disabled || typeof site.url !== 'string' ) { continue; }
@@ -32,7 +36,7 @@ for ( const entry of Object.values(data.sites) ) {
     const host = normalizedHost(url);
     if ( patterns.has(host) === false ) { patterns.set(host, []); }
     patterns.get(host).push({
-        path: expression(url.pathname.replace(/\/$/, '')),
+        path: expression(profilePath(url.pathname).replace(/\/$/, '')),
         query: Array.from(url.searchParams, ([ key, value ]) => [ key, expression(value) ]),
     });
 }
@@ -46,7 +50,7 @@ export function isProfileAddress(raw) {
         url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(value) ? value : `https://${value}`);
     } catch { return false; }
     if ( ![ 'http:', 'https:' ].includes(url.protocol) || url.username || url.password ) { return false; }
-    const path = url.pathname.replace(/\/$/, '');
+    const path = profilePath(url.pathname).replace(/\/$/, '');
     if ( path === '' && url.search === '' ) { return false; }
     return patterns.get(normalizedHost(url))?.some(pattern =>
         pattern.path.test(path) && pattern.query.every(([ key, value ]) =>
