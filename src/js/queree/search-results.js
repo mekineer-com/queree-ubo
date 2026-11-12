@@ -21,7 +21,7 @@
     // Native startup reinjection does not apply the manifest's URL matches.
     if ( isSearchPage() === false ) { return; }
 
-    let processed = new WeakSet();
+    let processed = new WeakMap();
     let shuttingDown = false;
     let enabled = false;
     let settingEnabled = false;
@@ -359,19 +359,28 @@
             }
         }
         let added = 0;
-        const copied = new Set();
         for ( const heading of doc.querySelectorAll(adapter.headingSelector) ) {
             const anchor = resultAnchor(heading);
             const url = anchor && resultURL(anchor);
             if ( url === undefined ) { continue; }
             if ( urls.has(url.href) ) { continue; }
             const original = heading.closest(adapter.containerSelector);
-            if ( original === null || copied.has(original) ) { continue; }
+            if ( original === null ) { continue; }
             urls.add(url.href);
-            copied.add(original);
             // Keep native favicon, address, typography and spacing under the source page's CSS.
             // cloneNode does not copy registered listeners; remove inline behavior and widgets too.
-            const row = original.cloneNode(true);
+            let row;
+            if ( original.querySelectorAll(adapter.headingSelector).length > 1 ) {
+                let content = heading;
+                while ( content.parentElement !== original &&
+                    content.parentElement.querySelectorAll(adapter.headingSelector).length === 1 ) {
+                    content = content.parentElement;
+                }
+                row = original.cloneNode(false);
+                row.append(content.cloneNode(true));
+            } else {
+                row = original.cloneNode(true);
+            }
             row.classList.add('queree-appended-result');
             for ( const widget of row.querySelectorAll(
                 'script, style, link, audio, video, iframe, object, embed, form, button, input, select, textarea, [role="button"]'
@@ -411,7 +420,8 @@
             paginationButton.type = 'button';
             paginationButton.className = 'queree-more-results';
             panel.append(paginationButton);
-            paginationButton.addEventListener('click', () => {
+            paginationButton.addEventListener('click', event => {
+                if ( event.isTrusted !== true ) { return; }
                 if ( paginationAuto && (running || paginationLoading) ) {
                     paginationAuto = false;
                     paginationCancel?.();
@@ -423,8 +433,10 @@
                 renderPagination();
             });
         }
-        paginationButton.hidden = next === null && paginationLoading === false;
-        const text = paginationAuto && (running || paginationLoading) ? 'Stop loading' : 'More results';
+        paginationButton.disabled = next === null && paginationLoading === false;
+        const text = paginationButton.disabled ? 'No more results'
+            : paginationAuto && (running || paginationLoading) ? 'Stop loading'
+                : paginationButton.dataset.problem || 'More results';
         if ( paginationButton.textContent !== text ) { paginationButton.textContent = text; }
     }
 
@@ -447,9 +459,13 @@
             if ( enabled === false || generation !== currentGeneration ||
                 searchIdentity(location.href, true) !== currentSearch ) { return; }
             if ( doc === undefined ) {
+                if ( paginationAuto ) {
+                    paginationButton.dataset.problem = 'Next page unavailable. Retry';
+                }
                 paginationAuto = false;
                 return;
             }
+            delete paginationButton.dataset.problem;
             paginationNext = nextResultPage(doc, doc.URL);
             appendResultPage(doc);
             scheduleScan();
@@ -547,29 +563,35 @@
             reasons.set(selector, next);
         }
         if ( changed === false ) { return stylesheetOperation; }
-        const additions = Array.from(reasons.keys());
-        const hiddenCSS = additions.length === 0 ? '' : exclusionCSS(additions);
-        let markerCSS = additions.length === 0 ? '' : exclusionMarkerCSS(reasons, true);
-        if (
-            additions.length > maxExcludedSelectors ||
-            hiddenCSS.length > maxExclusionCSSLength ||
-            markerCSS.length > maxExclusionCSSLength
-        ) {
-            if ( replace === false ) { return refreshCharacteristic(false); }
-            hidingUnavailable = true;
-            return false;
-        }
-        if ( additions.length !== 0 ) {
-            const explainedCSS = exclusionMarkerCSS(reasons);
+        const sheets = new Map();
+        const entries = Array.from(reasons);
+        for ( let offset = 0; offset < entries.length; ) {
+            let count = Math.min(maxExcludedSelectors, entries.length - offset);
+            let chunk, hiddenCSS, markerCSS;
+            while ( count > 0 ) {
+                chunk = new Map(entries.slice(offset, offset + count));
+                hiddenCSS = exclusionCSS(Array.from(chunk.keys()));
+                markerCSS = exclusionMarkerCSS(chunk, true);
+                if ( hiddenCSS.length <= maxExclusionCSSLength &&
+                    markerCSS.length <= maxExclusionCSSLength ) { break; }
+                count = Math.floor(count / 2);
+            }
+            if ( count === 0 ) {
+                hidingUnavailable = true;
+                return false;
+            }
+            const explainedCSS = exclusionMarkerCSS(chunk);
             if ( explainedCSS.length <= maxExclusionCSSLength ) { markerCSS = explainedCSS; }
+            sheets.set(hiddenCSS, markerCSS);
+            offset += count;
         }
         const previous = Array.from(excludedVisible
             ? exclusionStylesheets.values() : exclusionStylesheets.keys());
-        const next = additions.length === 0 ? [] : [ excludedVisible ? markerCSS : hiddenCSS ];
+        const next = Array.from(excludedVisible ? sheets.values() : sheets.keys());
         selectorReasons.clear();
         exclusionStylesheets.clear();
         for ( const [ selector, label ] of reasons ) { selectorReasons.set(selector, label); }
-        if ( additions.length !== 0 ) { exclusionStylesheets.set(hiddenCSS, markerCSS); }
+        for ( const [ hiddenCSS, markerCSS ] of sheets ) { exclusionStylesheets.set(hiddenCSS, markerCSS); }
         await changeStylesheets(
             next.filter(css => previous.includes(css) === false),
             previous.filter(css => next.includes(css) === false)
@@ -608,7 +630,8 @@
         status = panel.querySelector('span');
         if ( previous.length !== 0 ) { status.textContent = 'Restoring results'; }
         toggle = panel.querySelector('button');
-        toggle.addEventListener('click', async ( ) => {
+        toggle.addEventListener('click', async event => {
+            if ( event.isTrusted !== true ) { return; }
             const button = toggle;
             button.disabled = true;
             excludedVisible = !excludedVisible;
@@ -656,7 +679,9 @@
                 #queree-results-control .queree-mobile-q[data-needed="true"] { animation: none; }
                 #queree-results-control .queree-mobile-q[data-needed="true"] .queree-reduced-motion { display: inline; }
             }
-            .queree-unresolved, .queree-characteristic { display: block; color: #8a4b00; font: 12px/1.3 sans-serif; }
+            .queree-unresolved, .queree-characteristic {
+                display: block; color: #704000; background: #fff3d6; font: 12px/1.3 sans-serif;
+            }
         `;
         document.documentElement.append(style);
         (document.querySelector(adapter.panelRoot) || document.body).prepend(panel);
@@ -687,13 +712,21 @@
             mobileHelp.className = 'queree-mobile-help';
             mobileHelp.hidden = true;
             panel.append(mobileHelp);
-            mobileQ.addEventListener('click', () => prepareMobileInspection());
+            mobileQ.addEventListener('click', event => {
+                if ( event.isTrusted !== true ) { return; }
+                prepareMobileInspection();
+            });
         }
         mobileQ.dataset.needed = String(mobileInspection.ready !== true);
         const label = mobileInspection.ready ? 'Background check passed'
             : mobileInspection.tabsReady ? 'Check background inspections' : 'Start private inspection tabs';
         mobileQ.title = label;
         mobileQ.setAttribute('aria-label', label);
+        if ( mobileInspection.ready ) { mobileHelp.hidden = true; }
+        else if ( mobileInspection.background === 'waiting' ) {
+            mobileHelp.textContent = 'Waiting for an available private inspection tab. Tap Q to retry.';
+            mobileHelp.hidden = false;
+        }
         if ( mobileInspection.background === 'paused' ) { showBackgroundSetup(); }
     }
 
@@ -716,7 +749,9 @@
             if ( button !== mobileQ ) { return; }
             backgroundSettingsCopied = didCopy;
             if ( mobileInspection.ready ) { help.hidden = true; }
-            else if ( mobileInspection.tabsReady ) {
+            else if ( mobileInspection.background === 'waiting' ) {
+                renderMobileInspection();
+            } else if ( mobileInspection.tabsReady ) {
                 showBackgroundSetup();
             } else {
                 help.textContent = reply?.problem === 'private_permission_needed'
@@ -747,7 +782,7 @@
                     recorded.delete(url);
                 }
             }
-            processed = new WeakSet();
+            processed = new WeakMap();
             scheduleScan();
         }
     }
@@ -770,9 +805,14 @@
 
     function renderProgress() {
         if ( status === undefined || summaryTimer !== undefined ) { return; }
-        status.textContent =
-            `${progressCompleted} of ${progressTotal} results inspected` +
-            '.'.repeat(progressDots);
+        const text = `${progressCompleted} of ${progressTotal} results inspected`;
+        if ( status.firstChild?.textContent !== text ) {
+            status.textContent = text;
+            const dots = document.createElement('span');
+            dots.setAttribute('aria-hidden', 'true');
+            status.append(dots);
+        }
+        status.lastElementChild.textContent = '.'.repeat(progressDots);
     }
 
     function stopProgress() {
@@ -845,13 +885,13 @@
         for ( const heading of document.querySelectorAll(adapter.headingSelector) ) {
             const anchor = resultAnchor(heading);
             if ( anchor === undefined ) { continue; }
-            if ( processed.has(anchor) ) { continue; }
+            if ( processed.get(anchor) === anchor.href ) { continue; }
             const url = resultURL(anchor);
             if ( url === undefined ) { continue; }
             if ( adapter.isRedirectURL(new URL(anchor.href)) && url.href !== anchor.href ) {
                 anchor.setAttribute('href', url.href);
             }
-            processed.add(anchor);
+            processed.set(anchor, anchor.href);
             const container = anchor.closest(adapter.containerSelector);
             out.push({
                 id: `${Date.now()}-${out.length}`,
@@ -871,7 +911,6 @@
         case 'advertising':
         case 'search_advertising':
         case 'affiliate_link':
-        case 'paid_promotion':
             return excludeAdvertisingSignals;
         case 'commercial_store':
             return excludeShoppingSignals;
@@ -912,7 +951,6 @@
             advertising: 'Advertising',
             search_advertising: 'Ad result',
             affiliate_link: 'Affiliate links',
-            paid_promotion: 'Paid promotion',
             commercial_store: 'Shopping',
             adult_domain: 'Adult content',
             scam: 'Fake store / scam',
@@ -973,7 +1011,7 @@
             : reason?.kind === 'private_tab_needed' ? 'Private inspection tab needed'
                 : reason?.kind === 'firefox_restricted' ? 'Firefox does not allow inspection'
                     : characteristicMismatch
-                        ? decision?.single_domain === false ? 'Not single-domain' : 'Single-domain unconfirmed'
+                        ? exclusionLabel(decision, true, item)
                         : 'Quer.ee could not inspect this result';
         if ( label.textContent !== text ) { label.textContent = text; }
         if ( existing === null ) { item.heading.append(label); }
@@ -997,6 +1035,11 @@
             ));
     }
 
+    function needsSingleDomainMeasurement(decision) {
+        return requireSingleDomain && decision?.personal_category === undefined &&
+            decision?.verdict === 'candidate' && typeof decision.single_domain !== 'boolean';
+    }
+
     async function refreshCharacteristic(remeasure = true) {
         hidingUnavailable = false;
         for ( const node of document.querySelectorAll('.queree-unresolved, .queree-characteristic') ) {
@@ -1004,20 +1047,17 @@
         }
         if ( requireSingleDomain && remeasure ) {
             for ( const [ url, decision ] of recorded ) {
-                if ( decision.personal_category === undefined &&
-                    decision.verdict === 'candidate' && typeof decision.single_domain !== 'boolean' ) {
+                if ( needsSingleDomainMeasurement(decision) ) {
                     // Keep the observation hidden while requesting its missing measurement.
                     recorded.set(url, { ...decision, cached: true });
                 }
             }
         }
-        processed = new WeakSet();
+        processed = new WeakMap();
         const pendingSelectors = [];
         for ( const item of collect() ) {
             const decision = recorded.get(item.url);
-            if ( decision === undefined || (decision.personal_category === undefined && requireSingleDomain &&
-                decision.verdict === 'candidate' && decision.cached === true &&
-                typeof decision.single_domain !== 'boolean') ) {
+            if ( decision === undefined || (needsSingleDomainMeasurement(decision) && decision.cached === true) ) {
                 processed.delete(item.anchor);
             }
             apply(item, decision, pendingSelectors);
@@ -1032,7 +1072,6 @@
         const text = `${document.title}\n${document.body?.textContent || ''}`;
         if (
             /\/(?:sorry|turing\/captcha)(?:\/|$)/.test(location.pathname) ||
-            /(?:unusual traffic|verify you are human|not a robot|captcha)/i.test(text) ||
             document.querySelector(
                 'form[action*="/sorry/"], iframe[src*="recaptcha"], #captcha-form'
             ) !== null
@@ -1080,7 +1119,7 @@
                 : sourceStatus === 'no_results'
                     ? `No ${adapter.name} results`
                     : `${adapter.name} results could not be read`;
-        }, Math.min(delay, Math.max(0, remaining)));
+        }, Math.min(delay, Math.max(sourceSettleDelay, remaining)));
     }
 
     async function scan() {
@@ -1125,9 +1164,7 @@
             const freshItems = [];
             for ( const item of items ) {
                 const decision = recorded.get(item.url);
-                if ( decision === undefined || (decision.personal_category === undefined && requireSingleDomain &&
-                    decision.verdict === 'candidate' && decision.cached === true &&
-                    typeof decision.single_domain !== 'boolean') ) {
+                if ( decision === undefined || (needsSingleDomainMeasurement(decision) && decision.cached === true) ) {
                     freshItems.push(item);
                 }
                 apply(item, decision, pendingSelectors);
@@ -1237,7 +1274,7 @@
         paginationButton = undefined;
         mobileQ = mobileHelp = undefined;
         backgroundSettingsCopied = false;
-        processed = new WeakSet();
+        processed = new WeakMap();
         running = false;
         rescan = false;
         excludedVisible = false;
@@ -1258,6 +1295,8 @@
         observer.observe(document.documentElement, {
             childList: true,
             subtree: true,
+            attributes: true,
+            attributeFilter: [ 'href' ],
         });
         scan();
         retryMobileInspection();

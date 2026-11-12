@@ -5,6 +5,17 @@ the browser and do not require data transmission to Quer.ee.
 
 ## Search-Result Inspection
 
+Quer.ee can load further Google/Bing search pages in an offscreen frame while
+the search tab is visible, until enough results remain under the user's filters.
+These requests use the search tab's normal session and send its search query to
+that search engine. Stop loading stops further search-page requests, keeping
+results already loaded. The next-page position and More/Stop choice are kept
+in the search page for restoration when the extension is reloaded.
+
+Filtering controls and result labels are part of the search page's document.
+The search engine's page scripts can read those labels and personal category
+names displayed there. Personal categories are not sent to Quer.ee.
+
 On desktop, when filtering is enabled, Quer.ee loads each recognized Google or Bing result
 in a normal hidden Firefox tab. Each tab uses a fresh disposable container, so
 it does not receive cookies or logins from the user's ordinary tabs or another

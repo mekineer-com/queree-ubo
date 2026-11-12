@@ -79,8 +79,8 @@ export function matchPersonalCategory(rawURL, categories) {
     let url;
     try { url = pageURL(rawURL); } catch { return; }
     return categories.find(category => category.entries.some(raw => {
-        const entry = parseEntry(raw);
-        return entry.site ? siteContains(entry.site, url.hostname) : entry.value === url.href;
+        // Entries are canonicalized by the editor's privileged save boundary.
+        return raw.endsWith('/*') ? siteContains(raw.slice(0, -2), url.hostname) : raw === url.href;
     }));
 }
 

@@ -15,12 +15,15 @@ function helper(name) {
 
 // A small DOM double for the adapter shapes, not a remote-HTML parser.
 function element(tag, text = '') {
+    let textNode = { textContent: text };
     return {
         tagName: tag.toUpperCase(), children: [], style: {}, dataset: {}, attributeValues: {},
         get attributes() { return Object.entries(this.attributeValues).map(([name, value]) => ({ name, value })); },
         get classList() { return { add: name => { this.className += ` ${name}`; } }; },
         get textContent() { return text + this.children.map(node => node.textContent).join(''); },
-        set textContent(value) { text = value; this.children = []; },
+        set textContent(value) { text = value; textNode = { textContent: value }; this.children = []; },
+        get firstChild() { return text ? textNode : this.children[0] || null; },
+        get lastElementChild() { return this.children.at(-1) || null; },
         setAttribute(name, value) { this.attributeValues[name] = value; this[name] = value; },
         getAttribute(name) { return this.attributeValues[name] ?? this[name] ?? null; },
         removeAttribute(name) { delete this.attributeValues[name]; delete this[name]; },
@@ -56,6 +59,10 @@ function element(tag, text = '') {
             return this.querySelectorAll(selector)[0] || null;
         },
         append(...nodes) { for ( const node of nodes ) { this.insertBefore(node, null); } },
+        after(node) {
+            const siblings = this.parentElement.children;
+            this.parentElement.insertBefore(node, siblings[siblings.indexOf(this) + 1] || null);
+        },
         insertBefore(node, before) {
             node.remove();
             node.parentElement = this;
@@ -92,7 +99,7 @@ function fixture(engine = 'Google', previous) {
     let now = 0;
     const state = {
         URL, TextDecoder, Uint8Array, atob, location, Date: { now: () => now },
-        enabled: true, running: false, generation: 1, processed: new WeakSet(),
+        enabled: true, running: false, generation: 1, processed: new WeakMap(),
         paginationTarget: 10, paginationAuto: true, paginationLoading: false,
         paginationNext: undefined, paginationCancel: undefined, paginationButton: undefined,
         paginationSource: undefined,
@@ -178,7 +185,7 @@ function presentation(f) {
         setTimeout(callback, delay) { timers.set(++id, { callback, at: now + delay }); return id; },
         clearTimeout: timer => timers.delete(timer),
     });
-    const names = [ 'exclusionLabel', 'apply', 'rememberDecision', 'refreshCharacteristic', 'onMessage',
+    const names = [ 'exclusionLabel', 'apply', 'rememberDecision', 'needsSingleDomainMeasurement', 'refreshCharacteristic', 'onMessage',
         'updateStatus', 'renderProgress', 'stopProgress', 'animateProgress', 'startProgress',
         'updateProgress', 'holdStatusSummary' ];
     const api = vm.runInNewContext(names.map(helper).join('\n') + `;({ ${names.join(', ')} })`, f.state);
@@ -536,7 +543,7 @@ test('One frame at a time; Stop cancels without losing results, More resumes for
     assert.equal(f.state.paginationButton.textContent, 'Stop loading');
     await f.api.maybeLoadMore();
     assert.equal(f.frames.length, 1, 'Repeated scans cannot start a second page load');
-    f.state.paginationButton.click();
+    f.state.paginationButton.click({ isTrusted: true });
     await pending;
     assert.equal(f.frames[0].parentElement, null);
     assert.equal(f.timers.size, 0);
@@ -545,7 +552,7 @@ test('One frame at a time; Stop cancels without losing results, More resumes for
     assert.equal(f.state.paginationAuto, false);
     assert.equal(f.state.paginationButton.textContent, 'More results');
     assert.equal(f.api.retainedResultCount(), 1);
-    f.state.paginationButton.click();
+    f.state.paginationButton.click({ isTrusted: true });
     assert.equal(f.state.paginationTarget, 11, 'Resume requests ten beyond the currently retained count');
     assert.equal(f.frames.length, 2);
     assert.equal(f.frames[1].src, f.frames[0].src, 'Resume retries the canceled page');
@@ -557,7 +564,8 @@ test('One frame at a time; Stop cancels without losing results, More resumes for
     assert.equal(f.state.scans, 1, 'Appended results go through the existing inspection scan');
     assert.equal(f.api.collect().length, 2);
     assert.equal(f.state.paginationNext, null);
-    assert.equal(f.state.paginationButton.hidden, true);
+    assert.equal(f.state.paginationButton.disabled, true);
+    assert.equal(f.state.paginationButton.textContent, 'No more results');
     assert.equal(f.frames[1].parentElement, null);
 });
 
@@ -580,10 +588,10 @@ test('Paging waits for inspections, stops at ten, and More advances the retained
     assert.equal(f.frames.length, 0);
     assert.equal(f.state.paginationAuto, true, 'Reaching the target does not pause automatic refills');
     assert.equal(f.state.paginationButton.textContent, 'More results');
-    f.state.paginationButton.click();
+    f.state.paginationButton.click({ isTrusted: true });
     assert.equal(f.state.paginationTarget, 20);
     assert.equal(f.frames.length, 1);
-    f.state.paginationButton.click();
+    f.state.paginationButton.click({ isTrusted: true });
     await settle();
 });
 
@@ -601,7 +609,7 @@ test('Tightening filters refills the existing target unless the user explicitly 
     const pending = f.api.maybeLoadMore();
     assert.equal(f.frames.length, 1, 'A stricter filter restarts paging without a More click');
     assert.equal(f.state.paginationTarget, 10);
-    f.state.paginationButton.click();
+    f.state.paginationButton.click({ isTrusted: true });
     await pending;
     await f.api.maybeLoadMore();
     assert.equal(f.frames.length, 1, 'The same deficit cannot undo explicit Stop');
@@ -613,10 +621,10 @@ test('Idle More requests another ten instead of silently switching automatic pag
     f.api.renderPagination();
     assert.equal(f.state.paginationAuto, true);
     assert.equal(f.state.paginationButton.textContent, 'More results');
-    f.state.paginationButton.click();
+    f.state.paginationButton.click({ isTrusted: true });
     assert.equal(f.state.paginationTarget, 11);
     assert.equal(f.frames.length, 1);
-    f.state.paginationButton.click();
+    f.state.paginationButton.click({ isTrusted: true });
     await settle();
 });
 
@@ -708,7 +716,7 @@ test('Reinjection restores the saved frontier, target and pause while retaining 
             if ( automatic === false ) {
                 f.state.running = true;
                 f.api.renderPagination();
-                f.state.paginationButton.click();
+                f.state.paginationButton.click({ isTrusted: true });
             }
             lifecycle(f).stop();
             // Browser/engine tracking changes must not invalidate the saved search.
@@ -727,7 +735,7 @@ test('Reinjection restores the saved frontier, target and pause while retaining 
             assert.equal(fresh.frames.length, automatic && hasNext ? 1 : 0);
             if ( automatic && hasNext ) {
                 assert.equal(fresh.frames[0].src, next, 'Resume at the frontier, not the original page-ten link');
-                fresh.state.paginationButton.click();
+                fresh.state.paginationButton.click({ isTrusted: true });
             }
             await resumed;
         }
@@ -935,4 +943,159 @@ test('The following request uses the fetched page next link, not the original pa
     assert.equal(f.frames[1].src, 'https://www.google.com/search?q=pond&start=20&token=preserved');
     f.state.paginationCancel();
     await following;
+});
+
+for ( const engine of [ 'Google', 'Bing' ] ) {
+    test(`${engine}: reusing a title anchor inspects its new address`, () => {
+        const f = fixture(engine);
+        const { anchor, heading } = f.result('https://personal.example/old');
+        assert.equal(f.api.collect().length, 1);
+        assert.equal(f.api.collect().length, 0);
+        const oldLabel = element('span', 'Old finding');
+        oldLabel.className = 'queree-characteristic';
+        heading.append(oldLabel);
+        anchor.href = 'https://personal.example/new';
+        const [ item ] = f.api.collect();
+        assert.equal(item.url, anchor.href);
+        assert.equal(item.result_title.includes('Old finding'), false);
+        assert.equal(f.api.collect().length, 0, 'An unchanged address is not inspected twice');
+    });
+
+    test(`${engine}: a grouped wrapper cannot reappend an already retained title`, () => {
+        const f = fixture(engine);
+        f.result('https://personal.example/existing');
+        const page = fixture(engine);
+        const first = page.result('https://personal.example/existing');
+        const second = page.result('https://personal.example/new');
+        second.row.className = '';
+        first.row.append(second.row);
+        assert.equal(f.api.appendResultPage(page.state.document), 1);
+        assert.deepEqual(Array.from(f.api.collect(), item => item.url), [
+            'https://personal.example/existing', 'https://personal.example/new',
+        ]);
+    });
+}
+
+test('Synthesized More and Stop clicks cannot request or cancel another page', async () => {
+    const f = readyToPage();
+    f.api.renderPagination();
+    f.state.paginationButton.click({ isTrusted: false });
+    assert.equal(f.frames.length, 0);
+    const pending = f.api.maybeLoadMore();
+    f.state.paginationButton.click({ isTrusted: false });
+    assert.equal(f.state.paginationAuto, true);
+    assert.notEqual(f.frames[0].parentElement, null);
+    f.state.paginationButton.click({ isTrusted: true });
+    await pending;
+});
+
+test('Progress dots stay visible without replacing the announced count every tick', () => {
+    const f = fixture();
+    const p = presentation(f);
+    Object.assign(f.state, { progressCompleted: 3, progressTotal: 10, progressDots: 1 });
+    p.renderProgress();
+    const text = f.state.status.firstChild;
+    const dots = f.state.status.lastElementChild;
+    assert.equal(dots.getAttribute('aria-hidden'), 'true');
+    assert.equal(f.state.status.textContent, '3 of 10 results inspected.');
+    f.state.progressDots = 2;
+    p.renderProgress();
+    assert.equal(f.state.status.firstChild, text);
+    assert.equal(f.state.status.lastElementChild, dots);
+    assert.equal(f.state.status.textContent, '3 of 10 results inspected..');
+});
+
+test('Empty pages still loading after the deadline cannot schedule a zero-delay retry loop', () => {
+    const scheduled = [];
+    const context = {
+        emptyStored: false, emptyTimer: undefined, emptyStartedAt: 0,
+        sourceSettleDelay: 5000, unknownSourceDeadline: 120000,
+        Date: { now: () => 120001 },
+        setTimeout(callback, delay) { scheduled.push(delay); return 1; },
+    };
+    vm.runInNewContext(helper('scheduleEmptyResult') + ';scheduleEmptyResult()', context);
+    assert.deepEqual(scheduled, [5000]);
+});
+
+test('Challenge detection uses engine markup rather than words in the search query', () => {
+    const context = {
+        location: { pathname: '/search' },
+        document: { title: 'captcha - Google Search', body: { textContent: 'No results found for captcha' },
+            querySelector: () => null },
+        adapter: { noResults: text => /no results found for/i.test(text) },
+    };
+    const status = vm.runInNewContext(helper('emptySourceStatus') + ';emptySourceStatus', context);
+    assert.equal(status(), 'no_results');
+    context.document.body.textContent = 'unusual traffic verify you are human';
+    assert.equal(status(), 'unrecognized_markup');
+    context.document.querySelector = () => element('form');
+    assert.equal(status(), 'challenge');
+    context.document.querySelector = () => null;
+    context.location.pathname = '/turing/captcha';
+    assert.equal(status(), 'challenge');
+});
+
+test('Mobile Q rejects synthesized setup and waiting help never diagnoses a failed background check', async () => {
+    const panel = element('aside');
+    panel.append(element('strong', 'Quer.ee'));
+    const requests = [];
+    const copied = [];
+    const context = {
+        panel, mobileQ: undefined, mobileHelp: undefined,
+        mobileInspection: { mobile: true, ready: false, tabsReady: true, background: 'waiting' },
+        backgroundSettingsCopied: false, backgroundSettingsURL: 'chrome://settings-example',
+        enabled: false,
+        document: { createElement: element },
+        navigator: { clipboard: { async writeText(text) { copied.push(text); } } },
+        vAPI: { messaging: { async send(channel, message) {
+            requests.push({ channel, ...message });
+            return { mobile: true, ready: false, tabsReady: true, background: 'waiting' };
+        } } },
+    };
+    const names = [ 'renderMobileInspection', 'showBackgroundSetup', 'prepareMobileInspection', 'setMobileInspection' ];
+    const api = vm.runInNewContext(names.map(helper).join('\n') + `;({ ${names.join(', ')} })`, context);
+    api.renderMobileInspection();
+    assert.equal(context.mobileHelp.hidden, false);
+    assert.doesNotMatch(context.mobileHelp.textContent, /dom\.suspend|not running|set.*false/);
+    context.mobileQ.click({ isTrusted: false });
+    await settle();
+    assert.equal(requests.length, 0);
+    assert.equal(copied.length, 0);
+    context.mobileQ.click({ isTrusted: true });
+    await settle();
+    assert.equal(requests.length, 1);
+    assert.deepEqual(copied, [context.backgroundSettingsURL]);
+    assert.doesNotMatch(context.mobileHelp.textContent, /dom\.suspend|not running|set.*false/);
+    api.setMobileInspection({ mobile: true, ready: true, tabsReady: true, background: 'running' });
+    assert.equal(context.mobileHelp.hidden, true);
+});
+
+test('Long result lists keep every exclusion within bounded stylesheet batches', async () => {
+    const changes = [];
+    const context = {
+        selectorReasons: new Map(), exclusionStylesheets: new Map(), excludedVisible: false,
+        maxExcludedSelectors: 256, maxExclusionCSSLength: 64 * 1024,
+        stylesheetOperation: Promise.resolve(), hidingUnavailable: false,
+        async changeStylesheets(add, remove) { changes.push({ add, remove }); },
+    };
+    const names = [ 'exclusionCSS', 'exclusionMarkerCSS', 'addExclusionSelectors' ];
+    const api = vm.runInNewContext(names.map(helper).join('\n') + `;({ ${names.join(', ')} })`, context);
+    const entries = Array.from({ length: 1100 }, (_, index) => [ `#result-${index}`, 'Advertising' ]);
+    await api.addExclusionSelectors(entries);
+    assert.equal(context.hidingUnavailable, false);
+    assert.equal(context.selectorReasons.size, entries.length);
+    assert.equal(context.exclusionStylesheets.size, 5);
+    assert.ok(changes[0].add.every(css => css.length <= context.maxExclusionCSSLength));
+    for ( const [ selector ] of entries ) {
+        assert.ok(changes[0].add.some(css => css.includes(`${selector},`) || css.includes(`${selector})`)));
+    }
+    const previous = Array.from(context.exclusionStylesheets.keys());
+    await api.addExclusionSelectors([], true);
+    assert.deepEqual(Array.from(changes[1].remove), previous);
+    assert.equal(context.exclusionStylesheets.size, 0);
+    await api.addExclusionSelectors([ ['#' + 'x'.repeat(17000), 'Advertising'],
+        ['#' + 'y'.repeat(17000), 'Shopping'] ]);
+    assert.equal(context.exclusionStylesheets.size, 2, 'Character limits split batches before the selector-count limit');
+    assert.equal(context.hidingUnavailable, false);
+    assert.ok(changes[2].add.every(css => css.length <= context.maxExclusionCSSLength));
 });
