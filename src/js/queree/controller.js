@@ -248,13 +248,14 @@ async function loadEngine() {
             throw new Error('Quer.ee filter profile is incomplete');
         }
         const compiledLists = profileCompiledLists(lists);
-        const version = await sha256(compiledLists);
+        const pslSelfie = structuredClone(publicSuffixList.toSelfie());
+        const version = await sha256([ ...compiledLists, JSON.stringify(pslSelfie) ]);
         if ( generation !== policyGeneration ) {
             throw new Error('Quer.ee filter profile changed while loading');
         }
         await loadPolicyFrame(frame, {
             compiledLists,
-            pslSelfie: publicSuffixList.toSelfie(),
+            pslSelfie,
         });
         if ( generation !== policyGeneration ) {
             throw new Error('Quer.ee filter profile changed while loading');
@@ -1843,7 +1844,9 @@ async function refreshProfile(message) {
         const lists = await Promise.all(requiredLists.map(key =>
             µb.getCompiledFilterList(key, { favorLocal: true })
         ));
-        const version = await sha256(profileCompiledLists(lists));
+        const version = await sha256([
+            ...profileCompiledLists(lists), JSON.stringify(publicSuffixList.toSelfie()),
+        ]);
         if ( profile?.version === version ) { return; }
     } catch {
     }
@@ -2009,8 +2012,12 @@ onBroadcast(message => {
         }
         notifyEnabledChanged(settings().enabled);
     }
-    if ( message.what === 'staticFilteringDataChanged' ) {
-        pendingProfileUpdate = message;
+    const suffixUpdated = message.what === 'assetUpdated' &&
+        message.key === µb.pslAssetKey && message.cached === true;
+    if ( message.what === 'staticFilteringDataChanged' || suffixUpdated ) {
+        const update = suffixUpdated ? { listKeys: [ message.key ] } : message;
+        // Coalesced notices may concern different sources; check both profiles.
+        pendingProfileUpdate = pendingProfileUpdate === undefined ? update : {};
         releaseIdleProfile();
     }
 });

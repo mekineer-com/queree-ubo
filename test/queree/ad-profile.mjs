@@ -521,6 +521,7 @@ const startupSources = {
 };
 const restoredSources = [];
 const startup = {
+    structuredClone,
     requiredLists, eligibilityExceptions, initializeAdProfileAssets,
     engineReady: undefined,
     profile: undefined,
@@ -565,7 +566,10 @@ const startup = {
         compileFilters: raw => raw,
     },
     waitForPolicyEngine: async () => 'frame',
-    sha256: async () => 'profile-version',
+    sha256: async parts => {
+        assert.equal(parts.at(-1), JSON.stringify('psl'), 'Profile identity includes domain-boundary data');
+        return 'profile-version';
+    },
     loadPolicyFrame: async (frame, details) => {
         assert.equal(frame, 'frame');
         assert.equal(details.compiledLists.length, requiredLists.length + 1);
@@ -675,6 +679,7 @@ function refreshContext() {
         requiredLists,
         µb: { getCompiledFilterList: async key => ({ assetKey: key, content: 'new' }) },
         profileCompiledLists: lists => lists.map(details => details.content),
+        publicSuffixList: { toSelfie: () => 'psl' },
         sha256: async () => 'new',
         resetProfile: (...args) => resets.push(args),
     };
@@ -693,6 +698,16 @@ function refreshContext() {
     context.sha256 = async () => 'new';
     await refresh({ listKeys: requiredLists });
     assert.deepEqual(resets, [ [ 'profile_updated', JSON.stringify(requiredLists) ] ]);
+}
+{
+    const { context, refresh, resets } = refreshContext();
+    context.sha256 = async parts => parts.join('|');
+    context.profile.version = [ ...requiredLists.map(() => 'new'), JSON.stringify('psl') ].join('|');
+    await refresh({});
+    assert.equal(resets.length, 0);
+    context.publicSuffixList.toSelfie = () => 'changed-psl';
+    await refresh({ listKeys: [ 'public_suffix_list.dat' ] });
+    assert.equal(resets.length, 1, 'Suffix-only updates replace frames even when filters are unchanged');
 }
 for ( const stage of [ 'ready', 'compile', 'hash', 'identity' ] ) {
     const { context, refresh, resets } = refreshContext();
@@ -1032,8 +1047,9 @@ function updaterFixture({ differential = true, failWrite = false, keys = [ 'spa-
         requiredLists: keys,
         engineReady: Promise.resolve('frame'),
         policyGeneration: 0,
-        profile: { version: keys.map(() => '1\nOLD').join('|') },
+        profile: { version: [ ...keys.map(() => '1\nOLD'), JSON.stringify('psl') ].join('|') },
         profileCompiledLists: lists => lists.map(details => details.content),
+        publicSuffixList: { toSelfie: () => 'psl' },
         sha256: async lists => {
             const version = lists.join('|');
             versions.push(version);
@@ -1132,7 +1148,7 @@ for ( const mode of [ 'diff', 'broken', 'worker-error', 'diff-reject', 'full', '
     assert.equal(contents.get('cache/compiled/spa-0'), failWrite ? '1\nOLD' : '1\nNEW');
     assert.equal(fixture.resets.length, failWrite ? 0 : 1,
         `${mode}: batch profile refresh must see new compiled rules, not the old cache`);
-    assert.deepEqual(fixture.versions, failWrite ? [] : [ keys.map(() => '1\nNEW').join('|') ],
+    assert.deepEqual(fixture.versions, failWrite ? [] : [ [ ...keys.map(() => '1\nNEW'), JSON.stringify('psl') ].join('|') ],
         `${mode}: actual profile hash inputs must be the new compiled cache`);
     if ( failWrite ) {
         assert.equal(fixture.cacheRegistry['spa-0'].writeTime, 0, 'Rejected storage remains eligible for native retry');
