@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { setImmediate } from 'node:timers';
@@ -15,7 +16,7 @@ function helper(name) {
 // A small DOM double for the adapter shapes, not a remote-HTML parser.
 function element(tag, text = '') {
     return {
-        tagName: tag.toUpperCase(), children: [], style: {}, attributeValues: {},
+        tagName: tag.toUpperCase(), children: [], style: {}, dataset: {}, attributeValues: {},
         get attributes() { return Object.entries(this.attributeValues).map(([name, value]) => ({ name, value })); },
         get classList() { return { add: name => { this.className += ` ${name}`; } }; },
         get textContent() { return text + this.children.map(node => node.textContent).join(''); },
@@ -115,7 +116,7 @@ function fixture(engine = 'Google', previous) {
         },
     };
     const names = [ 'searchEngineAdapter', 'resultAnchor', 'resultURL', 'resultTitle',
-        'reasonApplies', 'excludedBySettings', 'searchIdentity', 'nextResultURL', 'nextResultPage',
+        'reasonApplies', 'excludedBySettings', 'hiddenBySettings', 'searchIdentity', 'nextResultURL', 'nextResultPage',
         'restorePagination', 'retainedResultCount',
         'loadNextResultPage', 'appendResultPage', 'renderPagination', 'maybeLoadMore', 'collect' ];
     const api = vm.runInNewContext(names.map(helper).join('\n') +
@@ -155,6 +156,154 @@ function fixture(engine = 'Google', previous) {
     }
     return { state, api, root, panelRoot, body, frames, timers, result, next, tick };
 }
+
+function presentation(f) {
+    let now = 0;
+    let id = 0;
+    const timers = new Map();
+    const swaps = [];
+    Object.assign(f.state, f.api, {
+        mobileInspection: {}, activeItems: new Map(), activeBatchId: 'batch', shuttingDown: false,
+        emptyStored: false, hidingUnavailable: false, excludedVisible: false,
+        stylesheetOperationsPending: 0, selectorReasons: new Map(), toggle: undefined,
+        status: element('span', 'Restoring results'), summaryTimer: undefined, summaryHoldDuration: 2000,
+        progressTimer: undefined, progressCompleted: 0, progressTotal: 0, progressDots: 0,
+        selectorsForExcludedResult: anchor => [ anchor.href ],
+        matchedExcludedContainers: () => Array.from(f.state.selectorReasons, () => ({})),
+        getComputedStyle: () => ({ display: 'none' }),
+        async addExclusionSelectors(selectors, replace = false) {
+            if ( replace ) { f.state.selectorReasons.clear(); swaps.push(selectors); }
+            for ( const [ selector, label ] of selectors ) { f.state.selectorReasons.set(selector, label); }
+        },
+        setTimeout(callback, delay) { timers.set(++id, { callback, at: now + delay }); return id; },
+        clearTimeout: timer => timers.delete(timer),
+    });
+    const names = [ 'exclusionLabel', 'apply', 'rememberDecision', 'refreshCharacteristic', 'onMessage',
+        'updateStatus', 'renderProgress', 'stopProgress', 'animateProgress', 'startProgress',
+        'updateProgress', 'holdStatusSummary' ];
+    const api = vm.runInNewContext(names.map(helper).join('\n') + `;({ ${names.join(', ')} })`, f.state);
+    Object.assign(f.state, api);
+    return { ...api, swaps, async advance(ms) {
+        const end = now + ms;
+        for (;;) {
+            const next = [ ...timers ].sort((a, b) => a[1].at - b[1].at)[0];
+            if ( next === undefined || next[1].at > end ) { break; }
+            now = next[1].at;
+            timers.delete(next[0]);
+            next[1].callback();
+            await settle();
+        }
+        now = end;
+    } };
+}
+
+for ( const engine of [ 'Google', 'Bing' ] ) {
+    test(`${engine}: credential-bearing direct and decoded result URLs are skipped`, () => {
+        const f = fixture(engine);
+        for ( const url of [ 'https://user@personal.example/', 'https://:pass@personal.example/',
+            'https://user:pass@personal.example/' ] ) {
+            f.result(url);
+            f.result(engine === 'Google'
+                ? `https://www.google.com/url?q=${encodeURIComponent(url)}`
+                : `https://www.bing.com/ck/a?u=a1${Buffer.from(url).toString('base64url')}`);
+        }
+        f.result('https://personal.example/ordinary');
+        assert.deepEqual(Array.from(f.api.collect(), item => item.url), [ 'https://personal.example/ordinary' ]);
+    });
+}
+
+test('Finished ad and shopping findings stay finished when their display filters are off', () => {
+    const f = fixture();
+    const p = presentation(f);
+    Object.assign(f.state, { excludeAdvertisingSignals: false, excludeShoppingSignals: false });
+    for ( const [ kind, text ] of [ [ 'advertising', 'Advertising' ], [ 'commercial_store', 'Shopping' ] ] ) {
+        f.result(`https://personal.example/${kind}`);
+        const [ item ] = f.api.collect();
+        const decision = { verdict: 'exclude', reasons: [ { kind } ] };
+        p.rememberDecision(item, decision);
+        p.apply(item, decision, []);
+        assert.equal(item.heading.querySelector('.queree-unresolved'), null);
+        assert.equal(item.heading.querySelector('.queree-characteristic').textContent, text);
+        p.apply(item, { verdict: 'candidate' }, []);
+        assert.equal(item.heading.querySelector('.queree-characteristic'), null);
+    }
+    assert.equal(f.api.retainedResultCount(), 2);
+    p.updateStatus();
+    assert.equal(f.state.status.textContent, '0 excluded, 0 unresolved (still checking)');
+    f.result('https://personal.example/unresolved');
+    const [ unfinished ] = f.api.collect();
+    p.apply(unfinished, { verdict: 'unresolved', reasons: [ { kind: 'timeout' } ] }, []);
+    assert.ok(unfinished.heading.querySelector('.queree-unresolved'));
+    p.updateStatus();
+    assert.equal(f.state.status.textContent, '0 excluded, 1 unresolved (still checking)');
+});
+
+test('Progress decisions use incremental hiding; released results alone rebuild without interrupting progress', async () => {
+    const f = fixture();
+    const p = presentation(f);
+    f.result('https://personal.example/ordinary');
+    f.result('https://personal.example/shopping');
+    const items = f.api.collect();
+    Object.assign(f.state, { running: true, activeItems: new Map(items.map(item => [ item.id, item ])) });
+    p.startProgress(items);
+    const deliver = (item, decision) => p.onMessage({ what: 'quereeInspectionProgress',
+        batchId: 'batch', decision: { id: item.id, ...decision } });
+    const panel = f.state.panel;
+    deliver(items[0], { verdict: 'candidate', shopping_signals: false });
+    await settle();
+    await p.advance(400);
+    assert.equal(f.state.status.textContent, '1 of 2 results inspected.');
+    const shopping = { verdict: 'exclude', shopping_signals: true, reasons: [ { kind: 'commercial_store' } ] };
+    deliver(items[1], shopping);
+    await settle();
+    assert.equal(p.swaps.length, 0, 'New ordinary and hidden results do not rebuild the list');
+    assert.equal(f.state.selectorReasons.size, 1);
+    deliver(items[0], { verdict: 'candidate', shopping_signals: false });
+    deliver(items[1], shopping);
+    await settle();
+    assert.equal(p.swaps.length, 0, 'Repeated final decisions do not rebuild either');
+    await p.advance(400);
+    assert.equal(f.state.status.textContent, '2 of 2 results inspected..');
+    deliver(items[1], { verdict: 'candidate', shopping_signals: false });
+    await settle();
+    assert.equal(p.swaps.length, 1, 'A released result removes stale hiding selectors');
+    assert.equal(f.state.selectorReasons.size, 0);
+    assert.equal(f.state.summaryTimer, undefined, 'Rebuilding during inspection must not replace progress');
+    await p.advance(400);
+    assert.equal(f.state.status.textContent, '2 of 2 results inspected...');
+    assert.equal(f.state.panel, panel);
+
+    p.stopProgress();
+    Object.assign(f.state, { running: false, activeBatchId: undefined });
+    p.holdStatusSummary();
+    f.result('https://personal.example/later');
+    const later = f.api.collect().filter(item => f.state.recorded.has(item.url) === false);
+    p.startProgress([ ...later, later[0] ]);
+    assert.equal(f.state.progressTotal, 3, 'Appended pages keep cumulative deduplicated counts');
+    await p.advance(1999);
+    assert.equal(f.state.status.textContent, '0 excluded, 0 unresolved');
+    await p.advance(1);
+    assert.match(f.state.status.textContent, /^2 of 3 results inspected/);
+    p.stopProgress();
+});
+
+test('Pending single-domain hiding rebuilds only when a result actually becomes visible', async () => {
+    for ( const single_domain of [ false, true ] ) {
+        const f = fixture();
+        const p = presentation(f);
+        Object.assign(f.state, { requireSingleDomain: true, running: true });
+        f.result('https://personal.example/measured');
+        const [ item ] = f.api.collect();
+        const selectors = [];
+        p.apply(item, undefined, selectors);
+        await f.state.addExclusionSelectors(selectors);
+        const decision = { verdict: 'candidate', single_domain };
+        assert.equal(p.rememberDecision(item, decision), single_domain);
+        p.apply(item, decision, []);
+        if ( single_domain ) { await p.refreshCharacteristic(false); }
+        assert.equal(f.state.selectorReasons.size, single_domain ? 0 : 1);
+    }
+});
 
 for ( const engine of [ 'Google', 'Bing' ] ) {
     test(`${engine}: real resultURL strips directives without erasing route fragments`, () => {
@@ -198,7 +347,22 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         page.result('https://personal.example/article#chapter:~:text=another');
         page.result('https://personal.example/article#other');
         page.result('javascript:alert(1)');
-        first.row.append(element('script', 'remoteCode()'));
+        for ( const tag of [ 'script', 'style', 'link', 'audio', 'video' ] ) {
+            const active = element(tag, tag === 'style' ? 'body { display:none }' : 'remoteCode()');
+            active.setAttribute('autoplay', '');
+            first.row.append(active);
+        }
+        for ( const href of [ 'javascript:alert(1)', 'java\nscript:alert(1)', 'data:text/html,active', 'https://[invalid' ] ) {
+            const link = element('a', 'Extra link');
+            link.setAttribute('href', href);
+            first.row.append(link);
+        }
+        const ordinaryLink = element('a', 'Cached page');
+        ordinaryLink.setAttribute('href', 'https://personal.example/cached');
+        first.row.append(ordinaryLink);
+        const svgLink = element('a');
+        svgLink.setAttribute('xlink:href', 'javascript:alert(1)');
+        first.row.append(svgLink);
         first.anchor.setAttribute('onclick', 'remoteCode()');
         first.row.setAttribute('jscontroller', 'remoteController');
         const widget = element('div', 'About this result');
@@ -231,6 +395,14 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         assert.ok(copy.querySelector('.native-caption'));
         assert.notEqual(copy, first.row, 'Copy the display without moving the rendered page');
         assert.equal(f.root.querySelectorAll('script').length, 0);
+        assert.equal(copy.querySelectorAll('style, link, audio, video').length, 0);
+        const links = copy.querySelectorAll('a');
+        for ( const link of links.filter(node => node.textContent === 'Extra link') ) {
+            assert.equal(link.getAttribute('href'), null, 'Active or malformed secondary links lose their targets');
+        }
+        assert.equal(links.find(node => node.textContent === 'Cached page').href, ordinaryLink.href);
+        assert.ok(links.every(node => node.getAttribute('xlink:href') === null));
+        assert.ok(first.row.querySelector('style'), 'Sanitizing a clone must not alter the fetched document');
         assert.equal(f.api.appendResultPage(page.state.document), 0, 'Repeating a page adds nothing');
         f.state.recorded.set(items[0].url, { verdict: 'candidate' });
         f.state.recorded.set(items[1].url, { verdict: 'candidate' });
@@ -296,7 +468,10 @@ for ( const [ label, decision, settings, expected ] of [
     [ 'accepted', { verdict: 'candidate' }, {}, 1 ],
     [ 'unresolved', { verdict: 'unresolved' }, {}, 0 ],
     [ 'excluded', { verdict: 'exclude', reasons: [ { kind: 'advertising' } ] }, {}, 0 ],
-    [ 'waived but unfinished exclusion', { verdict: 'exclude', reasons: [ { kind: 'advertising' } ] }, { excludeAdvertisingSignals: false }, 0 ],
+    [ 'finished advertising shown', { verdict: 'exclude', reasons: [ { kind: 'advertising' } ] }, { excludeAdvertisingSignals: false }, 1 ],
+    [ 'finished shopping shown', { verdict: 'exclude', shopping_signals: true, reasons: [ { kind: 'commercial_store' } ] }, { excludeShoppingSignals: false }, 1 ],
+    [ 'waived ads with shopping still hidden', { verdict: 'exclude', shopping_signals: true, reasons: [ { kind: 'advertising' } ] }, { excludeAdvertisingSignals: false }, 0 ],
+    [ 'waived ads with another exclusion', { verdict: 'exclude', reasons: [ { kind: 'advertising' }, { kind: 'scam' } ] }, { excludeAdvertisingSignals: false }, 0 ],
     [ 'shopping observation', { verdict: 'candidate', shopping_signals: true }, {}, 0 ],
     [ 'shopping shown', { verdict: 'candidate', shopping_signals: true }, { excludeShoppingSignals: false }, 1 ],
     [ 'single-domain mismatch', { verdict: 'candidate', single_domain: false }, { requireSingleDomain: true }, 0 ],

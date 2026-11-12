@@ -76,7 +76,8 @@ export function validatePersonalCategories(value) {
 }
 
 export function matchPersonalCategory(rawURL, categories) {
-    const url = pageURL(rawURL);
+    let url;
+    try { url = pageURL(rawURL); } catch { return; }
     return categories.find(category => category.entries.some(raw => {
         const entry = parseEntry(raw);
         return entry.site ? siteContains(entry.site, url.hostname) : entry.value === url.href;

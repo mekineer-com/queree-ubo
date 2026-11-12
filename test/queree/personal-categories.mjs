@@ -26,6 +26,15 @@ for ( const url of ['https://notexample.org/', 'https://example.org.evil.test/',
 assert.equal(matchPersonalCategory('https://elsewhere.test/page#:~:text=highlight', groups).name, 'Favorites');
 assert.equal(matchPersonalCategory('https://other.test/secret', groups).enabled, false);
 assert.equal(matchPersonalCategory('https://quora.com/question', defaultPersonalCategories).enabled, true);
+for ( const url of [ 'https://user@example.org/', 'https://:pass@example.org/',
+    'https://user:pass@example.org/', 'https://[invalid', 'ftp://example.org/file' ] ) {
+    assert.equal(matchPersonalCategory(url, groups), undefined, url);
+    const result = { url, verdict: 'unresolved' };
+    assert.deepEqual(personalDisplayRecord(result, groups), { ...result, personal_category: undefined },
+        'An unsupported result address must not reject the whole reply');
+    assert.equal(personalDisplayRecord({ url: 'https://example.org/', original_url: url }, groups)
+        .personal_category, undefined, 'The original search address must also be safe to match');
+}
 assert.deepEqual(normalize(category('Duplicates', ['example.org/*', 'example.org/*']))[0].entries, ['example.org/*']);
 for ( const [first, second] of [
     ['example.org/*', 'https://example.org/page'],

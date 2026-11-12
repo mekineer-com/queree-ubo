@@ -302,12 +302,7 @@
             if ( url === undefined ) { continue; }
             const decision = recorded.get(url.href);
             if ( decision === undefined || decision.verdict === 'unresolved' ||
-                excludedBySettings(decision) ) { continue; }
-            if ( decision.verdict === 'exclude' && decision.personal_category === undefined ) { continue; }
-            if ( decision.personal_category === undefined && (
-                (requireSingleDomain && decision.single_domain !== true) ||
-                (excludeShoppingSignals && decision.shopping_signals === true)
-            ) ) { continue; }
+                hiddenBySettings(decision) ) { continue; }
             retained.add(url.href);
         }
         return retained.size;
@@ -379,12 +374,19 @@
             const row = original.cloneNode(true);
             row.classList.add('queree-appended-result');
             for ( const widget of row.querySelectorAll(
-                'script, iframe, object, embed, form, button, input, select, textarea, [role="button"]'
+                'script, style, link, audio, video, iframe, object, embed, form, button, input, select, textarea, [role="button"]'
             ) ) { widget.remove(); }
             for ( const node of [ row, ...row.querySelectorAll('*') ] ) {
                 for ( const attribute of [ ...node.attributes ] ) {
                     if ( /^on/i.test(attribute.name) || /^js(?:action|controller|data|name|model)$/.test(attribute.name) ) {
                         node.removeAttribute(attribute.name);
+                    }
+                    if ( attribute.name === 'href' || attribute.name === 'xlink:href' ) {
+                        let url;
+                        try { url = new URL(attribute.value, doc.URL); } catch { }
+                        if ( /^https?:$/.test(url?.protocol) === false ) {
+                            node.removeAttribute(attribute.name);
+                        }
                     }
                 }
             }
@@ -827,9 +829,10 @@
         } catch {
             return;
         }
-        if ( /^https?:$/.test(url.protocol) === false ) { return; }
+        if ( /^https?:$/.test(url.protocol) === false || url.username !== '' || url.password !== '' ) { return; }
         url = adapter.resultURL(url);
-        if ( url === undefined || /^https?:$/.test(url.protocol) === false ) { return; }
+        if ( url === undefined || /^https?:$/.test(url.protocol) === false ||
+            url.username !== '' || url.password !== '' ) { return; }
         if ( url.hash.includes(':~:') ) {
             const hash = url.hash.split(':~:', 1)[0];
             url.hash = hash === '#' ? '' : hash;
@@ -886,6 +889,13 @@
         return reasons.length === 0 || reasons.some(reasonApplies);
     }
 
+    function hiddenBySettings(decision) {
+        return excludedBySettings(decision) || (decision?.personal_category === undefined && (
+            (requireSingleDomain && decision?.single_domain !== true) ||
+            (excludeShoppingSignals && decision?.shopping_signals === true)
+        ));
+    }
+
     function exclusionLabel(decision, characteristicMismatch, item, observed = false) {
         if ( decision?.personal_category?.enabled === false ) {
             return `Hidden by setting: ${decision.personal_category.name}`;
@@ -936,8 +946,7 @@
         const personal = decision?.personal_category !== undefined;
         const characteristicMismatch = personal === false && requireSingleDomain &&
             excluded === false && decision?.single_domain !== true;
-        const shoppingMismatch = personal === false && excludeShoppingSignals && decision?.shopping_signals === true;
-        if ( excluded || characteristicMismatch || shoppingMismatch ) {
+        if ( hiddenBySettings(decision) ) {
             const selectors = selectorsForExcludedResult(item.anchor);
             if ( selectors.length === 0 ) {
                 hidingUnavailable = true;
@@ -948,9 +957,8 @@
         }
         // Keep status in the title's orientation when result wrappers are transformed.
         const existing = item.heading.querySelector('.queree-unresolved, .queree-characteristic');
-        const incomplete = verdict === 'unresolved' ||
-            (verdict === 'exclude' && excluded === false && personal === false);
-        const observedExclusion = personal && excluded === false && verdict === 'exclude';
+        const incomplete = verdict === 'unresolved';
+        const observedExclusion = excluded === false && verdict === 'exclude';
         if ( incomplete === false && characteristicMismatch === false && observedExclusion === false ) {
             existing?.remove();
             return;
@@ -966,8 +974,7 @@
                 : reason?.kind === 'firefox_restricted' ? 'Firefox does not allow inspection'
                     : characteristicMismatch
                         ? decision?.single_domain === false ? 'Not single-domain' : 'Single-domain unconfirmed'
-                        : verdict === 'exclude' ? 'Quer.ee did not finish inspecting this result'
-                            : 'Quer.ee could not inspect this result';
+                        : 'Quer.ee could not inspect this result';
         if ( label.textContent !== text ) { label.textContent = text; }
         if ( existing === null ) { item.heading.append(label); }
     }
@@ -981,12 +988,8 @@
         }
         const previous = recorded.get(item.url);
         recorded.set(item.url, decision);
-        return (previous?.verdict === 'exclude' && decision.verdict !== 'exclude') ||
-            (previous?.verdict !== 'exclude' && (
-                (requireSingleDomain && (decision.verdict === 'exclude' ||
-                    previous?.single_domain !== decision.single_domain)) ||
-                (excludeShoppingSignals && previous?.shopping_signals !== decision.shopping_signals)
-            ));
+        // New exclusions are additive; only released results need stale hiding rules removed.
+        return hiddenBySettings(previous) && hiddenBySettings(decision) === false;
     }
 
     async function refreshCharacteristic(remeasure = true) {
@@ -1016,7 +1019,7 @@
         }
         // Swap rules together, even while inspection has an unfinished batch.
         await addExclusionSelectors(pendingSelectors, true);
-        holdStatusSummary();
+        if ( running === false ) { holdStatusSummary(); }
         scheduleScan();
     }
 
