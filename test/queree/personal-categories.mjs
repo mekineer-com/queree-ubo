@@ -73,10 +73,11 @@ const handle = vm.runInNewContext(source.slice(source.indexOf('const onMessage =
     source.indexOf('export function registerQuereeMessaging')) + ';onMessage', {
     µb: { userSettings: settings, isReadyPromise: Promise.resolve() },
     validatePersonalCategories,
-    vAPI: { messaging: { UNHANDLED: 'unhandled' }, storage: { set: async value => {
+    vAPI: { messaging: { UNHANDLED: 'unhandled' } },
+    browser: { storage: { local: { set: async value => {
         if ( failWrite ) { throw Error('Storage unavailable'); }
         writes.push(value);
-    } } },
+    } } } },
 });
 assert.equal(handle({ what: 'setPersonalCategories', categories: groups }, {}, () => assert.fail()), 'unhandled');
 let reply;

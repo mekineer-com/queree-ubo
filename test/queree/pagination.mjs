@@ -238,7 +238,7 @@ test('Finished ad and shopping findings stay finished when their display filters
     assert.equal(f.state.status.textContent, '0 excluded, 1 unresolved (still checking)');
 });
 
-test('Progress decisions use incremental hiding; released results alone rebuild without interrupting progress', async () => {
+test('Shopping negatives avoid rebuilds; changed exclusions preserve labels without interrupting progress', async () => {
     const f = fixture();
     const p = presentation(f);
     f.result('https://personal.example/ordinary');
@@ -251,22 +251,23 @@ test('Progress decisions use incremental hiding; released results alone rebuild 
     const panel = f.state.panel;
     deliver(items[0], { verdict: 'candidate', shopping_signals: false });
     await settle();
+    assert.equal(p.swaps.length, 0, 'A missing-to-false Shopping signal does not rebuild the list');
     await p.advance(400);
     assert.equal(f.state.status.textContent, '1 of 2 results inspected.');
     const shopping = { verdict: 'exclude', shopping_signals: true, reasons: [ { kind: 'commercial_store' } ] };
     deliver(items[1], shopping);
     await settle();
-    assert.equal(p.swaps.length, 0, 'New ordinary and hidden results do not rebuild the list');
+    assert.equal(p.swaps.length, 1, 'An actual Shopping mismatch still refreshes the hiding rules');
     assert.equal(f.state.selectorReasons.size, 1);
     deliver(items[0], { verdict: 'candidate', shopping_signals: false });
     deliver(items[1], shopping);
     await settle();
-    assert.equal(p.swaps.length, 0, 'Repeated final decisions do not rebuild either');
+    assert.equal(p.swaps.length, 1, 'Repeated final decisions do not rebuild again');
     await p.advance(400);
     assert.equal(f.state.status.textContent, '2 of 2 results inspected..');
     deliver(items[1], { verdict: 'candidate', shopping_signals: false });
     await settle();
-    assert.equal(p.swaps.length, 1, 'A released result removes stale hiding selectors');
+    assert.equal(p.swaps.length, 2, 'A released result removes stale hiding selectors');
     assert.equal(f.state.selectorReasons.size, 0);
     assert.equal(f.state.summaryTimer, undefined, 'Rebuilding during inspection must not replace progress');
     await p.advance(400);
@@ -287,7 +288,7 @@ test('Progress decisions use incremental hiding; released results alone rebuild 
     p.stopProgress();
 });
 
-test('Pending single-domain hiding rebuilds only when a result actually becomes visible', async () => {
+test('Finished single-domain measurements replace provisional hiding labels', async () => {
     for ( const single_domain of [ false, true ] ) {
         const f = fixture();
         const p = presentation(f);
@@ -298,10 +299,13 @@ test('Pending single-domain hiding rebuilds only when a result actually becomes 
         p.apply(item, undefined, selectors);
         await f.state.addExclusionSelectors(selectors);
         const decision = { verdict: 'candidate', single_domain };
-        assert.equal(p.rememberDecision(item, decision), single_domain);
+        assert.equal(p.rememberDecision(item, decision), true);
         p.apply(item, decision, []);
-        if ( single_domain ) { await p.refreshCharacteristic(false); }
+        await p.refreshCharacteristic(false);
         assert.equal(f.state.selectorReasons.size, single_domain ? 0 : 1);
+        if ( single_domain === false ) {
+            assert.equal(f.state.selectorReasons.get(item.url), 'Not single-domain');
+        }
     }
 });
 

@@ -988,8 +988,13 @@
         }
         const previous = recorded.get(item.url);
         recorded.set(item.url, decision);
-        // New exclusions are additive; only released results need stale hiding rules removed.
-        return hiddenBySettings(previous) && hiddenBySettings(decision) === false;
+        return (previous?.verdict === 'exclude' && decision.verdict !== 'exclude') ||
+            (previous?.verdict !== 'exclude' && (
+                (requireSingleDomain && (decision.verdict === 'exclude' ||
+                    previous?.single_domain !== decision.single_domain)) ||
+                (excludeShoppingSignals &&
+                    (previous?.shopping_signals === true) !== (decision.shopping_signals === true))
+            ));
     }
 
     async function refreshCharacteristic(remeasure = true) {
