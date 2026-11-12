@@ -601,6 +601,7 @@
         panel = document.createElement('aside');
         panel.id = 'queree-results-control';
         panel.innerHTML = '<strong>Quer.ee</strong> <span role="status"></span> <button type="button">Show excluded</button>';
+        bindDebugGesture(panel.querySelector('strong'));
         renderInspectionDebugMode();
         status = panel.querySelector('span');
         if ( previous.length !== 0 ) { status.textContent = 'Restoring results'; }
@@ -635,6 +636,7 @@
                 width: 100%; z-index: 2147483647;
             }
             #queree-results-control button { flex: none; margin-left: auto; }
+            #queree-results-control strong { cursor: pointer; user-select: none; touch-action: manipulation; }
             #queree-results-control .queree-more-results { margin-left: 0; }
             #queree-results-control .queree-mobile-q {
                 margin-left: 0; color: #17251b; background: #9ed6ad;
@@ -1284,13 +1286,17 @@
         }
     }
 
-    function onDebugShortcut(event) {
-        // Firefox Android has no commands API; handle a connected keyboard here.
-        if ( mobileInspection.mobile !== true || event.isTrusted !== true || event.repeat ||
-            event.ctrlKey !== true || event.shiftKey !== true || event.altKey || event.metaKey ||
-            event.code !== 'Digit9' ) { return; }
-        event.preventDefault();
-        vAPI.messaging.send('queree', { what: 'toggleKeepUnresolvedTabs' });
+    function bindDebugGesture(heading) {
+        let clicks = 0;
+        let previous = -Infinity;
+        heading.addEventListener('click', event => {
+            if ( event.isTrusted !== true ) { return; }
+            clicks = event.timeStamp - previous <= 1000 ? clicks + 1 : 1;
+            previous = event.timeStamp;
+            if ( clicks !== 5 ) { return; }
+            clicks = 0;
+            vAPI.messaging.send('queree', { what: 'toggleKeepUnresolvedTabs' });
+        });
     }
 
     async function onPageShow(event) {
@@ -1367,7 +1373,6 @@
     }
 
     window.addEventListener('pageshow', onPageShow);
-    document.addEventListener('keydown', onDebugShortcut, true);
     document.addEventListener('visibilitychange', retryMobileInspection);
     document.addEventListener('visibilitychange', maybeLoadMore);
     browser.runtime.onMessage.addListener(onMessage);
@@ -1375,7 +1380,6 @@
         shuttingDown = true;
         stop();
         window.removeEventListener('pageshow', onPageShow);
-        document.removeEventListener('keydown', onDebugShortcut, true);
         document.removeEventListener('visibilitychange', retryMobileInspection);
         document.removeEventListener('visibilitychange', maybeLoadMore);
         browser.runtime.onMessage.removeListener(onMessage);

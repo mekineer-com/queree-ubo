@@ -33,10 +33,6 @@
   "commands": {
     "_execute_browser_action": {
     },
-    "queree-toggle-keep-unresolved": {
-      "description": "Quer.ee: keep unresolved inspection tabs (debug)",
-      "suggested_key": { "default": "Ctrl+Shift+9" }
-    },
     "launch-element-zapper": {
       "description": "__MSG_popupTipZapper__"
     },

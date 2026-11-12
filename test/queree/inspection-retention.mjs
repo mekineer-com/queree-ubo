@@ -219,44 +219,46 @@ for ( const mobile of [ false, true ] ) {
     assert.equal(µb.hiddenSettings.unrelated, 42);
 
     const commands = readFileSync(new URL('../../src/js/commands.js', import.meta.url), 'utf8');
-    const command = vm.runInNewContext(`
-        globalThis.vAPI = {commands:{onCommand:{addListener:fn=>{globalThis.callback=fn;}}},
-            tabs:{getCurrent:()=>{throw Error('Debug shortcut does not need a current tab');}}};
-        ${commands.replace(/^import[^;]+;\n/gm, '')}
-        callback;
-    `, { µb, toggleKeepUnresolvedTabs: toggle });
-    await command('queree-toggle-keep-unresolved');
-    assert.equal(µb.hiddenSettings.quereeKeepUnresolvedTabs, true);
+    const manifest = JSON.parse(readFileSync(new URL('../../platform/firefox/manifest.json', import.meta.url), 'utf8'));
+    assert.doesNotMatch(commands, /toggleKeepUnresolvedTabs/);
+    assert.equal(manifest.commands['queree-toggle-keep-unresolved'], undefined);
 }
 
 {
     const source = readFileSync(new URL('../../src/js/queree/search-results.js', import.meta.url), 'utf8');
     const calls = [];
-    const heading = {};
+    let click;
+    const heading = { addEventListener(type, listener) { assert.equal(type, 'click'); click = listener; } };
     const state = { keepUnresolvedTabs: true, panel: { querySelector: () => heading },
-        mobileInspection: { mobile: true },
         vAPI: { messaging: { send: (...args) => calls.push(args) } },
     };
     const api = vm.runInNewContext(
         source.slice(source.indexOf('    function renderInspectionDebugMode('), source.indexOf('    function setMobileInspection(')) +
-        source.slice(source.indexOf('    function onDebugShortcut('), source.indexOf('    async function onPageShow(')) +
-        ';({renderInspectionDebugMode,onDebugShortcut})', state);
+        source.slice(source.indexOf('    function bindDebugGesture('), source.indexOf('    async function onPageShow(')) +
+        ';({renderInspectionDebugMode,bindDebugGesture})', state);
     api.renderInspectionDebugMode();
     assert.equal(heading.textContent, 'Quer.ee (debug)');
     state.keepUnresolvedTabs = false;
     api.renderInspectionDebugMode();
     assert.equal(heading.textContent, 'Quer.ee');
-    const event = { isTrusted: true, ctrlKey: true, shiftKey: true, code: 'Digit9',
-        preventDefault() { calls.push('prevented'); } };
-    api.onDebugShortcut(event);
-    assert.equal(calls.length, 2);
-    assert.equal(calls[1][1].what, 'toggleKeepUnresolvedTabs');
-    calls.length = 0;
-    api.onDebugShortcut({ ...event, isTrusted: false });
-    api.onDebugShortcut({ ...event, repeat: true });
-    state.mobileInspection.mobile = false;
-    api.onDebugShortcut(event);
-    assert.equal(calls.length, 0, 'Desktop uses its native command, not a second content-script toggle');
+    api.bindDebugGesture(heading);
+    const tap = (timeStamp, isTrusted = true) => click({ timeStamp, isTrusted });
+    for ( let i = 0; i < 4; i++ ) { tap(i * 150); }
+    assert.equal(calls.length, 0, 'Four taps do not toggle debug');
+    tap(600, false);
+    assert.equal(calls.length, 0, 'Programmatic clicks do not count');
+    tap(750);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0][1].what, 'toggleKeepUnresolvedTabs');
+    for ( let i = 0; i < 5; i++ ) { tap(900 + i * 150); }
+    assert.equal(calls.length, 2, 'Another five clicks toggle back without an extra sixth click');
+    for ( let i = 0; i < 4; i++ ) { tap(2000 + i * 150); }
+    tap(4000);
+    assert.equal(calls.length, 2, 'A pause breaks the sequence');
+    for ( let i = 1; i < 5; i++ ) { tap(4000 + i * 150); }
+    assert.equal(calls.length, 3);
+    assert.match(source, /bindDebugGesture\(panel\.querySelector\('strong'\)\)/);
+    assert.doesNotMatch(source, /onDebugShortcut|addEventListener\('keydown'/);
 }
 
-console.log('Passed: unresolved tabs accumulate outside working capacity; normal cleanup and desktop/mobile debug shortcuts stay intact');
+console.log('Passed: unresolved tabs accumulate outside working capacity; cleanup and five-tap/click debug gestures stay intact');

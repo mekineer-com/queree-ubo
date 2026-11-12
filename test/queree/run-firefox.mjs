@@ -1242,7 +1242,7 @@ async function runRetentionMode(endpoint, session, extensionURL, origin) {
         return results[0];
     };
     const on = await message('queree', { what: 'toggleKeepUnresolvedTabs' });
-    assert(on.keepUnresolvedTabs === true, 'Debug shortcut did not enable retention');
+    assert(on.keepUnresolvedTabs === true, 'Debug toggle did not enable retention');
     const failure = await inspect(`${origin}/waf-stuck`);
     assert(failure.verdict === 'unresolved', `Failure was not unresolved: ${JSON.stringify(failure)}`);
     const retained = await readTabs();
@@ -1266,16 +1266,16 @@ async function runRetentionMode(endpoint, session, extensionURL, origin) {
     assert(cached.cached === true && (await readTabs()).length === 2,
         'Saved decisions should not create tabs or erase retained evidence');
     const off = await message('queree', { what: 'toggleKeepUnresolvedTabs' });
-    assert(off.keepUnresolvedTabs === false, 'Debug shortcut did not disable retention');
+    assert(off.keepUnresolvedTabs === false, 'Debug toggle did not disable retention');
     await waitForValue(endpoint, session, `return browser.tabs.query({hidden:true}).then(tabs=>tabs.length)`, count => count === 0);
     const shortcut = await execute(endpoint, session,
         `return browser.commands.getAll().then(commands=>commands.find(c=>c.name==='queree-toggle-keep-unresolved'))`);
-    assert(shortcut?.shortcut === 'Ctrl+Shift+9', `Debug key was not assigned: ${JSON.stringify(shortcut)}`);
+    assert(shortcut === null, `Obsolete debug shortcut remains: ${JSON.stringify(shortcut)}`);
     const cleanup = await execute(endpoint, session, `return browser.storage.local.get('quereeInspectionCookieStoreIds')
         .then(state=>(state.quereeInspectionCookieStoreIds || []).length)`);
     assert(cleanup === 0 && contributionRequests.length === 0, 'Inspection state or test uploads remain');
     console.log(JSON.stringify({passed:true,retention:{failure:failure.verdict,retained,accumulated,clean:clean.verdict,
-        cached:cached.cached,shortcut:shortcut.shortcut,remainingTabs:0,remainingContainers:cleanup,uploads:contributionRequests.length}}));
+        cached:cached.cached,remainingTabs:0,remainingContainers:cleanup,uploads:contributionRequests.length}}));
 }
 
 async function runPersonalMode(endpoint, session, extensionURL, origin) {
@@ -1417,6 +1417,21 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
             !appearance.address || appearance.widgets !== 0 ) {
             throw Error(`Result appearance changed: ${JSON.stringify(appearance)}`);
         }
+        const title = `return document.querySelector('#queree-results-control strong').textContent;`;
+        const point = await execute(endpoint, session, `
+            const rect = document.querySelector('#queree-results-control strong').getBoundingClientRect();
+            return {x:Math.round(rect.x + rect.width / 2),y:Math.round(rect.y + rect.height / 2)};
+        `);
+        for ( const expected of ['Quer.ee (debug)', 'Quer.ee'] ) {
+            await webdriverRequest(endpoint, `/session/${session}/actions`, { actions: [{
+                type:'pointer', id:'queree-debug-title', parameters:{pointerType:'mouse'},
+                actions:[ {type:'pointerMove',duration:0,origin:'viewport',...point},
+                    ...Array.from({length:5},()=>[
+                        {type:'pointerDown',button:0}, {type:'pointerUp',button:0}, {type:'pause',duration:120},
+                    ]).flat() ],
+            }] });
+            await waitForValue(endpoint, session, title, value => value === expected);
+        }
         await execute(endpoint, session, `document.querySelector('.queree-more-results').click();`);
         await waitForValue(endpoint, session, stateScript, state => state.frames === 1 && state.button === 'Stop loading');
         await execute(endpoint, session, `document.querySelector('.queree-more-results').click();`);
@@ -1424,7 +1439,7 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
         await execute(endpoint, session, `document.querySelector('.queree-more-results').click();`);
         const more = await waitForValue(endpoint, session, stateScript,
             state => state.good === 20 && state.status === '4 excluded, 1 unresolved' && state.frames === 0 && state.hidden === true, 30000);
-        results.push({engine,first,appearance,stopped,more});
+        results.push({engine,first,appearance,debugGesture:true,stopped,more});
     }
     if ( communityVisits !== 0 || contributionRequests.length !== 0 || exclusionRequests.length !== 0 ) {
         throw Error('Paging opened Social pages or uploaded test data');

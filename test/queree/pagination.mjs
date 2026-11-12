@@ -592,7 +592,7 @@ test('Visibility pauses future page loads, resumes on return, and removes its li
     });
     Object.assign(f.state.window, { addEventListener() {}, removeEventListener() {} });
     Object.assign(f.state, {
-        onPageShow() {}, onDebugShortcut() {},
+        onPageShow() {},
         browser: { runtime: { onMessage: { addListener() {}, removeListener() {} } } },
         vAPI: { shutdown: { add: callback => { shutdown = callback; } } },
     });

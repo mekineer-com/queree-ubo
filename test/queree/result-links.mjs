@@ -339,7 +339,7 @@ for ( const [ href, supported ] of [
     const pending = vm.runInNewContext(`(async () => { ${refresh} ${boot} })()`, context);
     shutdown();
     assert.equal(stopped, 1);
-    assert.deepEqual(removed, [ 'pageshow', 'keydown', 'visibilitychange', 'visibilitychange', 'message' ]);
+    assert.deepEqual(removed, [ 'pageshow', 'visibilitychange', 'visibilitychange', 'message' ]);
     reply({ enabled: true, requireSingleDomain: true });
     await pending;
     assert.equal(synced, 0, 'A settings reply after shutdown cannot restart scanning');
@@ -1125,6 +1125,7 @@ function resultPresentationFixture({
         createElement(tag) {
             const node = resultElement(tag);
             if ( tag === 'aside' ) {
+                node.append({ ...resultElement('strong', 'Quer.ee'), addEventListener() {} });
                 node.append(resultElement('span'));
                 node.append({
                     ...resultElement('button'), disabled: false,

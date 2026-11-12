@@ -20,7 +20,6 @@
 */
 
 import { hostnameFromURI } from './uri-utils.js';
-import { toggleKeepUnresolvedTabs } from './queree/controller.js';
 import µb from './background.js';
 
 /******************************************************************************/
@@ -122,10 +121,6 @@ const relaxBlockingMode = (( ) => {
 
 vAPI.commands.onCommand.addListener(async command => {
     // Generic commands
-    if ( command === 'queree-toggle-keep-unresolved' ) {
-        await toggleKeepUnresolvedTabs();
-        return;
-    }
     if ( command === 'open-dashboard' ) {
         µb.openNewTab({
             url: 'dashboard.html',
