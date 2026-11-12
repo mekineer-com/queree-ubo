@@ -13,6 +13,8 @@ export function createMobileInspectionTabs({ browser, enabled, limit, changed })
     let android = false;
     let initialized;
     let preparing;
+    let checkingBackground = false;
+    let waitingSource;
     let refillRequested = false;
     let published;
     let background = 'unchecked';
@@ -33,13 +35,17 @@ export function createMobileInspectionTabs({ browser, enabled, limit, changed })
     }
 
     async function refresh() {
+        const knownTabs = new Map(tabs);
+        const knownRetained = new Set(retained);
         const current = await browser.tabs.query({});
         const privateTabs = new Map(current.filter(tab => tab.incognito).map(tab => [ tab.id, tab ]));
-        for ( const [ id, busy ] of tabs ) {
+        // A snapshot cannot retire tabs created or reassigned while its query was pending.
+        for ( const [ id, busy ] of knownTabs ) {
+            if ( tabs.get(id) !== busy ) { continue; }
             const tab = privateTabs.get(id);
             if ( tab === undefined || (busy === false && tab.url !== idleURL) ) { tabs.delete(id); }
         }
-        for ( const id of retained ) {
+        for ( const id of knownRetained ) {
             if ( privateTabs.has(id) === false ) { retained.delete(id); }
         }
         for ( const tab of current ) {
@@ -58,16 +64,31 @@ export function createMobileInspectionTabs({ browser, enabled, limit, changed })
     async function prepare(sourceId, checkBackground = true) {
         await initialize();
         if ( android === false || enabled() === false ) { return state(); }
-        if ( preparing !== undefined ) { return preparing; }
+        if ( preparing !== undefined ) {
+            if ( sourceId === undefined || checkBackground === false || checkingBackground ) { return preparing; }
+            background = 'unchecked';
+            publish();
+            await preparing;
+            const source = await browser.tabs.get(sourceId).catch(() => undefined);
+            if ( source?.active !== true || source.incognito ) {
+                return { ...state(), problem: 'source_unavailable' };
+            }
+            return prepare(sourceId, checkBackground);
+        }
         let source;
         let filled = false;
+        checkingBackground = checkBackground && sourceId !== undefined;
         preparing = (async ( ) => {
             if ( await browser.extension.isAllowedIncognitoAccess() === false ) {
                 return { ...state(), problem: 'private_permission_needed' };
             }
             if ( sourceId !== undefined ) {
                 source = await browser.tabs.get(sourceId);
-                if ( checkBackground ) { background = 'unchecked'; }
+                if ( checkBackground ) {
+                    waitingSource = undefined;
+                    background = 'unchecked';
+                    publish();
+                }
             }
             const current = await refresh();
             filled = tabs.size >= limit();
@@ -102,7 +123,7 @@ export function createMobileInspectionTabs({ browser, enabled, limit, changed })
             const restoreSource = async () => {
                 if ( source === undefined ) { return; }
                 const active = await browser.tabs.query({ active: true });
-                if ( active.some(tab => tab.id === activeId) ) {
+                if ( active.length === 0 || active.some(tab => tab.id === activeId) ) {
                     await browser.tabs.update(source.id, { active: true }).catch(() => {});
                 }
             };
@@ -112,7 +133,8 @@ export function createMobileInspectionTabs({ browser, enabled, limit, changed })
                         return { ...state(), problem: 'private_tab_needed' };
                     }
                 }
-                while ( enabled() && tabs.size < limit() ) {
+                let attempts = limit();
+                while ( enabled() && tabs.size < limit() && attempts > 0 ) {
                     const active = await browser.tabs.query({ active: true });
                     if ( active.some(tab => tab.id === activeId && tab.incognito) === false ) {
                         if ( await browser.tabs.get(activeId).catch(() => undefined) !== undefined ||
@@ -121,6 +143,7 @@ export function createMobileInspectionTabs({ browser, enabled, limit, changed })
                     }
                     // Never-displayed Android tabs have a zero-sized viewport, breaking scrolling.
                     // Initialize each blank tab visibly once; later inspections stay in the background.
+                    attempts -= 1;
                     const tab = await browser.tabs.create({ active: true, url: 'about:blank' });
                     activeId = tab.id;
                     // Android ignores windowId for creation; never load a result in a normal tab.
@@ -137,6 +160,7 @@ export function createMobileInspectionTabs({ browser, enabled, limit, changed })
                 if ( enabled() && checkBackground && sourceId !== undefined ) {
                     probeId = acquire();
                     background = probeId === undefined ? 'waiting' : 'checking';
+                    if ( probeId === undefined ) { waitingSource = { id: source.id, url: source.url }; }
                     if ( probeId !== undefined ) {
                         // Reuse a private slot; a normal web document is needed, not an extension page.
                         await browser.tabs.update(probeId, { active: true });
@@ -172,6 +196,7 @@ export function createMobileInspectionTabs({ browser, enabled, limit, changed })
                     ? { id: source.id, url: source.url, visited: false } : undefined;
             }
             // A setup slot can be freed without a readiness change; wake waiting inspections.
+            resumeBackgroundCheck();
             changed(state());
             // Retirements during the probe or source restoration can arrive after the fill loop.
             // Interrupted refills wait for private activation or Q instead of stealing focus again.
@@ -282,16 +307,21 @@ export function createMobileInspectionTabs({ browser, enabled, limit, changed })
             try {
                 await navigate(id, idleURL);
                 if ( tabs.has(id) ) { tabs.set(id, false); }
+                resumeBackgroundCheck();
                 publish();
                 return true;
             } catch {
                 tabs.delete(id);
             }
         }
-        try {
-            await browser.tabs.remove(id);
-        } catch {
-            if ( (await browser.tabs.query({})).some(tab => tab.id === id) ) {
+        for ( let attempt = 0; attempt < 2; attempt++ ) {
+            try {
+                await browser.tabs.remove(id);
+                break;
+            } catch {
+                const current = await browser.tabs.query({}).catch(() => undefined);
+                if ( current?.some(tab => tab.id === id) === false ) { break; }
+                if ( attempt === 0 ) { continue; }
                 publish();
                 return false;
             }
@@ -299,6 +329,18 @@ export function createMobileInspectionTabs({ browser, enabled, limit, changed })
         retained.delete(id);
         publish();
         return true;
+    }
+
+    function resumeBackgroundCheck() {
+        if ( waitingSource === undefined || preparing !== undefined ||
+            Array.from(tabs.values()).includes(false) === false ) { return; }
+        const source = waitingSource;
+        waitingSource = undefined;
+        browser.tabs.get(source.id).catch(() => undefined).then(tab => {
+            if ( tab?.active && tab.url === source.url ) { return prepare(source.id); }
+        }).catch(reason => {
+            console.error('Quer.ee background check failed', reason);
+        });
     }
 
     return {

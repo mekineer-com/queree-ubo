@@ -133,6 +133,93 @@ for (const options of [{os:'linux'}, {allowed:false}, {privateTab:false}]) {
 }
 console.log('Passed: Android setup, reuse, capacity, idle recovery, permission/normal-tab rejection and disable cleanup');
 
+{
+    const h=harness();
+    await h.pool.initialize();
+    const query=h.browser.tabs.query;
+    let snapshotReady, resolveSnapshot;
+    const ready=new Promise(resolve=>{snapshotReady=resolve;});
+    h.browser.tabs.query=async options=>{
+        const snapshot=(await query(options)).map(tab=>({...tab}));
+        if(resolveSnapshot===undefined) {
+            return new Promise(resolve=>{resolveSnapshot=()=>resolve(snapshot);snapshotReady();});
+        }
+        return snapshot;
+    };
+    const stale=h.pool.status();
+    await ready;
+    await h.pool.prepare(1);
+    resolveSnapshot();
+    await stale;
+    assert.equal(h.pool.size,2,'A query started before setup cannot drop newly prepared tabs');
+    await h.pool.prepare(1);
+    assert.equal(h.calls.filter(c=>c[0]==='create').length,2,'A delayed status read cannot cause excess replacements');
+}
+{
+    const h=harness();
+    const update=h.browser.tabs.update;
+    h.browser.tabs.update=async (id,details)=>{
+        if(details.url) throw Error('Idle navigation failed');
+        return update(id,details);
+    };
+    const create=h.browser.tabs.create;
+    h.browser.tabs.create=async details=>{
+        assert.ok(h.calls.filter(c=>c[0]==='create').length<2,'Setup must bound failed creation attempts');
+        return create(details);
+    };
+    const state=await h.pool.prepare(1);
+    assert.equal(state.tabsReady,false);
+    assert.equal(state.problem,'private_tab_needed');
+    assert.equal(h.current.get(1).active,true,'Failed setup still restores the search');
+    assert.equal(h.current.size,2,'Failed setup cleans up its new tabs');
+}
+{
+    const h=harness();
+    await h.pool.prepare(1);
+    const id=h.pool.acquire();
+    const update=h.browser.tabs.update, remove=h.browser.tabs.remove;
+    h.browser.tabs.update=async (id,details)=>{
+        if(details.url) throw Error('Cannot blank');
+        return update(id,details);
+    };
+    let attempts=0;
+    h.browser.tabs.remove=async id=>{
+        if(++attempts===1) throw Error('Transient close failure');
+        return remove(id);
+    };
+    assert.equal(await h.pool.release(id),true,'Retry a failed close after blanking failed');
+    assert.equal(attempts,2);
+    assert.equal(h.current.has(id),false);
+    assert.equal(h.pool.size,1);
+}
+{
+    const h=harness();
+    await h.pool.prepare(1);
+    const first=h.pool.acquire();
+    const create=h.browser.tabs.create;
+    let created, continueRefill;
+    const ready=new Promise(resolve=>{created=resolve;});
+    h.browser.tabs.create=async details=>{
+        const tab=await create(details);
+        await new Promise(resolve=>{continueRefill=resolve;created();});
+        return tab;
+    };
+    const probes=h.calls.filter(c=>c[0]==='probe').length;
+    const refill=h.pool.keep(first);
+    await ready;
+    h.setBackgroundRuns(false);
+    const retest=h.pool.prepare(1);
+    await Promise.resolve();
+    assert.equal(h.states.at(-1).background,'unchecked','Q invalidates the old pass while refill is still pending');
+    continueRefill();
+    await refill;
+    assert.equal((await retest).background,'paused','Q during refill must retest rather than reuse the old pass');
+    assert.equal(h.calls.filter(c=>c[0]==='probe').length,probes+1);
+    assert.equal(h.pool.available,2);
+    assert.equal(h.current.get(1).active,true);
+}
+console.log('Passed: delayed pool snapshots, bounded failed setup, transient close retry and Q during refill');
+
 for (const backgroundRuns of [true,false]) {
     const h=harness({backgroundRuns});
     await h.pool.prepare(1);
@@ -160,8 +247,10 @@ for (const backgroundRuns of [true,false]) {
     assert.equal(h.calls.slice(calls).some(c=>c[0]==='update'&&[first,second].includes(c[1])&&c[2].url),false,
         'Retention must not navigate failed pages, including idle-URL failures');
     const remove=h.browser.tabs.remove;
-    h.browser.tabs.remove=async id=>{if(id===second)throw Error('Cannot close');return remove(id);};
+    let attempts=0;
+    h.browser.tabs.remove=async id=>{if(id===second){attempts++;throw Error('Cannot close');}return remove(id);};
     assert.equal(await h.pool.release(second),false,'Report retained pages that could not be closed');
+    assert.equal(attempts,2,'A permanent close failure gets only one retry');
     assert.equal((await h.pool.status()).tabsReady,true);
     assert.equal(h.pool.size,2,'A failed close must not rediscover the retained idle page');
     h.browser.tabs.remove=remove;
@@ -418,13 +507,39 @@ console.log('Passed: refill failures are reported and retained-tab activation re
 {
     const h=harness();
     await h.pool.prepare();
-    h.pool.acquire();h.pool.acquire();
+    const first=h.pool.acquire(), second=h.pool.acquire();
     const icons=h.calls.filter(c=>c[0]==='update'&&c[2].url==='https://quer.ee/favicon.svg').length;
+    await h.browser.tabs.update(1,{active:true});
     assert.equal((await h.pool.prepare(1)).background,'waiting');
     assert.equal(h.pool.available,0,'Never steal a slot from an existing inspection');
     assert.equal(h.calls.filter(c=>c[0]==='update'&&c[2].url==='https://quer.ee/favicon.svg').length,icons);
+    let checked;
+    const finished=new Promise(resolve=>{checked=resolve;});
+    const execute=h.browser.tabs.executeScript;
+    h.browser.tabs.executeScript=async id=>{const result=await execute(id);checked();return result;};
+    await h.pool.release(first);
+    await finished;
+    while(h.pool.replenishing) await new Promise(resolve=>setTimeout(resolve,0));
+    assert.equal((await h.pool.status()).background,'running','A freed slot resumes the requested Q check');
+    assert.equal(h.calls.filter(c=>c[0]==='probe').length,1);
+    await h.pool.release(second);
 }
 console.log('Passed: cached-only Q setup releases its slot and invalidates the previous pass before retesting');
+
+for(const changedSource of ['navigated','inactive','closed']) {
+    const h=harness();
+    await h.pool.prepare(1);
+    const first=h.pool.acquire();h.pool.acquire();
+    const probes=h.calls.filter(c=>c[0]==='probe').length;
+    assert.equal((await h.pool.prepare(1)).background,'waiting');
+    if(changedSource==='navigated') h.current.get(1).url='https://other.example/';
+    if(changedSource==='inactive') await h.browser.tabs.update(2,{active:true});
+    if(changedSource==='closed') await h.browser.tabs.remove(1);
+    await h.pool.release(first);
+    await new Promise(resolve=>setTimeout(resolve,0));
+    assert.equal(h.calls.filter(c=>c[0]==='probe').length,probes,'A delayed check cannot navigate for a departed source');
+    assert.equal(h.pool.available,1);
+}
 
 for ( const settingsURL of [
     'about:config?filter=dom.suspend_inactive.enabled',

@@ -69,6 +69,34 @@ sweep();
 await new Promise(resolve => setTimeout(resolve, 0));
 assert.equal(tabs.has(8), false, 'A later cleanup retries missed tabs');
 
+for ( const result of [ 'transient', 'permanent', 'active', 'visible' ] ) {
+    const id=9;
+    tabs.set(id,{id,hidden:true});
+    await markInspectionTab(id);
+    const remove=browser.tabs.remove;
+    let attempts=0;
+    browser.tabs.remove=async tabId=>{
+        if(tabId!==id) return remove(tabId);
+        attempts++;
+        if(attempts===1 || result==='permanent') {
+            if(result==='active') active.add(id);
+            if(result==='visible') tabs.get(id).hidden=false;
+            throw Error('Close failed');
+        }
+        return remove(tabId);
+    };
+    try {
+        sweep();
+        await new Promise(resolve=>setTimeout(resolve,0));
+        assert.equal(attempts,result==='active'||result==='visible'?1:2,'Retry once, rechecking ownership before closing');
+        assert.equal(tabs.has(id),result!=='transient');
+    } finally {
+        browser.tabs.remove=remove;
+        tabs.delete(id);
+        active.delete(id);
+    }
+}
+
 console.log('Passed: only abandoned tagged inspection tabs are closed');
 
 const controller = readFileSync(new URL('../../src/js/queree/controller.js', import.meta.url), 'utf8');

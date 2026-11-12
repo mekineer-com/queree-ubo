@@ -27,9 +27,15 @@ export function startInspectionTabRecovery(isActive) {
             if ( await isMarkedInspectionTab(tabId) === false ) {
                 return;
             }
-            const current = await browser.tabs.get(tabId);
-            if ( current.hidden && isActive(tabId) === false ) {
-                await browser.tabs.remove(tabId);
+            for ( let attempt = 0; attempt < 2; attempt++ ) {
+                const current = await browser.tabs.get(tabId);
+                if ( current.hidden !== true || isActive(tabId) ) { return; }
+                try {
+                    await browser.tabs.remove(tabId);
+                    return;
+                } catch (reason) {
+                    if ( attempt === 1 ) { throw reason; }
+                }
             }
         } catch {
             // The tab may have closed while Firefox was restoring it.
