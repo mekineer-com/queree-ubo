@@ -206,6 +206,48 @@ function between(source, start, end) {
     return source.slice(from, to);
 }
 
+for ( const [ readyToFilter, options, favorLocal ] of [
+    [ true, undefined, false ],
+    [ true, {}, false ],
+    [ true, { favorLocal: true }, true ],
+    [ false, undefined, true ],
+    [ false, { favorLocal: false }, false ],
+] ) {
+    const calls = [];
+    const compiledCache = new Map();
+    const state = {
+        readyToFilter,
+        compiledFormatChanged: false,
+        systemSettings: { compiledMagic: 1 },
+        badLists: new Map(),
+        extractFilterListMetadata() {},
+        isTrustedList: () => false,
+        compileFilters: raw => `1\n${raw}`,
+    };
+    runInNewContext(between(storage, 'µb.getCompiledFilterList =', 'µb.extractFilterListMetadata ='), {
+        µb: state,
+        io: {
+            fromCache: async key => compiledCache.get(key) || '',
+            toCache: (key, content) => compiledCache.set(key, content),
+            get: async (key, options) => {
+                calls.push([ key, options.favorLocal, options.silent ]);
+                return { assetKey: key, content: options.favorLocal ? 'PACKAGED' : 'REMOTE' };
+            },
+        },
+    });
+    for ( const key of maintainedLists ) {
+        const result = await state.getCompiledFilterList(key, options);
+        assert.equal(result.content, `1\n${favorLocal ? 'PACKAGED' : 'REMOTE'}`,
+            `${key}: cold native retrieval must honor the explicit option or original default`);
+        assert.equal(compiledCache.get(`compiled/${key}`), result.content);
+        assert.equal((await state.getCompiledFilterList(key, options)).content, result.content,
+            'Warm compiled caches remain preferred even for local-first loads');
+    }
+    assert.deepEqual(calls, maintainedLists.map(key => [ key, favorLocal, true ]),
+        'Every cold getter forwards the read options, with no second read for a warm cache');
+}
+console.log('Passed: native compiled getter honors local-first opt-in, unchanged defaults and warm caches');
+
 const cached = new Map();
 const broadcasts = [];
 const compiled = [];
@@ -409,6 +451,59 @@ console.log('Passed: native deselection retains profile caches only while Quer.e
 }
 console.log('Passed: native registry updates retain bundled AdGuard/Spanish fallbacks and remote URL order');
 
+{
+    const ordinaryURL = 'https://imported.example/ordinary.txt';
+    const imports = [ popupAdsAssetKey, ordinaryURL ];
+    const selected = [ popupAdsAssetKey ];
+    const registry = { [popupAdsAssetKey]: structuredClone(popupAdsAsset) };
+    const state = {
+        userFiltersPath: 'user-filters',
+        userSettings: { importedLists: imports },
+        selectedFilterLists: selected,
+        availableFilterLists: {},
+        badLists: new Map(),
+        listKeysFromCustomFilterLists: lists => lists,
+        saveUserSettings() { assert.fail('Unchanged imports must not be rewritten'); },
+        saveSelectedFilterLists() { assert.fail('Imports must retain their selection'); },
+        removeFilterList() { assert.fail('These imports must not be removed'); },
+    };
+    const badListOptions = [];
+    const register = runInNewContext(between(read('src/js/assets.js'),
+        'function registerAssetSource(', 'function unregisterAssetSource(') + ';registerAssetSource', {
+        assetSourceRegistry: registry, reIsExternalPath: /^(?:[a-z-]+):\/\//,
+    });
+    runInNewContext(between(storage, 'µb.loadBadLists =', '/******************************************************************************/'), {
+        µb: state, preserveAdProfileFallbacks,
+        i18n$: () => 'User filters',
+        vAPI: { storage: { get: async () => ({}) } },
+        io: {
+            metadata: async () => structuredClone(registry),
+            registerAssetSource: register,
+            get: async (key, options) => {
+                assert.equal(key, 'ublock-badlists');
+                badListOptions.push(options);
+                return { content: 'https://bad.example/list remove' };
+            },
+        },
+    });
+    for ( let i = 0; i < 2; i++ ) {
+        const available = await state.getAvailableLists();
+        assert.deepEqual(Array.from(registry[popupAdsAssetKey].contentURL), popupAdsAsset.contentURL,
+            'A native import must retain the packaged popup fallback, without duplicates');
+        assert.equal(registry[popupAdsAssetKey].submitter, 'user');
+        assert.equal(registry[popupAdsAssetKey].hasLocalURL, true);
+        assert.equal(registry[popupAdsAssetKey].hasRemoteURL, true);
+        assert.equal(available[popupAdsAssetKey].off, false);
+        assert.deepEqual(Array.from(registry[ordinaryURL].contentURL), [ ordinaryURL ],
+            'Ordinary uBO import sources are unchanged');
+        assert.equal(state.userSettings.importedLists, imports);
+        assert.equal(state.selectedFilterLists, selected);
+    }
+    assert.deepEqual(badListOptions, [ undefined ],
+        'Ordinary uBO bad-list loading retains its native read options and reuse');
+}
+console.log('Passed: native popup imports retain their bundled fallback without changing ordinary imports');
+
 function deferred() {
     let resolve;
     const promise = new Promise(done => { resolve = done; });
@@ -417,15 +512,14 @@ function deferred() {
 
 const registration = deferred();
 const registrationStarted = deferred();
-const availability = deferred();
-const availabilityStarted = deferred();
+const badListRead = deferred();
+const badListReadStarted = deferred();
 const startupEvents = [];
 const startupSources = {
     'adguard-generic': { contentURL: [ 'https://ads.example/primary', 'https://ads.example/mirror' ] },
     'spa-0': { contentURL: 'https://spanish.example/list' },
 };
 const restoredSources = [];
-let badListsReady = false;
 const startup = {
     requiredLists, eligibilityExceptions, initializeAdProfileAssets,
     engineReady: undefined,
@@ -452,15 +546,18 @@ const startup = {
     }, metadata: async () => structuredClone(startupSources) },
     µb: {
         readyToFilter: false,
+        badLists: new Map(),
         quereeFilterLists: new Set(),
+        userSettings: { importedLists: [] },
         selectedFilterLists: selected,
         getAvailableLists() {
-            startupEvents.push('native-init');
-            availabilityStarted.resolve();
-            return availability.promise.then(() => { badListsReady = true; });
+            assert.fail('Quer.ee must not reconcile or rewrite user list selections');
         },
-        getCompiledFilterList: async key => {
-            assert.equal(badListsReady, true, 'Selfie startup must initialize native bad lists first');
+        getCompiledFilterList: async (key, options) => {
+            assert.equal(options.favorLocal, true, 'Advertising profiles explicitly prefer packaged sources');
+            assert.equal(startup.µb.badLists.get('https://bad.example/remove'), true,
+                'Selfie startup must initialize native bad lists first');
+            assert.equal(startup.µb.badLists.get('https://bad.example/skip'), false);
             assert.deepEqual(Array.from(startup.µb.quereeFilterLists), maintainedLists);
             startupEvents.push(key);
             return { assetKey: key, content: 'NETWORK_FILTERS:GOOD' };
@@ -479,6 +576,17 @@ const startup = {
     },
     publicSuffixList: { toSelfie: () => 'psl' },
 };
+runInNewContext(between(storage, 'µb.loadBadLists =', 'µb.getAvailableLists ='), {
+    µb: startup.µb,
+    io: { get: async (key, options) => {
+        assert.equal(key, 'ublock-badlists');
+        assert.equal(options.favorLocal, true, 'Quer.ee metadata must use native local-first loading');
+        startupEvents.push('bad-lists');
+        badListReadStarted.resolve();
+        await badListRead.promise;
+        return { content: '# native bad lists\nhttps://bad.example/remove remove\n\nhttps://bad.example/skip\n' };
+    } },
+});
 const loadEngine = runInNewContext(
     between(controller, 'function profileCompiledLists(', 'function record(') + ';loadEngine',
     startup
@@ -488,11 +596,15 @@ await registrationStarted.promise;
 assert.deepEqual(startupEvents, [ 'register' ]);
 assert.equal(startup.µb.quereeFilterLists.size, 0);
 registration.resolve();
-await availabilityStarted.promise;
-assert.deepEqual(startupEvents, [ 'register', 'native-init' ]);
+await badListReadStarted.promise;
+assert.deepEqual(startupEvents, [ 'register', 'bad-lists' ]);
 assert.equal(startup.µb.quereeFilterLists.size, 0, 'Membership waits for native initialization');
-availability.resolve();
+const concurrentImports = [ 'https://imported.example/list' ];
+startup.µb.userSettings.importedLists = concurrentImports;
+badListRead.resolve();
 await initializing;
+assert.equal(startup.µb.userSettings.importedLists, concurrentImports,
+    'A concurrent dashboard import survives profile initialization unchanged');
 assert.deepEqual(Array.from(startup.µb.quereeFilterLists), maintainedLists,
     'Malware maintenance stays enabled even when its lists are deselected');
 assert.deepEqual(restoredSources, [ 'adguard-generic', 'spa-0' ]);
@@ -504,7 +616,9 @@ assert.deepEqual(startupSources['spa-0'].contentURL, [
 ]);
 await initializeAdProfileAssets(startup.µb, startup.assets);
 assert.deepEqual(restoredSources, [ 'adguard-generic', 'spa-0' ], 'Warm initialization does not register again');
-assert.deepEqual(startupEvents, [ 'register', 'native-init' ], 'Startup initialization does not compile filters');
+assert.deepEqual(startupEvents, [ 'register', 'bad-lists' ], 'Startup initialization does not compile filters');
+await startup.µb.loadBadLists();
+assert.deepEqual(startupEvents, [ 'register', 'bad-lists' ], 'Native bad-list initialization reuses loaded data');
 const startSource = read('src/js/start.js');
 {
     const errors = [];
@@ -546,7 +660,7 @@ const startSource = read('src/js/start.js');
 startup.µb.readyToFilter = true;
 const loading = loadEngine();
 assert.equal(await loading, 'frame');
-assert.deepEqual(startupEvents, [ 'register', 'native-init', ...requiredLists ]);
+assert.deepEqual(startupEvents, [ 'register', 'bad-lists', ...requiredLists ]);
 assert.equal(startup.µb.selectedFilterLists, selected);
 assert.equal(startup.profile.version, 'profile-version');
 console.log('Passed: selfie-like startup awaits native registration and bad-list initialization before compiling');
@@ -856,7 +970,7 @@ function updaterFixture({ differential = true, failWrite = false, keys = [ 'spa-
         systemSettings: { compiledMagic: 1 },
         hiddenSettings: { differentialUpdate: differential, userResourcesLocation: 'unset' },
         compileFilters: raw => `1\n${raw}`,
-        getAvailableLists: async () => ({}),
+        loadBadLists: async () => {},
         loadFilterLists() { assert.fail('Profile-only updates must not reload the main engine'); },
         scheduleAssetUpdater() {},
     };

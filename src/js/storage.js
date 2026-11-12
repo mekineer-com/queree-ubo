@@ -738,6 +738,17 @@ onBroadcast(msg => {
 
 /******************************************************************************/
 
+µb.loadBadLists = async function(options) {
+    if ( this.badLists.size !== 0 ) { return; }
+    const badlists = await io.get('ublock-badlists', options);
+    for ( const line of badlists.content.split(/\s*[\n\r]+\s*/) ) {
+        if ( line === '' || line.startsWith('#') ) { continue; }
+        const fields = line.split(/\s+/);
+        const remove = fields.length === 2;
+        this.badLists.set(fields[0], remove);
+    }
+};
+
 µb.getAvailableLists = async function() {
     const newAvailableLists = {};
 
@@ -761,28 +772,20 @@ onBroadcast(msg => {
             submitter: 'user',
             title: '',
         };
+        preserveAdProfileFallbacks({ [listKey]: asset });
         newAvailableLists[listKey] = asset;
         io.registerAssetSource(listKey, asset);
     }
 
     // Load previously saved available lists -- these contains data
     // computed at run-time, we will reuse this data if possible
-    const [ bin, registeredAssets, badlists ] = await Promise.all([
+    const [ bin, registeredAssets ] = await Promise.all([
         Object.keys(this.availableFilterLists).length !== 0
             ? { availableFilterLists: this.availableFilterLists }
             : vAPI.storage.get('availableFilterLists'),
         io.metadata(),
-        this.badLists.size === 0 ? io.get('ublock-badlists') : false,
+        this.loadBadLists(),
     ]);
-
-    if ( badlists instanceof Object ) {
-        for ( const line of badlists.content.split(/\s*[\n\r]+\s*/) ) {
-            if ( line === '' || line.startsWith('#') ) { continue; }
-            const fields = line.split(/\s+/);
-            const remove = fields.length === 2;
-            this.badLists.set(fields[0], remove);
-        }
-    }
 
     const oldAvailableLists = bin && bin.availableFilterLists || {};
 
@@ -1025,7 +1028,7 @@ onBroadcast(msg => {
 
 /******************************************************************************/
 
-µb.getCompiledFilterList = async function(assetKey) {
+µb.getCompiledFilterList = async function(assetKey, options = {}) {
     const compiledPath = `compiled/${assetKey}`;
 
     // https://github.com/uBlockOrigin/uBlock-issues/issues/1365
@@ -1048,7 +1051,7 @@ onBroadcast(msg => {
     }
 
     const rawDetails = await io.get(assetKey, {
-        favorLocal: this.readyToFilter !== true,
+        favorLocal: options.favorLocal ?? (this.readyToFilter !== true),
         silent: true,
     });
     // Compiling an empty string results in an empty string.

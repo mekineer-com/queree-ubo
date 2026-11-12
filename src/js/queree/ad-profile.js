@@ -40,6 +40,7 @@ export const popupAdsAsset = {
 const bundledFallbacks = {
     'adguard-generic': 'assets/queree/adguard-ads.txt',
     'spa-0': 'assets/queree/easylist-spanish.txt',
+    [popupAdsAssetKey]: 'assets/queree/popupads.txt',
 };
 
 export function preserveAdProfileFallbacks(sources) {
@@ -63,7 +64,7 @@ export async function initializeAdProfileAssets(ublock, assets) {
         await assets.registerAssetSource(key, { contentURL: sources[key].contentURL });
     }
     // Also initialize native bad-list data when ordinary filters used a selfie.
-    await ublock.getAvailableLists();
+    await ublock.loadBadLists({ favorLocal: true });
     for ( const key of [ ...requiredLists, ...requiredMalwareLists ] ) {
         ublock.quereeFilterLists.add(key);
     }
