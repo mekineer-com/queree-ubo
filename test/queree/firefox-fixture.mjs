@@ -70,15 +70,16 @@ try {
     const rewrites = source.slice(source.indexOf('    const backgroundPath ='),
         source.indexOf("    execFileSync('zip',"));
     assert.ok(rewrites.includes('replaceOnce(') && rewrites.includes('fixtureScriptlets'));
-    for ( const historyNavigationOnly of [ false, true ] ) {
+    for ( const mode of [ {}, { historyNavigationOnly: true }, { malwareOnly: true } ] ) {
         for ( const path of [ 'background.js', 'scriptlet-filtering.js',
             'queree/search-results.js', 'queree/contribution.js', 'queree/controller.js',
             'queree/contribution-core.js', 'queree/community-domains.js', 'queree/inspection-context.js' ] ) {
             await put(resolve(extension, 'js', path), await readFile(resolve(root, 'src/js', path)));
         }
         await vm.runInNewContext(`(async () => { ${rewrites} })()`, {
-            readFile, writeFile, resolve, extension, replaceOnce, historyNavigationOnly,
-            malwareOnly: false, retentionOnly: false, server: { address: () => ({ port: 1234 }) },
+            readFile, writeFile, resolve, extension, replaceOnce,
+            historyNavigationOnly: false, malwareOnly: false, retentionOnly: false,
+            ...mode, server: { address: () => ({ port: 1234 }) },
         });
         assert.ok((await readFile(resolve(extension, 'js/background.js'), 'utf8')).includes('autoUpdate: false'));
     }

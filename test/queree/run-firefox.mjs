@@ -1505,7 +1505,10 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         const adLists = await Promise.all(requiredLists.map(key => µb.getCompiledFilterList(key)));
         await loadPolicyFrame(policyFrame(), {
             compiledLists: [ ...profileCompiledLists(adLists),
-                µb.compileFilters('||googletagmanager.com/queree-malware-fixture$script', {
+                µb.compileFilters([
+                    '||googletagmanager.com/queree-malware-fixture$script',
+                    '@@||googletagmanager.com/queree-malware-fixture$script',
+                ].join('\\n'), {
                     assetKey: 'queree-ad-exception-fixture',
                 }) ],
             pslSelfie: publicSuffixList.toSelfie(),
