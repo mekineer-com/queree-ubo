@@ -40,7 +40,7 @@ function harness({ os = 'android', allowed = true, privateTab = true, wrongMode 
                 const tab = current.get(id);
                 Object.assign(tab, details, { status: 'complete' });
                 if (details.active) browser.tabs.onActivated.emit({ tabId: id });
-                if (details.url) browser.tabs.onUpdated.emit(id, {status:'complete'}, tab);
+                if (details.url) browser.tabs.onUpdated.emit(id, {status:'complete',url:details.url}, tab);
                 return {...tab};
             },
             remove: async id => {
@@ -62,6 +62,26 @@ for (const options of [{os:'linux'}, {allowed:false}, {privateTab:false}]) {
     const result = await h.pool.prepare(1);
     assert.equal(result.ready,false);
     assert.equal(h.calls.length,0,'Missing setup must not create normal tabs or disturb browsing');
+}
+{
+    const h=harness();
+    await h.pool.prepare(1);
+    const first=h.pool.acquire();
+    await h.pool.release(first);
+    await h.browser.tabs.update(first,{url:'https://personal.example/taken-over'});
+    assert.equal(h.pool.size,1,'A user navigation retires an idle inspection tab');
+    assert.notEqual(h.pool.acquire(),first,'Never replace the user page with another inspection');
+    assert.equal(h.current.get(first).url,'https://personal.example/taken-over');
+}
+{
+    const h=harness();
+    await h.pool.prepare(1);
+    const first=h.pool.acquire();
+    await h.pool.release(first);
+    h.current.get(first).url='https://personal.example/missed-event';
+    await h.pool.status();
+    assert.equal(h.pool.size,1,'Refresh also detects an idle tab the user navigated');
+    assert.notEqual(h.pool.acquire(),first);
 }
 {
     const h=harness();

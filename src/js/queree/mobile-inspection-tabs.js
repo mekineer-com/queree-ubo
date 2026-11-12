@@ -34,12 +34,13 @@ export function createMobileInspectionTabs({ browser, enabled, limit, changed })
 
     async function refresh() {
         const current = await browser.tabs.query({});
-        const privateIds = new Set(current.filter(tab => tab.incognito).map(tab => tab.id));
-        for ( const id of tabs.keys() ) {
-            if ( privateIds.has(id) === false ) { tabs.delete(id); }
+        const privateTabs = new Map(current.filter(tab => tab.incognito).map(tab => [ tab.id, tab ]));
+        for ( const [ id, busy ] of tabs ) {
+            const tab = privateTabs.get(id);
+            if ( tab === undefined || (busy === false && tab.url !== idleURL) ) { tabs.delete(id); }
         }
         for ( const id of retained ) {
-            if ( privateIds.has(id) === false ) { retained.delete(id); }
+            if ( privateTabs.has(id) === false ) { retained.delete(id); }
         }
         for ( const tab of current ) {
             if ( tab.incognito && tab.url === idleURL &&
@@ -211,6 +212,11 @@ export function createMobileInspectionTabs({ browser, enabled, limit, changed })
             };
             browser.tabs.onActivated.addListener(({ tabId }) => check(tabId));
             browser.tabs.onUpdated.addListener((id, changes) => {
+                if ( tabs.get(id) === false && typeof changes.url === 'string' && changes.url !== idleURL ) {
+                    tabs.delete(id);
+                    publish();
+                    return;
+                }
                 if ( changes.status === 'complete' ) { return check(id); }
             });
             browser.tabs.onRemoved.addListener(id => {
