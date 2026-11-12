@@ -252,15 +252,6 @@ for ( const mobile of [ false, true ] ) {
     assert.equal(calls.length, 2);
     assert.equal(calls[1][1].what, 'toggleKeepUnresolvedTabs');
     calls.length = 0;
-    for ( const key of [ '9', '(' ] ) {
-        api.onDebugShortcut({ ...event, code: '', key,
-            target: { tagName: 'INPUT', type: 'search' } });
-        assert.equal(calls.length, 2, 'The shortcut works from a search field without a physical key code');
-        assert.equal(calls[1][1].what, 'toggleKeepUnresolvedTabs');
-        calls.length = 0;
-    }
-    api.onDebugShortcut({ ...event, code: '', key: '8' });
-    api.onDebugShortcut({ ...event, code: '', key: '9', shiftKey: false });
     api.onDebugShortcut({ ...event, isTrusted: false });
     api.onDebugShortcut({ ...event, repeat: true });
     state.mobileInspection.mobile = false;

@@ -1285,10 +1285,10 @@
     }
 
     function onDebugShortcut(event) {
-        // Handle both physical keys and onscreen keyboards without a physical key code.
+        // Firefox Android has no commands API; handle a connected keyboard here.
         if ( mobileInspection.mobile !== true || event.isTrusted !== true || event.repeat ||
             event.ctrlKey !== true || event.shiftKey !== true || event.altKey || event.metaKey ||
-            (event.code !== 'Digit9' && event.key !== '9' && event.key !== '(') ) { return; }
+            event.code !== 'Digit9' ) { return; }
         event.preventDefault();
         vAPI.messaging.send('queree', { what: 'toggleKeepUnresolvedTabs' });
     }
