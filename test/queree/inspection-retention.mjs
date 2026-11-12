@@ -19,7 +19,7 @@ function fixture({ mobile = false, debug = true, cancelled = false } = {}) {
         resolve: result => results.push(result) };
     const state = {
         µb: { hiddenSettings: { quereeKeepUnresolvedTabs: debug } },
-        activeJobs: 1, inspectionTabs: new Map([[ 10, job ]]),
+        activeJobs: 1, inspectionTabs: new Map([[ 10, job ]]), inspectionPopups: new Set(),
         sourceLocations: new Map(), cancelSource() {},
         pendingJobs: [], dispatchPaused: false, queueTimer: undefined,
         queueStallTimeout: 100000, resourceCleanupTimeout: 5000,
@@ -195,7 +195,7 @@ for ( const mobile of [ false, true ] ) {
     const job = { finished: true, kept: true };
     const api = vm.runInNewContext(section('export function filterInspectionRequest(', 'function resetDestination(')
         .replace(/^export /gm, '') + ';({filterInspectionRequest,filterInspectionHeaders})', {
-        inspectionTabs: new Map([[ 10, job ]]),
+        inspectionTabs: new Map([[ 10, job ]]), inspectionPopups: new Set(),
     });
     for ( const fn of [
         context => api.filterInspectionRequest(context, {}),

@@ -20,7 +20,7 @@ export function loadDomainIndexFromBuffer(buffer) {
 export async function loadDomainIndex() {
     if ( loaded ) { return; }
     loading ??= (async ( ) => {
-        const response = await fetch(domainIndexData.asset);
+        const response = await fetch(domainIndexData.asset, { signal: AbortSignal.timeout(90000) });
         if ( response.ok === false ) {
             throw new Error(`Quer.ee domain index failed to load: ${response.status}`);
         }

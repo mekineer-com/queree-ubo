@@ -27,6 +27,7 @@ globalThis.browser = {
 // Execute the native production hook without loading the filtering engines.
 const onTabCreated = runInNewContext(`${source.slice(start, end)}\nonTabCreated;`, {
     isInspectionTab: id => active.has(id),
+    filterInspectionPopup: (source, target) => { calls.push([ 'inspect', source, target ]); },
     markInspectionTab,
     vAPI: { tabs: { remove: async id => {
         calls.push([ 'close', id ]);
@@ -44,7 +45,7 @@ const onTabCreated = runInNewContext(`${source.slice(start, end)}\nonTabCreated;
 });
 
 await onTabCreated({ sourceTabId: 1, sourceFrameId: 0, tabId: 10 });
-assert.deepEqual(calls, [ [ 'tag', 10 ], [ 'close', 10 ] ]);
+assert.deepEqual(calls, [ [ 'inspect', 1, 10 ], [ 'tag', 10 ], [ 'close', 10 ] ]);
 assert.equal(markers.get(10), true);
 assert.equal(tabs.has(10), false,
     'The popup closes even if the inspection finishes during the marker write');
@@ -53,7 +54,7 @@ calls.length = 0;
 active.add(1);
 tagFails = true;
 await onTabCreated({ sourceTabId: 1, sourceFrameId: 0, tabId: 11 });
-assert.deepEqual(calls, [ [ 'tag', 11 ], [ 'close', 11 ] ]);
+assert.deepEqual(calls, [ [ 'inspect', 1, 11 ], [ 'tag', 11 ], [ 'close', 11 ] ]);
 assert.equal(tabs.has(11), false, 'A failed marker write still closes the popup');
 assert.equal(markers.has(11), false);
 
@@ -61,7 +62,7 @@ calls.length = 0;
 tagFails = false;
 closeFails = true;
 await onTabCreated({ sourceTabId: 1, sourceFrameId: 2, tabId: 12 });
-assert.deepEqual(calls, [ [ 'tag', 12 ], [ 'close', 12 ] ]);
+assert.deepEqual(calls, [ [ 'inspect', 1, 12 ], [ 'tag', 12 ], [ 'close', 12 ] ]);
 assert.equal(tabs.has(12), true);
 assert.equal(markers.get(12), true, 'Failed native removal retains the recovery marker');
 
@@ -79,3 +80,45 @@ for ( const sourceTabId of [ 2, undefined ] ) {
 }
 
 console.log('Passed: inspection popups are marked then closed, ordinary popups retain native handling');
+
+const controller = readFileSync(new URL('../../src/js/queree/controller.js', import.meta.url), 'utf8');
+const section = (start, end) => controller.slice(controller.indexOf(start), controller.indexOf(end))
+    .replace(/^export /gm, '');
+for ( const mode of [ 'allow', 'advertising', 'malware' ] ) {
+    const results = [];
+    const popups = new Set();
+    const job = { url: 'https://publisher.example/article', finished: false };
+    const target = 'https://popup.example/offer';
+    const hooks = runInNewContext(
+        section('export function isInspectionTab(', 'export async function getDecisionCacheState(') +
+        section('export function filterInspectionRequest(', 'function resetDestination(') +
+        ';({ isInspectionTab, filterInspectionPopup, filterInspectionRequest, filterInspectionHeaders })', {
+            URL, inspectionTabs: new Map([[ 1, job ]]), inspectionPopups: popups,
+            matchMalwareRequest: details => {
+                assert.equal(details.type, 'main_frame');
+                assert.equal(details.originURL, target);
+                return { result: mode === 'malware' ? 1 : 0, raw: 'malware-rule' };
+            },
+            policyCommand: () => ({ result: mode === 'advertising' ? 1 : 0, raw: 'ad-rule' }),
+            malwareReason: (url, match, type) => ({ kind: 'malware', request_url: url, request_type: type, rule: match.raw }),
+            record: (_job, verdict, reasons) => ({ verdict, reasons }),
+            exclusionRecord: (_job, reasons) => ({ verdict: 'exclude', reasons }),
+            finish: (_job, result) => results.push(result),
+            cancelAdvertisingRequest: (_job, details, match) => results.push({ verdict: 'exclude', reasons: [ {
+                kind: 'advertising', request_url: details.url, request_type: details.type, rule: match.raw,
+            } ] }),
+        });
+    hooks.filterInspectionPopup(1, 10, target);
+    assert.equal(hooks.isInspectionTab(10), true, 'Ownership is registered before asynchronous marker/close work');
+    assert.equal(hooks.filterInspectionRequest({ tabId: 10 }, {}).cancel, true);
+    assert.equal(hooks.filterInspectionHeaders({ tabId: 10 }, [], [], 200, undefined, {}).cancel, true);
+    assert.equal(results.length, mode === 'allow' ? 0 : 1, 'Closing a popup alone is not advertising evidence');
+    if ( results.length ) {
+        assert.equal(results[0].reasons[0].kind, mode);
+        assert.equal(results[0].reasons[0].request_url, target);
+        assert.equal(results[0].reasons[0].request_type, 'popup');
+    }
+    job.finished = true;
+    hooks.filterInspectionPopup(1, 11, target);
+    assert.equal(results.length, mode === 'allow' ? 0 : 1, 'Retained debug pages do not restart classification');
+}

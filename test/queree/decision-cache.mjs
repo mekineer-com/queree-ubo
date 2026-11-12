@@ -143,41 +143,39 @@ assert.deepEqual(adultSourceProfile({ adult_lists: [
     { name: 'a-source', sha256: 'c'.repeat(64) },
     { name: 'z-source', sha256: 'b'.repeat(64) },
 ] });
-const adultFingerprint = await decisionPolicyFingerprint(adultProfile, sourceControls);
+const adultFingerprint = await decisionPolicyFingerprint(adultProfile);
 adultProfile.adult_lists[0].retrieved_at = 'ignored';
 assert.equal((await sharedDecisionCompatibility(adultProfile)).adult_domain,
     adultCompatibility.adult_domain);
 adultProfile.adult_lists[0].sha256 = 'c'.repeat(64);
 assert.notEqual((await sharedDecisionCompatibility(adultProfile)).adult_domain,
     adultCompatibility.adult_domain);
-assert.notEqual(await decisionPolicyFingerprint(adultProfile, sourceControls), adultFingerprint);
+assert.notEqual(await decisionPolicyFingerprint(adultProfile), adultFingerprint);
 assert.equal((await sharedDecisionCompatibility(adultProfile)).commercial_store,
     adultCompatibility.commercial_store, 'Adult updates must not invalidate other shared reasons');
 const fingerprint = await decisionPolicyFingerprint(
-    { domain_lists: [ { sha256: 'a'.repeat(64) } ] },
-    sourceControls
+    { domain_lists: [ { sha256: 'a'.repeat(64) } ] }
 );
 const promotionProfile = {
     url_pattern_matcher: '@ublacklist/match-pattern@2.0.0',
     promotion_lists: [ { name: 'advertorials', sha256: 'a'.repeat(64) } ],
 };
 const promotionCompatibility = await sharedDecisionCompatibility(promotionProfile);
-const promotionFingerprint = await decisionPolicyFingerprint(promotionProfile, sourceControls);
+const promotionFingerprint = await decisionPolicyFingerprint(promotionProfile);
 promotionProfile.promotion_lists[0].sha256 = 'b'.repeat(64);
 const changedPromotionCompatibility = await sharedDecisionCompatibility(promotionProfile);
 assert.notEqual(changedPromotionCompatibility.advertising,
     promotionCompatibility.advertising);
-assert.notEqual(await decisionPolicyFingerprint(promotionProfile, sourceControls), promotionFingerprint);
+assert.notEqual(await decisionPolicyFingerprint(promotionProfile), promotionFingerprint);
 assert.equal((await sharedDecisionCompatibility(promotionProfile)).commercial_store,
     promotionCompatibility.commercial_store, 'Promotion updates must not change domain-source compatibility');
 promotionProfile.url_pattern_matcher = '@ublacklist/match-pattern@next';
 assert.notEqual((await sharedDecisionCompatibility(promotionProfile)).advertising,
     changedPromotionCompatibility.advertising);
 console.log('Passed: URL-list and matcher updates invalidate the correct decision fingerprints');
-const changedFingerprint = await decisionPolicyFingerprint(
-    { domain_lists: [ { sha256: 'a'.repeat(64) } ] },
-    { ...sourceControls, professional_publication: true }
-);
+const changedFingerprint = await decisionPolicyFingerprint({
+    domain_lists: [ { sha256: 'b'.repeat(64) } ],
+});
 assert.notEqual(fingerprint, changedFingerprint);
 
 let time = Date.UTC(2026, 9, 31);
@@ -186,7 +184,7 @@ const rollbackCache = createDecisionCache(rollbackStorage, { now: ( ) => time })
 const pdlFingerprint = await decisionPolicyFingerprint({
     domain_lists: [ { sha256: 'a'.repeat(64) } ],
     corporate_lists: [ { name: 'pdl_companies', sha256: 'b'.repeat(64) } ],
-}, sourceControls);
+});
 for ( const url of [ 'https://en.wikipedia.org/wiki/Example', 'https://urlhaus.abuse.ch/' ] ) {
     await rollbackCache.put([ { url, verdict: 'candidate' } ], fingerprint);
     await rollbackCache.put([ { url, verdict: 'exclude' } ], pdlFingerprint);
@@ -300,7 +298,7 @@ assert.equal(JSON.stringify(Array.from(adultStorage.data)).includes('listed.exam
 assert.deepEqual(Array.from(adultStorage.data.values())[0].slice(3),
     [ [ 'adult_domain' ], null, null ]);
 assert.equal(JSON.stringify(Array.from(adultStorage.data)).includes('Must not persist'), false);
-assert.equal(await adultCache.get(adultURL, await decisionPolicyFingerprint(adultProfile, sourceControls)), undefined,
+assert.equal(await adultCache.get(adultURL, await decisionPolicyFingerprint(adultProfile)), undefined,
     'Removing or changing adult input must invalidate its cached exclusion');
 assert.equal(await adultCache.get('https://sibling.example/page', adultFingerprint), undefined);
 assert.equal(await adultCache.get(`${adultURL}/other`, adultFingerprint), undefined);
@@ -320,8 +318,7 @@ console.log('Passed: adult cache retains only the reason kind and original expir
         [ 'adult_domain', { kind: 'adult_domain' }, { kind: 'adult_domain' } ],
         [ 'scam', { kind: 'scam' }, { kind: 'scam' } ],
         [ 'retired-commercial', { kind: 'commercial_domain' }, undefined ],
-        [ 'source', { kind: 'source_category', category: 'commercial_corporate', list: 'private list' },
-            { kind: 'source_category', category: 'commercial_corporate' } ],
+        [ 'source', { kind: 'source_category', category: 'commercial_corporate', list: 'private list' }, undefined ],
         [ 'search-ad', { kind: 'search_advertising' }, undefined ],
         [ 'unknown', { kind: 'unknown' }, undefined ],
         [ 'bad-category', { kind: 'source_category', category: 'private category' }, undefined ],
@@ -330,6 +327,10 @@ console.log('Passed: adult cache retains only the reason kind and original expir
         const url = `https://${name}.example/`;
         await cache.put([ { url, verdict: 'exclude', observed_at: stamp, reasons: [ reason ] } ], fingerprint);
         const observation = await cache.getObservation(url, fingerprint);
+        if ( reason.kind === 'source_category' ) {
+            assert.equal(observation, undefined, 'A category-only hide is not a saved page observation');
+            continue;
+        }
         assert.deepEqual(observation.reasons, expected === undefined ? undefined : [ expected ], name);
     }
     for ( const category of [ 'community_contribution', 'public_interest_organization',
@@ -337,8 +338,7 @@ console.log('Passed: adult cache retains only the reason kind and original expir
         const url = `https://${category}.example/`;
         await cache.put([ { url, verdict: 'exclude', observed_at: stamp,
             reasons: [ { kind: 'source_category', category } ] } ], fingerprint);
-        assert.deepEqual((await cache.getObservation(url, fingerprint)).reasons,
-            [ { kind: 'source_category', category } ]);
+        assert.equal(await cache.getObservation(url, fingerprint), undefined);
     }
     const raw = JSON.stringify(Array.from(storage.data));
     for ( const secret of [ 'private rule', 'private list', 'private category', 'example/' ] ) {
@@ -353,8 +353,7 @@ console.log('Passed: adult cache retains only the reason kind and original expir
     assert.equal((await cache.getObservation(url, fingerprint)).reasons, undefined,
         'A genuinely newer observation must not inherit an older reason');
     const reloaded = createDecisionCache(storage, { now: () => time });
-    assert.deepEqual((await reloaded.getObservation('https://source.example/', fingerprint)).reasons,
-        [ { kind: 'source_category', category: 'commercial_corporate' } ]);
+    assert.equal(await reloaded.getObservation('https://source.example/', fingerprint), undefined);
     assert.equal((await reloaded.getObservation('https://unknown.example/', fingerprint)).reasons, undefined);
 }
 console.log('Passed: bounded reason codes, equal-time writes and privacy');
@@ -389,9 +388,10 @@ console.log('Passed: bounded reason codes, equal-time writes and privacy');
         { kind: 'unknown' }, { kind: 'source_category', category: 'unknown' },
     ] } ], fingerprint);
     const restored = createDecisionCache(storage, { now: () => time });
-    assert.deepEqual((await restored.getObservation(url, fingerprint)).reasons, reasons,
+    assert.deepEqual((await restored.getObservation(url, fingerprint)).reasons,
+        reasons.filter(reason => reason.kind !== 'source_category'),
         'Every supported reason survives reload, with duplicate codes removed');
-    assert.equal([...storage.data.values()][0][3].length, 10);
+    assert.equal([...storage.data.values()][0][3].length, 5);
 
     const optionalURL = 'https://optional-reasons.example/store';
     const optional = [ { kind: 'advertising' }, { kind: 'commercial_store' } ];
@@ -611,7 +611,7 @@ for ( const invalidEntry of [ [ 'x', day + 180, freshnessTime ],
     const profile = { shopping_lists: [ { name: 'ut1_shopping', sha256: 'a'.repeat(64) } ] };
     const previousFingerprint = createHash('sha256')
         .update(JSON.stringify([ 1, 'queree-policy-23', profile, sourceControls ])).digest('hex');
-    const currentFingerprint = await decisionPolicyFingerprint(profile, sourceControls);
+    const currentFingerprint = await decisionPolicyFingerprint(profile);
     assert.notEqual(previousFingerprint, currentFingerprint);
     const storage = new MemoryStorage();
     const cache = createDecisionCache(storage, { now: () => freshnessTime });
@@ -700,7 +700,7 @@ for ( const mandatory of [ 'scam', 'adult_domain' ] ) {
 }
 
 const controller = readFileSync(new URL('../../src/js/queree/controller.js', import.meta.url), 'utf8');
-const prepareStart = controller.indexOf('items.map(async rawItem => {', controller.indexOf('const prepared ='));
+const prepareStart = controller.indexOf('items.map(async rawItem => {', controller.indexOf('const listed ='));
 const prepareEnd = controller.indexOf('\n    }));', prepareStart);
 assert(prepareStart !== -1 && prepareEnd > prepareStart);
 const prepareSource = controller.slice(prepareStart + 'items.map('.length, prepareEnd + '\n    }'.length);
@@ -739,7 +739,7 @@ for ( const previousVerdict of [ undefined, 'candidate', 'exclude' ] ) {
         } ], adultFingerprint);
     }
     const context = {
-        savedOnly: false, malwareDecision: () => undefined, recheckMalwareResult: result => result,
+        malwareDecision: () => undefined, recheckMalwareResult: result => result,
         getContributionEpoch: () => undefined,
         sharedCompatibility: {},
         safetyExclusionReasons: () => [ { kind: 'adult_domain', list: 'hagezi_nsfw', matched_hostname: 'listed.example' } ],
@@ -754,9 +754,8 @@ for ( const previousVerdict of [ undefined, 'candidate', 'exclude' ] ) {
     assert.equal(entry.decision.verdict, 'exclude', 'A cached pass must not bypass the current adult input');
     assert.equal(entry.decision.reasons[0].kind, 'adult_domain', 'Adult eligibility precedes supplied source reasons');
     assert.equal(entry.cacheDecision, true, 'Fresh adult decisions cache even with contribution disabled');
-    assert.equal(entry.decision.cached === true, previousVerdict === 'exclude');
-    assert.equal(entry.decision.observed_at, previousVerdict === 'exclude'
-        ? observed_at : new Date(freshnessTime).toISOString());
+    assert.equal(entry.decision.cached, undefined);
+    assert.equal(entry.decision.observed_at, new Date(freshnessTime).toISOString());
 }
 
 const redirectCache = createDecisionCache(new MemoryStorage(), { now: () => freshnessTime });
@@ -810,20 +809,18 @@ for ( const failure of [ false, true ] ) {
         if ( failure ) { throw new Error('Synthetic final malware failure'); }
         return { result: 1, raw: 'synthetic-final-malware' };
     };
-    for ( const prepared of [ { item: {} }, { cacheDecision: true } ] ) {
-        const url = `https://fresh.example/${failure}/${prepared.cacheDecision ? 'upfront' : 'job'}`;
-        const result = finalize({ url, verdict: 'candidate', reasons: [] }, prepared);
-        assert.equal(result.verdict, failure ? 'unresolved' : 'exclude');
-        assert.equal(result.reasons[0].kind, failure ? 'malware_profile_unavailable' : 'malware');
-        assert.equal(await redirectCache.get(url, adultFingerprint), undefined,
-            'A candidate overturned by the final malware check never enters the reusable cache');
-    }
+    const url = `https://fresh.example/${failure}/job`;
+    const result = finalize({ url, verdict: 'candidate', reasons: [] }, { item: {} });
+    assert.equal(result.verdict, failure ? 'unresolved' : 'exclude');
+    assert.equal(result.reasons[0].kind, failure ? 'malware_profile_unavailable' : 'malware');
+    assert.equal(await redirectCache.get(url, adultFingerprint), undefined,
+        'A candidate overturned by the final malware check never enters the reusable cache');
 }
 console.log('Passed: adult preparation and destination-only caching retain reason kinds');
 
 const lookupStart = controller.indexOf('shared.then(async hits =>');
 const callbackStart = controller.indexOf('.then(', lookupStart) + '.then('.length;
-const callbackEnd = controller.indexOf(').catch(( ) => { });', callbackStart);
+const callbackEnd = controller.indexOf(').catch(( ) => { })', callbackStart);
 assert(lookupStart !== -1 && callbackStart > lookupStart && callbackEnd > callbackStart);
 const sharedReplySource = controller.slice(callbackStart, callbackEnd);
 for ( const scenario of [ 'completed', 'local-excluded', 'pending-write', 'no-cache', 'finished', 'stale', 'disabled', 'write-during-lookup', 'write-after-read', 'clear-after-read', 'measured', 'measurement-needed' ] ) {

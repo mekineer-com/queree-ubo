@@ -110,7 +110,7 @@ function harness(options = {}) {
         FilteringContext, URL, Promise, domainFromHostname, hostnameFromURI,
         hostnameFromNetworkURL, originFromURI, communityDomainFromHostname,
         Date: class extends Date { static now() { return ++now; } },
-        vAPI: api, µBlock: ub, µb: ub, inspectionTabs,
+        vAPI: api, µBlock: ub, µb: ub, inspectionTabs, inspectionPopups: new Set(),
         browser: {
             dns: { resolve(hostname) {
                 state.resolutions.push(hostname);

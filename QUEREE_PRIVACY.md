@@ -82,7 +82,8 @@ It stores neither
 the plaintext URL, rule details nor later access times. Someone able to read the
 browser profile can still test guessed URLs against their hashes. Entries expire
 automatically after 90 days for passed pages and 180 days for excluded pages;
-incompatible policy or source-setting changes are not reused.
+incompatible policy or source-data changes are not reused. Category choices
+are reapplied to saved observations.
 
 ## Optional Shared-Index Contribution
 

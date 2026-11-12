@@ -25,6 +25,7 @@ import {
     originFromURI,
 } from './uri-utils.js';
 
+import { filterInspectionPopup, isInspectionTab } from './queree/controller.js';
 import {
     sessionFirewall,
     sessionSwitches,
@@ -34,7 +35,6 @@ import {
 import { PageStore } from './pagestore.js';
 import contextMenu from './contextmenu.js';
 import { i18n$ } from './i18n.js';
-import { isInspectionTab } from './queree/controller.js';
 import logger from './logger.js';
 import { markInspectionTab } from './queree/inspection-tab-recovery.js';
 import scriptletFilteringEngine from './scriptlet-filtering.js';
@@ -559,6 +559,7 @@ housekeep itself.
     const onTabCreated = async function(createDetails) {
         const { sourceTabId, sourceFrameId, tabId } = createDetails;
         if ( isInspectionTab(sourceTabId) ) {
+            filterInspectionPopup(sourceTabId, tabId, createDetails.url);
             try {
                 await markInspectionTab(tabId);
             } catch {

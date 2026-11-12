@@ -10,5 +10,5 @@
 
 */
 
-// Recheck shopping observations made with empty prices or unrelated frame carts.
-export const decisionPolicyRevision = 'queree-policy-30';
+// Recheck observations made before fixed alias and popup evidence matching.
+export const decisionPolicyRevision = 'queree-policy-31';

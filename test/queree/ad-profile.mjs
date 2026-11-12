@@ -24,6 +24,10 @@ import staticNetFilteringEngine from '../../src/js/static-net-filtering.js';
 const read = path => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
 const controller = read('src/js/queree/controller.js');
 const storage = read('src/js/storage.js');
+for ( const block of [ 'NETWORK_FILTERS:GOOD', 'NETWORK_FILTERS:BAD', 'COSMETIC_FILTERS:SPECIFIC' ] ) {
+    assert.throws(() => new CompiledListReader(`#block-start-${block}\n[1]\n`), /incomplete/,
+        'The shared native reader rejects truncated blocks instead of looping forever');
+}
 const assets = {
     'adguard-generic': 'assets/queree/adguard-ads.txt',
     'ublock-filters': 'dist/build/uAssets/prod/filters/filters.min.txt',
@@ -149,6 +153,8 @@ const controls = [
         'https://publisher.example/wp-content/banner-publicidad-test.png', 'image', 1 ],
     [ 'Pop-up feed listed tenant', 'publisher.example',
         'https://add-friendso.blogspot.com/resource.js', 'script', 1 ],
+    [ 'Native popup rule', 'eurogamer.net',
+        'https://bit.ly/fictional', 'popup', 1 ],
     [ 'Pop-up feed listed descendant', 'publisher.example',
         'https://sub.add-friendso.blogspot.com/resource.js', 'script', 1 ],
     [ 'Pop-up feed sibling tenant', 'publisher.example',
@@ -669,10 +675,12 @@ assert.equal(startup.µb.selectedFilterLists, selected);
 assert.equal(startup.profile.version, 'profile-version');
 console.log('Passed: selfie-like startup awaits native registration and bad-list initialization before compiling');
 
-const refreshCode = between(controller, 'async function refreshProfile(', 'browser.tabs.onUpdated');
+const refreshCode = between(controller, 'async function prepareProfile(', 'async function inspectBatch(') +
+    between(controller, 'async function refreshProfile(', 'browser.tabs.onUpdated');
 function refreshContext() {
     const resets = [];
     const context = {
+        setTimeout, clearTimeout, inspectionTimeout: 90000,
         engineReady: Promise.resolve('frame'),
         policyGeneration: 0,
         profile: { version: 'old' },
@@ -732,6 +740,16 @@ for ( const stage of [ 'ready', 'compile', 'hash', 'identity' ] ) {
     gate.resolve('new');
     await refreshing;
     assert.equal(resets.length, 0, `Stale ${stage} refresh must not reset a newer profile`);
+}
+for ( const stage of [ 'ready', 'compile', 'hash' ] ) {
+    const { context, refresh, resets } = refreshContext();
+    const never = new Promise(() => {});
+    context.inspectionTimeout = 1;
+    if ( stage === 'ready' ) { context.engineReady = never; }
+    if ( stage === 'compile' ) { context.µb.getCompiledFilterList = () => never; }
+    if ( stage === 'hash' ) { context.sha256 = () => never; }
+    await refresh({});
+    assert.equal(resets.length, 1, `A stuck ${stage} does not block every later batch`);
 }
 console.log('Passed: profile refresh keeps identical inputs and rejects stale generation/engine races');
 
@@ -991,6 +1009,7 @@ function updaterFixture({ differential = true, failWrite = false, keys = [ 'spa-
     };
     const context = {
         Blob,
+        setTimeout, clearTimeout, inspectionTimeout: 90000,
         Object,
         µb: ublock,
         preserveAdProfileFallbacks,
