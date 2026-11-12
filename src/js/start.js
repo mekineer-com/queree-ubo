@@ -47,7 +47,6 @@ import {
 import cacheStorage from './cachestorage.js';
 import contextMenu from './contextmenu.js';
 import { filteringBehaviorChanged } from './broadcast.js';
-import { initializeAdProfileAssets } from './queree/ad-profile.js';
 import io from './assets.js';
 import { redirectEngine } from './redirect-engine.js';
 import staticExtFilteringEngine from './static-ext-filtering.js';
@@ -475,11 +474,6 @@ filteringBehaviorChanged();
 
 // https://github.com/uBlockOrigin/uBlock-issues/issues/974
 //   This can be used to defer filtering decision-making.
-try {
-    await initializeAdProfileAssets(µb, io);
-} catch (ex) {
-    console.trace(ex);
-}
 µb.readyToFilter = true;
 
 // Initialize internal state with maybe already existing tabs.

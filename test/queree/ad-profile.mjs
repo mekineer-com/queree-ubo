@@ -506,11 +506,9 @@ await initializeAdProfileAssets(startup.µb, startup.assets);
 assert.deepEqual(restoredSources, [ 'adguard-generic', 'spa-0' ], 'Warm initialization does not register again');
 assert.deepEqual(startupEvents, [ 'register', 'native-init' ], 'Startup initialization does not compile filters');
 const startSource = read('src/js/start.js');
-for ( const failed of [ false, true ] ) {
+{
     const errors = [];
     const events = [];
-    const initialized = deferred();
-    const failure = new Error('Profile metadata unavailable');
     const state = {
         µb: {
             readyToFilter: false,
@@ -529,13 +527,9 @@ for ( const failed of [ false, true ] ) {
             },
             getUpdateAges: async () => [],
         },
-        initializeAdProfileAssets: async () => {
-            await initialized.promise;
-            events.push('profile');
-            if ( failed ) { throw failure; }
-        },
+        initializeAdProfileAssets: () => assert.fail('Ordinary startup must not initialize Quer.ee profiles'),
         initializeTabs: async () => {},
-        webRequest: { start() {} },
+        webRequest: { start() { events.push('filtering'); } },
         contextMenu: { update() {} },
         browser: { runtime: { onUpdateAvailable: { addListener() {} } } },
         vAPI: { T0: 0 }, selfieIsValid: true, ubolog() {},
@@ -544,15 +538,10 @@ for ( const failed of [ false, true ] ) {
     const stage = between(startSource,
         '// Final initialization steps after all needed assets are in memory.',
         '// Process alarm queue');
-    const starting = runInNewContext(`(async () => { ${stage} })()`, state);
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(state.µb.readyToFilter, false);
-    assert.deepEqual(events, [], 'Observers and updater wait for profile metadata');
-    initialized.resolve();
-    await starting;
-    assert.equal(state.µb.readyToFilter, true, 'A Quer.ee profile failure must not stop ordinary uBO startup');
-    assert.deepEqual(events, [ 'profile', 'observer', 'updater' ]);
-    assert.deepEqual(errors, failed ? [ failure ] : []);
+    await runInNewContext(`(async () => { ${stage} })()`, state);
+    assert.equal(state.µb.readyToFilter, true, 'Ordinary uBO startup does not wait for Quer.ee metadata');
+    assert.deepEqual(events, [ 'filtering', 'observer', 'updater' ]);
+    assert.deepEqual(errors, []);
 }
 startup.µb.readyToFilter = true;
 const loading = loadEngine();
