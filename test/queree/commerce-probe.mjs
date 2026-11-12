@@ -4,11 +4,15 @@ import vm from 'node:vm';
 
 const source = readFileSync(new URL('../../src/js/queree/commerce-probe.js', import.meta.url), 'utf8');
 const rootsSource = readFileSync(new URL('../../src/js/queree/inspection-dom.js', import.meta.url), 'utf8');
+const product = { '@type': 'Product', offers: { '@type': 'Offer', price: 12 } };
 const document = {
     defaultView: { frameElement: null },
     documentElement: { outerHTML: '<html><body>Fictional article</body></html>' },
     querySelector: () => null,
     querySelectorAll(selector) {
+        if ( selector === 'script[type="application/ld+json"]' ) {
+            return [ { ownerDocument: document, textContent: JSON.stringify(product) } ];
+        }
         return selector.includes('[rel~="sponsored"]') ? links : [];
     },
 };
@@ -37,7 +41,8 @@ let result = vm.runInContext(source, context);
 assert.deepEqual(Array.from(result.sponsoredLinks), links.slice(1, 4).map(link => link.href),
     'Hidden template links do not count or displace visible sponsored evidence');
 assert.equal(result.jsGlobals.wc_add_to_cart_params, 'defined', 'Read page globals through the Xray wrapper');
-assert.deepEqual(Array.from(result.activeCommerce), [ 'add-to-cart-api' ]);
+assert.deepEqual({ ...result.shoppingEvidence }, { product_offer: true, purchase: true },
+    'Product markup and the purchase API in the same document establish a shop');
 context.wrappedJSObject = {};
 assert.equal(vm.runInContext(source, context).jsGlobals.wc_add_to_cart_params, undefined);
 Object.defineProperty(context.wrappedJSObject, 'wc_add_to_cart_params', {
@@ -57,9 +62,11 @@ const purchaseSelectors = [
 ];
 for ( const selector of [ ...purchaseSelectors, 'a[href="/cart"]', 'a[href="/checkout"]' ] ) {
     context.document.querySelectorAll = query => query.split(',').includes(selector)
-        ? [ { ownerDocument: document, checkVisibility: () => true } ] : [];
-    assert.deepEqual(Array.from(vm.runInContext(source, context).activeCommerce),
-        purchaseSelectors.includes(selector) ? [ 'add-to-cart' ] : [], selector);
+        ? [ { ownerDocument: document, checkVisibility: () => true } ]
+        : query === 'script[type="application/ld+json"]'
+            ? [ { ownerDocument: document, textContent: JSON.stringify(product) } ] : [];
+    assert.equal(vm.runInContext(source, context).shoppingEvidence.purchase,
+        purchaseSelectors.includes(selector), selector);
 }
 context.document.querySelector = () => null;
 
@@ -68,7 +75,7 @@ for ( const name of [ 'Handmade bowl', 'Cuenco artesanal', '\u624b\u4f5c\u308a\u
     context.document.querySelectorAll = selector => selector === 'script[type="application/ld+json"]'
         ? [ { ownerDocument: document, textContent: JSON.stringify(product) } ] : [];
     result = vm.runInContext(source, context);
-    assert.deepEqual(Array.from(result.activeCommerce), [ 'merchant-offer' ],
+    assert.deepEqual({ ...result.shoppingEvidence }, { product_offer: true, purchase: false },
         'Product-offer markup needs neither a cart nor recognized software or English text');
 }
 for ( const [ offer, expected ] of [
@@ -83,7 +90,7 @@ for ( const [ offer, expected ] of [
         ? [ { ownerDocument: document, textContent: JSON.stringify({
             '@type': 'Product', offers: { '@type': 'Offer', ...offer },
         }) } ] : [];
-    assert.equal(vm.runInContext(source, context).activeCommerce.includes('merchant-offer'), expected,
+    assert.equal(vm.runInContext(source, context).shoppingEvidence.product_offer, expected,
         `Only actual price values count: ${JSON.stringify(offer)}`);
 }
 
@@ -140,7 +147,7 @@ result = vm.runInContext(source, context);
 assert.equal(result.url, context.location.href, 'Frame evidence retains the top document identity');
 assert.equal(Object.hasOwn(result, 'outboundURLs'), false, 'Ordinary outbound URLs are not collected');
 assert.deepEqual(Array.from(result.sponsoredLinks), [ 'https://merchant.example/sponsored' ]);
-assert.deepEqual(Array.from(result.activeCommerce), [ 'add-to-cart-api', 'merchant-offer', 'merchant-purchase' ]);
+assert.deepEqual({ ...result.shoppingEvidence }, { product_offer: true, purchase: true });
 assert.equal(Object.hasOwn(result, 'domSelectors'), false, 'Omitted fingerprint rules need no browser-side collection');
 assert.equal(result.jsGlobals.wc_add_to_cart_params, 'defined');
 assert.equal(result.metas.generator, 'Article generator\nFrame shop generator');
@@ -153,7 +160,8 @@ for ( const markup of [ top, shadow, frame, nested ] ) {
 frameElement.checkVisibility = () => false;
 result = vm.runInContext(source, context);
 assert.equal(result.sponsoredLinks.length, 0, 'Links in hidden frames are not visible promotion');
-assert.deepEqual(Array.from(result.activeCommerce), [], 'Hidden frames supply no purchase or product evidence');
+assert.deepEqual({ ...result.shoppingEvidence }, { product_offer: false, purchase: false },
+    'Hidden frames supply no purchase or product evidence');
 frameElement.checkVisibility = () => true;
 frame.defaultView.wrappedJSObject = {};
 const productScript = nested.elements.get('script[type="application/ld+json"]');
@@ -161,19 +169,18 @@ const purchaseSelector = purchaseSelectors.join(',');
 const cart = { ownerDocument: top, checkVisibility: () => true };
 top.elements.set(purchaseSelector, [ cart ]);
 result = vm.runInContext(source, context);
-assert.ok(result.activeCommerce.includes('merchant-offer'));
-assert.ok(result.activeCommerce.includes('add-to-cart'));
-assert.equal(result.activeCommerce.includes('merchant-purchase'), false,
+assert.ok(result.shoppingEvidence.product_offer);
+assert.equal(result.shoppingEvidence.purchase, false,
     'Product markup in a frame cannot combine with an unrelated top-page cart');
 nested.elements.delete('script[type="application/ld+json"]');
 shadow.elements.set('script[type="application/ld+json"]', productScript.map(script => ({
     ...script, ownerDocument: top,
 })));
 result = vm.runInContext(source, context);
-assert.ok(result.activeCommerce.includes('merchant-purchase'),
+assert.ok(result.shoppingEvidence.purchase,
     'A visible shadow-root offer and cart in the same document remain a purchase');
 cart.checkVisibility = () => false;
-assert.equal(vm.runInContext(source, context).activeCommerce.includes('merchant-purchase'), false,
+assert.equal(vm.runInContext(source, context).shoppingEvidence.purchase, false,
     'A hidden cart template cannot establish a purchase');
 top.elements.delete(purchaseSelector);
 shadow.elements.delete('script[type="application/ld+json"]');
@@ -189,7 +196,7 @@ assert.deepEqual(Array.from(result.sponsoredLinks), [
     'https://merchant.example/shadow',
 ], 'The sponsored-link cap is shared across scopes');
 top.elements.set('script[type="application/ld+json"]', many(32, () => ({ textContent: '{}' })));
-assert.equal(vm.runInContext(source, context).activeCommerce.length, 0,
+assert.equal(vm.runInContext(source, context).shoppingEvidence.product_offer, false,
     'The total JSON-LD bound is not restarted at a frame');
 top.elements.set('script', many(255, () => ({ src: 'https://assets.example/top.js' })));
 top.elements.set('meta[name],meta[property]', many(256, () => meta('Top generator')));

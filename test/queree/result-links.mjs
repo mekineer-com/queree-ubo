@@ -3023,7 +3023,7 @@ for ( const targetURL of [ url, 'https://ordinary.example/article' ] ) {
         checked.state.commerce = async () => {
             commerceCalls += 1;
             return { kind: kind === 'affiliate_link' ? 'shopping_signals' : kind,
-                sponsored_links: kind === 'affiliate_link' ? [ 'https://merchant.example/paid' ] : [],
+                reasons: kind === 'affiliate_link' ? [ { kind: 'affiliate_link' } ] : [],
                 shopping_signals: true,
                 shopping_evidence: { software: true, product_offer: false, purchase: false } };
         };
@@ -3111,7 +3111,9 @@ for ( const category of [ 'public_interest_organization', 'government_education'
         });
         state.commerce = async () => ({
             kind: 'shopping_signals', shopping_signals: shopping_evidence.software || shopping_evidence.product_offer,
-            shopping_evidence, sponsored_links: [],
+            shopping_evidence,
+            reasons: shopping_evidence.product_offer && shopping_evidence.purchase
+                ? [ { kind: 'commercial_store', rule: 'product-offer-and-purchase' } ] : [],
         });
         await hooks.completed(job, 1);
         await clock.advance(0);
@@ -4557,7 +4559,7 @@ console.log('Passed: shopping software observation ignores generic cart evidence
 
 {
     const probe = {
-        url, sponsoredLinks: [], activeCommerce: [], domSelectors: [], html: '',
+        url, sponsoredLinks: [], shoppingEvidence: { product_offer: false, purchase: false }, domSelectors: [], html: '',
         scriptSrcs: [], scriptContents: [], stylesheetSrcs: [], metas: {}, jsGlobals: {},
     };
     const observe = vm.runInNewContext(
@@ -4590,7 +4592,7 @@ console.log('Passed: shopping software observation ignores generic cart evidence
         probe.url = listedURL;
         probe.html = '';
         probe.sponsoredLinks = [];
-        probe.activeCommerce = purchase ? [ 'merchant-offer', 'add-to-cart', 'merchant-purchase' ] : [];
+        probe.shoppingEvidence = { product_offer: purchase, purchase };
         const { hooks, job, clock, state, results } = recoveryFixture(listedURL);
         Object.assign(job, { rootHeaders: {}, setCookies: [] });
         state.commerce = observe;

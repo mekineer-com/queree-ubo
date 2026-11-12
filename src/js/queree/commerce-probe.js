@@ -46,7 +46,6 @@
     const purchaseDocuments = new Set();
     const offerDocuments = new Set();
     const jsGlobals = {};
-    let purchaseAPI = false;
     for ( const root of roots ) {
         if ( root.host ) { continue; }
         const page = root === document
@@ -55,7 +54,6 @@
         if ( page === undefined ) { continue; }
         try {
             if ( page.wc_add_to_cart_params !== undefined && commerceRoots.includes(root) ) {
-                purchaseAPI = true;
                 purchaseDocuments.add(root);
             }
         } catch {
@@ -86,7 +84,6 @@
         }
     }
 
-    const activeCommerce = [];
     const purchaseSelector = [
         '[name="add-to-cart"]', '[data-product_id]',
         '.add_to_cart_button', '[class*="add-to-cart" i]',
@@ -94,10 +91,6 @@
     for ( const control of queryAll(purchaseSelector, itemLimit, commerceRoots) ) {
         if ( visible(control) === false ) { continue; }
         purchaseDocuments.add(control.ownerDocument);
-        activeCommerce.push('add-to-cart');
-    }
-    if ( purchaseAPI ) {
-        activeCommerce.push('add-to-cart-api');
     }
     const hasPrice = value => typeof value === 'number'
         ? Number.isFinite(value)
@@ -128,11 +121,6 @@
             }
         } catch {
         }
-    }
-    if ( offerDocuments.size !== 0 ) { activeCommerce.push('merchant-offer'); }
-    // An article's product markup and an unrelated frame's cart are not a shop.
-    if ( [ ...offerDocuments ].some(doc => purchaseDocuments.has(doc)) ) {
-        activeCommerce.push('merchant-purchase');
     }
 
     const sponsoredLinks = [];
@@ -180,7 +168,11 @@
         ),
         metas,
         jsGlobals,
-        activeCommerce: [ ...new Set(activeCommerce) ],
+        shoppingEvidence: {
+            product_offer: offerDocuments.size !== 0,
+            // An article and an unrelated frame's cart are not a shop.
+            purchase: [ ...offerDocuments ].some(doc => purchaseDocuments.has(doc)),
+        },
         sponsoredLinks: sponsoredLinks.map(url => url.slice(0, valueLimit)),
     };
 })()

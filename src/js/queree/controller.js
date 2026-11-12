@@ -672,15 +672,21 @@ async function commerceDecision(job, navigationId, url) {
     }
     const shoppingEvidence = {
         software: selectCommerceDetection(detections) !== undefined,
-        product_offer: state.activeCommerce.includes('merchant-offer'),
-        purchase: state.activeCommerce.includes('merchant-purchase'),
+        ...state.shoppingEvidence,
     };
+    const reasons = [];
+    if ( state.sponsoredLinks.length !== 0 ) {
+        reasons.push({ kind: 'affiliate_link', relation: 'sponsored', links: state.sponsoredLinks });
+    }
+    if ( shoppingEvidence.product_offer && shoppingEvidence.purchase ) {
+        reasons.push({ kind: 'commercial_store', rule: 'product-offer-and-purchase' });
+    }
     return {
         kind: 'shopping_signals',
         shopping_signals: shoppingEvidence.software || shoppingEvidence.product_offer ||
             listedSourceDomainReasons(url, shoppingDomainLists).length !== 0,
         shopping_evidence: shoppingEvidence,
-        sponsored_links: state.sponsoredLinks,
+        reasons,
     };
 }
 
@@ -774,19 +780,8 @@ async function completed(job, navigationId) {
     if ( commerce?.kind === 'shopping_signals' ) {
         job.shoppingSignals = commerce.shopping_signals;
         job.shoppingEvidence = commerce.shopping_evidence;
-        const reasons = [];
-        if ( commerce.sponsored_links.length !== 0 ) {
-            reasons.push({
-                kind: 'affiliate_link', relation: 'sponsored', links: commerce.sponsored_links,
-            });
-        }
-        if ( commerce.shopping_evidence.product_offer && commerce.shopping_evidence.purchase ) {
-            reasons.push({
-                kind: 'commercial_store', rule: 'product-offer-and-purchase',
-            });
-        }
-        if ( reasons.length !== 0 ) {
-            finish(job, record(job, 'exclude', reasons));
+        if ( commerce.reasons.length !== 0 ) {
+            finish(job, record(job, 'exclude', commerce.reasons));
             return;
         }
     } else if ( commerce !== undefined ) {

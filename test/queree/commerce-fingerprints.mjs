@@ -166,7 +166,7 @@ assert.ok(namesFor({ jsGlobals: { amzn: 'defined' } }).includes('Amazon Webstore
 console.log('Passed: 13 brand mentions rejected; 8 genuine software controls recognized; source text, URLs and XHR hosts stay distinct');
 
 let detections = [];
-const state = { url, sponsoredLinks: [], activeCommerce: [] };
+const state = { url, sponsoredLinks: [], shoppingEvidence: {} };
 const selectCommerceDetection = vm.runInNewContext(controller.slice(
     controller.indexOf('function selectCommerceDetection('),
     controller.indexOf('async function completed(')
@@ -184,30 +184,28 @@ const genericCart = { name: 'Cart Functionality', categories: [ 'ecommerce' ] };
 const software = { name: 'Store', categories: [ 'ecommerce' ] };
 assert.equal(selectCommerceDetection([ genericCart, software ]), software);
 assert.equal(selectCommerceDetection([ genericCart ]), undefined);
-for ( const [ softwareDetections, activeCommerce, expected ] of [
-    [ [ software ], [], true ],
-    [ [], [ 'merchant-offer' ], true ],
-    [ [], [], false ],
-    [ [ genericCart ], [ 'cart' ], false ],
-    [ [], [ 'add-to-cart' ], false ],
-    [ [], [ 'merchant-offer', 'add-to-cart' ], true ],
-    [ [ software ], [ 'merchant-offer', 'add-to-cart-api' ], true ],
-    [ [], [ 'merchant-offer', 'add-to-cart', 'merchant-purchase' ], true ],
+for ( const [ softwareDetections, product_offer, purchase, expected ] of [
+    [ [ software ], false, false, true ],
+    [ [], true, false, true ],
+    [ [], false, false, false ],
+    [ [ genericCart ], false, false, false ],
+    [ [ software ], true, true, true ],
+    [ [], true, true, true ],
 ] ) {
     detections = softwareDetections;
-    state.activeCommerce = activeCommerce;
+    state.shoppingEvidence = { product_offer, purchase };
     const observation = await commerceDecision({
         tabId: 1, navigationId: 1, loaded: true, url, requestHosts: new Set(),
     }, 1, url);
     const shopping_evidence = {
         software: softwareDetections.includes(software),
-        product_offer: activeCommerce.includes('merchant-offer'),
-        purchase: activeCommerce.includes('merchant-purchase'),
+        product_offer, purchase,
     };
     assert.deepEqual(JSON.parse(JSON.stringify(observation)), {
         kind: 'shopping_signals', shopping_signals: expected,
         shopping_evidence,
-        sponsored_links: [],
+        reasons: product_offer && purchase
+            ? [ { kind: 'commercial_store', rule: 'product-offer-and-purchase' } ] : [],
     });
     const shared = contributionObservation({
         url, verdict: 'candidate', observed_at: new Date(1000).toISOString(),
