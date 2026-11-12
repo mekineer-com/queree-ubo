@@ -99,6 +99,7 @@ function harness(options = {}) {
         section(common, 'vAPI.Net = class {', 'vAPI.scriptletsInjector ='),
         section(firefox, 'const dnsAPI =', 'vAPI.scriptletsInjector ='),
         section(background, 'µBlock.FilteringContext =', 'self.µBlock ='),
+        section(controller, 'const firefoxRestrictedHosts =', 'async function prepareProfile('),
         section(controller, 'function contextDetails(', 'export function filterInspectionHeaders('),
         section(controller, 'function resetDestination(', 'function cancelJobs('),
         section(traffic, 'function onBeforeRequest(', 'function onBeforeRootFrameRequest('),
