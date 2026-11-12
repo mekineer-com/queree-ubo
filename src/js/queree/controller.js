@@ -2014,8 +2014,10 @@ onBroadcast(message => {
     }
     const suffixUpdated = message.what === 'assetUpdated' &&
         message.key === µb.pslAssetKey && message.cached === true;
-    if ( message.what === 'staticFilteringDataChanged' || suffixUpdated ) {
-        const update = suffixUpdated ? { listKeys: [ message.key ] } : message;
+    const malwareUpdated = message.what === 'quereeMalwareProfileChanged';
+    if ( message.what === 'staticFilteringDataChanged' || suffixUpdated || malwareUpdated ) {
+        const update = suffixUpdated ? { listKeys: [ message.key ] }
+            : malwareUpdated ? { listKeys: requiredMalwareLists } : message;
         // Coalesced notices may concern different sources; check both profiles.
         pendingProfileUpdate = pendingProfileUpdate === undefined ? update : {};
         releaseIdleProfile();
