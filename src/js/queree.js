@@ -37,16 +37,10 @@ function settingsUnavailable() {
 
 async function changeUserSetting(name, value) {
     try {
-        const reply = await vAPI.messaging.send('dashboard', {
-            what: 'userSettings', name, value,
+        const reply = await vAPI.messaging.send('queree', {
+            what: 'setUserSetting', name, value,
         });
-        // Native writes have no result (transported as null). Read back the value.
-        if ( reply !== undefined ) {
-            const saved = await vAPI.messaging.send('dashboard', {
-                what: 'userSettings', name,
-            });
-            if ( saved === value && unavailable === false ) { return saved; }
-        }
+        if ( reply?.value === value && unavailable === false ) { return value; }
     } catch {
     }
     settingsUnavailable();

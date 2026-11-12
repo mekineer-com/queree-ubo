@@ -28,16 +28,19 @@ function render(value) {
 
 function unavailable() {
     button.disabled = true;
+    button.setAttribute('aria-pressed', 'false');
     button.title = i18n$('popupQuereeUnavailable');
 }
 
 button.addEventListener('click', async ( ) => {
     button.disabled = true;
     try {
-        await vAPI.messaging.send('dashboard', {
-            what: 'userSettings', name: 'quereeEnabled', value: !enabled,
+        const value = !enabled;
+        const reply = await vAPI.messaging.send('queree', {
+            what: 'setUserSetting', name: 'quereeEnabled', value,
         });
-        render(await readState());
+        if ( reply?.value !== value ) { throw new Error('Quer.ee setting was not saved'); }
+        render(value);
     } catch {
         unavailable();
     }

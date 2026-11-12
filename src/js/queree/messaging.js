@@ -24,6 +24,8 @@ import {
 import { validatePersonalCategories } from './personal-categories.js';
 import µb from '../background.js';
 
+let settingWrite = Promise.resolve();
+
 const onMessage = function(request, sender, callback) {
     const extensionPage = sender.privileged === true;
     switch ( request.what ) {
@@ -46,6 +48,30 @@ const onMessage = function(request, sender, callback) {
             personalCategories: µb.userSettings.quereePersonalCategories,
             mobileInspection: await getMobileInspectionState(),
         }));
+    case 'setUserSetting':
+        if ( extensionPage === false ) { return vAPI.messaging.UNHANDLED; }
+        settingWrite = settingWrite.then(( ) => µb.isReadyPromise).then(async ( ) => {
+            const { name, value } = request;
+            if ( typeof name !== 'string' || name.startsWith('queree') === false ||
+                Object.hasOwn(µb.userSettingsDefault, name) === false ||
+                typeof value !== typeof µb.userSettingsDefault[name] ||
+                (typeof value !== 'boolean' &&
+                    (name !== 'quereeSimultaneousInspections' ||
+                        Number.isInteger(value) === false || value < 1 || value > 8)) ) {
+                callback({ error: 'Invalid Quer.ee setting.' });
+                return;
+            }
+            const previous = µb.userSettings[name];
+            µb.userSettings[name] = value;
+            try {
+                await browser.storage.local.set({ [name]: value });
+                callback({ value });
+            } catch (reason) {
+                µb.userSettings[name] = previous;
+                callback({ error: reason.message });
+            }
+        });
+        return settingWrite;
     case 'setPersonalCategories':
         if ( extensionPage === false ) { return vAPI.messaging.UNHANDLED; }
         return µb.isReadyPromise.then(async ( ) => {

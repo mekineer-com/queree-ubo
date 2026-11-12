@@ -238,7 +238,8 @@ body.needSave #revertRules {
     block-size: 3em;
     inline-size: 3em;
     }
-#quereeSwitch[aria-pressed="false"] > img {
+#quereeSwitch[aria-pressed="false"] > img,
+#quereeSwitch:disabled > img {
     filter: grayscale(1);
     opacity: 0.45;
     }

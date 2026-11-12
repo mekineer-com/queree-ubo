@@ -31,16 +31,16 @@ async function popup(saved, options = {}) {
         i18n$: key => key,
         vAPI: { messaging: { send: async (channel, message) => {
             if (options.fail) throw new Error('Disconnected');
-            if (channel === 'queree') {
-                assert.equal(message.what, 'getSettings');
+            assert.equal(channel, 'queree');
+            if (message.what === 'getSettings') {
                 return { enabled: saved };
             }
-            assert.equal(channel, 'dashboard');
-            assert.equal(message.what, 'userSettings');
+            assert.equal(message.what, 'setUserSetting');
             assert.equal(message.name, 'quereeEnabled');
             writes.push(message.value);
+            if (options.writeFailure) return { error: 'Storage unavailable' };
             saved = message.value;
-            return null;
+            return { value: saved };
         } } },
     });
     await setImmediate();
@@ -70,12 +70,17 @@ test('popup cannot claim a toggle succeeded when settings are unavailable', asyn
     const { button } = await popup(true, options);
     options.fail = true;
     await button.click();
-    assert.equal(button.attributes['aria-pressed'], 'true');
+    assert.equal(button.attributes['aria-pressed'], 'false');
     assert.equal(button.disabled, true);
     assert.equal(button.title, 'popupQuereeUnavailable');
     const initial = await popup(undefined);
     assert.equal(initial.button.disabled, true);
     assert.equal(initial.button.title, 'popupQuereeUnavailable');
+    const failed = await popup(true, { writeFailure: true });
+    await failed.button.click();
+    assert.equal(failed.button.attributes['aria-pressed'], 'false');
+    assert.equal(failed.button.disabled, true);
+    assert.equal(failed.button.title, 'popupQuereeUnavailable');
 });
 
 test('popup keeps a separate website link below its native keyboard-accessible Q button', () => {
@@ -182,10 +187,11 @@ async function dashboard(saved = {}, options = {}) {
             const reply = () => {
                 if (channel === 'dashboard') {
                     if (!message.name) return { ...details };
-                    if (!('value' in message)) return details[message.name];
+                    assert.fail('Quer.ee settings must use acknowledged saves');
+                }
+                if (message.what === 'setUserSetting') {
                     details[message.name] = message.value;
-                    // The native producer returns undefined; messaging transports it as null.
-                    return null;
+                    return { value: message.value };
                 }
                 if (message.what === 'getSettings') {
                     return { personalCategories: details.quereePersonalCategories };
@@ -233,8 +239,8 @@ test('single-domain saves only its queree-prefixed native key and restores a sav
     assert.equal(setting('quereeRequireSingleDomain').checked, true);
     for (const checked of [false, true]) {
         await change('quereeRequireSingleDomain', checked);
-        assert.deepEqual(messages.at(-2), {
-            channel: 'dashboard', what: 'userSettings', name: 'quereeRequireSingleDomain', value: checked,
+        assert.deepEqual(messages.at(-1), {
+            channel: 'queree', what: 'setUserSetting', name: 'quereeRequireSingleDomain', value: checked,
         });
         for (const name of categoryKeys) assert.equal(setting(name).checked, details[name]);
     }
@@ -249,8 +255,8 @@ test('corporate indicator follows loaded state and checkbox changes; category sa
         await change('quereeIncludeCommercialCorporate', checked);
         assert.equal(mark.classList.contains('enabled'), checked);
         assert.equal(mark.tabIndex, checked ? 0 : -1);
-        assert.deepEqual(messages.at(-2), {
-            channel: 'dashboard', what: 'userSettings', name: 'quereeIncludeCommercialCorporate', value: checked,
+        assert.deepEqual(messages.at(-1), {
+            channel: 'queree', what: 'setUserSetting', name: 'quereeIncludeCommercialCorporate', value: checked,
         });
     }
 });
@@ -262,6 +268,7 @@ test('settings markup keeps four builtin keys, personal editor, warning space an
     assert.doesNotMatch(html, /quereeIncludeCommunityContributions/);
     assert.match(html, /id="quereePersonalEditor" hidden/);
     assert.match(html, /id="quereeCategoryEntries"[^>]*aria-describedby="quereePersonalStatus"/);
+    assert.match(html, /id="quereeCategoryName"[^>]*aria-describedby="quereePersonalStatus"/);
     assert.match(html, /id="quereePersonalStatus"[^>]*role="status"/);
     assert.match(html, /<span>Corporations<\/span>/);
     assert.ok(html.indexOf('<span>Professional publications</span>') < html.indexOf('<span>Corporations</span>'));
@@ -462,8 +469,8 @@ test('Shopping signals is enabled by default and can be disabled independently',
     const { setting, change, messages } = await dashboard();
     assert.equal(setting('quereeExcludeShoppingSignals').checked, true);
     await change('quereeExcludeShoppingSignals', false);
-    assert.deepEqual(messages.at(-2), {
-        channel: 'dashboard', what: 'userSettings', name: 'quereeExcludeShoppingSignals', value: false,
+    assert.deepEqual(messages.at(-1), {
+        channel: 'queree', what: 'setUserSetting', name: 'quereeExcludeShoppingSignals', value: false,
     });
     assert.match(html, /<span>Shopping signals<\/span>/);
     assert.doesNotMatch(html, /quereeExcludeReferralSignals/);
@@ -473,8 +480,8 @@ test('Advertising signals defaults on, saves independently and restores the save
     const { setting, change, messages } = await dashboard();
     assert.equal(setting('quereeExcludeAdvertisingSignals').checked, true);
     await change('quereeExcludeAdvertisingSignals', false);
-    assert.deepEqual(messages.at(-2), {
-        channel: 'dashboard', what: 'userSettings', name: 'quereeExcludeAdvertisingSignals', value: false,
+    assert.deepEqual(messages.at(-1), {
+        channel: 'queree', what: 'setUserSetting', name: 'quereeExcludeAdvertisingSignals', value: false,
     });
     assert.equal(setting('quereeExcludeShoppingSignals').checked, true);
     assert.equal((await dashboard({ quereeExcludeAdvertisingSignals: false }))
@@ -505,30 +512,30 @@ test('missing and failed initial replies disable controls with accessible feedba
     }
 });
 
-test('native writes accept null acknowledgements and false read-backs, including history', async () => {
+test('native saves acknowledge false settings, including history', async () => {
     const ui = await dashboard({ quereeCleanHistory: true });
     for (const name of ['quereeEnabled', 'quereeCleanHistory', 'quereeRequireSingleDomain']) {
         await ui.change(name, false);
         assert.equal(ui.setting(name).checked, false);
         assert.equal(ui.setting(name).disabled, false);
-        assert.deepEqual(ui.messages.at(-1), { channel: 'dashboard', what: 'userSettings', name });
+        assert.deepEqual(ui.messages.at(-1), { channel: 'queree', what: 'setUserSetting', name, value: false });
     }
     assert.equal(ui.get('#quereeHistoryStatus').textContent, 'History cleanup is off');
 });
 
-test('lost writes and read-backs restore confirmed choices, indicators and concurrency', async () => {
-    for (const stage of ['write', 'read', 'throw', 'mismatch']) {
+test('lost or failed writes restore confirmed choices, indicators and concurrency', async () => {
+    for (const stage of ['write', 'rejected', 'throw', 'mismatch']) {
         for (const name of ['quereeIncludeCommercialCorporate', 'quereeCleanHistory', 'quereeSimultaneousInspections']) {
             const options = {};
             const ui = await dashboard({
                 quereeIncludeCommercialCorporate: true, quereeCleanHistory: true,
             }, options);
             options.reply = (channel, message, reply) => {
-                if (channel !== 'dashboard') return reply();
+                if (message.what !== 'setUserSetting') return reply();
                 if (stage === 'throw') throw new Error('Disconnected');
-                if (stage === 'mismatch' && 'value' in message) return null;
-                if (stage === ('value' in message ? 'write' : 'read')) return undefined;
-                return reply();
+                if (stage === 'mismatch') return { value: 'wrong' };
+                if (stage === 'rejected') return { error: 'Storage unavailable' };
+                return undefined;
             };
             if (name === 'quereeSimultaneousInspections') {
                 const input = ui.get('[data-setting-name="quereeSimultaneousInspections"]');
@@ -550,7 +557,7 @@ test('delayed native replies cannot announce an unconfirmed save or clear an una
     const ui = await dashboard({}, options);
     let finish;
     options.reply = (channel, message, reply) => {
-        if (message.name !== 'quereeCleanHistory' || 'value' in message) return reply();
+        if (message.name !== 'quereeCleanHistory') return reply();
         return new Promise(resolve => { finish = resolve; });
     };
     const pending = ui.change('quereeCleanHistory', true);
@@ -561,7 +568,7 @@ test('delayed native replies cannot announce an unconfirmed save or clear an una
     ui.get('#quereeInvitationKey').value = `qk_${'a'.repeat(43)}`;
     await ui.fire('#quereeSaveKey');
     assertUnavailable(ui);
-    finish(true);
+    finish({ value: true });
     await pending;
     assertUnavailable(ui);
     assert.equal(ui.setting('quereeCleanHistory').checked, false);
@@ -575,7 +582,7 @@ test('invalid concurrency uses the established default while valid limits still 
         ui.get(selector).value = input;
         await ui.fire(selector, 'change');
         assert.equal(ui.get(selector).value, expected);
-        assert.equal(ui.messages.at(-2).value, expected);
+        assert.equal(ui.messages.at(-1).value, expected);
     }
     const background = readFileSync(new URL('../../src/js/background.js', import.meta.url), 'utf8');
     assert.match(background, /quereeSimultaneousInspections: 6/);
