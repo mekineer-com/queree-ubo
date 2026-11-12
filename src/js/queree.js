@@ -254,6 +254,7 @@ async function refreshContribution(message = { what: 'getContributionState' }) {
             authentication: 'The invitation key was not accepted. Save a valid key to resume contributions',
             quota_exhausted: 'The invitation key quota is exhausted. Save a replacement key to resume contributions',
             temporary: 'Quer.ee is temporarily unavailable. Contributions will retry automatically',
+            inbox_full: 'Excluded pages are waiting for room on Quer.ee. Other pages can still be contributed',
             timeout: 'Quer.ee did not respond in time. Contributions will retry automatically',
             transport: 'Could not connect to Quer.ee. Contributions will retry automatically',
             invalid_response: 'Quer.ee returned an unreadable reply. Contributions will retry automatically',

@@ -288,8 +288,10 @@ export function enqueue(state, entries, now = Date.now()) {
     return sanitizeState(state, now);
 }
 
-export function nextBatch(state) {
-    const first = state.outbox[0];
+export function nextBatch(state, documentsOnly = false) {
+    const first = documentsOnly
+        ? state.outbox.find(entry => entry.document !== undefined)
+        : state.outbox[0];
     if ( first === undefined ) { return; }
     if ( first.document !== undefined ) {
         return {

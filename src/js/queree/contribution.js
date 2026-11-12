@@ -211,6 +211,12 @@ async function retry(reason, retryAfter = 0) {
     });
 }
 
+function clearBatchRetry(state, batch, error = '') {
+    // A document upload does not tell us whether the exclusions inbox has room.
+    if ( state.lastError === 'inbox_full' && batch.payload.document !== undefined ) { return; }
+    Object.assign(state, { attempts: 0, retryAt: 0, lastError: error });
+}
+
 async function send(snapshot) {
     if ( contributionAllowed === false ) { return false; }
     const request = activeRequest = new AbortController();
@@ -221,7 +227,7 @@ async function send(snapshot) {
         response = await postJSON(endpoint, snapshot.key, JSON.stringify(snapshot.batch.payload), request.signal);
         if ( response.ok ) {
             body = await response.json();
-        } else if ( response.status === 400 || response.status === 429 ) {
+        } else if ( [ 400, 429, 503 ].includes(response.status) ) {
             body = await response.json().catch(( ) => undefined);
         }
     } finally {
@@ -238,9 +244,7 @@ async function send(snapshot) {
         await mutate(state => {
             state.discarded += state.outbox.filter(entry => rejected.has(entry.id)).length;
             state.outbox = state.outbox.filter(entry => rejected.has(entry.id) === false);
-            state.attempts = 0;
-            state.retryAt = 0;
-            state.lastError = 'Some pages could not be contributed';
+            clearBatchRetry(state, snapshot.batch, 'Some pages could not be contributed');
         });
         return true;
     }
@@ -254,8 +258,10 @@ async function send(snapshot) {
         const retryAfter = Number.isFinite(seconds)
             ? Math.min(Math.max(seconds * 1000, 60e3), 2 * 60 * 60e3)
             : 0;
-        await retry('temporary', retryAfter);
-        return false;
+        const inboxFull = response.status === 503 && body?.schema === 2 &&
+            body.error === 'inbox_full' && snapshot.batch.payload.exclusions !== undefined;
+        await retry(inboxFull ? 'inbox_full' : 'temporary', retryAfter);
+        return inboxFull;
     }
     if ( response.ok === false ) {
         await retry(`server_${response.status}`, backoff.at(-1));
@@ -294,9 +300,7 @@ async function send(snapshot) {
     await mutate(state => {
         state.discarded += state.outbox.filter(entry => invalid.has(entry.id)).length;
         state.outbox = state.outbox.filter(entry => remove.has(entry.id) === false);
-        state.attempts = 0;
-        state.retryAt = 0;
-        state.lastError = invalid.size ? 'Some pages could not be contributed' : '';
+        clearBatchRetry(state, snapshot.batch, invalid.size ? 'Some pages could not be contributed' : '');
     });
     return remove.size !== 0;
 }
@@ -317,11 +321,12 @@ async function pump() {
                 ) {
                     return;
                 }
-                if ( state.retryAt > Date.now() ) {
+                const waiting = state.retryAt > Date.now();
+                if ( waiting ) {
                     vAPI.alarms.create(alarmName, { when: state.retryAt });
-                    return;
+                    if ( state.lastError !== 'inbox_full' ) { return; }
                 }
-                const batch = nextBatch(state);
+                const batch = nextBatch(state, waiting);
                 return batch && { batch, key: state.key, generation: permissionGeneration };
             }, false);
             if ( snapshot === undefined ) { break; }

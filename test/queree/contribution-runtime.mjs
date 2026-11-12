@@ -752,6 +752,53 @@ for ( const [ status, body, invalidJSON, retryAfter, delay ] of [
 }
 console.log('Passed: rate limits/HTML, Retry-After bounds and unknown HTTP errors retain data and recover at the deadline.');
 
+{
+    const fixture = createRuntime({ outbox: [ firstExclusion, restartState.outbox[0] ] });
+    fixture.replies.push({ status: 503, body: { schema: 2, error: 'inbox_full' } });
+    await fixture.start();
+    assert.equal(fixture.requests.length, 2, 'A full exclusions inbox must not hold up a document');
+    assert(fixture.requests[0].payload.exclusions);
+    assert(fixture.requests[1].payload.document);
+    assert.deepEqual(fixture.state.outbox, [ firstExclusion ], 'Keep the blocked exclusion for retry');
+    assert.equal(fixture.state.discarded, 0);
+    assert.equal(fixture.state.lastError, 'inbox_full');
+    assert.equal(fixture.state.attempts, 1);
+    const deadline = fixture.state.retryAt;
+    assert.equal(deadline, fixture.now + 60e3);
+    await fixture.fireAlarm();
+    assert.equal(fixture.requests.length, 2, 'Successful documents must not reset the exclusion deadline');
+
+    const restarted = createRuntime(fixture.state);
+    await restarted.start();
+    assert.equal(restarted.requests.length, 0, 'Restart respects the persisted exclusion deadline');
+    await restarted.enqueue({ ...decision, contribution_epoch: restarted.api.getContributionEpoch() });
+    assert.equal(restarted.requests.length, 1, 'New documents bypass a blocked exclusion after restart');
+    assert(restarted.requests[0].payload.document);
+    assert.equal(restarted.state.retryAt, deadline);
+    assert.deepEqual(restarted.state.outbox, [ firstExclusion ]);
+    restarted.now = deadline;
+    await restarted.fireAlarm();
+    assert.equal(restarted.requests.length, 2);
+    assert(restarted.requests[1].payload.exclusions);
+    assert.equal(restarted.state.outbox.length, 0);
+    assert.equal(restarted.state.lastError, '');
+    assert.equal(restarted.state.retryAt, 0);
+}
+{
+    const fixture = createRuntime({ outbox: [ firstExclusion, restartState.outbox[0] ] });
+    fixture.replies.push(
+        { status: 503, body: { schema: 2, error: 'inbox_full' } },
+        { status: 503, body: { schema: 2, error: 'database_busy' } }
+    );
+    await fixture.start();
+    assert.equal(fixture.requests.length, 2);
+    assert.equal(fixture.state.lastError, 'temporary', 'A wider failure still pauses all uploads');
+    assert.equal(fixture.state.outbox.length, 2);
+    await fixture.fireAlarm();
+    assert.equal(fixture.requests.length, 2);
+}
+console.log('Passed: a full exclusions inbox delays only exclusions; documents continue across restarts without losing the retry.');
+
 for ( const [ status, body, invalidJSON = false ] of [
     ...[ 'document', 'credentials', 'hostname', 'ip_literal', 'local_host', 'malformed',
         'not_string', 'scheme', 'too_long', 'producer', 'envelope', 'schema', 'invalid_json',
