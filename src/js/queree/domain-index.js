@@ -1,6 +1,5 @@
 import HNTrieContainer from '../hntrie.js';
 import domainIndexData from './vendor/domain-index-data.js';
-import { isNonExclusiveHost } from './nonexclusive-hosts.js';
 
 const container = new HNTrieContainer();
 let loaded = false;
@@ -42,7 +41,6 @@ export function listedDomainReasons(rawURL, lists, kind) {
 }
 
 export function listedSourceDomainReasons(rawURL, lists, kind = 'source_category') {
-    const inherited = listedDomainReasons(rawURL, lists, kind);
     let url;
     try {
         url = new URL(rawURL);
@@ -51,10 +49,8 @@ export function listedSourceDomainReasons(rawURL, lists, kind = 'source_category
     }
     if ( url.protocol !== 'http:' && url.protocol !== 'https:' ) { return []; }
     const target = url.hostname.toLowerCase().replace(/\.$/, '');
-    const reasons = inherited.filter(reason =>
-        isNonExclusiveHost(reason.matched_hostname) === false ||
-        target === reason.matched_hostname || target === `www.${reason.matched_hostname}`
-    );
+    // The generator already separates inherited domains from exact shared hosts.
+    const reasons = listedHostnameReasons(target, lists, kind);
     for ( const list of lists ) {
         const matched = list.nonexclusive_domains?.find(domain =>
             target === domain || target === `www.${domain}`
