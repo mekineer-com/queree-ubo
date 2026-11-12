@@ -264,6 +264,8 @@ test('settings markup keeps four builtin keys, personal editor, warning space an
     assert.match(html, /id="quereeCategoryEntries"[^>]*aria-describedby="quereePersonalStatus"/);
     assert.match(html, /id="quereePersonalStatus"[^>]*role="status"/);
     assert.match(html, /<span>Corporations<\/span>/);
+    assert.ok(html.indexOf('<span>Professional publications</span>') < html.indexOf('<span>Corporations</span>'));
+    assert.ok(html.indexOf('<span>Corporations</span>') < html.indexOf('class="queree-personal-categories"'));
     assert.match(html, /aria-label="Corporate sites are included\."/);
     assert.doesNotMatch(html, /settings-toggle/);
     assert.match(css, /\.queree-corporate-indicator\s*\{[^}]*width: 1ch;[^}]*visibility: hidden;/);
@@ -283,6 +285,7 @@ test('personal editor loads the shared starter without writes; edits, toggles an
     await ui.fire(checkbox, 'change');
     assert.equal(ui.details.quereePersonalCategories[0].enabled, false);
     assert.equal(ui.category(0).get('input').focused, true);
+    assert.equal(ui.get('#quereePersonalStatus').textContent, '');
 
     await ui.fire(ui.category(0).get('.queree-category-edit'));
     assert.equal(ui.get('#quereeCategoryEntries').value, defaultPersonalCategories[0].entries.join('\n'));
@@ -293,6 +296,7 @@ test('personal editor loads the shared starter without writes; edits, toggles an
     const expected = [{ name: 'Forums', enabled: false, entries: ['reddit.com/*', 'https://example.org/page'] }];
     assert.deepEqual(ui.details.quereePersonalCategories, expected);
     assert.equal(ui.get('#quereePersonalEditor').hidden, true);
+    assert.equal(ui.get('#quereePersonalStatus').textContent, 'Personal categories saved.');
     assert.equal(ui.self.hasUnsavedData(), false);
     const reopened = await dashboard({ quereePersonalCategories: ui.details.quereePersonalCategories });
     assert.equal(reopened.category(0).get('.queree-category-name').textContent, 'Forums');
@@ -332,6 +336,13 @@ test('cancel discards only the editor draft and leaves personal and builtin sett
     assert.equal(ui.get('#quereeCategoryName').value, 'Social platforms');
     assert.equal(ui.get('#quereeCategoryEntries').value, defaultPersonalCategories[0].entries.join('\n'));
     assert.equal(ui.messages.some(message => message.what === 'setPersonalCategories'), false);
+    await ui.fire('#quereeCancelCategory');
+    const checkbox = ui.category(0).get('input');
+    checkbox.checked = false;
+    await ui.fire(checkbox, 'change');
+    assert.equal(ui.get('#quereePersonalStatus').textContent, '');
+    assert.deepEqual(ui.details.quereePersonalCategories, [{ ...defaultPersonalCategories[0], enabled: false }],
+        'Toggling after Cancel saves only the checkbox, never the canceled draft');
 });
 
 test('page/site overlaps and invalid entries stay inline without writing or losing the draft', async () => {

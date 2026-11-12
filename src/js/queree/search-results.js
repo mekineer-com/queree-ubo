@@ -767,7 +767,7 @@
     function renderProgress() {
         if ( status === undefined || summaryTimer !== undefined ) { return; }
         status.textContent =
-            `${progressCompleted} of ${progressTotal} results checked` +
+            `Checking new results: ${progressCompleted} of ${progressTotal}` +
             '.'.repeat(progressDots);
     }
 

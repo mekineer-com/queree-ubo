@@ -144,7 +144,7 @@ async function setupPersonalCategories() {
         name.focus();
     }
 
-    async function saveCategories(value) {
+    async function saveCategories(value, message = 'Personal categories saved.') {
         let normalized;
         try {
             normalized = validatePersonalCategories(value);
@@ -165,7 +165,7 @@ async function setupPersonalCategories() {
             categories = validatePersonalCategories(reply.categories);
             renderCategories();
             closeEditor();
-            status.textContent = 'Personal categories saved.';
+            status.textContent = message;
             return true;
         } catch {
             settingsUnavailable();
@@ -190,7 +190,7 @@ async function setupPersonalCategories() {
                 const next = categories.map((item, i) => i === index
                     ? { ...item, enabled: checkbox.checked }
                     : item);
-                if ( await saveCategories(next) === false ) {
+                if ( await saveCategories(next, '') === false ) {
                     checkbox.checked = categories[index].enabled;
                 } else {
                     qs$(list.children[index], 'input').focus();
