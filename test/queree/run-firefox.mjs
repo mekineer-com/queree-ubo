@@ -1404,7 +1404,8 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
         const stopped = await waitForValue(endpoint, session, stateScript, state => state.frames === 0 && state.good === 10 && state.button === 'More results');
         await clickElement(endpoint, session, '.queree-more-results');
         const more = await waitForValue(endpoint, session, stateScript,
-            state => state.good === 20 && state.status === '4 excluded, 1 unresolved' && state.frames === 0 && state.hidden === true, 30000);
+            state => state.good === 20 && state.status === '4 excluded, 1 unresolved' && state.frames === 0 &&
+                state.hidden === false && state.button === 'No more results', 30000);
         results.push({engine,first,appearance,debugGesture:true,stopped,more});
     }
     if ( communityVisits !== 0 || contributionRequests.length !== 0 || exclusionRequests.length !== 0 ) {
