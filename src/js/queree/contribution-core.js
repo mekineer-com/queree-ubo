@@ -10,6 +10,26 @@ export const maxDocumentBytes = 160 * 1024;
 export const maxAge = 24 * 60 * 60 * 1000;
 
 const bytes = value => encoder.encode(JSON.stringify(value)).length;
+const localSuffixes = [
+    '.localhost', '.local', '.home.arpa', '.internal',
+    '.lan', '.localdomain', '.intranet', '.corp', '.home', '.private',
+];
+
+function validHostname(hostname) {
+    return hostname.length <= 253 && /[^a-z\d.-]/i.test(hostname) === false &&
+        hostname.split('.').every(label => label.length > 0 && label.length <= 63 &&
+            label.startsWith('-') === false && label.endsWith('-') === false);
+}
+
+function validReasonHost(host) {
+    if ( typeof host !== 'string' || host.length > 253 ) { return false; }
+    // Request evidence may name local hosts and IP literals, unlike shared page URLs.
+    if ( host.startsWith('[') && host.endsWith(']') ) {
+        try { return new URL(`http://${host}/`).hostname.startsWith('['); }
+        catch { return false; }
+    }
+    return validHostname(host.replace(/\.$/, ''));
+}
 
 export function emptyState() {
     return {
@@ -32,17 +52,15 @@ export function normalizeShareableURL(raw) {
     try { url = new URL(raw); } catch { return; }
     if ( /^https?:$/.test(url.protocol) === false ) { return; }
     if ( url.username || url.password ) { return; }
+    if ( url.href.includes('\\') ) { return; }
     const hostname = url.hostname.toLowerCase().replace(/\.$/, '');
     if (
+        validHostname(hostname) === false ||
         hostname === 'localhost' ||
-        hostname.endsWith('.localhost') ||
-        hostname.endsWith('.local') ||
-        hostname.endsWith('.home.arpa') ||
-        hostname.endsWith('.internal') ||
-        [ 'localhost.localdomain', 'routerlogin.net', 'routerlogin.com', 'tplinkwifi.net' ].includes(hostname.replace(/^www\./, '')) ||
+        localSuffixes.some(suffix => hostname.endsWith(suffix)) ||
+        [ 'routerlogin.net', 'routerlogin.com', 'tplinkwifi.net' ].includes(hostname.replace(/^www\./, '')) ||
         hostname.includes('.') === false ||
-        /^\d+(?:\.\d+){3}$/.test(hostname) ||
-        hostname.startsWith('[')
+        /^\d+(?:\.\d+){3}$/.test(hostname)
     ) {
         return;
     }
@@ -168,7 +186,7 @@ export function contributionObservation(value, producer) {
             if ( host === undefined && reason.request_url ) {
                 try { host = new URL(reason.request_url).hostname; } catch { }
             }
-            if ( typeof host === 'string' ) { clean.host = host.slice(0, 253); }
+            if ( validReasonHost(host) ) { clean.host = host; }
             decision.reasons.push(clean);
             if ( decision.reasons.length === 8 ) { break; }
         }

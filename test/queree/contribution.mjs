@@ -58,6 +58,35 @@ for ( const url of [
 ] ) {
     assert.equal(normalizeShareableURL(url), undefined, url);
 }
+for ( const suffix of [ 'lan', 'localdomain', 'intranet', 'corp', 'home', 'private' ] ) {
+    for ( const host of [ `router.${suffix}`, `sub.router.${suffix}`, `ROUTER.${suffix.toUpperCase()}.` ] ) {
+        const url = `http://${host}:8080/admin`;
+        assert.equal(normalizeShareableURL(url), undefined, url);
+        assert.equal(contributionObservation({ verdict: 'exclude', original_url: url,
+            observed_at: new Date().toISOString(), reasons: [ { kind: 'advertising' } ],
+        }, producer('a')), undefined, 'Local page exclusions must not enter the shared outbox');
+    }
+    for ( const host of [ `${suffix}.example`, `router.${suffix}.example`, `router.not${suffix}` ] ) {
+        const url = `https://${host}/page`;
+        assert.equal(normalizeShareableURL(url), url, 'Match a complete local suffix, not public lookalikes');
+    }
+}
+for ( const url of [
+    'https://bad_host.example/page', 'https://-bad.example/', 'https://bad-.example/',
+    'https://bad..example/', 'https://example.com../',
+    `https://${'a'.repeat(64)}.example/`, `https://${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(62)}/`,
+    'https://example.com/#part\\tail', 'https://example.com/?q=part\\tail',
+] ) {
+    assert.equal(normalizeShareableURL(url), undefined, url);
+}
+for ( const url of [
+    'https://a-b.example/path#route', 'https://example.com/#part%5Ctail',
+    `https://${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(61)}/`,
+] ) {
+    assert.equal(normalizeShareableURL(url), url);
+}
+assert.equal(normalizeShareableURL('https://b\u00fccher.example/caf\u00e9'),
+    'https://xn--bcher-kva.example/caf%C3%A9', 'Send browser ASCII serialization to the server');
 for ( const escape of [ '%', '%2', '%GG', '%2G', '%G2', '%u0041', '%20%' ] ) {
     for ( const suffix of [
         `/path${escape}`, `/?q=${escape}`, `/#${escape}`,
@@ -317,6 +346,30 @@ for ( const verdict of [ 'candidate', 'exclude' ] ) {
 }
 assert.equal(excluded.result.url, 'https://example.com/page?id=1#/chapter');
 assert.deepEqual(excluded.decision.reasons, [{ kind: 'advertising', rule: '||ads.example^', host: 'ads.example' }]);
+const invalidReasonHosts = [ '', 'bad_host.example', '-bad.example', 'bad-.example', 'bad..example',
+    'ads.example\n', 'ads.example/path', 'b\u00fccher.example', '[invalid]', '[::1', '[fe80::1%25eth0]',
+    `${'a'.repeat(64)}.example`, `${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(62)}`,
+];
+for ( const metadata of [
+    ...invalidReasonHosts.map(host => ({ matched_hostname: host })),
+    ...[ 'https://bad_host.example/pixel', 'https://-bad.example/pixel', 'https://bad-.example/pixel',
+        'https://bad..example/pixel', `https://${'a'.repeat(64)}.example/pixel`, 'not a URL',
+    ].map(url => ({ request_url: url })),
+] ) {
+    const entry = contributionObservation({
+        verdict: 'exclude', original_url: 'https://example.com/page', observed_at: new Date().toISOString(),
+        reasons: [ { kind: 'advertising', rule: '||ads.example^', list: 'easylist', ...metadata } ],
+    }, producer('a'));
+    assert.ok(entry, 'Bad optional request metadata must not discard the page exclusion');
+    assert.deepEqual(entry.decision.reasons, [ { kind: 'advertising', rule: '||ads.example^', list: 'easylist' } ]);
+}
+for ( const host of [ 'ADS.Example.', 'router.lan', 'printer', '127.0.0.1', '[::1]', '[2001:0db8:0:0:0:0:0:1]' ] ) {
+    const entry = contributionObservation({
+        verdict: 'exclude', original_url: 'https://example.com/page', observed_at: new Date().toISOString(),
+        reasons: [ { kind: 'advertising', matched_hostname: host } ],
+    }, producer('a'));
+    assert.equal(entry.decision.reasons[0].host, host, 'Preserve request evidence allowed by the server');
+}
 const redirectExclusion = {
     verdict: 'exclude', original_url: 'https://forwarder.example/link',
     url: 'https://previous.example/page',
