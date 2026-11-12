@@ -43,7 +43,8 @@ Firefox Sync may propagate an exact-URL history deletion to other devices;
 Quer.ee cannot inspect unsynced visits on those devices before deleting.
 
 Quer.ee ends each inspection after a bounded check, closing desktop tabs and
-blanking reusable Android tabs. It cancels advertising
+blanking reusable Android tabs. Optional debug mode instead leaves unresolved
+pages open until the user closes them or turns debug off. It cancels advertising
 requests recognized by its inspection filter and attachment responses, but it
 cannot guarantee that a page will not create another side effect. Unconfirmed
 tab closure preserves history. Cleanup failures are reported separately and do
@@ -59,7 +60,10 @@ Each entry stores a URL hash, verdict, observation time and expiry day. It can
 also store single-domain and shopping observations or
 a short exclusion reason. Advertising signals
 and Shopping signals are on by default; disabling them changes which results are hidden, not index admission
-or the stored observations. Adult, fake-store/scam and malware exclusions remain mandatory.
+or the stored observations. Adult, fake-store/scam and malware findings exclude
+pages from our index. Personal categories override search-result visibility,
+not index admission or uBO's browsing protection. An unchecked personal category
+skips inspection; pages on our internal Social list are not inspected or indexed.
 Valid cached observations are reused directly, without starting inspection
 engines or opening inspection tabs. Fresh inspections require local malware
 checks; their malware exclusions are not cached or shared with Quer.ee.
