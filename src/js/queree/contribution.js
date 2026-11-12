@@ -5,8 +5,8 @@ import {
     enqueue,
     nextBatch,
     normalizeShareableURL,
+    normalizeSharedReason,
     sanitizeState,
-    sharedReasonKinds,
 } from './contribution-core.js';
 import { decisionPolicyRevision } from './policy.js';
 import µb from '../background.js';
@@ -17,6 +17,13 @@ const storageKey = 'quereeContributionState';
 const alarmName = 'quereeContributionRetry';
 const keyPattern = /^qk_[A-Za-z0-9_-]{43}$/;
 const backoff = [ 60e3, 5 * 60e3, 30 * 60e3, 2 * 60 * 60e3 ];
+const rejectionCodes = new Set([
+    'document', 'credentials', 'hostname', 'ip_literal', 'local_host',
+    'malformed', 'not_string', 'scheme', 'too_long',
+    'producer', 'envelope', 'schema', 'invalid_json',
+    'extension_release', 'policy_revision', 'ad_profile_digest',
+    'deterministic_manifest_digest',
+]);
 
 let serial = Promise.resolve();
 let sending = false;
@@ -148,6 +155,12 @@ export async function lookupSharedObservations(rawURLs, compatibility) {
             if ( encoder.encode(raw).length > 32 * 1024 ) { continue; }
             const body = JSON.parse(raw);
             if ( body.schema !== 1 || Array.isArray(body.exclusions) === false || body.exclusions.length > 20 ) { continue; }
+            if ( body.truncated === true ) {
+                const returned = new Set(body.exclusions.map(item => item?.url));
+                const omitted = group.filter(url => returned.has(url) === false);
+                // Require progress so a malformed reply cannot retry forever.
+                if ( omitted.length < group.length ) { urls.splice(offset, 0, ...omitted); }
+            }
             for ( const item of body.exclusions ) {
                 const stamp = Date.parse(item?.observed_at);
                 if (
@@ -170,7 +183,7 @@ export async function lookupSharedObservations(rawURLs, compatibility) {
                 }
                 if ( stamp <= Date.now() - 180 * 864e5 ||
                     Array.isArray(item.reasons) === false || item.reasons.length > 8 ) { continue; }
-                const reasons = item.reasons.filter(reason => sharedReasonKinds.has(reason?.kind));
+                const reasons = item.reasons.map(normalizeSharedReason).filter(Boolean);
                 if ( reasons.length ) {
                     const decision = { url: item.url, observed_at: item.observed_at, verdict: 'exclude', reasons };
                     for ( const field of [ 'single_domain', 'shopping_signals' ] ) {
@@ -218,17 +231,13 @@ async function send(snapshot) {
         return false;
     }
     if (
-        response.status === 400 && body?.schema === 1 &&
-        new Set([
-            'document', 'credentials', 'hostname', 'ip_literal',
-            'local_host', 'malformed', 'not_string', 'query', 'scheme', 'too_long',
-        ]).has(body.error)
+        (response.status === 400 && body?.schema === 1 && rejectionCodes.has(body.error)) ||
+        response.status === 413 || response.status === 415
     ) {
+        const rejected = new Set(snapshot.batch.entries.map(entry => entry.id));
         await mutate(state => {
-            state.outbox = state.outbox.filter(entry =>
-                entry.id !== snapshot.batch.entries[0].id
-            );
-            state.discarded += 1;
+            state.discarded += state.outbox.filter(entry => rejected.has(entry.id)).length;
+            state.outbox = state.outbox.filter(entry => rejected.has(entry.id) === false);
             state.attempts = 0;
             state.retryAt = 0;
             state.lastError = 'Some pages could not be contributed';

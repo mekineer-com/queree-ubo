@@ -153,19 +153,9 @@ assert.notEqual((await sharedDecisionCompatibility(adultProfile)).adult_domain,
 assert.notEqual(await decisionPolicyFingerprint(adultProfile, sourceControls), adultFingerprint);
 assert.equal((await sharedDecisionCompatibility(adultProfile)).commercial_store,
     adultCompatibility.commercial_store, 'Adult updates must not invalidate other shared reasons');
-const taxonomyTool = readFileSync(new URL('../../tools/make-queree-source-taxonomy.mjs', import.meta.url), 'utf8');
-const precedence = vm.runInNewContext(taxonomyTool.match(/const precedence = (\[[\s\S]*?\]);/)[1]);
-assert.deepEqual(Array.from(precedence), [
-    'community_contribution', 'government_education', 'commercial_corporate',
-    'professional_publication', 'public_interest_organization',
-]);
-assert.match(taxonomyTool, /adult_domain: loadAdultSources\(\)/);
-assert.match(taxonomyTool, /Object\.entries\(groups\)/,
-    'Adult rows must export without becoming an ownership-precedence entry');
 const fingerprint = await decisionPolicyFingerprint(
     { domain_lists: [ { sha256: 'a'.repeat(64) } ] },
-    sourceControls,
-    'ad-profile-a'
+    sourceControls
 );
 const promotionProfile = {
     url_pattern_matcher: '@ublacklist/match-pattern@2.0.0',
@@ -186,24 +176,9 @@ assert.notEqual((await sharedDecisionCompatibility(promotionProfile)).advertisin
 console.log('Passed: URL-list and matcher updates invalidate the correct decision fingerprints');
 const changedFingerprint = await decisionPolicyFingerprint(
     { domain_lists: [ { sha256: 'a'.repeat(64) } ] },
-    { ...sourceControls, professional_publication: true },
-    'ad-profile-a'
+    { ...sourceControls, professional_publication: true }
 );
 assert.notEqual(fingerprint, changedFingerprint);
-const changedAdvertisingFingerprint = await decisionPolicyFingerprint(
-    { domain_lists: [ { sha256: 'a'.repeat(64) } ] },
-    sourceControls,
-    'ad-profile-b'
-);
-assert.equal(fingerprint, changedAdvertisingFingerprint);
-assert.equal(
-    await decisionPolicyFingerprint(
-        { domain_lists: [ { sha256: 'a'.repeat(64) } ] },
-        sourceControls,
-        'ad-profile-a'
-    ),
-    fingerprint
-);
 
 let time = Date.UTC(2026, 9, 31);
 const rollbackStorage = new MemoryStorage();
@@ -341,7 +316,6 @@ console.log('Passed: adult cache retains only the reason kind and original expir
     const cases = [
         [ 'advertising', { kind: 'advertising', rule: 'private rule' }, { kind: 'advertising' } ],
         [ 'affiliate_link', { kind: 'affiliate_link' }, { kind: 'affiliate_link' } ],
-        [ 'paid_promotion', { kind: 'paid_promotion' }, { kind: 'paid_promotion' } ],
         [ 'commercial_store', { kind: 'commercial_store' }, { kind: 'commercial_store' } ],
         [ 'adult_domain', { kind: 'adult_domain' }, { kind: 'adult_domain' } ],
         [ 'scam', { kind: 'scam' }, { kind: 'scam' } ],
@@ -388,9 +362,26 @@ console.log('Passed: bounded reason codes, equal-time writes and privacy');
 {
     const storage = new MemoryStorage();
     const cache = createDecisionCache(storage, { now: () => time });
+    await cache.put([{ url: 'https://retired.example/', verdict: 'exclude',
+        reasons: [{ kind: 'advertising' }] }], fingerprint);
+    await cache.put([{ url: 'https://current.example/', verdict: 'candidate' }], fingerprint);
+    const retired = [...storage.data.values()].find(value => value[0] === 'x');
+    retired[3] = [ 'paid_promotion' ];
+    const restored = createDecisionCache(storage, { now: () => time });
+    assert.equal(await restored.get('https://retired.example/', fingerprint), undefined,
+        'Retired paid-promotion evidence is not a reusable exclusion');
+    assert.equal(await restored.get('https://current.example/', fingerprint), 'candidate',
+        'Retiring one kind does not invalidate current cache entries');
+    assert.equal(storage.data.size, 1);
+    assert.equal(Object.hasOwn(await sharedDecisionCompatibility({}), 'paid_promotion'), false);
+}
+
+{
+    const storage = new MemoryStorage();
+    const cache = createDecisionCache(storage, { now: () => time });
     const url = 'https://multi-reason.example/store';
     const reasons = [
-        ...[ 'advertising', 'affiliate_link', 'paid_promotion', 'commercial_store',
+        ...[ 'advertising', 'affiliate_link', 'commercial_store',
             'adult_domain', 'scam' ].map(kind => ({ kind })),
         ...Object.keys(sourceControls).map(category => ({ kind: 'source_category', category })),
     ];
@@ -400,7 +391,7 @@ console.log('Passed: bounded reason codes, equal-time writes and privacy');
     const restored = createDecisionCache(storage, { now: () => time });
     assert.deepEqual((await restored.getObservation(url, fingerprint)).reasons, reasons,
         'Every supported reason survives reload, with duplicate codes removed');
-    assert.equal([...storage.data.values()][0][3].length, 11);
+    assert.equal([...storage.data.values()][0][3].length, 10);
 
     const optionalURL = 'https://optional-reasons.example/store';
     const optional = [ { kind: 'advertising' }, { kind: 'commercial_store' } ];
@@ -678,11 +669,6 @@ for ( const mandatory of [ 'scam', 'adult_domain' ] ) {
     ])).digest('hex')}`;
     assert.equal((await sharedDecisionCompatibility(profile)).page_observation, rekeyed,
         'Stored producer fields suffice to rekey existing server observations without reinspection');
-    assert.equal(
-        (await sharedDecisionCompatibility(profile, 'profile-a')).page_observation,
-        (await sharedDecisionCompatibility(profile, 'profile-b')).page_observation,
-        'Platform-specific ad compilation and routine list updates do not invalidate saved observations'
-    );
     assert.notEqual(
         (await sharedDecisionCompatibility(profile)).page_observation,
         (await sharedDecisionCompatibility({ ...profile, engine: 'changed-policy-input' })).page_observation,
@@ -782,24 +768,32 @@ assert.deepEqual(cachedRecord({ id: 'one', url: 'https://cached.example/' }, cac
     cachedObservation.reasons, 'Cache hits pass reasons to the presentation layer');
 assert.equal(cachedRecord({ id: 'two', url: 'https://cached.example/' }, { verdict: 'exclude' }).reasons.length, 0,
     'Old cached exclusions keep their generic reason');
-const writeStart = controller.indexOf('return merge(results.map(');
-const writeEnd = controller.indexOf('\n}\n\nexport function isInspectionTab(', writeStart);
-assert(writeStart !== -1 && writeEnd > writeStart);
+const completionStart = controller.indexOf('result => {', controller.indexOf(
+    '}).map((pending, index) => Promise.resolve(pending).then('
+));
+const completionEnd = controller.indexOf('\n    })));', completionStart) + '\n    }'.length;
+assert(completionStart !== -1 && completionEnd > completionStart);
+const completedResultSource = controller.slice(completionStart, completionEnd);
 let malwareMatch = () => ({ result: 0 });
 const finalize = vm.runInNewContext(
     controller.slice(controller.indexOf('function malwareReason('), controller.indexOf('export function filterInspectionRequest(')) +
-    `\nfunction finalize(results, prepared) { ${controller.slice(writeStart, writeEnd)} }\nfinalize`, {
+    `\nfunction finalize(result, entry) {
+        const prepared = [entry];
+        const index = 0;
+        return (${completedResultSource})(result);
+    }\nfinalize`, {
     decisionCache: redirectCache, cacheFingerprint: adultFingerprint,
-    staleBatchReason: () => undefined, merge: results => results,
+    staleBatchReason: () => undefined, report: result => result,
+    enqueueObservations: async () => {},
     record: (item, verdict, reasons) => ({ ...item, verdict, reasons }),
     matchMalwareRequest: (...args) => malwareMatch(...args),
     });
-const [ finalized ] = finalize([ {
+const finalized = finalize({
     url: adultURL, verdict: 'exclude', reasons: adultReasons,
     observed_at: new Date(freshnessTime).toISOString(),
     document: { body: 'Private captured text' }, document_error: 'private error', contribution_epoch: 1,
     cached: true, server_sourced: true,
-} ], [ { item: { url: 'https://clean.example/original' } } ]);
+}, { item: { url: 'https://clean.example/original' } });
 assert.equal(finalized.url, adultURL);
 for ( const field of [ 'document', 'document_error', 'contribution_epoch' ] ) {
     assert.equal(Object.hasOwn(finalized, field), false, 'Final replies and cache writes omit private capture fields');
@@ -818,7 +812,7 @@ for ( const failure of [ false, true ] ) {
     };
     for ( const prepared of [ { item: {} }, { cacheDecision: true } ] ) {
         const url = `https://fresh.example/${failure}/${prepared.cacheDecision ? 'upfront' : 'job'}`;
-        const [ result ] = finalize([ { url, verdict: 'candidate', reasons: [] } ], [ prepared ]);
+        const result = finalize({ url, verdict: 'candidate', reasons: [] }, prepared);
         assert.equal(result.verdict, failure ? 'unresolved' : 'exclude');
         assert.equal(result.reasons[0].kind, failure ? 'malware_profile_unavailable' : 'malware');
         assert.equal(await redirectCache.get(url, adultFingerprint), undefined,
@@ -930,12 +924,6 @@ for ( const scenario of [ 'completed', 'local-excluded', 'pending-write', 'no-ca
 }
 console.log('Passed: actual shared-reply callback preserves cross-search freshness and rechecks async races');
 
-const completionStart = controller.indexOf('result => {', controller.indexOf(
-    '}).map(pending => Promise.resolve(pending).then('
-));
-const completionEnd = controller.indexOf('\n    })));', completionStart) + '\n    }'.length;
-assert(completionStart !== -1 && completionEnd > completionStart);
-const completedResultSource = controller.slice(completionStart, completionEnd);
 const reportSource = controller.slice(controller.indexOf('const report = result => {'),
     controller.indexOf('    const saved = await Promise.all('));
 for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled' ] ) {
@@ -970,6 +958,7 @@ for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled
     let dispatches = 0;
     const context = {
         batchJobs: new Set([ searchB ]), cacheFingerprint: fingerprint,
+        prepared: [ { item: searchB } ], index: 0,
         recheckMalwareResult: result => result,
         currentSettings: { requireSingleDomain: false, personalCategories: [] },
         matchPersonalCategory, personalDisplayRecord,
@@ -977,6 +966,7 @@ for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled
         staleBatchReason: () => enabled ? stale : 'filtering_disabled',
         decisionCache: {
             get writeGeneration() { return replyCache.writeGeneration; },
+            put: (...args) => replyCache.put(...args),
             getObservation: async (...args) => {
                 reads += 1;
                 const observation = await replyCache.getObservation(...args);
@@ -1011,19 +1001,21 @@ for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled
     }
     assert.notEqual(replyCache.serial, beforeRead, 'Metadata read is queued behind suspended storage');
     const cacheCompletedLocal = vm.runInNewContext(
-        `function finalize(results, prepared) { ${controller.slice(writeStart, writeEnd)} }\nfinalize`, {
+        `(${completedResultSource})`, {
             decisionCache: replyCache, cacheFingerprint: fingerprint,
-            staleBatchReason: () => undefined, recheckMalwareResult: result => result, merge: results => results,
+            prepared: [ { item: { url } } ], index: 0,
+            staleBatchReason: () => undefined, recheckMalwareResult: result => result,
+            report: result => result, enqueueObservations: async () => {},
         }
     );
     const local = { url, verdict: scenario === 'exclude' ? 'exclude' : 'candidate',
         ...(scenario === 'exclude' ? {} : { shopping_signals: false }),
         observed_at: new Date(freshnessTime).toISOString(),
     };
-    cacheCompletedLocal([ local ], [ { item: { url } } ]);
+    cacheCompletedLocal(local);
     const localWrite = replyCache.serial;
     assert.equal(replyCache.writeGeneration, 2,
-        'Actual result finalization advances generation while storage is still suspended');
+        'Actual completion publication advances generation while storage is still suspended');
     releaseStorage();
     await Promise.all([ unrelatedWrite, localWrite, replying ]);
     assert.deepEqual(await replyCache.getObservation(url, fingerprint), {

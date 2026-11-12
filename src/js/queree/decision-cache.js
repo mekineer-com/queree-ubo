@@ -21,8 +21,8 @@ const lifetimeDays = {
     candidate: 90,
     exclude: 180,
 };
-const exclusionKinds = new Set([
-    'advertising', 'affiliate_link', 'paid_promotion',
+export const sharedReasonKinds = new Set([
+    'advertising', 'affiliate_link',
     'commercial_store', 'adult_domain', 'scam',
 ]);
 const sourceCategories = new Set([
@@ -33,7 +33,7 @@ const sourceCategories = new Set([
 function reasonCodes(reasons = []) {
     const codes = new Set();
     for ( const reason of reasons ) {
-        if ( exclusionKinds.has(reason?.kind) ) {
+        if ( sharedReasonKinds.has(reason?.kind) ) {
             codes.add(reason.kind);
         } else if ( reason?.kind === 'source_category' && sourceCategories.has(reason.category) ) {
             codes.add(`source_category:${reason.category}`);
@@ -43,7 +43,7 @@ function reasonCodes(reasons = []) {
 }
 
 function cachedReason(code) {
-    if ( exclusionKinds.has(code) ) { return { kind: code }; }
+    if ( sharedReasonKinds.has(code) ) { return { kind: code }; }
     if ( typeof code !== 'string' || code.startsWith('source_category:') === false ) { return; }
     const category = code.slice('source_category:'.length);
     if ( sourceCategories.has(category) ) { return { kind: 'source_category', category }; }
@@ -114,11 +114,10 @@ function liveEntry(value, now) {
             [ value[3], value[4] ].every(item => item === null || typeof item === 'boolean')) ||
             (value[0] === 'x' && value.length === 6 &&
                 Array.isArray(value[3]) &&
-                value[3].length <= exclusionKinds.size + sourceCategories.size &&
+                value[3].length <= sharedReasonKinds.size + sourceCategories.size &&
                 new Set(value[3]).size === value[3].length &&
                 Array.from(value[3]).every(code => cachedReason(code) !== undefined) &&
                 value.slice(4).every(item => item === null || typeof item === 'boolean'))) &&
-        [ 'p', 'x' ].includes(value[0]) &&
         Number.isInteger(value[1]) &&
         value[1] > Math.floor(now / millisecondsPerDay) &&
         Number.isFinite(value[2]) &&
@@ -160,7 +159,6 @@ export async function sharedDecisionCompatibility(profile) {
         affiliate_link: [],
         // Routine ad-list updates use expiry, not platform-specific compilation.
         page_observation: [ `sha256:${await sha256(JSON.stringify(profile))}` ],
-        paid_promotion: [],
         commercial_store: [ profile.shopping_lists, profile.fingerprints ],
         scam: [ profile.scam_lists ],
     };

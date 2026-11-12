@@ -175,6 +175,18 @@ const capture = {
 const document = contributionDocument(capture, producer('a'));
 assert.equal(document.body, capture.document.body, 'Text beyond the old 32 KiB limit survives');
 assert.equal(document.truncated, false);
+const nulText = contributionObservation({ ...capture,
+    result_title: '\0Result\0 title', result_description: 'Result\0 description\0',
+    document: { ...capture.document, title: '\0Page\0 title', body: '\0Page\0 body\0' },
+}, producer('a'));
+assert.equal(nulText.document.title, 'Page title');
+assert.equal(nulText.document.body, 'Page body');
+assert.equal(nulText.document.truncated, false);
+assert.equal(nulText.result.title, 'Result title');
+assert.equal(nulText.result.description, 'Result description');
+assert.equal(contributionObservation({ ...capture,
+    document: { ...capture.document, body: '\0\0' },
+}, producer('a')), undefined, 'NUL-only text cannot become an empty indexed document');
 assert(new TextEncoder().encode(JSON.stringify({
     schema: 2, producer: producer('a'), document,
 })).length <= maxDocumentBytes);

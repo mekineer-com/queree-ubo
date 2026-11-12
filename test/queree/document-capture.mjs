@@ -26,8 +26,8 @@ function capture({ title = '', body = '', robots = [] } = {}) {
 }
 
 const result = capture({
-    title: '  A   Personal\tPage  ',
-    body: ' Navigation  link\n\n First\tparagraph. \r\n Second paragraph. ',
+    title: '\0  A   Per\0sonal\tPage  \0',
+    body: '\0 Navigation  link\n\0\n First\tpara\0graph. \r\n Second paragraph. \0',
     robots: [ ' noindex, follow ', '', 'max-snippet:50' ],
 });
 assert.equal(result.schema, 1);

@@ -117,16 +117,16 @@ export function contributionDocument(decision, producer, metadata = {}) {
         source.indexing_directives.x_robots_tag.some(value => typeof value !== 'string')
     ) { return; }
     const indexable = mayIndex(source.indexing_directives);
-    if ( indexable && source.body === '' ) { return; }
     const document = {
         schema: 1,
         url,
-        title: indexable ? decoder.decode(encoder.encode(source.title)) : '',
-        body: indexable ? decoder.decode(encoder.encode(source.body)) : '',
+        title: indexable ? decoder.decode(encoder.encode(source.title.replace(/\0/g, ''))) : '',
+        body: indexable ? decoder.decode(encoder.encode(source.body.replace(/\0/g, ''))) : '',
         extraction_version: source.extraction_version,
         truncated: source.truncated,
         indexing_directives: source.indexing_directives,
     };
+    if ( indexable && document.body === '' ) { return; }
     const { read } = encoder.encodeInto(
         document.body, new Uint8Array(maxDocumentBodyBytes)
     );
@@ -149,10 +149,17 @@ export function contributionDocument(decision, producer, metadata = {}) {
     return document;
 }
 
-export const sharedReasonKinds = new Set([
-    'advertising', 'affiliate_link', 'paid_promotion', 'commercial_store',
-    'adult_domain', 'scam',
-]);
+export { sharedReasonKinds };
+
+export function normalizeSharedReason(reason) {
+    if ( sharedReasonKinds.has(reason?.kind) === false ) { return; }
+    const clean = { kind: reason.kind };
+    for ( const name of [ 'rule', 'list' ] ) {
+        if ( typeof reason[name] === 'string' ) { clean[name] = reason[name].slice(0, 256); }
+    }
+    if ( validReasonHost(reason.host) ) { clean.host = reason.host; }
+    return clean;
+}
 
 export function contributionObservation(value, producer) {
     if ( value.cached || value.server_sourced ) { return; }
@@ -177,16 +184,12 @@ export function contributionObservation(value, producer) {
     }
     if ( value.verdict === 'exclude' ) {
         for ( const reason of value.reasons || [] ) {
-            if ( sharedReasonKinds.has(reason.kind) === false ) { continue; }
-            const clean = { kind: reason.kind };
-            for ( const name of [ 'rule', 'list' ] ) {
-                if ( typeof reason[name] === 'string' ) { clean[name] = reason[name].slice(0, 256); }
-            }
             let host = reason.matched_hostname;
             if ( host === undefined && reason.request_url ) {
                 try { host = new URL(reason.request_url).hostname; } catch { }
             }
-            if ( validReasonHost(host) ) { clean.host = host; }
+            const clean = normalizeSharedReason({ ...reason, host });
+            if ( clean === undefined ) { continue; }
             decision.reasons.push(clean);
             if ( decision.reasons.length === 8 ) { break; }
         }
@@ -202,7 +205,7 @@ export function contributionObservation(value, producer) {
         [ 'title', 'result_title', 512 ], [ 'description', 'result_description', 1024 ],
     ] ) {
         if ( typeof value[field] === 'string' && value[field] !== '' ) {
-            result[name] = Array.from(value[field]).slice(0, limit).join('');
+            result[name] = Array.from(value[field].replace(/\0/g, '')).slice(0, limit).join('');
         }
     }
     const document = contributionDocument(value, producer, { result, decision });
@@ -310,4 +313,4 @@ export function nextBatch(state) {
     }
     return { entries, payload };
 }
-import { adultSourceProfile, canonicalPageURL } from './decision-cache.js';
+import { adultSourceProfile, canonicalPageURL, sharedReasonKinds } from './decision-cache.js';

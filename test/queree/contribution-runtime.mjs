@@ -1,4 +1,4 @@
-import { adultSourceProfile, canonicalPageURL } from '../../src/js/queree/decision-cache.js';
+import { adultSourceProfile, canonicalPageURL, sharedReasonKinds } from '../../src/js/queree/decision-cache.js';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
@@ -91,6 +91,7 @@ const coreSource = readFileSync(root + '/src/js/queree/contribution-core.js', 'u
 const source = readFileSync(root + '/src/js/queree/contribution.js', 'utf8');
 // Run the real module body, replacing only its browser/background dependencies.
 function loadRuntime(context) {
+    context.sharedReasonKinds = sharedReasonKinds;
     vm.createContext(context);
     vm.runInContext(coreSource, context);
     vm.runInContext(source.slice(source.indexOf('const endpoint =')).replace(/^export /gm, '') +
@@ -375,6 +376,7 @@ function createRuntime(initialState = {}) {
         requests: [], alarms: [], cleared: [], removed: [], errors: [], pending: [], pendingErrors: [],
         status: 202, body: undefined, retryAfter: null, invalidJSON: false,
         lookupStatus: 200, holdLookups: false, holdUploads: false,
+        lookupReply: undefined, replies: [],
         readError: undefined, writeError: undefined,
         get state() { return JSON.parse(saved); },
     };
@@ -422,17 +424,18 @@ function createRuntime(initialState = {}) {
             if ( url.endsWith('/exclusions') ) {
                 const status = fixture.lookupStatus;
                 const response = { ok: status === 200, status,
-                    text: async () => JSON.stringify({ schema: 1, exclusions: [] }) };
+                    text: async () => JSON.stringify(fixture.lookupReply?.(payload) ?? { schema: 1, exclusions: [] }) };
                 if ( fixture.holdLookups ) {
                     return new Promise(resolve => fixture.pending.push(() => resolve(response)));
                 }
                 return response;
             }
-            const status = fixture.status;
-            const body = fixture.body ?? (payload.exclusions
+            const reply = fixture.replies.shift();
+            const status = reply?.status ?? fixture.status;
+            const body = reply?.body ?? fixture.body ?? (payload.exclusions
                 ? { schema: 2, results: payload.exclusions.map((_, index) => ({ index, status: 'acknowledged' })) }
                 : { schema: 2, status: 'acknowledged' });
-            const invalidJSON = fixture.invalidJSON;
+            const invalidJSON = reply?.invalidJSON ?? fixture.invalidJSON;
             const response = {
                 ok: status >= 200 && status < 300, status,
                 headers: { get: () => fixture.retryAfter },
@@ -601,6 +604,74 @@ const lookupURLs = Array.from({ length: 21 }, (_, index) => `https://example.net
 }
 console.log('Passed: long lookup addresses are split into requests within the body limit.');
 
+{
+    const fixture = createRuntime();
+    await fixture.start();
+    const longURLs = lookupURLs.map(url => url.padEnd(2048, 'x'));
+    const miss = longURLs[3];
+    const reasons = Array.from({ length: 8 }, () => ({
+        kind: 'advertising', rule: 'r'.repeat(256), list: 'l'.repeat(256),
+        host: `${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(61)}`,
+    }));
+    const served = [];
+    fixture.lookupReply = payload => {
+        const reply = { schema: 1, exclusions: [] };
+        for ( const url of payload.urls ) {
+            if ( url === miss ) { continue; }
+            const item = url === longURLs.at(-1)
+                ? { url, verdict: 'candidate', shopping_signals: false }
+                : { url, reasons };
+            item.observed_at = new Date(fixture.now - 864e5).toISOString();
+            if ( new TextEncoder().encode(JSON.stringify([ ...reply.exclusions, item ])).length > 30 * 1024 ) {
+                reply.truncated = true;
+                continue;
+            }
+            reply.exclusions.push(item);
+            served.push(url);
+        }
+        return reply;
+    };
+    const hits = await fixture.api.lookupSharedObservations(longURLs, {});
+    assert.deepEqual(Array.from(hits, hit => longURLs.indexOf(hit.url)).sort((a, b) => a - b),
+        longURLs.map((_, index) => index).filter(index => longURLs[index] !== miss),
+        'Response-capped hits must not be mistaken for misses');
+    assert.equal(new Set(served).size, served.length, 'Follow-ups never request already returned hits');
+    assert(fixture.requests.length > 2, 'The fixture must exercise response truncation, not only request splitting');
+    assert.equal(hits.find(hit => hit.url === longURLs.at(-1)).shopping_signals, false);
+    for ( const request of fixture.requests ) {
+        assert(new TextEncoder().encode(request.options.body).length <= 32 * 1024);
+    }
+}
+
+for ( const exclusions of [ [], [ { url: 'https://unrequested.example/' } ] ] ) {
+    const fixture = createRuntime();
+    await fixture.start();
+    fixture.lookupReply = () => ({ schema: 1, truncated: true, exclusions });
+    assert.equal((await fixture.api.lookupSharedObservations([lookupURLs[0]], {})).length, 0);
+    assert.equal(fixture.requests.length, 1, 'A no-progress truncated reply must not loop');
+}
+console.log('Passed: truncated lookups recover omitted hits, preserve real misses and stop on no-progress replies.');
+
+{
+    const fixture = createRuntime();
+    await fixture.start();
+    fixture.lookupReply = () => ({ schema: 1, exclusions: [{
+        url: lookupURLs[0], observed_at: new Date(fixture.now).toISOString(),
+        reasons: [
+            { kind: 'advertising', rule: 'r'.repeat(300), list: 'known-list', host: 'ads.example',
+                request_url: 'https://ads.example/private', detail: { unexpected: true } },
+            { kind: 'scam', rule: 123, list: {}, host: 'bad_host.example' },
+            { kind: 'paid_promotion' }, { kind: 'malware' }, { kind: 'unknown' }, null,
+        ],
+    }] });
+    const hits = await fixture.api.lookupSharedObservations([lookupURLs[0]], {});
+    assert.deepEqual(JSON.parse(JSON.stringify(hits[0].reasons)), [
+        { kind: 'advertising', rule: 'r'.repeat(256), list: 'known-list', host: 'ads.example' },
+        { kind: 'scam' },
+    ]);
+}
+console.log('Passed: shared reasons use bounded known fields and ignore retired/unknown kinds.');
+
 for ( const status of [ 401, 403 ] ) {
     const fixture = createRuntime({ outbox: restartState.outbox, retryAt: Date.now() + 60e3 });
     await fixture.start();
@@ -649,11 +720,11 @@ for ( const [ status, body, invalidJSON, retryAfter, delay ] of [
     [ 429, {}, false, null, 60e3 ],
     [ 429, undefined, true, '1', 60e3 ],
     [ 503, undefined, false, '999999', 2 * 60 * 60e3 ],
-    [ 400, { schema: 1, error: 'producer' }, false, null, 2 * 60 * 60e3 ],
+    [ 400, { schema: 1, error: 'query' }, false, null, 2 * 60 * 60e3 ],
+    [ 400, { schema: 1, error: 'unknown_code' }, false, null, 2 * 60 * 60e3 ],
+    [ 400, undefined, true, null, 2 * 60 * 60e3 ],
     [ 404, undefined, true, null, 2 * 60 * 60e3 ],
     [ 408, undefined, false, null, 2 * 60 * 60e3 ],
-    [ 413, undefined, false, null, 2 * 60 * 60e3 ],
-    [ 415, undefined, true, null, 2 * 60 * 60e3 ],
 ] ) {
     const fixture = createRuntime({ outbox: [ restartState.outbox[0] ] });
     Object.assign(fixture, { status, body, invalidJSON, retryAfter });
@@ -680,6 +751,35 @@ for ( const [ status, body, invalidJSON, retryAfter, delay ] of [
     assert.equal(fixture.state.retryAt, 0);
 }
 console.log('Passed: rate limits/HTML, Retry-After bounds and unknown HTTP errors retain data and recover at the deadline.');
+
+for ( const [ status, body, invalidJSON = false ] of [
+    ...[ 'document', 'credentials', 'hostname', 'ip_literal', 'local_host', 'malformed',
+        'not_string', 'scheme', 'too_long', 'producer', 'envelope', 'schema', 'invalid_json',
+        'extension_release', 'policy_revision', 'ad_profile_digest', 'deterministic_manifest_digest',
+    ].map(error => [ 400, { schema: 1, error } ]),
+    [ 413, undefined, true ], [ 415, undefined, true ],
+] ) {
+    for ( const rejected of [ [ restartState.outbox[0] ], [ firstExclusion, secondExclusion ] ] ) {
+        const following = { ...restartState.outbox[0], id: 'following',
+            url: 'https://following.example/',
+            document: { ...restartState.outbox[0].document, url: 'https://following.example/' } };
+        const fixture = createRuntime({ outbox: [ ...rejected, following ], discarded: 2 });
+        fixture.replies.push({ status, body, invalidJSON });
+        await fixture.api.setContributionConsent(true);
+        await fixture.settle();
+        assert.equal(fixture.requests.length, 2, `${status}/${body?.error} must not stall the next upload`);
+        assert.equal(fixture.state.outbox.length, 0);
+        assert.equal(fixture.state.discarded, 2 + rejected.length, 'Count the rejected payload once');
+        assert.equal(fixture.state.attempts, 0);
+        assert.equal(fixture.state.retryAt, 0);
+        assert.equal(fixture.alarms.length, 0, 'Permanent errors do not schedule retries');
+        assert.notEqual(fixture.api.getContributionEpoch(), undefined);
+        await fixture.fireAlarm();
+        assert.equal(fixture.state.discarded, 2 + rejected.length);
+        assert.equal(fixture.requests.length, 2);
+    }
+}
+console.log('Passed: permanent payload/size/type rejections discard only their document or exclusion batch and allow later uploads.');
 
 {
     const retryAt = Date.now() + 5 * 60e3;
@@ -804,6 +904,8 @@ for ( const [ status, body ] of [
     [ 202, undefined ], [ 401, undefined ],
     [ 429, { schema: 1, error: 'quota_exhausted' } ],
     [ 400, { schema: 1, error: 'document' } ],
+    [ 400, { schema: 1, error: 'producer' } ],
+    [ 413, undefined ], [ 415, undefined ],
 ] ) {
     const fixture = createRuntime({ outbox: [ restartState.outbox[0] ] });
     Object.assign(fixture, { status, body, holdUploads: true });

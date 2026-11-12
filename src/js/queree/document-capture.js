@@ -9,7 +9,7 @@
 (( ) => {
     const titleLimit = 512;
     const bodyLimitBytes = 128 * 1024;
-    const normalizeLine = text => text.replace(/[\t\f\v ]+/g, ' ').trim();
+    const normalizeLine = text => text.replace(/\0/g, '').replace(/[\t\f\v ]+/g, ' ').trim();
     const title = Array.from(normalizeLine(document.title || ''))
         .slice(0, titleLimit).join('');
     const rawBody = String(document.body?.innerText || '')
