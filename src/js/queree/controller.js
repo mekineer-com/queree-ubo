@@ -542,7 +542,8 @@ function finish(job, result) {
         if ( cleaned === false ) { console.error('Quer.ee could not clean up an inspection tab'); }
     }, reason => {
         console.error('Quer.ee inspection cleanup failed', reason);
-    }).finally(( ) => job.resolve(result));
+    });
+    job.resolve(result);
     if ( (job.started === false || job.kept) && dispatchPaused === false ) { dispatch(); }
 }
 
@@ -1352,33 +1353,34 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             seen.set(item.url, pending);
         }
         return pending.then(result => ({ ...result, id: item.id }));
-    }).map(pending => Promise.resolve(pending).then(result => {
+    }).map((pending, index) => Promise.resolve(pending).then(result => {
         const staleReason = staleBatchReason();
-        if ( staleReason !== undefined ) {
-            return report(result.verdict === 'unresolved' ? result : unavailable(result, staleReason));
+        if ( staleReason !== undefined && result.verdict !== 'unresolved' ) {
+            result = unavailable(result, staleReason);
         }
-        result = recheckMalwareResult(result);
-        if ( result.verdict !== 'uninspected' && result.cached !== true &&
-            result.reasons?.some(reason => reason.kind === 'search_advertising') !== true ) {
-            enqueueObservations([ result ]).catch(( ) => { });
-        }
-        return report(result);
-    })));
-    return merge(results.map((result, index) => {
-        const current = staleBatchReason() === undefined;
-        const visible = { ...(current ? recheckMalwareResult(result) : result) };
+        if ( staleReason === undefined ) { result = recheckMalwareResult(result); }
+        const visible = { ...result };
         delete visible.document;
         delete visible.document_error;
         delete visible.contribution_epoch;
-        // Another result may finish later and change the final malware verdict.
-        if ( current &&
+        // Loaded rules stay fixed for the batch. Publish each checked completion
+        // before cleanup or sibling pages can delay newer local evidence.
+        if ( staleReason === undefined &&
             (visible.verdict === 'candidate' || visible.verdict === 'exclude') &&
             (prepared[index].item !== undefined ||
                 (prepared[index].cacheDecision && visible.cached !== true)) ) {
             decisionCache.put([ visible ], cacheFingerprint).catch(( ) => { });
         }
-        return visible;
-    }));
+        if ( staleReason === undefined && result.verdict !== 'uninspected' && result.cached !== true &&
+            result.reasons?.some(reason => reason.kind === 'search_advertising') !== true ) {
+            enqueueObservations([ result ]).catch(( ) => { });
+        }
+        return report(visible);
+    })));
+    const finalStaleReason = staleBatchReason();
+    return merge(finalStaleReason === undefined ? results
+        : results.map(result => result.verdict === 'unresolved'
+            ? result : unavailable(result, finalStaleReason)));
 }
 
 export function isInspectionTab(tabId) {
