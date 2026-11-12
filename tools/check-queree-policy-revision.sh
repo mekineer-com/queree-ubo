@@ -116,7 +116,7 @@ changed=$(git -C "$ROOT" diff --name-only "$previous"..HEAD -- "$@")
 
 # Watched edits can preserve saved decisions; bump only for incompatibility.
 if [ "$previous_revision" = "$current_revision" ]; then
-    echo "Policy revision unchanged (compatible changes): $current_revision"
+    echo "Policy revision unchanged; confirm saved decisions remain compatible: $current_revision"
 else
     echo "Policy revision changed: $previous_revision -> $current_revision"
 fi

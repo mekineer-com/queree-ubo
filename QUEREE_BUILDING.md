@@ -65,8 +65,8 @@ update URL require one manual installation of the first signed release.
 
 Release preparation compares against the latest completed `queree-v<version>`
 tag. The private-release script creates the next tag only after verification.
-Verdict-relevant changes require a `decisionPolicyRevision` bump; routine ad
-snapshot refreshes do not.
+Bump `decisionPolicyRevision` when saved decisions become incompatible. The gate
+lists changed policy files for review; routine ad snapshot refreshes need no bump.
 
 ## Commerce Fingerprint Provenance
 

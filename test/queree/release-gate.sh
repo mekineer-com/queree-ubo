@@ -112,7 +112,7 @@ do
     git -C "$work" add .
     git -C "$work" commit -qm "change $path"
     output=$("$work/tools/check-queree-policy-revision.sh")
-    printf '%s\n' "$output" | grep -q 'Policy revision unchanged (compatible changes)'
+    printf '%s\n' "$output" | grep -q 'Policy revision unchanged; confirm saved decisions remain compatible:'
     printf '%s\n' "$output" | grep -Fq "$path"
     rm "$work/$path"
     git -C "$work" add .
