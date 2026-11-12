@@ -70,11 +70,12 @@ const onMessage = function(request, sender, callback) {
         return prepareMobileInspections(sender.tabId).then(callback,
             reason => callback({ problem: String(reason) }));
     case 'inspectResults':
+        // A port's frameURL is fixed at connection time; the scan URL is checked against the live tab.
         return inspectResults(
             sender.tabId,
             request.items,
             request.batchId,
-            sender.url
+            request.sourceURL
         ).then(callback, ( ) => callback());
     case 'setContributionConsent':
         if ( extensionPage === false ) { return vAPI.messaging.UNHANDLED; }

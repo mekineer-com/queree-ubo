@@ -1102,6 +1102,7 @@
             }
             return;
         }
+        const sourceURL = location.href;
         const items = collect();
         if ( items.length === 0 ) {
             updateStatus();
@@ -1145,6 +1146,7 @@
                 const request = {
                     what: 'inspectResults',
                     batchId,
+                    sourceURL,
                     items: freshItems.map(({ id, url, sourceReasons, result_title, result_description }) => ({
                         id,
                         url,

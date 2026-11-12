@@ -258,7 +258,7 @@ for ( const enabled of [ true, false, 'true' ] ) {
 for ( const privileged of [ true, false, undefined, 'true' ] ) {
     for ( const captureDocuments of [ true, false, undefined, 'true' ] ) {
         const items = [ { id: 'message-item', url: 'https://personal.example/' } ];
-        const sender = { privileged, tabId: 17, url: 'https://www.google.com/search?q=birds' };
+        const sender = { privileged, tabId: 17, frameURL: 'https://www.google.com/search?q=birds' };
         await quereeMessageListener({
             what: 'inspectResults', items, batchId: 'message-batch', captureDocuments,
             tabId: 99, sourceTabId: 99, windowId: 99, sourceWindowId: 99,
@@ -267,11 +267,11 @@ for ( const privileged of [ true, false, undefined, 'true' ] ) {
         assert.equal(messageCalls.length, 1);
         const { what, args } = messageCalls.pop();
         assert.equal(what, 'inspectResults');
-        assert.equal(args.length, 4, 'Inspection accepts the sender URL, not worker capture options');
+        assert.equal(args.length, 4, 'Inspection carries a scan URL snapshot, not worker capture options');
         assert.equal(args[0], sender.tabId);
         assert.equal(args[1], items);
         assert.equal(args[2], 'message-batch');
-        assert.equal(args[3], sender.url);
+        assert.equal(args[3], 'https://spoof.example/');
         assert.deepEqual(messageReplies.splice(0), [ messageResponse ]);
     }
 }
@@ -1991,6 +1991,7 @@ for ( const restoring of [ false, true ] ) {
         source.indexOf('    function stop(')
     );
     const scanContext = {
+        location: { href: 'https://www.google.com/search?q=fixture' },
         enabled: true, requireSingleDomain: false, excludeAdvertisingSignals: true, excludeShoppingSignals: true, generation: 1, restoreGeneration: 0, running: false, rescan: false, shuttingDown: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         activeBatchId: undefined, scanTimer: undefined, panel: undefined,
@@ -2015,6 +2016,7 @@ for ( const restoring of [ false, true ] ) {
     const scan = vm.runInNewContext(`${scanCode}; scan`, scanContext);
     const interrupted = scan();
     await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(requests[0].sourceURL, scanContext.location.href);
     recorded.set(items[0].url, { id: 'done', verdict: 'candidate' });
     if ( restoring ) { scanContext.restoreGeneration += 1; }
     settle(undefined); // uBO resolves pending calls this way when a port is lost.
@@ -2049,6 +2051,7 @@ for ( const phase of [ 'preparation', 'reply', 'presentation' ] ) {
         enabled: true, requireSingleDomain: false, excludeAdvertisingSignals: true, excludeShoppingSignals: true, generation: 1, restoreGeneration: 0, running: false, rescan: false, shuttingDown: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         activeBatchId: undefined, scanTimer: undefined, summaryTimer: undefined,
+        location: { href: 'https://www.google.com/search?q=fixture' },
         panel: undefined, status: undefined, style: undefined, toggle: undefined,
         observer: undefined, excludedVisible: false, hidingUnavailable: false,
         paginationTarget: 10, paginationAuto: true, paginationLoading: false,
@@ -3865,18 +3868,18 @@ console.log('Passed: full candidate cache reuse requires a Shopping signals obse
     };
     quereeMessagingContext.inspectResults = inspectBundled;
     const sender = {
-        tabId: 17, url: 'https://www.google.com/search?q=sender', windowId: 99,
+        tabId: 17, frameURL: 'https://www.google.com/search?q=sender', windowId: 99,
     };
     let messageResult;
     const request = {
         what: 'inspectResults', items: [ bundledItem ], batchId: 'sender-window-batch',
         tabId: 99, sourceTabId: 99, windowId: 99, sourceWindowId: 99,
-        tabURL: 'https://spoof.example/', sourceURL: 'https://spoof.example/',
+        tabURL: 'https://spoof.example/', sourceURL: 'https://www.google.com/search?q=sender',
     };
     await quereeMessageListener(request, sender, result => { messageResult = result; });
     assert.equal(messageResult[0].reasons[0].kind, 'source_changed');
-    assert.equal(queued.length, 1, 'A stale port URL must not admit work for the new search');
-    sender.url = 'https://www.google.com/search?q=current';
+    assert.equal(queued.length, 1, 'A stale scan must not admit work for the new search');
+    request.sourceURL = 'https://www.google.com/search?q=current';
     const inspection = quereeMessageListener(request, sender, result => { messageResult = result; });
     await new Promise(resolve => setTimeout(resolve, 0));
     assert.deepEqual(tabLookups, [ sender.tabId, sender.tabId ]);
@@ -3884,13 +3887,13 @@ console.log('Passed: full candidate cache reuse requires a Shopping signals obse
     assert.equal(queued[1].sourceTabId, sender.tabId);
     assert.equal(queued[1].sourceWindowId, 23, 'Inspection uses the source tab window, not a supplied window ID');
     assert.equal(bundledContext.sourceStates.get(sender.tabId).pageURL,
-        sender.url, 'The live tab URL must agree with the message sender URL');
+        request.sourceURL, 'The live tab must match the scan, not the port connection URL');
     queued[1].resolve({ ...queued[1].item, verdict: 'candidate' });
     await inspection;
     assert.equal(messageResult[0].id, bundledItem.id);
     assert.equal(messageResult[0].verdict, 'candidate');
 }
-console.log('Passed: actual message handler resolves inspection tab/window and search URL from sender identity');
+console.log('Passed: actual message handler uses native tab/window identity and validates the scan URL');
 
 {
     const f = resultPresentationFixture({ names: [ 'category-restart' ] });
