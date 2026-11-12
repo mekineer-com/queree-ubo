@@ -80,11 +80,13 @@ const shoppingOnly = process.argv.includes('--shopping-only');
 const malwareOnly = process.argv.includes('--malware-only');
 const retentionOnly = process.argv.includes('--retention-only');
 const personalOnly = process.argv.includes('--personal-only');
+const paginationOnly = process.argv.includes('--pagination-only');
 const startupSettings = {
     ...(startupOnly ? { quereeEnabled: false } : {}),
     ...JSON.parse(process.env.QUEREE_TEST_STARTUP_SETTINGS || '{}'),
     ...(malwareOnly ? { selectedFilterLists: [], autoUpdate: false } : {}),
     ...(retentionOnly || personalOnly ? { selectedFilterLists: [ 'adguard-generic', 'ublock-badware', 'urlhaus-1' ], autoUpdate: false } : {}),
+    ...(paginationOnly ? { selectedFilterLists: [], autoUpdate: false } : {}),
 };
 const inspectionCleanupAllowance = 10000;
 
@@ -131,6 +133,7 @@ const singleDomainResources = new Set();
 const shoppingVisits = new Map();
 const shoppingKinds = [ 'software', 'offer', 'plain', 'referral', 'sponsored', 'ad' ];
 const malwareVisits = new Map();
+const paginationVisits = [];
 
 function page(body, title = 'Fixture') {
     return `<!doctype html><meta charset="utf-8"><title>${title}</title>${body}`;
@@ -519,6 +522,31 @@ const server = createServer((request, response) => {
         response.end(page(`<main id="search">
             <div class="MjjYud"><a href="${origin}/cache-page"><h3>Cache page</h3></a></div>
         </main>`, 'Cache fixture'));
+        return;
+    }
+    if ( request.url?.startsWith('/search-pagination') ) {
+        const url = new URL(request.url, `http://localhost:${server.address().port}`);
+        const bing = url.searchParams.get('engine') === 'bing';
+        const offset = Number(url.searchParams.get(bing ? 'first' : 'start'));
+        const index = Math.floor(offset / 10);
+        paginationVisits.push({ engine: bing ? 'Bing' : 'Google', index });
+        const counts = [ 3, 3, 4, 10 ];
+        const first = [ 0, 3, 6, 10 ][index];
+        const urls = Array.from({length:counts[index]}, (_,i) =>
+            `http://community.localhost:${server.address().port}/entry/${first + i}`);
+        urls.push(`http://blocked.localhost:${server.address().port}/entry/${index}`);
+        if ( index === 0 ) { urls.push('https://support.mozilla.org/en-US/questions/1303336'); }
+        if ( index === 1 ) { urls.push(`http://community.localhost:${server.address().port}/entry/0`); }
+        const rows = urls.map((href,i) => bing
+            ? `<li class="b_algo"><h2><a href="${href}">Result ${i}</a></h2><div class="b_caption"><p>Notebook</p></div></li>`
+            : `<div class="MjjYud"><a href="${href}"><h3>Result ${i}</h3></a><div class="VwiC3b">Notebook</div></div>`).join('');
+        const next = new URL(url);
+        next.searchParams.set(bing ? 'first' : 'start', String((index + 1) * 10 + (bing ? 1 : 0)));
+        const link = index < 3 ? `<a ${bing ? 'class="sb_pagN"' : 'id="pnnext"'} href="${next.href}">Next</a>` : '';
+        const html = page(bing ? `<main id="b_content"><ol id="b_results">${rows}</ol>${link}</main>`
+            : `<main id="search"><div id="rso">${rows}</div>${link}</main>`, 'Pagination fixture');
+        if ( index === 3 ) { setTimeout(() => response.end(html), 2000); }
+        else { response.end(html); }
         return;
     }
     if ( request.url?.startsWith('/search-personal') ) {
@@ -1332,6 +1360,42 @@ async function runPersonalMode(endpoint, session, extensionURL, origin) {
         adVisits,cachePageVisits,communityVisits,cleanup,uploads:contributionRequests.length}}));
 }
 
+async function runPaginationMode(endpoint, session, extensionURL, origin) {
+    // Source-only decisions isolate paging from already-tested filter compilation.
+    await configure(endpoint, session, extensionURL, { settings: {
+        quereePersonalCategories: [ ...socialFixtureCategories,
+            { name: 'Skip', enabled: false, entries: ['blocked.localhost/*'] } ],
+    } });
+    const stateScript = `return {
+        status:document.querySelector('#queree-results-control span')?.textContent || '',
+        button:document.querySelector('.queree-more-results')?.textContent || '',
+        hidden:document.querySelector('.queree-more-results')?.hidden,
+        frames:document.querySelectorAll('iframe').length,
+        good:Array.from(document.querySelectorAll('h3,h2')).filter(h=>
+            h.closest('a')?.href.includes('community.localhost') || h.querySelector('a')?.href.includes('community.localhost')).length,
+    };`;
+    const results = [];
+    for ( const engine of ['google', 'bing'] ) {
+        await navigate(endpoint, session, `${origin}/search-pagination?q=notebook&engine=${engine}`);
+        const first = await waitForValue(endpoint, session, stateScript,
+            state => state.good === 10 && state.status === '3 excluded, 1 unresolved' && state.frames === 0 && state.button === 'More results', 30000);
+        const visited = paginationVisits.filter(page => page.engine.toLowerCase() === engine).map(page => page.index);
+        if ( JSON.stringify(visited) !== '[0,1,2]' ) { throw Error(`Wrong automatic paging: ${JSON.stringify(visited)}`); }
+        await execute(endpoint, session, `document.querySelector('.queree-more-results').click();`);
+        await waitForValue(endpoint, session, stateScript, state => state.frames === 1 && state.button === 'Stop loading');
+        await execute(endpoint, session, `document.querySelector('.queree-more-results').click();`);
+        const stopped = await waitForValue(endpoint, session, stateScript, state => state.frames === 0 && state.good === 10 && state.button === 'More results');
+        await execute(endpoint, session, `document.querySelector('.queree-more-results').click();`);
+        const more = await waitForValue(endpoint, session, stateScript,
+            state => state.good === 20 && state.status === '4 excluded, 1 unresolved' && state.frames === 0 && state.hidden === true, 30000);
+        results.push({engine,first,stopped,more});
+    }
+    if ( communityVisits !== 0 || contributionRequests.length !== 0 || exclusionRequests.length !== 0 ) {
+        throw Error('Paging opened Social pages or uploaded test data');
+    }
+    console.log(JSON.stringify({passed:true,pagination:{results,visits:paginationVisits,uploads:0}}));
+}
+
 await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', resolve);
@@ -1343,7 +1407,7 @@ console.error('Firefox fixture: work directory', work);
 try {
     execFileSync('unzip', [ '-q', sourceXPI, '-d', extension ]);
     await verifyFixtureSources(root, extension);
-    if ( startupOnly || malwareOnly || retentionOnly || personalOnly || process.env.QUEREE_TEST_STARTUP_SETTINGS !== undefined ) {
+    if ( startupOnly || malwareOnly || retentionOnly || personalOnly || paginationOnly || process.env.QUEREE_TEST_STARTUP_SETTINGS !== undefined ) {
         const startupPath = resolve(extension, 'js/start.js');
         const startup = await readFile(startupPath, 'utf8');
         await writeFile(startupPath,
@@ -1590,6 +1654,8 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         const final = await readState();
         verify(final);
         console.log(JSON.stringify({ passed: true, startup: { initial, final, observedSeconds: 60 } }));
+    } else if ( paginationOnly ) {
+        await runPaginationMode(endpoint, session, extensionURL, `http://localhost:${server.address().port}`);
     } else if ( personalOnly ) {
         await runPersonalMode(endpoint, session, extensionURL, `http://localhost:${server.address().port}`);
     } else if ( retentionOnly ) {

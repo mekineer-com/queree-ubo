@@ -1,0 +1,734 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { setImmediate } from 'node:timers';
+import test from 'node:test';
+import vm from 'node:vm';
+
+const source = readFileSync(new URL('../../src/js/queree/search-results.js', import.meta.url), 'utf8');
+const settle = () => new Promise(resolve => setImmediate(resolve));
+function helper(name) {
+    const match = source.match(new RegExp(`^    (?:async )?function ${name}\\([\\s\\S]*?^    }`, 'm'));
+    assert.ok(match, `Missing source helper: ${name}`);
+    return match[0];
+}
+
+// A small DOM double for the adapter shapes, not a remote-HTML parser.
+function element(tag, text = '') {
+    return {
+        tagName: tag.toUpperCase(), children: [], style: {}, attributes: {},
+        get textContent() { return text + this.children.map(node => node.textContent).join(''); },
+        set textContent(value) { text = value; this.children = []; },
+        setAttribute(name, value) { this.attributes[name] = value; this[name] = value; },
+        getAttribute(name) { return this.attributes[name] ?? this[name] ?? null; },
+        removeAttribute(name) { delete this.attributes[name]; delete this[name]; },
+        matches(selector) {
+            if ( selector === '#b_results > li.b_algo h2' ) {
+                return tag === 'h2' && this.closest('li.b_algo') !== null;
+            }
+            if ( selector === '#b_results > li.b_algo' ) { selector = 'li.b_algo'; }
+            if ( selector === '.b_caption p' ) {
+                return tag === 'p' && this.closest('.b_caption') !== null;
+            }
+            const match = selector.match(/^([a-z0-9]+)?(?:#([\w-]+))?(?:\.([\w-]+))?(\[href\])?$/i);
+            return match !== null && (match[1] === undefined || match[1] === tag) &&
+                (match[2] === undefined || match[2] === this.id) &&
+                (match[3] === undefined || (this.className || '').split(' ').includes(match[3])) &&
+                (match[4] === undefined || typeof this.href === 'string');
+        },
+        closest(selector) {
+            return this.matches(selector) ? this : this.parentElement?.closest(selector) || null;
+        },
+        querySelectorAll(selector) {
+            return this.children.flatMap(node => [
+                ...(selector.split(',').some(part => node.matches(part.trim())) ? [ node ] : []),
+                ...node.querySelectorAll(selector),
+            ]);
+        },
+        querySelector(selector) {
+            if ( selector === ':scope > .b_pag' ) {
+                return this.children.find(node => node.matches('.b_pag')) || null;
+            }
+            return this.querySelectorAll(selector)[0] || null;
+        },
+        append(...nodes) { for ( const node of nodes ) { this.insertBefore(node, null); } },
+        insertBefore(node, before) {
+            node.remove();
+            node.parentElement = this;
+            this.children.splice(before === null ? this.children.length : this.children.indexOf(before), 0, node);
+        },
+        remove() {
+            if ( !this.parentElement ) { return; }
+            const siblings = this.parentElement.children;
+            siblings.splice(siblings.indexOf(this), 1);
+            this.parentElement = null;
+        },
+        cloneNode(deep) {
+            const clone = Object.assign(element(tag, text), { className: this.className, href: this.href });
+            if ( deep ) { clone.append(...this.children.map(node => node.cloneNode(true))); }
+            return clone;
+        },
+        addEventListener(type, callback) { this[type] = callback; },
+    };
+}
+
+function fixture(engine = 'Google', previous) {
+    const bing = engine === 'Bing';
+    const location = new URL(previous?.state.location.href || `https://www.${bing ? 'bing' : 'google'}.com/search?q=pond`);
+    const body = previous?.body || element('body');
+    const panelRoot = previous?.panelRoot || element('div');
+    panelRoot.id = bing ? 'b_content' : 'search';
+    const root = previous?.root || element(bing ? 'ol' : 'div');
+    root.id = bing ? 'b_results' : 'rso';
+    if ( previous === undefined ) { body.append(panelRoot); panelRoot.append(root); }
+    const timers = new Map();
+    const frames = [];
+    let timerId = 0;
+    let now = 0;
+    const state = {
+        URL, TextDecoder, Uint8Array, atob, location, Date: { now: () => now },
+        enabled: true, running: false, generation: 1, processed: new WeakSet(),
+        paginationTarget: 10, paginationAuto: true, paginationLoading: false,
+        paginationNext: undefined, paginationCancel: undefined, paginationButton: undefined,
+        paginationSource: undefined,
+        requireSingleDomain: false, excludeAdvertisingSignals: true, excludeShoppingSignals: true,
+        recorded: new Map(), panel: element('aside'), window: { innerWidth: 1000, innerHeight: 800 },
+        setTimeout: callback => { timers.set(++timerId, callback); return timerId; },
+        clearTimeout: id => timers.delete(id), scans: 0,
+        scheduleScan() { state.scans += 1; },
+        document: {
+            URL: location.href, readyState: 'complete', hidden: false, body, documentElement: body,
+            querySelectorAll: selector => body.querySelectorAll(selector),
+            querySelector: selector => body.querySelector(selector),
+            createElement(tag) {
+                const node = element(tag);
+                if ( tag === 'iframe' ) {
+                    node.contentDocument = { URL: 'about:blank', readyState: 'complete', querySelector: () => null };
+                    frames.push(node);
+                }
+                return node;
+            },
+        },
+    };
+    const names = [ 'searchEngineAdapter', 'resultAnchor', 'resultURL', 'resultTitle',
+        'reasonApplies', 'excludedBySettings', 'searchIdentity', 'nextResultURL', 'nextResultPage',
+        'restorePagination', 'retainedResultCount',
+        'loadNextResultPage', 'appendResultPage', 'renderPagination', 'maybeLoadMore', 'collect' ];
+    const api = vm.runInNewContext(names.map(helper).join('\n') +
+        '\nconst adapter = searchEngineAdapter(location.hostname);' +
+        `\n;({ ${names.join(', ')}, adapter })`, state);
+    api.restorePagination();
+    state.sourceSearchIdentity = api.searchIdentity(location.href, true);
+    function result(url, title = 'Search title', description = 'Search description') {
+        const row = element(bing ? 'li' : 'div');
+        row.className = bing ? 'b_algo' : 'MjjYud';
+        const heading = element(bing ? 'h2' : 'h3', bing ? '' : title);
+        const anchor = element('a', bing ? title : '');
+        anchor.href = url;
+        if ( bing ) { heading.append(anchor); row.append(heading); }
+        else { anchor.append(heading); row.append(anchor); }
+        const caption = element('div', bing ? '' : description);
+        caption.className = bing ? 'b_caption' : 'VwiC3b';
+        if ( bing ) { caption.append(element('p', description)); }
+        row.append(caption);
+        root.append(row);
+        return { row, heading, anchor };
+    }
+    function next(href, wrapped = false) {
+        const anchor = element('a');
+        anchor.href = href;
+        if ( bing ) { anchor.className = 'sb_pagN'; }
+        else if ( wrapped ) { const span = element('span'); span.id = 'nn'; anchor.append(span); }
+        else { anchor.id = 'pnnext'; }
+        body.append(anchor);
+        return anchor;
+    }
+    function tick(ms = 250) {
+        now += ms;
+        const callbacks = [ ...timers.values() ];
+        timers.clear();
+        for ( const callback of callbacks ) { callback(); }
+    }
+    return { state, api, root, panelRoot, body, frames, timers, result, next, tick };
+}
+
+for ( const engine of [ 'Google', 'Bing' ] ) {
+    test(`${engine}: real resultURL strips directives without erasing route fragments`, () => {
+        const f = fixture(engine);
+        for ( const [ href, expected ] of [
+            [ 'https://personal.example/article#:~:text=highlight', 'https://personal.example/article' ],
+            [ 'https://personal.example/article#chapter:~:text=highlight', 'https://personal.example/article#chapter' ],
+            [ 'https://personal.example/article#other', 'https://personal.example/article#other' ],
+        ] ) {
+            const { anchor } = f.result(href);
+            assert.equal(f.api.resultURL(anchor).href, expected);
+        }
+    });
+
+    test(`${engine}: next links preserve query, origin, path and increasing offset`, () => {
+        const f = fixture(engine);
+        const offset = f.api.adapter.offsetParameter;
+        for ( const href of [
+            `https://other.example/search?q=pond&${offset}=10`,
+            `http://${f.state.location.host}/search?q=pond&${offset}=10`,
+            `/sorry/?q=pond&${offset}=10`, `/search?q=other&${offset}=10`,
+            `/search?q=pond&${offset}=0`, `/search?q=pond&${offset}=-10`,
+            '/search?q=pond', `/search?q=pond&${offset}=NaN`,
+            `/search?q=pond&${offset}=nope`, `/search?q=pond&${offset}=1.5`,
+            'http://[', 'javascript:alert(1)',
+        ] ) { f.next(href); }
+        assert.equal(f.api.nextResultPage(), null, 'Invalid next links are skipped, not thrown or followed');
+        const href = `/search?q=pond&${offset}=10&engineToken=keep`;
+        f.next(href, true);
+        assert.equal(f.api.nextResultPage(), new URL(href, f.state.location).href);
+        assert.equal(f.api.nextResultPage(f.state.document,
+            `${f.state.location.href}&${offset}=10`), null, 'A fetched page cannot point backwards or to itself');
+    });
+
+    test(`${engine}: append discards duplicate directives, preserves routes and source order`, () => {
+        const f = fixture(engine);
+        const page = fixture(engine);
+        const old = f.result('https://personal.example/article');
+        page.result('https://personal.example/article#:~:text=duplicate');
+        const first = page.result('https://personal.example/article#chapter:~:text=highlight', '<b>Plain title</b>');
+        page.result('https://personal.example/article#chapter:~:text=another');
+        page.result('https://personal.example/article#other');
+        page.result('javascript:alert(1)');
+        first.row.append(element('script', 'remoteCode()'));
+        first.anchor.onclick = () => assert.fail('Remote event handler was copied');
+        assert.equal(f.api.appendResultPage(page.state.document, page.state.location.href), 2);
+        const items = Array.from(f.api.collect());
+        assert.deepEqual(items.map(item => item.url), [
+            'https://personal.example/article', 'https://personal.example/article#chapter',
+            'https://personal.example/article#other',
+        ]);
+        assert.equal(items[0].anchor, old.anchor, 'Already loaded results survive appending');
+        assert.equal(items[1].result_title, '<b>Plain title</b>', 'Title markup is copied as text');
+        assert.equal(items[1].result_description, 'Search description');
+        assert.equal(items[1].anchor.onclick, undefined);
+        assert.equal(f.root.querySelectorAll('script').length, 0);
+        assert.equal(f.api.appendResultPage(page.state.document), 0, 'Repeating a page adds nothing');
+        f.state.recorded.set(items[0].url, { verdict: 'candidate' });
+        f.state.recorded.set(items[1].url, { verdict: 'candidate' });
+        f.result('https://personal.example/article#chapter:~:text=duplicate');
+        assert.equal(f.api.retainedResultCount(), 2, 'Counting and collection use the same normalized keys');
+    });
+}
+
+test('Google append prefers the inner result root and falls back to the adapter panel root', () => {
+    for ( const innerRoot of [ true, false ] ) {
+        const f = fixture();
+        const page = fixture();
+        page.result('https://personal.example/appended');
+        if ( innerRoot === false ) { f.root.remove(); }
+        assert.equal(f.api.appendResultPage(page.state.document), 1);
+        const parent = innerRoot ? f.root : f.panelRoot;
+        assert.equal(parent.children[0].className, 'MjjYud queree-appended-result');
+        assert.equal(parent.children.length, 1, 'Do not append beside the preferred inner result root');
+    }
+});
+
+for ( const engine of [ 'Google', 'Bing' ] ) {
+    test(`${engine}: next links and rendered redirects preserve filters but tolerate tracking changes`, async () => {
+        const filters = engine === 'Google'
+            ? [ [ 'tbs', 'qdr:w' ], [ 'udm', '14' ], [ 'safe', 'active' ] ]
+            : [ [ 'filters', 'ex1:ez5_1' ], [ 'scope', 'web' ], [ 'mkt', 'es-PE' ] ];
+        for ( const [ name, value ] of filters ) {
+            const f = fixture(engine);
+            f.state.location.searchParams.set(name, value);
+            const base = f.state.location.href;
+            const next = new URL(base);
+            next.searchParams.set(f.api.adapter.offsetParameter, '10');
+            next.searchParams.set('tracking', 'new-next-token');
+            const dropped = new URL(next);
+            dropped.searchParams.delete(name);
+            const changed = new URL(next);
+            changed.searchParams.append(name, 'different');
+            for ( const invalid of [ dropped, changed ] ) {
+                assert.equal(f.api.nextResultURL(invalid.href, base), null, `Do not lose or change ${name}`);
+                f.next(invalid.href);
+            }
+            f.next(next.href);
+            assert.equal(f.api.nextResultPage(), next.href, 'Only the link preserving the selected filters is followed');
+            const page = fixture(engine);
+            page.result('https://personal.example/filtered');
+            const rejected = f.api.loadNextResultPage(next.href);
+            showPage(f, page).URL = dropped.href;
+            f.tick();
+            assert.equal(await rejected, undefined, `A rendered redirect cannot silently drop ${name}`);
+            const accepted = f.api.loadNextResultPage(next.href);
+            const doc = showPage(f, page);
+            const tracked = new URL(next);
+            tracked.searchParams.set('tracking', 'redirect-token');
+            doc.URL = tracked.href;
+            f.tick();
+            assert.equal(await accepted, doc, 'Tracking-token changes do not change search identity');
+        }
+    });
+}
+
+for ( const [ label, decision, settings, expected ] of [
+    [ 'pending', undefined, {}, 0 ],
+    [ 'accepted', { verdict: 'candidate' }, {}, 1 ],
+    [ 'unresolved', { verdict: 'unresolved' }, {}, 0 ],
+    [ 'excluded', { verdict: 'exclude', reasons: [ { kind: 'advertising' } ] }, {}, 0 ],
+    [ 'waived but unfinished exclusion', { verdict: 'exclude', reasons: [ { kind: 'advertising' } ] }, { excludeAdvertisingSignals: false }, 0 ],
+    [ 'shopping observation', { verdict: 'candidate', shopping_signals: true }, {}, 0 ],
+    [ 'shopping shown', { verdict: 'candidate', shopping_signals: true }, { excludeShoppingSignals: false }, 1 ],
+    [ 'single-domain mismatch', { verdict: 'candidate', single_domain: false }, { requireSingleDomain: true }, 0 ],
+    [ 'single-domain unconfirmed', { verdict: 'candidate' }, { requireSingleDomain: true }, 0 ],
+    [ 'single-domain match', { verdict: 'candidate', single_domain: true }, { requireSingleDomain: true }, 1 ],
+    [ 'personal hidden', { verdict: 'candidate', personal_category: { enabled: false } }, {}, 0 ],
+    [ 'personal shown without inspection', { verdict: 'uninspected', personal_category: { enabled: true } }, { requireSingleDomain: true }, 1 ],
+    [ 'personal unresolved', { verdict: 'unresolved', personal_category: { enabled: true } }, {}, 0 ],
+    [ 'personal overrides observed exclusion', { verdict: 'exclude', shopping_signals: true, personal_category: { enabled: true } }, { requireSingleDomain: true }, 1 ],
+] ) {
+    test(`Finished retained count: ${label}`, () => {
+        const f = fixture();
+        const url = 'https://personal.example/article';
+        f.result(url);
+        f.result(`${url}#:~:text=duplicate`);
+        if ( decision !== undefined ) { f.state.recorded.set(url, decision); }
+        // Cached observations for results no longer in the DOM do not count.
+        f.state.recorded.set('https://personal.example/gone', { verdict: 'candidate' });
+        Object.assign(f.state, settings, { excludedVisible: true });
+        assert.equal(f.api.retainedResultCount(), expected);
+    });
+}
+
+function readyToPage(engine = 'Google') {
+    const f = fixture(engine);
+    f.result('https://personal.example/first');
+    f.state.recorded.set('https://personal.example/first', { verdict: 'candidate' });
+    f.next(`/search?q=pond&${f.api.adapter.offsetParameter}=10`);
+    return f;
+}
+
+function showPage(f, page, readyState = 'complete') {
+    const frame = f.frames.at(-1);
+    const doc = page.state.document;
+    Object.assign(doc, { URL: frame.src, readyState });
+    frame.contentDocument = doc;
+    return doc;
+}
+
+function lifecycle(f) {
+    Object.assign(f.state, {
+        emptyTimer: undefined, scanTimer: undefined, summaryTimer: undefined,
+        observer: undefined, style: undefined, toggle: undefined, mobileQ: undefined, mobileHelp: undefined,
+        stopProgress() {}, changeStylesheets() {}, appliedStylesheets: new Set(),
+        selectorReasons: new Map(), exclusionStylesheets: new Map(), activeItems: new Map(),
+        shuttingDown: false, settingEnabled: true,
+        MutationObserver: class { observe() {} disconnect() {} },
+        scan() {}, retryMobileInspection() {}, isSearchPage: () => true, isGoogleImages: () => false,
+    });
+    const names = [ 'stop', 'start', 'syncSearchMode', 'onMessage' ];
+    return vm.runInNewContext(names.map(helper).join('\n') + `;({ ${names.join(', ')} })`, f.state);
+}
+
+test('One frame at a time; Stop cancels without losing results, More resumes for ten more', async () => {
+    const f = readyToPage();
+    const pending = f.api.maybeLoadMore();
+    assert.equal(f.frames.length, 1);
+    assert.equal(f.state.paginationButton.textContent, 'Stop loading');
+    await f.api.maybeLoadMore();
+    assert.equal(f.frames.length, 1, 'Repeated scans cannot start a second page load');
+    f.state.paginationButton.click();
+    await pending;
+    assert.equal(f.frames[0].parentElement, null);
+    assert.equal(f.timers.size, 0);
+    assert.equal(f.state.paginationCancel, undefined);
+    assert.equal(f.state.paginationLoading, false);
+    assert.equal(f.state.paginationAuto, false);
+    assert.equal(f.state.paginationButton.textContent, 'More results');
+    assert.equal(f.api.retainedResultCount(), 1);
+    f.state.paginationButton.click();
+    assert.equal(f.state.paginationTarget, 11, 'Resume requests ten beyond the currently retained count');
+    assert.equal(f.frames.length, 2);
+    assert.equal(f.frames[1].src, f.frames[0].src, 'Resume retries the canceled page');
+    const page = fixture();
+    page.result('https://personal.example/second');
+    showPage(f, page);
+    f.tick();
+    await settle();
+    assert.equal(f.state.scans, 1, 'Appended results go through the existing inspection scan');
+    assert.equal(f.api.collect().length, 2);
+    assert.equal(f.state.paginationNext, null);
+    assert.equal(f.state.paginationButton.hidden, true);
+    assert.equal(f.frames[1].parentElement, null);
+});
+
+test('Paging waits for inspections, stops at ten, and More advances the retained target', async () => {
+    const f = readyToPage();
+    f.state.recorded.clear();
+    await f.api.maybeLoadMore();
+    assert.equal(f.frames.length, 0, 'Initial results are inspected before fetching another page');
+    f.state.recorded.set('https://personal.example/first', { verdict: 'candidate' });
+    f.state.running = true;
+    await f.api.maybeLoadMore();
+    assert.equal(f.frames.length, 0, 'Do not create a parallel inspection batch');
+    f.state.running = false;
+    for ( let i = 1; i < 10; i++ ) {
+        const url = `https://personal.example/${i}`;
+        f.result(url);
+        f.state.recorded.set(url, { verdict: 'candidate' });
+    }
+    await f.api.maybeLoadMore();
+    assert.equal(f.frames.length, 0);
+    assert.equal(f.state.paginationAuto, true, 'Reaching the target does not pause automatic refills');
+    assert.equal(f.state.paginationButton.textContent, 'More results');
+    f.state.paginationButton.click();
+    assert.equal(f.state.paginationTarget, 20);
+    assert.equal(f.frames.length, 1);
+    f.state.paginationButton.click();
+    await settle();
+});
+
+test('Tightening filters refills the existing target unless the user explicitly stopped', async () => {
+    const f = readyToPage();
+    for ( let i = 1; i < 10; i++ ) {
+        const url = `https://personal.example/${i}`;
+        f.result(url);
+        f.state.recorded.set(url, { verdict: 'candidate', single_domain: true });
+    }
+    await f.api.maybeLoadMore();
+    assert.equal(f.frames.length, 0);
+    f.state.requireSingleDomain = true;
+    assert.equal(f.api.retainedResultCount(), 9);
+    const pending = f.api.maybeLoadMore();
+    assert.equal(f.frames.length, 1, 'A stricter filter restarts paging without a More click');
+    assert.equal(f.state.paginationTarget, 10);
+    f.state.paginationButton.click();
+    await pending;
+    await f.api.maybeLoadMore();
+    assert.equal(f.frames.length, 1, 'The same deficit cannot undo explicit Stop');
+    assert.equal(f.state.paginationAuto, false);
+});
+
+test('Idle More requests another ten instead of silently switching automatic paging off', async () => {
+    const f = readyToPage();
+    f.api.renderPagination();
+    assert.equal(f.state.paginationAuto, true);
+    assert.equal(f.state.paginationButton.textContent, 'More results');
+    f.state.paginationButton.click();
+    assert.equal(f.state.paginationTarget, 11);
+    assert.equal(f.frames.length, 1);
+    f.state.paginationButton.click();
+    await settle();
+});
+
+test('Disable uses the real stop helper to cancel and release a pending frame', async () => {
+    const f = readyToPage();
+    const api = lifecycle(f);
+    const pending = f.api.maybeLoadMore();
+    api.stop();
+    await pending;
+    assert.equal(f.state.enabled, false);
+    assert.equal(f.state.paginationCancel, undefined);
+    assert.equal(f.frames[0].parentElement, null);
+    assert.equal(f.timers.size, 0);
+    assert.equal(f.state.scans, 0);
+    assert.equal(f.root.querySelectorAll('h3').length, 1, 'Disable does not delete loaded results');
+});
+
+test('Stop/start preserves automatic or paused mode', () => {
+    for ( const automatic of [ true, false ] ) {
+        const f = readyToPage();
+        const api = lifecycle(f);
+        const next = 'https://www.google.com/search?q=pond&start=30';
+        Object.assign(f.state, { paginationAuto: automatic, paginationTarget: 30, paginationNext: next });
+        api.stop();
+        api.start();
+        assert.equal(f.state.paginationAuto, automatic);
+        assert.equal(f.state.paginationTarget, 30);
+        assert.equal(f.state.paginationNext, next);
+    }
+});
+
+test('URL notifications preserve tracking changes but retire meaningful changes after early restore', () => {
+    for ( const engine of [ 'Google', 'Bing' ] ) {
+        for ( const changed of [ 'query', 'mode', 'offset' ] ) {
+            const f = readyToPage(engine);
+            const api = lifecycle(f);
+            const next = new URL(f.state.location);
+            next.searchParams.set(f.api.adapter.offsetParameter, '20');
+            Object.assign(f.state, { paginationAuto: false, paginationTarget: 30,
+                paginationNext: next.href, running: true });
+            f.result('https://personal.example/appended').row.className += ' queree-appended-result';
+            f.api.renderPagination();
+            const marker = f.body.getAttribute('data-queree-pagination');
+            const generation = f.state.generation;
+            f.state.location.searchParams.set('tracking', 'new-token');
+            api.onMessage({ what: 'quereeSearchURLChanged' });
+            assert.equal(f.state.generation, generation, 'Tracking-only notifications do not restart inspection');
+            assert.equal(f.state.running, true);
+            assert.equal(f.state.recorded.size, 1);
+            assert.equal(f.state.paginationNext, next.href);
+            assert.equal(f.state.paginationTarget, 30);
+            assert.equal(f.state.paginationAuto, false);
+            assert.equal(f.body.getAttribute('data-queree-pagination'), marker);
+            assert.equal(f.root.querySelectorAll('.queree-appended-result').length, 1);
+            if ( changed === 'query' ) { f.state.location.searchParams.set('q', 'different'); }
+            if ( changed === 'mode' ) { f.state.location.searchParams.set(engine === 'Google' ? 'udm' : 'scope', 'different'); }
+            if ( changed === 'offset' ) { f.state.location.searchParams.set(f.api.adapter.offsetParameter, '10'); }
+            // Pagination may notice navigation before the background notification arrives.
+            f.api.restorePagination();
+            f.api.renderPagination();
+            api.onMessage({ what: 'quereeSearchURLChanged' });
+            assert.ok(f.state.generation > generation, changed);
+            assert.equal(f.state.recorded.size, 0, 'Retire decisions from the previous search');
+            assert.equal(f.state.paginationAuto, true);
+            assert.equal(f.state.paginationTarget, 10);
+            assert.equal(f.state.paginationNext, undefined);
+            assert.equal(f.body.getAttribute('data-queree-pagination'), null);
+            assert.equal(f.root.querySelectorAll('.queree-appended-result').length, 0);
+            assert.equal(f.root.querySelectorAll(f.api.adapter.headingSelector).length, 1);
+            const resetGeneration = f.state.generation;
+            api.onMessage({ what: 'quereeSearchURLChanged' });
+            assert.equal(f.state.generation, resetGeneration, 'Duplicate notifications cannot reset twice');
+        }
+    }
+});
+
+test('Reinjection restores the saved frontier, target and pause while retaining appended rows', async () => {
+    for ( const automatic of [ true, false ] ) {
+        for ( const hasNext of [ true, false ] ) {
+            const f = readyToPage();
+            f.state.paginationTarget = 30;
+            const pending = f.api.maybeLoadMore();
+            const page = fixture();
+            page.result('https://personal.example/second');
+            if ( hasNext ) { page.next('/search?q=pond&start=20'); }
+            showPage(f, page);
+            f.tick();
+            await pending;
+            if ( automatic === false ) {
+                f.state.running = true;
+                f.api.renderPagination();
+                f.state.paginationButton.click();
+            }
+            lifecycle(f).stop();
+            // Browser/engine tracking changes must not invalidate the saved search.
+            f.state.location.searchParams.set('ved', 'different-token');
+            const fresh = fixture('Google', f);
+            const next = hasNext ? 'https://www.google.com/search?q=pond&start=20' : null;
+            assert.equal(fresh.state.paginationNext, next);
+            assert.equal(fresh.state.paginationTarget, 30);
+            assert.equal(fresh.state.paginationAuto, automatic);
+            const items = Array.from(fresh.api.collect());
+            assert.deepEqual(items.map(item => item.url), [
+                'https://personal.example/first', 'https://personal.example/second',
+            ]);
+            for ( const item of items ) { fresh.state.recorded.set(item.url, { verdict: 'candidate', cached: true }); }
+            const resumed = fresh.api.maybeLoadMore();
+            assert.equal(fresh.frames.length, automatic && hasNext ? 1 : 0);
+            if ( automatic && hasNext ) {
+                assert.equal(fresh.frames[0].src, next, 'Resume at the frontier, not the original page-ten link');
+                fresh.state.paginationButton.click();
+            }
+            await resumed;
+        }
+    }
+});
+
+test('Restoration rejects a different query, offset, filter or a saved frontier that drops filters', () => {
+    for ( const changed of [ 'query', 'offset', 'filter', 'frontier' ] ) {
+        const f = readyToPage();
+        f.state.location.searchParams.set('tbs', 'qdr:w');
+        f.api.restorePagination();
+        Object.assign(f.state, { paginationTarget: 30, paginationAuto: false,
+            paginationNext: 'https://www.google.com/search?q=pond&tbs=qdr%3Aw&start=20' });
+        f.api.renderPagination();
+        if ( changed === 'query' ) { f.state.location.searchParams.set('q', 'different'); }
+        if ( changed === 'offset' ) { f.state.location.searchParams.set('start', '10'); }
+        if ( changed === 'filter' ) { f.state.location.searchParams.set('tbs', 'qdr:d'); }
+        if ( changed === 'frontier' ) {
+            const marker = JSON.parse(f.body.getAttribute('data-queree-pagination'));
+            marker.next = 'https://www.google.com/search?q=pond&start=20';
+            f.body.setAttribute('data-queree-pagination', JSON.stringify(marker));
+        }
+        const fresh = fixture('Google', f);
+        assert.equal(fresh.state.paginationNext, undefined, changed);
+        assert.equal(fresh.state.paginationTarget, 10, changed);
+        assert.equal(fresh.state.paginationAuto, true, changed);
+    }
+});
+
+test('Visibility pauses future page loads, resumes on return, and removes its listener on shutdown', async () => {
+    const f = readyToPage();
+    lifecycle(f);
+    const listeners = new Map();
+    let shutdown;
+    Object.assign(f.state.document, {
+        addEventListener(type, listener) {
+            if ( listeners.has(type) === false ) { listeners.set(type, new Set()); }
+            listeners.get(type).add(listener);
+        },
+        removeEventListener(type, listener) { listeners.get(type)?.delete(listener); },
+    });
+    Object.assign(f.state.window, { addEventListener() {}, removeEventListener() {} });
+    Object.assign(f.state, {
+        onPageShow() {}, onDebugShortcut() {},
+        browser: { runtime: { onMessage: { addListener() {}, removeListener() {} } } },
+        vAPI: { shutdown: { add: callback => { shutdown = callback; } } },
+    });
+    const from = source.indexOf("    window.addEventListener('pageshow'");
+    const to = source.indexOf('\n    await refreshSettings();', from);
+    assert.ok(from >= 0 && to > from, 'Missing listener registration/shutdown section');
+    vm.runInNewContext(source.slice(from, to), f.state);
+    const emit = () => Promise.all(Array.from(listeners.get('visibilitychange'), listener => listener()));
+    f.state.document.hidden = true;
+    await emit();
+    assert.equal(f.frames.length, 0);
+    assert.equal(f.state.paginationAuto, true, 'Hiding the source is not an explicit Stop');
+    f.state.running = true;
+    await emit();
+    assert.equal(f.state.running, true, 'Visibility does not cancel ongoing website inspections');
+    f.state.running = false;
+    f.state.document.hidden = false;
+    const resumed = emit();
+    assert.equal(f.frames.length, 1, 'Returning to the source resumes the pending page automatically');
+    f.state.document.hidden = true;
+    await emit();
+    assert.notEqual(f.frames[0].parentElement, null, 'Hiding pauses future fetches, not the in-flight frame');
+    shutdown();
+    await resumed;
+    assert.equal(f.frames[0].parentElement, null);
+    assert.equal(f.timers.size, 0);
+    assert.equal(listeners.get('visibilitychange').size, 0, 'Shutdown removes both visibility handlers');
+    f.state.document.hidden = false;
+    await emit();
+    assert.equal(f.frames.length, 1, 'A removed listener cannot restart pagination after shutdown');
+});
+
+for ( const engine of [ 'Google', 'Bing' ] ) {
+    test(`${engine}: frame rejects results whose actual URL differs from the requested search`, async () => {
+        for ( const field of [ 'origin', 'pathname', 'query', 'offset', 'missing offset' ] ) {
+            const f = fixture(engine);
+            const offset = f.api.adapter.offsetParameter;
+            const requested = `${f.state.location.href}&${offset}=10`;
+            const pending = f.api.loadNextResultPage(requested);
+            const page = fixture(engine);
+            page.result('https://personal.example/redirected');
+            const doc = showPage(f, page);
+            const actual = new URL(requested);
+            if ( field === 'origin' ) { actual.hostname = 'other.example'; }
+            if ( field === 'pathname' ) { actual.pathname = '/other'; }
+            if ( field === 'query' ) { actual.searchParams.set('q', 'different'); }
+            if ( field === 'offset' ) { actual.searchParams.set(offset, '20'); }
+            if ( field === 'missing offset' ) { actual.searchParams.delete(offset); }
+            doc.URL = actual.href;
+            f.tick();
+            assert.equal(await pending, undefined, `${field} must match even when the document has result headings`);
+            assert.equal(f.frames[0].parentElement, null);
+            assert.equal(f.timers.size, 0);
+        }
+    });
+}
+
+test('Frame accepts native completion immediately or parsed results at the fixed deadline', async () => {
+    for ( const readyState of [ 'complete', 'interactive', 'loading' ] ) {
+        const f = readyToPage();
+        const pending = f.api.loadNextResultPage('https://www.google.com/search?q=pond&start=10');
+        const page = fixture();
+        page.result('https://personal.example/second');
+        const doc = showPage(f, page, readyState);
+        f.tick();
+        if ( readyState !== 'complete' ) {
+            assert.notEqual(f.frames[0].parentElement, null);
+            f.tick(29749);
+            assert.notEqual(f.frames[0].parentElement, null, 'Parsed results wait for completion until 30 seconds');
+            // Changing result content cannot extend the fixed deadline.
+            page.result('https://personal.example/late');
+            f.tick(1);
+        }
+        assert.equal(await pending, readyState === 'loading' ? undefined : doc);
+        assert.equal(f.frames[0].parentElement, null);
+        assert.equal(f.timers.size, 0, 'Native completion does not require another quiet-network interval');
+    }
+});
+
+test('Challenge and timeout remove the frame and stop automatic requests', async () => {
+    for ( const [ engine, challenge ] of [
+        [ 'Google', '/sorry/index' ], [ 'Bing', '/turing/challenge' ],
+        [ 'Google', 'form' ], [ 'Google', undefined ],
+    ] ) {
+        const f = readyToPage(engine);
+        const pending = f.api.maybeLoadMore();
+        if ( challenge !== undefined ) {
+            const page = fixture(engine);
+            page.result('https://personal.example/not-a-usable-page');
+            const doc = showPage(f, page);
+            if ( challenge === 'form' ) {
+                const query = doc.querySelector;
+                doc.querySelector = selector => selector.includes('#captcha-form') ? element('form') : query(selector);
+            } else {
+                doc.URL = new URL(challenge, f.state.location).href;
+            }
+        }
+        f.tick(challenge !== undefined ? 250 : 30000);
+        await pending;
+        assert.equal(f.state.paginationAuto, false);
+        assert.equal(f.state.paginationLoading, false);
+        assert.equal(f.frames[0].parentElement, null);
+        assert.equal(f.timers.size, 0);
+        await f.api.maybeLoadMore();
+        assert.equal(f.frames.length, 1, 'No automatic retry loop after failure');
+        assert.equal(f.api.retainedResultCount(), 1);
+    }
+});
+
+test('Late navigation, filter or disable replies cannot append; tracking-only changes remain valid', async () => {
+    for ( const changed of [ 'generation', 'enabled', 'query', 'offset', 'filter', 'tracking' ] ) {
+        const f = readyToPage();
+        const pending = f.api.maybeLoadMore();
+        const page = fixture();
+        page.result('https://personal.example/stale');
+        showPage(f, page);
+        if ( changed === 'generation' ) { f.state.generation += 1; }
+        if ( changed === 'enabled' ) { f.state.enabled = false; }
+        if ( changed === 'query' ) { f.state.location.searchParams.set('q', 'different'); }
+        if ( changed === 'offset' ) { f.state.location.searchParams.set('start', '10'); }
+        if ( changed === 'filter' ) { f.state.location.searchParams.set('tbs', 'qdr:d'); }
+        if ( changed === 'tracking' ) { f.state.location.searchParams.set('ved', 'different-token'); }
+        f.tick();
+        await pending;
+        assert.equal(f.api.collect().length, changed === 'tracking' ? 2 : 1, changed);
+        assert.equal(f.state.scans, changed === 'tracking' ? 1 : 0, changed);
+        assert.equal(f.frames[0].parentElement, null);
+    }
+});
+
+test('A duplicate-only page follows a valid next link without appending or reinspecting duplicates', async () => {
+    const f = readyToPage();
+    const pending = f.api.maybeLoadMore();
+    const page = fixture();
+    page.result('https://personal.example/first');
+    page.next('/search?q=pond&start=20');
+    showPage(f, page);
+    f.tick();
+    await pending;
+    assert.equal(f.api.collect().length, 1);
+    assert.equal(f.state.paginationNext, 'https://www.google.com/search?q=pond&start=20');
+    assert.equal(f.state.recorded.size, 1);
+    const following = f.api.maybeLoadMore();
+    assert.equal(f.frames.length, 2);
+    assert.equal(f.frames[1].src, f.state.paginationNext);
+    f.state.paginationCancel();
+    await following;
+});
+
+test('The following request uses the fetched page next link, not the original page link', async () => {
+    const f = readyToPage();
+    const pending = f.api.maybeLoadMore();
+    const page = fixture();
+    page.result('https://personal.example/second');
+    page.next('/search?q=pond&start=20&token=preserved');
+    showPage(f, page);
+    f.tick();
+    await pending;
+    f.state.recorded.set('https://personal.example/second', { verdict: 'candidate' });
+    const following = f.api.maybeLoadMore();
+    assert.equal(f.frames[1].src, 'https://www.google.com/search?q=pond&start=20&token=preserved');
+    f.state.paginationCancel();
+    await following;
+});

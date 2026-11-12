@@ -327,7 +327,7 @@ for ( const [ href, supported ] of [
         },
         window: { addEventListener() {}, removeEventListener: name => removed.push(name) },
         document: { addEventListener() {}, removeEventListener: name => removed.push(name) },
-        retryMobileInspection() {},
+        retryMobileInspection() {}, maybeLoadMore() {},
         browser: { runtime: { onMessage: {
             addListener() {}, removeListener: () => removed.push('message'),
         } } },
@@ -339,7 +339,7 @@ for ( const [ href, supported ] of [
     const pending = vm.runInNewContext(`(async () => { ${refresh} ${boot} })()`, context);
     shutdown();
     assert.equal(stopped, 1);
-    assert.deepEqual(removed, [ 'pageshow', 'keydown', 'visibilitychange', 'message' ]);
+    assert.deepEqual(removed, [ 'pageshow', 'keydown', 'visibilitychange', 'visibilitychange', 'message' ]);
     reply({ enabled: true, requireSingleDomain: true });
     await pending;
     assert.equal(synced, 0, 'A settings reply after shutdown cannot restart scanning');
@@ -566,7 +566,7 @@ const headings=rawURLs.map(href=>{
 headings.push({closest:()=>({href:'https://not-a-result.example/',closest:()=>null})});
 const context={
     document:{querySelectorAll:()=>headings,querySelector:()=>null},
-    location:{hostname:'www.google.com'},processed:new WeakSet(),URL,Date,
+    location:new URL('https://www.google.com/search?q=test'),processed:new WeakSet(),URL,Date,
 };
 vm.createContext(context);
 const results=vm.runInContext('(function(){'+collectCode+';return collect()})()',context);
@@ -589,7 +589,7 @@ for ( const [ href, expected ] of [
         document: { querySelectorAll: () => [ Object.assign(resultElement('h3'), {
             closest: () => ({ href, closest: () => ({}) }),
         }) ], querySelector: () => null },
-        location: { hostname: 'www.google.com' }, URL,
+        location: new URL('https://www.google.com/search?q=test'), URL,
     });
     assert.equal(hasAnchor, expected, href);
 }
@@ -612,7 +612,7 @@ const bingHeadings=[bingRedirect,bingURLs[1],bingURLs[2],malformedBingRedirect].
 bingHeadings.push({querySelector:()=>null});
 const bingResults=vm.runInNewContext('(function(){'+collectCode+';return collect()})()',{
     document:{querySelectorAll:()=>bingHeadings,querySelector:()=>null},
-    location:{hostname:'www.bing.com'},processed:new WeakSet(),URL,Date,
+    location:new URL('https://www.bing.com/search?q=test'),processed:new WeakSet(),URL,Date,
     atob,TextDecoder,Uint8Array,
 });
 assert.deepEqual(Array.from(bingResults,x=>x.url),[
@@ -666,7 +666,7 @@ function escapedSelectorValues(hostname, href, rawHref = href) {
                 return `escaped-${escaped.length}`;
             } },
             document: { querySelector: ( ) => null },
-            location: { hostname },
+            location: new URL(`https://${hostname}/search?q=test`),
             TextDecoder,
             Uint8Array,
             URL,
@@ -821,7 +821,7 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
                 return [ heading ];
             },
         },
-        location: { hostname: google ? 'www.google.com' : 'www.bing.com' },
+        location: new URL(`https://www.${google ? 'google' : 'bing'}.com/search?q=test`),
         processed: new WeakSet(), URL, Date,
     };
     vm.createContext(context);
@@ -1033,12 +1033,18 @@ function resultPresentationFixture({
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         scanTimer: undefined, summaryTimer: undefined, activeBatchId: undefined,
         observer: undefined, panel: undefined, status: undefined, style: undefined, toggle: undefined,
+        paginationTarget: 10, paginationAuto: true, paginationLoading: false,
+        paginationNext: undefined, paginationCancel: undefined, paginationButton: undefined,
+        paginationSource: undefined,
+        maybeLoadMore() {}, renderPagination() {},
+        location: { href: 'initial' }, sourceSearchIdentity: 'initial', searchIdentity: href => href,
         recorded: new Map(), activeItems: new Map(),
         selectorReasons: new Map(oldRules ? [ [ '#old', 'Excluded by Quer.ee' ] ] : []),
         exclusionStylesheets: new Map(oldRules ? [ [ 'old hide', 'old mark' ] ] : []),
         appliedStylesheets: new Set(styles),
         processed: new WeakSet(),
         document: {
+            documentElement: { removeAttribute() {} },
             querySelectorAll: () => items.flatMap(item => item.heading.querySelectorAll(statusSelector)),
             createElement: resultElement,
         },
@@ -1082,6 +1088,21 @@ function resultPresentationFixture({
         'browser.runtime.onMessage.addListener(onMessage);' +
         ';({ scan, stop, onPageShow, refreshCharacteristic, addExclusionSelectors, exclusionMarkerCSS })', context);
     return { context, items, styles, applied, replies, scheduledScans, ...lifecycle, onMessage };
+}
+{
+    const f = resultPresentationFixture({ names: [ 'pending' ] });
+    const renders = [];
+    f.context.renderPagination = () => { renders.push(f.context.running); };
+    const pending = f.scan();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(renders[0], true, 'Starting inspection rerenders pagination so Stop is available');
+    f.context.document.hidden = true;
+    f.onMessage({ what: 'quereeInspectionProgress', batchId: f.replies[0].request.batchId,
+        completed: 1, total: 1, decision: { id: 'pending', verdict: 'candidate' } });
+    assert.equal(f.context.recorded.get(f.items[0].url).verdict, 'candidate',
+        'A source becoming hidden does not discard ongoing website inspection progress');
+    f.replies[0].resolve([ { id: 'pending', verdict: 'candidate' } ]);
+    await pending;
 }
 {
     const f = resultPresentationFixture({ names: [ 'saved', 'waiting' ] });
@@ -1339,6 +1360,7 @@ console.log('Passed: stale selectors are pruned and incomplete replies remain vi
     const previous = fixture.scan();
     await new Promise(resolve => setImmediate(resolve));
     const originalGeneration = fixture.context.generation;
+    fixture.context.location.href = 'changed';
     fixture.onMessage({ what: 'quereeSearchURLChanged' });
     await new Promise(resolve => setImmediate(resolve));
     assert.ok(fixture.context.generation > originalGeneration);
@@ -1897,6 +1919,7 @@ for ( const restoring of [ false, true ] ) {
             return true;
         }),
         ensurePanel() {}, startProgress() {}, stopProgress() {}, updateStatus() {}, holdStatusSummary() {},
+        maybeLoadMore() {}, renderPagination() {},
         addExclusionSelectors: async () => {},
         apply() {}, clearTimeout() {}, setTimeout() {},
         vAPI: { messaging: { send: (_channel, message) => {
@@ -1943,6 +1966,10 @@ for ( const phase of [ 'preparation', 'reply', 'presentation' ] ) {
         activeBatchId: undefined, scanTimer: undefined, summaryTimer: undefined,
         panel: undefined, status: undefined, style: undefined, toggle: undefined,
         observer: undefined, excludedVisible: false, hidingUnavailable: false,
+        paginationTarget: 10, paginationAuto: true, paginationLoading: false,
+        paginationNext: undefined, paginationCancel: undefined, paginationButton: undefined,
+        paginationSource: undefined,
+        maybeLoadMore() {}, renderPagination() {},
         mobileInspection: {mobile:false},
         activeItems: new Map(), recorded: new Map(), processed: new WeakSet(),
         rememberDecision: (item, decision) => { scanContext.recorded.set(item.url, decision); return false; },

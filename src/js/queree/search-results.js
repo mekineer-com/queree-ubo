@@ -30,6 +30,13 @@
     let excludeShoppingSignals = true;
     let keepUnresolvedTabs = false;
     let personalCategories;
+    let paginationTarget = 10;
+    let paginationAuto = true;
+    let paginationLoading = false;
+    let paginationNext;
+    let paginationCancel;
+    let paginationButton;
+    let paginationSource;
     let generation = 0;
     let restoreGeneration = 0;
     let settingsGeneration = 0;
@@ -84,6 +91,10 @@
                 headingSelector: '#b_results > li.b_algo h2',
                 panelRoot: '#b_content',
                 containerSelector: '#b_results > li.b_algo',
+                resultRoot: '#b_results',
+                nextSelector: 'a.sb_pagN, a.sb_halfnext, a.sb_fullnpl, a[rel="next"]',
+                offsetParameter: 'first',
+                searchParameters: [ 'q', 'filters', 'qft', 'scope', 'cc', 'setlang', 'mkt', 'adlt' ],
                 descriptionSelector: '.b_caption p',
                 stableLinkParameters: [ 'u' ],
                 isRedirectURL: url =>
@@ -140,6 +151,11 @@
                 headingSelector: 'h3',
                 panelRoot: '#search',
                 containerSelector: '.MjjYud',
+                resultRoot: '#rso',
+                nextSelector: 'a#pnnext, #nn',
+                offsetParameter: 'start',
+                searchParameters: [ 'q', 'tbs', 'tbm', 'udm', 'safe', 'filter', 'nfpr', 'lr', 'cr', 'gl', 'hl',
+                    'as_q', 'as_epq', 'as_oq', 'as_eq', 'as_sitesearch', 'as_occt', 'as_filetype', 'as_rights' ],
                 descriptionSelector: '[data-sncf], .VwiC3b',
                 stableLinkParameters: [ 'q', 'url' ],
                 isRedirectURL: url =>
@@ -183,6 +199,7 @@
 
     const adapter = searchEngineAdapter(location.hostname);
     if ( adapter === undefined ) { return; }
+    let sourceSearchIdentity = searchIdentity(location.href, true);
 
     function resultAnchor(heading) {
         return adapter.resultAnchor(heading) || undefined;
@@ -225,6 +242,221 @@
     function selectorsForExcludedResult(anchor) {
         const titlePaths = hrefAttributeSelectors(anchor).map(adapter.titlePath);
         return adapter.exclusionSelectors(titlePaths);
+    }
+
+    // Next-link selectors follow Pagetual's maintained Google/Bing rules:
+    // github.com/hoothin/UserScripts/blob/master/Pagetual/pagetualRules.json
+    function searchIdentity(rawURL, includeOffset = false) {
+        const url = new URL(rawURL);
+        return JSON.stringify([ url.origin, url.pathname,
+            ...adapter.searchParameters.map(name => [ name, url.searchParams.getAll(name) ]),
+            ...(includeOffset ? [ Number(url.searchParams.get(adapter.offsetParameter)) ] : []),
+        ]);
+    }
+
+    function nextResultURL(rawURL, baseURL) {
+        let url;
+        try { url = new URL(rawURL, baseURL); } catch { return null; }
+        const offset = Number(url.searchParams.get(adapter.offsetParameter));
+        if ( searchIdentity(url) !== searchIdentity(baseURL) ||
+            Number.isSafeInteger(offset) === false ||
+            offset <= Number(new URL(baseURL).searchParams.get(adapter.offsetParameter)) ) { return null; }
+        return url.href;
+    }
+
+    function nextResultPage(root = document, baseURL = location.href) {
+        for ( const node of root.querySelectorAll(adapter.nextSelector) ) {
+            const anchor = node.closest('a[href]');
+            if ( anchor === null ) { continue; }
+            const url = nextResultURL(anchor.getAttribute('href'), baseURL);
+            if ( url !== null ) { return url; }
+        }
+        return null;
+    }
+
+    function restorePagination() {
+        // Open-page DOM survives content-script replacement during an update.
+        const source = searchIdentity(location.href, true);
+        if ( source === paginationSource ) { return; }
+        paginationSource = source;
+        paginationNext = undefined;
+        paginationTarget = 10;
+        paginationAuto = true;
+        let saved;
+        try { saved = JSON.parse(document.documentElement.getAttribute('data-queree-pagination')); } catch { }
+        if ( saved?.source !== source || typeof saved.auto !== 'boolean' ||
+            Number.isSafeInteger(saved.target) === false || saved.target < 10 ) { return; }
+        if ( saved.next !== undefined && saved.next !== null &&
+            nextResultURL(saved.next, location.href) === null ) { return; }
+        paginationNext = saved.next;
+        paginationTarget = saved.target;
+        paginationAuto = saved.auto;
+    }
+
+    function retainedResultCount() {
+        const retained = new Set();
+        for ( const heading of document.querySelectorAll(adapter.headingSelector) ) {
+            const anchor = resultAnchor(heading);
+            if ( anchor === undefined ) { continue; }
+            const url = resultURL(anchor);
+            if ( url === undefined ) { continue; }
+            const decision = recorded.get(url.href);
+            if ( decision === undefined || decision.verdict === 'unresolved' ||
+                excludedBySettings(decision) ) { continue; }
+            if ( decision.verdict === 'exclude' && decision.personal_category === undefined ) { continue; }
+            if ( decision.personal_category === undefined && (
+                (requireSingleDomain && decision.single_domain !== true) ||
+                (excludeShoppingSignals && decision.shopping_signals === true)
+            ) ) { continue; }
+            retained.add(url.href);
+        }
+        return retained.size;
+    }
+
+    function loadNextResultPage(url) {
+        return new Promise(resolve => {
+            const frame = document.createElement('iframe');
+            frame.setAttribute('aria-hidden', 'true');
+            frame.style.cssText = `position:fixed;left:-10000px;top:0;border:0;
+                width:${window.innerWidth}px;height:${window.innerHeight}px;visibility:hidden;`;
+            const deadline = Date.now() + 30000;
+            let timer;
+            const finish = result => {
+                clearTimeout(timer);
+                frame.remove();
+                if ( paginationCancel === cancel ) { paginationCancel = undefined; }
+                resolve(result);
+            };
+            const cancel = () => finish(undefined);
+            paginationCancel = cancel;
+            const check = () => {
+                let doc;
+                try { doc = frame.contentDocument; } catch { }
+                if ( doc?.URL !== 'about:blank' && doc?.readyState !== 'loading' ) {
+                    if ( doc?.querySelector('form[action*="/sorry/"], #captcha-form') ||
+                        /\/(?:sorry|turing\/)/.test(doc?.URL || '') ) { finish(undefined); return; }
+                    if ( doc?.querySelector(adapter.headingSelector) ) {
+                        if ( searchIdentity(doc.URL, true) !== searchIdentity(url, true) ) {
+                            finish(undefined); return;
+                        }
+                        // Native load completion, not a quiet-network requirement.
+                        if ( doc.readyState === 'complete' || Date.now() >= deadline ) { finish(doc); return; }
+                    }
+                }
+                if ( Date.now() >= deadline ) { finish(undefined); return; }
+                timer = setTimeout(check, 250);
+            };
+            frame.src = url;
+            document.body.append(frame);
+            check();
+        });
+    }
+
+    function appendResultPage(doc) {
+        const root = document.querySelector(adapter.resultRoot) || document.querySelector(adapter.panelRoot);
+        if ( root === null ) { return 0; }
+        const urls = new Set();
+        for ( const heading of document.querySelectorAll(adapter.headingSelector) ) {
+            const anchor = resultAnchor(heading);
+            const url = anchor && resultURL(anchor);
+            if ( url !== undefined ) {
+                urls.add(url.href);
+            }
+        }
+        let added = 0;
+        for ( const heading of doc.querySelectorAll(adapter.headingSelector) ) {
+            const anchor = resultAnchor(heading);
+            const url = anchor && resultURL(anchor);
+            if ( url === undefined ) { continue; }
+            if ( urls.has(url.href) ) { continue; }
+            urls.add(url.href);
+            const bing = adapter.name === 'Bing';
+            const row = document.createElement(bing ? 'li' : 'div');
+            row.className = bing ? 'b_algo queree-appended-result' : 'MjjYud queree-appended-result';
+            const title = document.createElement(bing ? 'h2' : 'h3');
+            title.textContent = resultTitle(heading);
+            const link = document.createElement('a');
+            link.href = url.href;
+            if ( bing ) { link.textContent = title.textContent; title.textContent = ''; title.append(link); }
+            else { link.append(title); }
+            row.append(bing ? title : link);
+            const description = heading.closest(adapter.containerSelector)?.querySelector(adapter.descriptionSelector)?.textContent;
+            if ( description ) {
+                const caption = document.createElement('div');
+                caption.className = bing ? 'b_caption' : 'VwiC3b';
+                const text = document.createElement('p');
+                text.textContent = description;
+                caption.append(text);
+                row.append(caption);
+            }
+            // Copy text and addresses, not remote event handlers or widgets.
+            root.insertBefore(row, root.querySelector(':scope > .b_pag'));
+            added += 1;
+        }
+        return added;
+    }
+
+    function renderPagination() {
+        if ( panel === undefined ) { return; }
+        restorePagination();
+        const saved = JSON.stringify({ source:paginationSource, next:paginationNext,
+            target:paginationTarget, auto:paginationAuto });
+        if ( document.documentElement.getAttribute('data-queree-pagination') !== saved ) {
+            document.documentElement.setAttribute('data-queree-pagination', saved);
+        }
+        const next = paginationNext === undefined ? nextResultPage() : paginationNext;
+        if ( paginationButton === undefined && next === null ) { return; }
+        if ( paginationButton === undefined ) {
+            paginationButton = document.createElement('button');
+            paginationButton.type = 'button';
+            paginationButton.className = 'queree-more-results';
+            panel.append(paginationButton);
+            paginationButton.addEventListener('click', () => {
+                if ( paginationAuto && (running || paginationLoading) ) {
+                    paginationAuto = false;
+                    paginationCancel?.();
+                } else {
+                    paginationTarget = retainedResultCount() + 10;
+                    paginationAuto = true;
+                    maybeLoadMore();
+                }
+                renderPagination();
+            });
+        }
+        paginationButton.hidden = next === null && paginationLoading === false;
+        const text = paginationAuto && (running || paginationLoading) ? 'Stop loading' : 'More results';
+        if ( paginationButton.textContent !== text ) { paginationButton.textContent = text; }
+    }
+
+    async function maybeLoadMore() {
+        restorePagination();
+        if ( enabled === false || document.hidden || running || paginationLoading || paginationAuto === false ||
+            recorded.size === 0 ) { renderPagination(); return; }
+        if ( retainedResultCount() >= paginationTarget ) {
+            renderPagination();
+            return;
+        }
+        const next = paginationNext === undefined ? nextResultPage() : paginationNext;
+        if ( next === null ) { renderPagination(); return; }
+        paginationLoading = true;
+        const currentGeneration = generation;
+        const currentSearch = paginationSource;
+        renderPagination();
+        try {
+            const doc = await loadNextResultPage(next);
+            if ( enabled === false || generation !== currentGeneration ||
+                searchIdentity(location.href, true) !== currentSearch ) { return; }
+            if ( doc === undefined ) {
+                paginationAuto = false;
+                return;
+            }
+            paginationNext = nextResultPage(doc, doc.URL);
+            appendResultPage(doc);
+            scheduleScan();
+        } finally {
+            paginationLoading = false;
+            renderPagination();
+        }
     }
 
     function exclusionCSS(selectors) {
@@ -393,6 +625,7 @@
                 matchedExcludedContainers()[0]?.scrollIntoView({ block: 'center' });
             }
         });
+        renderPagination();
         style = document.createElement('style');
         style.id = 'queree-results-style';
         style.textContent = `
@@ -404,6 +637,8 @@
                 width: 100%; z-index: 2147483647;
             }
             #queree-results-control button { flex: none; margin-left: auto; }
+            #queree-results-control .queree-more-results { margin-left: 0; }
+            .queree-appended-result { margin-block: 1.5em; }
             #queree-results-control .queree-mobile-q {
                 margin-left: 0; color: #17251b; background: #9ed6ad;
                 border: 2px solid #275b36; border-radius: 50%; font-weight: bold;
@@ -595,7 +830,12 @@
         }
         if ( /^https?:$/.test(url.protocol) === false ) { return; }
         url = adapter.resultURL(url);
-        if ( url !== undefined && /^https?:$/.test(url.protocol) ) { return url; }
+        if ( url === undefined || /^https?:$/.test(url.protocol) === false ) { return; }
+        if ( url.hash.includes(':~:') ) {
+            const hash = url.hash.split(':~:', 1)[0];
+            url.hash = hash === '#' ? '' : hash;
+        }
+        return url;
     }
 
     function collect() {
@@ -606,10 +846,6 @@
             if ( processed.has(anchor) ) { continue; }
             const url = resultURL(anchor);
             if ( url === undefined ) { continue; }
-            if ( url.hash.includes(':~:') ) {
-                url.hash = url.hash.split(':~:', 1)[0];
-                if ( url.hash === '#' ) { url.hash = ''; }
-            }
             if ( adapter.isRedirectURL(new URL(anchor.href)) && url.href !== anchor.href ) {
                 anchor.setAttribute('href', url.href);
             }
@@ -862,6 +1098,7 @@
         const items = collect();
         if ( items.length === 0 ) {
             updateStatus();
+            maybeLoadMore();
             if ( recorded.size === 0 && hasResultAnchor() === false ) {
                 scheduleEmptyResult();
             }
@@ -875,6 +1112,7 @@
         const scanGeneration = generation;
         try {
             ensurePanel();
+            renderPagination();
             const pendingSelectors = [];
             const freshItems = [];
             for ( const item of items ) {
@@ -945,6 +1183,7 @@
                     rescan = false;
                     scheduleScan();
                 }
+                maybeLoadMore();
             }
         }
     }
@@ -962,6 +1201,7 @@
         if ( enabled === false ) { return; }
         enabled = false;
         generation += 1;
+        paginationCancel?.();
         clearTimeout(emptyTimer);
         clearTimeout(scanTimer);
         clearTimeout(summaryTimer);
@@ -985,6 +1225,7 @@
         panel?.remove();
         style?.remove();
         panel = status = style = toggle = undefined;
+        paginationButton = undefined;
         mobileQ = mobileHelp = undefined;
         backgroundSettingsCopied = false;
         processed = new WeakSet();
@@ -1114,7 +1355,16 @@
             return;
         }
         if ( message?.what === 'quereeSearchURLChanged' ) {
+            const identity = searchIdentity(location.href, true);
+            if ( identity === sourceSearchIdentity ) { return; }
+            sourceSearchIdentity = identity;
             stop();
+            paginationSource = undefined;
+            paginationNext = undefined;
+            paginationTarget = 10;
+            paginationAuto = true;
+            document.documentElement.removeAttribute('data-queree-pagination');
+            for ( const row of document.querySelectorAll('.queree-appended-result') ) { row.remove(); }
             syncSearchMode();
         }
     }
@@ -1122,6 +1372,7 @@
     window.addEventListener('pageshow', onPageShow);
     document.addEventListener('keydown', onDebugShortcut, true);
     document.addEventListener('visibilitychange', retryMobileInspection);
+    document.addEventListener('visibilitychange', maybeLoadMore);
     browser.runtime.onMessage.addListener(onMessage);
     vAPI.shutdown.add(( ) => {
         shuttingDown = true;
@@ -1129,6 +1380,7 @@
         window.removeEventListener('pageshow', onPageShow);
         document.removeEventListener('keydown', onDebugShortcut, true);
         document.removeEventListener('visibilitychange', retryMobileInspection);
+        document.removeEventListener('visibilitychange', maybeLoadMore);
         browser.runtime.onMessage.removeListener(onMessage);
     });
 
