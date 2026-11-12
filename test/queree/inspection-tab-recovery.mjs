@@ -116,7 +116,7 @@ const lifecycle = vm.createContext({
     µb: { hiddenSettings: {} },
     console: { error: (...args) => cleanupWarnings.push(args) },
     mobileTabs: { android: false },
-    inspectionTabs: ownedTabs,
+    inspectionTabs: ownedTabs, inspectionPopups: new Set(),
     sourceLocations,
     browser: { tabs: {
         remove: async id => {

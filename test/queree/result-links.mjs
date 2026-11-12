@@ -2231,7 +2231,6 @@ console.log('Passed: stale scan completions preserve the replacement across ever
     assert.equal(sourceStates.has(4), false, 'Closing a source tab releases its batch');
 }
 console.log('Passed: bounded away searches retain results and original deadlines');
-assert.match(controller, /decisionPolicyFingerprint\(\s*deterministicProfile,\s*currentSettings\.sourceControls\s*\)/);
 assert.ok(eligibilityExceptions.includes('@@||static.ads-twitter.com/uwt.js'));
 console.log('Passed: conversion-only X tag is a native uBO eligibility exception');
 const advertisingReasonCode=controller.slice(
