@@ -1,13 +1,14 @@
 /* globals Buffer, process */
 
-import { execFileSync, spawn } from 'node:child_process';
 import {
+    clickElement,
     execute,
     extensionUUID,
     navigate,
     sleep,
     webdriverRequest,
 } from '../../tools/queree-webdriver.mjs';
+import { execFileSync, spawn } from 'node:child_process';
 import {
     mkdtemp,
     readFile,
@@ -1175,9 +1176,13 @@ async function runMalwareMode(endpoint, session, extensionURL, origin) {
         fresh[0].reasons?.[0]?.kind === 'malware',
     `A fresh inspection bypassed the malware check: ${JSON.stringify(fresh)}`);
     assert(malwareVisits.get('/malware/cache') === cacheVisits, 'Replay or fresh malware check opened the page');
-    const state = await readInspectionState(endpoint, session, extensionURL, [ ...excludedURLs, ...allowedURLs ]);
+    const historyURLs = [ ...excludedURLs, ...allowedURLs ];
+    const state = await readInspectionState(endpoint, session, extensionURL, historyURLs);
+    // An uncommitted redirect source is deliberately not eligible for history deletion.
+    const historyClean = state.visits.every((count, index) => count === 0 ||
+        (historyURLs[index] === `${origin}/malware/redirect` && count === 1));
     assert(state.inspectionTabs === 0 && state.containers === 0 && state.owned === 0 &&
-        state.cookies === 0 && state.scriptletRegistrations === 0 && state.visits.every(count => count === 0),
+        state.cookies === 0 && state.scriptletRegistrations === 0 && historyClean,
     `Malware fixture leaked inspection resources: ${JSON.stringify(state)}`);
     console.log(JSON.stringify({ passed: true, malware: { profile, exclusions, social, allowed, accepted, fresh, cleanup: state } }, null, 2));
 }
@@ -1294,7 +1299,7 @@ async function runPersonalMode(endpoint, session, extensionURL, origin) {
     const hidden = await settled(2);
     assert(hidden.ad && hidden.clean && adVisits === 0 && cachePageVisits === 0,
         `Personal hide opened pages: ${JSON.stringify({hidden,adVisits,cachePageVisits})}`);
-    await execute(endpoint, session, `document.querySelector('#queree-results-control button').click();`);
+    await clickElement(endpoint, session, '#queree-results-control button');
     const marker = await waitForValue(endpoint, session,
         `return getComputedStyle(document.querySelector('#ad-result'), '::before').content`,
         value => value.includes('Garden') && value.includes('notes'));
@@ -1393,11 +1398,11 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
             }] });
             await waitForValue(endpoint, session, title, value => value === expected);
         }
-        await execute(endpoint, session, `document.querySelector('.queree-more-results').click();`);
+        await clickElement(endpoint, session, '.queree-more-results');
         await waitForValue(endpoint, session, stateScript, state => state.frames === 1 && state.button === 'Stop loading');
-        await execute(endpoint, session, `document.querySelector('.queree-more-results').click();`);
+        await clickElement(endpoint, session, '.queree-more-results');
         const stopped = await waitForValue(endpoint, session, stateScript, state => state.frames === 0 && state.good === 10 && state.button === 'More results');
-        await execute(endpoint, session, `document.querySelector('.queree-more-results').click();`);
+        await clickElement(endpoint, session, '.queree-more-results');
         const more = await waitForValue(endpoint, session, stateScript,
             state => state.good === 20 && state.status === '4 excluded, 1 unresolved' && state.frames === 0 && state.hidden === true, 30000);
         results.push({engine,first,appearance,debugGesture:true,stopped,more});
@@ -1871,13 +1876,13 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
     }) || exclusionRequests.length !== reportsBefore ) {
         throw new Error(`Single-domain contribution boundary failed: ${JSON.stringify({ contributions, exclusionRequests })}`);
     }
-    await execute(endpoint, session, `document.querySelector('#queree-results-control button').click();`);
+    await clickElement(endpoint, session, '#queree-results-control button');
     const shown = await waitForValue(endpoint, session, stateScript, state =>
         state.results.every(result => result.hidden === false) &&
         state.results[2].label === 'Not single-domain' &&
         state.results[3].label === 'Single-domain unconfirmed'
     );
-    await execute(endpoint, session, `document.querySelector('#queree-results-control button').click();`);
+    await clickElement(endpoint, session, '#queree-results-control button');
     await waitForValue(endpoint, session, stateScript, state =>
         state.results[2].hidden && state.results[3].hidden
     );
@@ -1966,9 +1971,7 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
     if ( adVisits !== 1 ) {
         throw new Error(`Repeated URL was inspected ${adVisits} times`);
     }
-    await execute(endpoint, session,
-        `document.querySelector('#queree-results-control button').click();`
-    );
+    await clickElement(endpoint, session, '#queree-results-control button');
     cosmetic.shown = await waitForValue(
         endpoint,
         session,
@@ -1986,8 +1989,8 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         session,
         `return getComputedStyle(document.querySelector('#clean-result'), '::before').content;`
     );
+    await clickElement(endpoint, session, '#queree-results-control button');
     await execute(endpoint, session, `
-        document.querySelector('#queree-results-control button').click();
         document.querySelector('#search').append(document.createElement('i'));
     `);
     cosmetic.hiddenAgain = await waitForValue(
@@ -2023,7 +2026,7 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         await navigate(endpoint, session, `${origin}/search?cached=1`);
         await waitForResults(endpoint, session);
         if ( adVisits !== 1 ) { throw new Error(`Cached ad was revisited ${adVisits} times`); }
-        await execute(endpoint, session, `document.querySelector('#queree-results-control button').click();`);
+        await clickElement(endpoint, session, '#queree-results-control button');
         const cachedMarker = await waitForValue(endpoint, session,
             `return getComputedStyle(document.querySelector('#ad-result'), '::before').content;`,
             value => value.includes('Advertising'));
@@ -2032,7 +2035,7 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         if ( bing.bingHidden !== true || bing.bingPrefixHidden !== false || bing.bingDirectHidden !== true ) {
             throw new Error(`Bing result hiding failed: ${JSON.stringify(bing)}`);
         }
-        await execute(endpoint, session, `document.querySelector('#queree-results-control button').click();`);
+        await clickElement(endpoint, session, '#queree-results-control button');
         const bingMarker = await waitForValue(endpoint, session,
             `return getComputedStyle(document.querySelector('#bing-result'), '::before').content;`,
             value => value.includes('Advertising'));
@@ -2402,7 +2405,7 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         communityDisabled.status !== '2 excluded, 0 unresolved' || communityDisabled.unresolved !== 0 ) {
         throw new Error(`Community control did not hide both results: ${JSON.stringify(communityDisabled)}`);
     }
-    await execute(endpoint, session, `document.querySelector('#queree-results-control button').click();`);
+    await clickElement(endpoint, session, '#queree-results-control button');
     communityDisabled.markers = await waitForValue(endpoint, session, `
         return ['plain', 'ad'].map(kind =>
             getComputedStyle(document.querySelector('#community-' + kind), '::before').content

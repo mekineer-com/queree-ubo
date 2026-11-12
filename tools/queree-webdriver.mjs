@@ -39,3 +39,11 @@ export function execute(endpoint, session, script) {
         args: [],
     });
 }
+
+export async function clickElement(endpoint, session, selector) {
+    const element = await webdriverRequest(endpoint, `/session/${session}/element`, {
+        using: 'css selector', value: selector,
+    });
+    const id = element['element-6066-11e4-a52e-4f735466cecf'];
+    return webdriverRequest(endpoint, `/session/${session}/element/${id}/click`, {});
+}
