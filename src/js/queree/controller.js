@@ -1412,12 +1412,12 @@ function contextDetails(fctxt) {
     };
 }
 
-function advertisingReason(fctxt, match) {
+function advertisingReason(fctxt, match, url = fctxt.url) {
     return {
         kind: 'advertising',
         list: profileId,
         rule: match.raw,
-        request_url: fctxt.url,
+        request_url: url,
         request_type: fctxt.type,
     };
 }
@@ -1520,7 +1520,7 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
     }
     if ( match?.result === 1 ) {
         if ( current === false ) { return { cancel: true }; }
-        return cancelAdvertisingRequest(job, fctxt, match);
+        return cancelAdvertisingRequest(job, fctxt, match, replay ? details.url : fctxt.url);
     }
     if ( details.aliasURL === undefined && match?.redirectURL !== undefined ) {
         return { redirectUrl: match.redirectURL };
@@ -1686,8 +1686,8 @@ function requestFromDestination(job, fctxt, details) {
     return url === undefined || job.documentURLs.has(url.split('#', 1)[0]);
 }
 
-function cancelAdvertisingRequest(job, fctxt, match) {
-    finish(job, exclusionRecord(job, [ advertisingReason(fctxt, match) ]));
+function cancelAdvertisingRequest(job, fctxt, match, url = fctxt.url) {
+    finish(job, exclusionRecord(job, [ advertisingReason(fctxt, match, url) ]));
     return { cancel: true };
 }
 

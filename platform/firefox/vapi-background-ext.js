@@ -185,7 +185,7 @@ vAPI.Net = class extends vAPI.Net {
             return this.onAfterDNSResolution(hn, details, dnsEntry);
         }
         if ( skipDNS(details.proxyInfo) ) { return; }
-        if ( this.dnsShouldResolve(hn) === false ) { return; }
+        if ( this.dnsShouldResolve(hn, details) === false ) { return; }
         const promise = dnsEntry || this.dnsResolve(hn, details);
         return promise.then(( ) => this.onAfterDNSResolution(hn, details));
     }
@@ -196,7 +196,7 @@ vAPI.Net = class extends vAPI.Net {
             if ( isResolvedObject(dnsEntry) === false ) { return; }
         }
         let proceed = false;
-        if ( dnsEntry.cname && this.cnameUncloakEnabled ) {
+        if ( this.cnameUncloakEnabled || details.quereeContext !== undefined ) {
             const newURL = this.uncloakURL(hn, dnsEntry, details);
             if ( newURL ) {
                 details.aliasURL = details.url;
@@ -216,6 +216,8 @@ vAPI.Net = class extends vAPI.Net {
     dnsToCache(hn, record, details) {
         const dnsEntry = { hn, until: Date.now() + this.dnsCacheTTL * 1000 };
         if ( record ) {
+            // Quer.ee's fixed profiles also need aliases suppressed by user settings.
+            if ( record.canonicalName !== hn ) { dnsEntry.canonicalName = record.canonicalName; }
             const cname = this.cnameFromRecord(hn, record, details);
             if ( cname ) { dnsEntry.cname = cname; }
             const ip = this.ipFromRecord(record);
@@ -261,8 +263,8 @@ vAPI.Net = class extends vAPI.Net {
         }
     }
 
-    dnsShouldResolve(hn) {
-        if ( this.dnsResolveEnabled === false ) { return false; }
+    dnsShouldResolve(hn, details) {
+        if ( this.dnsResolveEnabled === false && details.quereeContext === undefined ) { return false; }
         if ( hn === '' ) { return false; }
         const c0 = hn.charCodeAt(0);
         if ( c0 === 0x5B /* [ */ ) { return false; }
@@ -297,12 +299,15 @@ vAPI.Net = class extends vAPI.Net {
     }
 
     uncloakURL(hn, dnsEntry, details) {
+        const inspection = details.quereeContext !== undefined;
+        const cname = inspection ? dnsEntry.canonicalName : dnsEntry.cname;
+        if ( cname === undefined ) { return; }
         const hnBeg = details.url.indexOf(hn);
         if ( hnBeg === -1 ) { return; }
         const oldURL = details.url;
-        const newURL = oldURL.slice(0, hnBeg) + dnsEntry.cname;
+        const newURL = oldURL.slice(0, hnBeg) + cname;
         const hnEnd = hnBeg + hn.length;
-        if ( this.cnameReplayFullURL ) {
+        if ( inspection || this.cnameReplayFullURL ) {
             return newURL + oldURL.slice(hnEnd);
         }
         const pathBeg = oldURL.indexOf('/', hnEnd);

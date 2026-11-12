@@ -104,7 +104,6 @@ function harness(options = {}) {
         section(controller, 'function resetDestination(', 'function cancelJobs('),
         section(traffic, 'function onBeforeRequest(', 'function onBeforeRootFrameRequest('),
         'const net = new vAPI.Net();',
-        'net.cnameIgnoreRootDocument = false;',
         'net.setSuspendableListener(onBeforeRequest);',
         '({ net, inspectionRequestFinished });',
     ].join('\n').replace(/^export /gm, ''), {
@@ -163,7 +162,9 @@ for ( const type of [ 'main_frame', 'script', 'sub_frame' ] ) {
             const { job, state } = h;
             assert.equal(state.matches.length, cname || cached === false ? 2 : 1);
             assert.equal(state.resolutions.length, cached ? 0 : 1);
-            assert.equal(state.matches.at(-1).url, cname ? `https://${aliasHost}/` : originalURL);
+            const canonicalURL = new URL(originalURL);
+            canonicalURL.hostname = aliasHost;
+            assert.equal(state.matches.at(-1).url, cname ? canonicalURL.href : originalURL);
             assert.equal(state.matches.at(-1).ipaddress, ip);
             assert.equal(state.matches.at(-1).originURL, originFromURI(pageURL));
             assert.equal(state.matches.at(-1).tabOriginURL, originFromURI(pageURL));
@@ -200,7 +201,9 @@ for ( const cname of [ false, true ] ) {
             if ( cached ) { h.cache(details, dnsRecord(cname)); }
             assert.equal((await h.dispatch(details)).cancel, true);
             assert.equal(h.state.finishes.length, 1);
-            assert.equal(h.state.finishes[0].reasons[0].request_url, originalURL);
+            const canonicalURL = new URL(originalURL);
+            canonicalURL.hostname = aliasHost;
+            assert.equal(h.state.finishes[0].reasons[0].request_url, cname ? canonicalURL.href : originalURL);
             assert.equal(h.job.navigationId, type === 'main_frame' ? 1 : 0);
             assert.deepEqual(h.state.ordinary, []);
         }
@@ -214,7 +217,7 @@ for ( const cached of [ false, true ] ) {
     if ( cached ) { excepted.cache(details, dnsRecord(true)); }
     assert.equal(await excepted.dispatch(details), undefined,
         'Safe advertising exceptions allow native DNS replay instead of an early explicit return');
-    assert.equal(excepted.state.malwareMatches.at(-1).url, `https://${aliasHost}/`);
+    assert.equal(excepted.state.malwareMatches.at(-1).url, `https://${aliasHost}/asset?q=1`);
     assert.equal(excepted.state.malwareMatches.at(-1).ipaddress, ip);
     assert.equal(excepted.state.resolutions.length, cached ? 0 : 1);
     assert.equal(excepted.job.requests.size, 1);
@@ -224,6 +227,30 @@ for ( const cached of [ false, true ] ) {
 const rootException = harness({ record: dnsRecord(true), match: () => ({ result: 2 }) });
 assert.equal(await rootException.dispatch(request()), undefined);
 assert.equal(rootException.state.matches.length, 2);
+
+for ( const cached of [ false, true ] ) {
+    const h = harness({ record: dnsRecord(true), match: details => ({
+        result: Number(details.url === `https://${aliasHost}/article?keep=1`), raw: 'path-specific-alias-rule',
+    }) });
+    h.net.cnameUncloakEnabled = false;
+    h.net.dnsResolveEnabled = false;
+    h.net.cnameIgnoreList = /^./;
+    const details = request();
+    if ( cached ) { h.cache(details, dnsRecord(true)); }
+    assert.equal((await h.dispatch(details)).cancel, true,
+        'Quer.ee uses full aliases independently of ordinary DNS and CNAME preferences');
+    assert.equal(h.state.finishes[0].reasons[0].request_url, `https://${aliasHost}/article?keep=1`);
+    assert.equal(h.state.resolutions.length, cached ? 0 : 1,
+        'A cache primed with an ordinary ignored alias needs no duplicate lookup');
+}
+{
+    const h = harness({ ordinary: true });
+    h.net.dnsResolveEnabled = false;
+    h.net.cnameUncloakEnabled = false;
+    await h.dispatch(request('script'));
+    assert.equal(h.state.resolutions.length, 0, 'Ordinary requests still honor disabled DNS resolution');
+    assert.equal(h.state.ordinary.length, 2);
+}
 
 for ( const cname of [ false, true ] ) {
     for ( const cached of [ false, true ] ) {
