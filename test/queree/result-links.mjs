@@ -4032,7 +4032,7 @@ const safetyExclusions = vm.runInNewContext(sourceCode + ';safetyExclusionReason
     listedDomainReasons, adultDomainLists: adultLists,
     scamDomainLists: domainIndexData.categories.scam_domain,
 });
-const safetyPrepareStart = controller.indexOf('items.map(async rawItem => {', controller.indexOf('const prepared ='));
+const safetyPrepareStart = controller.indexOf('items.map(async rawItem => {', controller.indexOf('const listed ='));
 const safetyPrepareEnd = controller.indexOf('\n    }));', safetyPrepareStart);
 const safetyPrepareCode = controller.slice(safetyPrepareStart + 'items.map('.length,
     safetyPrepareEnd + '\n    }'.length);
@@ -4057,7 +4057,7 @@ for ( const [ url, kind ] of [
         assert.equal(prepared.decision.verdict, 'exclude');
         assert.equal(prepared.decision.reasons[0].kind, kind,
             'Cached shopping/ad decisions cannot replace current mandatory safety');
-        assert.equal(prepared.decision.cached === true, verdict === 'exclude');
+        assert.equal(prepared.decision.cached, undefined);
         assert.equal(prepared.cacheDecision, true, 'Safety caches even with contribution disabled');
     }
 }
