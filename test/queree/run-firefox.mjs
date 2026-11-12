@@ -1366,11 +1366,16 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
         quereePersonalCategories: [ ...socialFixtureCategories,
             { name: 'Skip', enabled: false, entries: ['blocked.localhost/*'] } ],
     } });
+    // First-install UI can select another tab; this test exercises the visible search.
+    await execute(endpoint, session,
+        `return browser.tabs.getCurrent().then(tab => browser.tabs.update(tab.id, {active:true}));`);
     const stateScript = `return {
         status:document.querySelector('#queree-results-control span')?.textContent || '',
         button:document.querySelector('.queree-more-results')?.textContent || '',
         hidden:document.querySelector('.queree-more-results')?.hidden,
         frames:document.querySelectorAll('iframe').length,
+        visible:!document.hidden,
+        paging:document.documentElement.getAttribute('data-queree-pagination'),
         good:Array.from(document.querySelectorAll('h3,h2')).filter(h=>
             h.closest('a')?.href.includes('community.localhost') || h.querySelector('a')?.href.includes('community.localhost')).length,
     };`;
