@@ -1043,7 +1043,8 @@ export async function inspectResults(
 ) {
     if ( inspectionTabs.has(sourceTabId) ) { return []; }
     recoverInspectionTabs();
-    const admission = { kind: 'source_changed' };
+    const admission = sourceAdmissions.get(sourceTabId) || { kind: 'source_changed', pending: 0 };
+    admission.pending += 1;
     sourceAdmissions.set(sourceTabId, admission);
     let sourceTab;
     let currentSettings;
@@ -1068,35 +1069,43 @@ export async function inspectResults(
         if ( currentSettings.enabled === false ) { return []; }
         setInspectionHistoryEnabled(currentSettings.cleanHistory);
     } finally {
-        if ( sourceAdmissions.get(sourceTabId) === admission ) {
+        admission.pending -= 1;
+        if ( admission.pending === 0 && sourceAdmissions.get(sourceTabId) === admission ) {
             sourceAdmissions.delete(sourceTabId);
         }
     }
     const pageURL = searchPageURL(sourceTab.url);
     const previous = sourceStates.get(sourceTabId);
-    if (
-        typeof batchId === 'string' && previous?.batchId === batchId &&
-        previous.pageURL === pageURL &&
+    const sameSearch = previous?.pageURL === pageURL &&
         previous.policyGeneration === policyGeneration &&
-        previous.malwareGeneration === getMalwareGeneration()
-    ) {
-        return previous.promise;
+        previous.malwareGeneration === getMalwareGeneration();
+    if ( typeof batchId === 'string' && sameSearch ) {
+        if ( previous.batchId === batchId ) { return previous.promise; }
+        const pending = previous.batches.get(batchId);
+        if ( pending !== undefined ) { return pending; }
     }
-    cancelSource(sourceTabId, 'source_changed');
-    const source = {
-        generation: 0, pageURL, batchId, policyGeneration, pending: true,
-        malwareGeneration: getMalwareGeneration(),
-    };
-    sourceStates.set(sourceTabId, source);
+    let source = previous;
+    if ( sameSearch === false || previous.pending === false ) {
+        cancelSourceWork(sourceTabId, 'source_changed');
+        source = {
+            generation: 0, pageURL, policyGeneration,
+            malwareGeneration: getMalwareGeneration(), batches: new Map(),
+        };
+        sourceStates.set(sourceTabId, source);
+    }
+    source.batchId = batchId;
+    source.pending = true;
     source.promise = inspectBatch(sourceTab, items, batchId, source, currentSettings)
         .catch(reason => items.map(item => record(item, 'unresolved', [ {
             kind: 'inspection_failed', detail: String(reason),
         } ])))
         .then(results => results.map(result => personalDisplayRecord(result, currentSettings.personalCategories)))
         .finally(( ) => {
-            source.pending = false;
+            source.batches.delete(batchId);
+            source.pending = source.batches.size !== 0;
             releaseIdleProfile();
         });
+    source.batches.set(batchId, source.promise);
     return source.promise;
 }
 
@@ -1804,6 +1813,10 @@ function cancelSource(tabId, kind = 'source_closed', detail = '') {
         admission.kind = kind;
         sourceAdmissions.delete(tabId);
     }
+    cancelSourceWork(tabId, kind, detail);
+}
+
+function cancelSourceWork(tabId, kind, detail = '') {
     const source = sourceStates.get(tabId);
     if ( source !== undefined ) {
         clearTimeout(source.navigationTimer);
@@ -1910,6 +1923,7 @@ async function notifyEnabledChanged(enabled, sourceControlsChanged = false) {
             excludeCrossSiteTracking: µb.userSettings.quereeExcludeCrossSiteTracking === true,
             excludeShoppingSignals: µb.userSettings.quereeExcludeShoppingSignals === true,
             keepUnresolvedTabs: µb.hiddenSettings.quereeKeepUnresolvedTabs === true,
+            simultaneousInspections: settings().simultaneousInspections,
             personalCategories: µb.userSettings.quereePersonalCategories,
         }).catch(( ) => { });
     }
@@ -2067,7 +2081,8 @@ browser.storage.onChanged.addListener((changes, area) => {
     if ( changes.quereeEnabled !== undefined || changes.quereeRequireSingleDomain !== undefined ||
         changes.quereeExcludeAdvertisingSignals !== undefined ||
         changes.quereeExcludeCrossSiteTracking !== undefined ||
-        changes.quereeExcludeShoppingSignals !== undefined || sourceControlsChanged ) {
+        changes.quereeExcludeShoppingSignals !== undefined ||
+        changes.quereeSimultaneousInspections !== undefined || sourceControlsChanged ) {
         const enabled = changes.quereeEnabled !== undefined
             ? changes.quereeEnabled.newValue !== false
             : µb.userSettings.quereeEnabled === true;

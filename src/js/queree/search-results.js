@@ -31,6 +31,7 @@
     let excludeShoppingSignals = true;
     let keepUnresolvedTabs = false;
     let personalCategories;
+    let simultaneousInspections = 6;
     let paginationTarget = 10;
     let paginationAuto = true;
     let paginationComplete = false;
@@ -40,6 +41,7 @@
     let paginationButton;
     let paginationSource;
     let generation = 0;
+    let batchSequence = 0;
     let restoreGeneration = 0;
     let settingsGeneration = 0;
     let running = false;
@@ -66,7 +68,7 @@
     let emptyTimer;
     let emptyStartedAt;
     let emptyStored = false;
-    let activeBatchId;
+    const activeBatches = new Set();
     const activeItems = new Map();
     const sourceSettleDelay = 5000;
     const unknownSourceDeadline = 120000;
@@ -314,19 +316,24 @@
         paginationComplete = saved.complete === true;
     }
 
-    function retainedResultCount() {
+    function resultCounts() {
         const retained = new Set();
+        const pending = new Set();
         for ( const heading of document.querySelectorAll(adapter.headingSelector) ) {
             const anchor = resultAnchor(heading);
             if ( anchor === undefined ) { continue; }
             const url = resultURL(anchor);
             if ( url === undefined ) { continue; }
             const decision = recorded.get(url.href);
-            if ( decision === undefined || decision.verdict === 'unresolved' ||
-                hiddenBySettings(decision) ) { continue; }
+            if ( decision === undefined ||
+                (needsSingleDomainMeasurement(decision) && decision.cached === true) ) {
+                pending.add(url.href);
+                continue;
+            }
+            if ( decision.verdict === 'unresolved' || hiddenBySettings(decision) ) { continue; }
             retained.add(url.href);
         }
-        return retained.size;
+        return { retained: retained.size, pending: pending.size };
     }
 
     function loadNextResultPage(url) {
@@ -457,7 +464,7 @@
                     paginationAuto = false;
                     paginationCancel?.();
                 } else {
-                    paginationTarget = retainedResultCount() + 10;
+                    paginationTarget = resultCounts().retained + 10;
                     paginationAuto = true;
                     paginationComplete = false;
                     maybeLoadMore();
@@ -474,13 +481,17 @@
 
     async function maybeLoadMore() {
         restorePagination();
-        if ( enabled === false || document.hidden || running || paginationLoading || paginationAuto === false || paginationComplete ||
+        if ( enabled === false || document.hidden || paginationAuto === false || paginationComplete ||
             recorded.size === 0 ) { renderPagination(); return; }
-        if ( retainedResultCount() >= paginationTarget ) {
+        const counts = resultCounts();
+        if ( counts.retained >= paginationTarget ) {
             paginationComplete = true;
+            paginationCancel?.();
             renderPagination();
             return;
         }
+        // Refill before the last slow page finishes, without running pages ahead of the queue.
+        if ( paginationLoading || counts.pending >= simultaneousInspections ) { renderPagination(); return; }
         const next = paginationNext === undefined ? nextResultPage() : paginationNext;
         if ( next === null ) { renderPagination(); return; }
         paginationLoading = true;
@@ -492,10 +503,10 @@
             if ( enabled === false || generation !== currentGeneration ||
                 searchIdentity(location.href, true) !== currentSearch ) { return; }
             if ( doc === undefined ) {
-                if ( paginationAuto ) {
+                if ( paginationAuto && paginationComplete === false ) {
                     paginationButton.dataset.problem = 'Next page unavailable. Retry';
                 }
-                paginationAuto = false;
+                if ( paginationComplete === false ) { paginationAuto = false; }
                 return;
             }
             delete paginationButton.dataset.problem;
@@ -829,7 +840,7 @@
         const text = hidingUnavailable || presentationFailed
             ? `Result hiding unavailable, ${unresolved} unresolved`
             : `${excluded.length} excluded, ${unresolved} unresolved`;
-        const summary = activeBatchId !== undefined
+        const summary = activeBatches.size !== 0
             ? `${text} (still checking)` : text;
         if ( status.textContent !== summary ) { status.textContent = summary; }
     }
@@ -860,7 +871,8 @@
     function startProgress(items) {
         stopProgress();
         progressCompleted = recorded.size;
-        progressTotal = new Set([ ...recorded.keys(), ...items.map(item => item.url) ]).size;
+        progressTotal = new Set([ ...recorded.keys(), ...Array.from(activeItems.values(), item => item.url),
+            ...items.map(item => item.url) ]).size;
         progressDots = 0;
         // A quick cache reply can finish before the first visible tick.
         progressTimer = setTimeout(animateProgress, 400);
@@ -1167,22 +1179,10 @@
             return;
         }
         if ( panel?.isConnected === false ) { ensurePanel(); }
-        if ( running ) {
-            rescan = true;
-            if ( requireSingleDomain ) {
-                const pendingSelectors = [];
-                for ( const item of collect() ) {
-                    processed.delete(item.anchor);
-                    apply(item, recorded.get(item.url), pendingSelectors);
-                }
-                await addExclusionSelectors(pendingSelectors);
-            }
-            return;
-        }
         const sourceURL = location.href;
         const items = collect();
         if ( items.length === 0 ) {
-            updateStatus();
+            if ( running === false ) { updateStatus(); }
             maybeLoadMore();
             if ( recorded.size === 0 && hasResultAnchor() === false ) {
                 scheduleEmptyResult();
@@ -1195,25 +1195,30 @@
         emptyStored = false;
         running = true;
         const scanGeneration = generation;
+        const batchId = `${scanGeneration}-${Date.now()}-${++batchSequence}`;
+        activeBatches.add(batchId);
+        const freshItems = [];
         try {
             ensurePanel();
             renderPagination();
             const pendingSelectors = [];
-            const freshItems = [];
+            const inspecting = new Set(Array.from(activeItems.values(), item => item.url));
             for ( const item of items ) {
                 const decision = recorded.get(item.url);
                 if ( decision === undefined || (needsSingleDomainMeasurement(decision) && decision.cached === true) ) {
-                    freshItems.push(item);
+                    if ( inspecting.has(item.url) ) {
+                        processed.delete(item.anchor);
+                        rescan = true;
+                    } else {
+                        freshItems.push(item);
+                    }
                 }
                 apply(item, decision, pendingSelectors);
             }
+            for ( const item of freshItems ) { activeItems.set(item.id, item); }
             await addExclusionSelectors(pendingSelectors);
             if ( enabled === false || generation !== scanGeneration ) { return; }
             if ( freshItems.length === 0 ) { return; }
-            const batchId = `${scanGeneration}-${Date.now()}`;
-            activeBatchId = batchId;
-            activeItems.clear();
-            for ( const item of freshItems ) { activeItems.set(item.id, item); }
             startProgress(freshItems);
             let decisions;
             let replyError = 'Background returned no decision';
@@ -1257,13 +1262,13 @@
             else { await addExclusionSelectors(pendingSelectors); }
         } finally {
             if ( generation === scanGeneration ) {
-                stopProgress();
-                activeBatchId = undefined;
-                activeItems.clear();
-                running = false;
-                holdStatusSummary();
+                activeBatches.delete(batchId);
+                for ( const item of freshItems ) { activeItems.delete(item.id); }
+                running = activeBatches.size !== 0;
+                if ( running === false ) { stopProgress(); }
+                if ( freshItems.length !== 0 || running === false ) { holdStatusSummary(); }
                 if ( mobileInspection.background === 'waiting' ) { retryMobileInspection(); }
-                if ( rescan ) {
+                if ( rescan && running === false ) {
                     rescan = false;
                     scheduleScan();
                 }
@@ -1305,7 +1310,7 @@
         exclusionStylesheets.clear();
         recorded.clear();
         activeItems.clear();
-        activeBatchId = undefined;
+        activeBatches.clear();
         panel?.remove();
         style?.remove();
         panel = status = style = toggle = undefined;
@@ -1403,7 +1408,7 @@
             return;
         }
         if ( message?.what === 'quereeInspectionProgress' ) {
-            if ( running && message.batchId === activeBatchId ) {
+            if ( running && activeBatches.has(message.batchId) ) {
                 const decision = message.decision;
                 const item = activeItems.get(decision?.id);
                 if (
@@ -1413,6 +1418,7 @@
                     if ( rememberDecision(item, decision) ) {
                         refreshCharacteristic(false);
                         updateProgress();
+                        maybeLoadMore();
                         return;
                     }
                     const pendingSelectors = [];
@@ -1420,6 +1426,7 @@
                     addExclusionSelectors(pendingSelectors).catch(( ) => { });
                 }
                 updateProgress();
+                maybeLoadMore();
             }
             return;
         }
@@ -1429,6 +1436,7 @@
             const nextCategories = JSON.stringify(message.personalCategories);
             const categoriesChanged = personalCategories !== undefined && nextCategories !== personalCategories;
             personalCategories = nextCategories;
+            simultaneousInspections = message.simultaneousInspections ?? simultaneousInspections;
             settingEnabled = message.enabled === true;
             keepUnresolvedTabs = message.keepUnresolvedTabs === true;
             renderInspectionDebugMode();
@@ -1447,6 +1455,7 @@
             if ( (categoriesChanged || message.sourceControlsChanged === true) && wasEnabled ) { stop(); }
             syncSearchMode();
             if ( changed && wasEnabled && enabled ) { refreshCharacteristic(); }
+            maybeLoadMore();
             return;
         }
         if ( message?.what === 'quereeSearchURLChanged' ) {

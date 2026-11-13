@@ -105,7 +105,8 @@ function fixture(engine = 'Google', previous) {
     let now = 0;
     const state = {
         URL, TextDecoder, Uint8Array, atob, location, Date: { now: () => now },
-        enabled: true, running: false, generation: 1, processed: new WeakMap(),
+        enabled: true, running: false, generation: 1, simultaneousInspections: 6, processed: new WeakMap(),
+        activeBatches: new Set(),
         paginationTarget: 10, paginationAuto: true, paginationComplete: false, paginationLoading: false,
         paginationNext: undefined, paginationCancel: undefined, paginationButton: undefined,
         paginationSource: undefined,
@@ -134,7 +135,7 @@ function fixture(engine = 'Google', previous) {
     };
     const names = [ 'searchEngineAdapter', 'resultAnchor', 'resultContent', 'resultURL', 'resultTitle',
         'reasonApplies', 'excludedBySettings', 'hiddenBySettings', 'searchIdentity', 'nextResultURL', 'nextResultPage',
-        'restorePagination', 'retainedResultCount',
+        'restorePagination', 'resultCounts', 'needsSingleDomainMeasurement',
         'loadNextResultPage', 'appendResultPage', 'renderPagination', 'maybeLoadMore', 'collect' ];
     const api = vm.runInNewContext(names.map(helper).join('\n') +
         '\nlet adapter = searchEngineAdapter(location.hostname, location.pathname);' +
@@ -181,7 +182,7 @@ function presentation(f) {
     const timers = new Map();
     const swaps = [];
     Object.assign(f.state, f.api, {
-        mobileInspection: {}, activeItems: new Map(), activeBatchId: 'batch', shuttingDown: false,
+        mobileInspection: {}, activeItems: new Map(), activeBatches: new Set(['batch']), shuttingDown: false,
         emptyStored: false, hidingUnavailable: false, excludedVisible: false,
         stylesheetOperationsPending: 0, selectorReasons: new Map(), toggle: undefined,
         status: element('span', 'Restoring results'), summaryTimer: undefined, summaryHoldDuration: 2000,
@@ -245,7 +246,7 @@ test('Finished ad, tracking and shopping findings stay finished when their displ
         p.apply(item, { verdict: 'candidate' }, []);
         assert.equal(item.heading.querySelector('.queree-characteristic'), null);
     }
-    assert.equal(f.api.retainedResultCount(), 3);
+    assert.equal(f.api.resultCounts().retained, 3);
     p.updateStatus();
     assert.equal(f.state.status.textContent, '0 excluded, 0 unresolved (still checking)');
     f.result('https://personal.example/unresolved');
@@ -297,7 +298,7 @@ test('Shopping negatives avoid rebuilds; changed exclusions preserve labels with
     assert.equal(f.state.panel, panel);
 
     p.stopProgress();
-    Object.assign(f.state, { running: false, activeBatchId: undefined });
+    Object.assign(f.state, { running: false, activeBatches: new Set() });
     p.holdStatusSummary();
     f.result('https://personal.example/later');
     const later = f.api.collect().filter(item => f.state.recorded.has(item.url) === false);
@@ -375,7 +376,7 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         f.state.recorded.set('https://shop.example/shorts', {
             verdict: 'exclude', reasons: [ { kind: 'advertising' } ],
         });
-        assert.equal(f.api.retainedResultCount(), 0);
+        assert.equal(f.api.resultCounts().retained, 0);
         assert.equal(f.api.nextResultPage(), clean.href);
         const loading = f.api.maybeLoadMore();
         assert.equal(f.frames.length, 1, 'Follow the native next link despite zero retained results');
@@ -463,7 +464,7 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         f.state.recorded.set(items[0].url, { verdict: 'candidate' });
         f.state.recorded.set(items[1].url, { verdict: 'candidate' });
         f.result('https://personal.example/article#chapter:~:text=duplicate');
-        assert.equal(f.api.retainedResultCount(), 2, 'Counting and collection use the same normalized keys');
+        assert.equal(f.api.resultCounts().retained, 2, 'Counting and collection use the same normalized keys');
     });
 }
 
@@ -499,7 +500,7 @@ test('Bing News reuses collection and card copying without matching regular Bing
     assert.equal(f.api.nextResultPage(), null, 'Do not invent paging when Bing provides no next link');
     f.state.recorded.set(items[0].url, { verdict: 'exclude' });
     f.state.recorded.set(items[1].url, { verdict: 'candidate' });
-    assert.equal(f.api.retainedResultCount(), 1);
+    assert.equal(f.api.resultCounts().retained, 1);
     const appended = fixture('Bing News');
     assert.equal(appended.api.appendResultPage(f.state.document), 2);
     assert.equal(appended.api.collect().length, 2);
@@ -542,7 +543,7 @@ test('Google grouped videos keep individual boundaries, descriptions and retaine
         assert.equal(cards[i].querySelectorAll('h3').length, 1);
         f.state.recorded.set(items[i].url, { verdict: i === 0 ? 'exclude' : 'candidate' });
     }
-    assert.equal(f.api.retainedResultCount(), 9, 'One excluded video leaves its nine neighbors');
+    assert.equal(f.api.resultCounts().retained, 9, 'One excluded video leaves its nine neighbors');
     const [ selector ] = f.api.adapter.exclusionSelectors([ 'a[href="https://video.example/0"] h3' ]);
     assert.equal(selector, ':is(.MjjYud, .queree-result):has(a[href="https://video.example/0"] h3):not(:has(:is(.MjjYud, .queree-result) a[href="https://video.example/0"] h3))');
 
@@ -692,7 +693,7 @@ for ( const [ label, decision, settings, expected ] of [
         // Cached observations for results no longer in the DOM do not count.
         f.state.recorded.set('https://personal.example/gone', { verdict: 'candidate' });
         Object.assign(f.state, settings, { excludedVisible: true });
-        assert.equal(f.api.retainedResultCount(), expected);
+        assert.equal(f.api.resultCounts().retained, expected);
     });
 }
 
@@ -741,7 +742,7 @@ test('One frame at a time; Stop cancels without losing results, More resumes for
     assert.equal(f.state.paginationLoading, false);
     assert.equal(f.state.paginationAuto, false);
     assert.equal(f.state.paginationButton.textContent, 'More results');
-    assert.equal(f.api.retainedResultCount(), 1);
+    assert.equal(f.api.resultCounts().retained, 1);
     f.state.paginationButton.click({ isTrusted: true });
     assert.equal(f.state.paginationTarget, 11, 'Resume requests ten beyond the currently retained count');
     assert.equal(f.frames.length, 2);
@@ -759,16 +760,16 @@ test('One frame at a time; Stop cancels without losing results, More resumes for
     assert.equal(f.frames[1].parentElement, null);
 });
 
-test('Paging waits for inspections, stops at ten, and More advances the retained target', async () => {
+test('Paging keeps a full queue, stops at ten, and More advances the retained target', async () => {
     const f = readyToPage();
     f.state.recorded.clear();
     await f.api.maybeLoadMore();
     assert.equal(f.frames.length, 0, 'Initial results are inspected before fetching another page');
     f.state.recorded.set('https://personal.example/first', { verdict: 'candidate' });
+    for ( let i = 0; i < 6; i++ ) { f.result(`https://pending.example/${i}`); }
     f.state.running = true;
     await f.api.maybeLoadMore();
-    assert.equal(f.frames.length, 0, 'Do not create a parallel inspection batch');
-    f.state.running = false;
+    assert.equal(f.frames.length, 0, 'Do not fetch ahead while all inspection slots have waiting work');
     for ( let i = 1; i < 10; i++ ) {
         const url = `https://personal.example/${i}`;
         f.result(url);
@@ -778,12 +779,49 @@ test('Paging waits for inspections, stops at ten, and More advances the retained
     assert.equal(f.frames.length, 0);
     assert.equal(f.state.paginationComplete, true, 'Reaching the target completes this loading cycle');
     assert.equal(f.state.paginationButton.textContent, 'More results');
+    for ( let i = 0; i < 6; i++ ) {
+        f.state.recorded.set(`https://pending.example/${i}`, { verdict: 'exclude', reasons: [ { kind: 'advertising' } ] });
+    }
     f.state.paginationButton.click({ isTrusted: true });
     assert.equal(f.state.paginationTarget, 20);
     assert.equal(f.state.paginationComplete, false, 'More starts a fresh loading cycle');
     assert.equal(f.frames.length, 1);
     f.state.paginationButton.click({ isTrusted: true });
     await settle();
+});
+
+test('A slow final inspection does not hold idle slots; reaching ten cancels the next fetch', async () => {
+    const f = readyToPage();
+    f.state.simultaneousInspections = 4;
+    f.state.running = true;
+    f.result('https://slow.example/');
+    const pending = f.api.maybeLoadMore();
+    assert.equal(f.frames.length, 1, 'Fetch the next page while the slow inspection continues');
+    const page = fixture();
+    for ( let i = 0; i < 10; i++ ) { page.result(`https://next.example/${i}`); }
+    page.next('https://www.google.com/search?q=pond&start=20');
+    showPage(f, page);
+    f.tick();
+    await pending;
+    await f.api.maybeLoadMore();
+    assert.equal(f.frames.length, 1, 'The appended page supplies enough work without more fetching');
+    for ( let i = 0; i < 10; i++ ) {
+        f.state.recorded.set(`https://next.example/${i}`, { verdict: 'exclude', reasons: [ { kind: 'advertising' } ] });
+    }
+    const refill = f.api.maybeLoadMore();
+    assert.equal(f.frames.length, 2, 'Refill again when only the slow page remains unfinished');
+    for ( let i = 0; i < 10; i++ ) {
+        f.state.recorded.set(`https://next.example/${i}`, { verdict: 'candidate' });
+    }
+    await f.api.maybeLoadMore();
+    await refill;
+    assert.equal(f.state.paginationComplete, true);
+    assert.equal(f.frames[1].parentElement, null, 'Reaching the target releases the unneeded search frame');
+    assert.equal(f.state.running, true, 'The slow inspection is not canceled');
+    assert.equal(f.state.paginationAuto, true, 'Completion is not recorded as a failed fetch or explicit Stop');
+    assert.equal(f.state.paginationButton.dataset.problem, undefined);
+    await f.api.maybeLoadMore();
+    assert.equal(f.frames.length, 2, 'A finished cycle does not restart on redraw');
 });
 
 for ( const characteristic of [ 'requireSingleDomain', 'excludeCrossSiteTracking' ] ) {
@@ -811,7 +849,7 @@ for ( const characteristic of [ 'requireSingleDomain', 'excludeCrossSiteTracking
             [characteristic]: true });
         await settle();
         assert.equal(f.state.paginationComplete, false, 'A deliberate filter change permits refilling');
-        assert.equal(f.api.retainedResultCount(), 9);
+        assert.equal(f.api.resultCounts().retained, 9);
         const pending = f.api.maybeLoadMore();
         assert.equal(f.frames.length, 1, 'A stricter filter restarts paging without a More click');
         assert.equal(f.state.paginationTarget, 10);
@@ -839,7 +877,7 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
             await f.api.maybeLoadMore();
             for ( const row of f.root.children.slice(-3) ) { row.remove(); }
             f.state.document.hidden = false;
-            assert.ok(f.api.retainedResultCount() < 10, 'A redraw can temporarily shrink the visible count');
+            assert.ok(f.api.resultCounts().retained < 10, 'A redraw can temporarily shrink the visible count');
             await f.api.maybeLoadMore();
             assert.equal(f.frames.length, 0, 'Returning must not refill a completed cycle');
             const fresh = fixture(engine, f);
@@ -848,7 +886,7 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
             }
             await fresh.api.maybeLoadMore();
             assert.equal(fresh.frames.length, 0, 'Reinjection must preserve completion, not just the target');
-            const retained = fresh.api.retainedResultCount();
+            const retained = fresh.api.resultCounts().retained;
             fresh.state.paginationButton.click({ isTrusted: true });
             assert.equal(fresh.state.paginationComplete, false);
             assert.equal(fresh.state.paginationTarget, retained + 10);
@@ -1139,7 +1177,7 @@ test('Challenge and timeout remove the frame and stop automatic requests', async
         assert.equal(f.timers.size, 0);
         await f.api.maybeLoadMore();
         assert.equal(f.frames.length, 1, 'No automatic retry loop after failure');
-        assert.equal(f.api.retainedResultCount(), 1);
+        assert.equal(f.api.resultCounts().retained, 1);
     }
 });
 

@@ -253,6 +253,7 @@ for ( const enabled of [ true, false, 'true' ] ) {
     assert.deepEqual(messageReplies.splice(0).map(value => ({ ...value })), [ {
         enabled: false, requireSingleDomain: true, excludeAdvertisingSignals: false, excludeCrossSiteTracking: false,
         excludeShoppingSignals: false, keepUnresolvedTabs: false, personalCategories: [],
+        simultaneousInspections: undefined,
         mobileInspection: { mobile: false, ready: false },
     } ]);
     quereeMessagingContext.µb.isReadyPromise = Promise.resolve();
@@ -369,7 +370,7 @@ for ( const [ href, supported ] of [
     let synced = 0;
     const removed = [];
     const context = {
-        shuttingDown: false, settingsGeneration: 0, settingEnabled: false, requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
+        shuttingDown: false, settingsGeneration: 0, simultaneousInspections: 6, settingEnabled: false, requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
         onPageShow() {}, onMessage() {}, stop: () => { stopped += 1; },
         syncSearchMode: () => { synced += 1; },
         vAPI: {
@@ -401,7 +402,7 @@ console.log('Passed: native reinjection respects supported URLs and shutdown rej
     const replies = [];
     const settings = [];
     const context = {
-        shuttingDown: false, settingsGeneration: 0,
+        shuttingDown: false, settingsGeneration: 0, simultaneousInspections: 6,
         vAPI: { messaging: { send: () => new Promise(resolve => replies.push(resolve)) } },
         onMessage: message => { context.settingsGeneration += 1; settings.push(message); },
     };
@@ -518,7 +519,7 @@ let searchPage = true;
 const modeChanges = [];
 const { syncSearchMode, onPageShow: restoredPage } = vm.runInNewContext(
     syncSearchModeCode + ';({syncSearchMode,onPageShow})', {
-    settingEnabled: true, enabled: true, restoreGeneration: 0, settingsGeneration: 0, shuttingDown: false,
+    settingEnabled: true, enabled: true, restoreGeneration: 0, batchSequence: 0, settingsGeneration: 0, simultaneousInspections: 6, shuttingDown: false,
     isGoogleImages: () => imageMode, isSearchPage: () => searchPage,
     start: () => modeChanges.push('start'),
     stop: () => modeChanges.push('stop'),
@@ -1037,7 +1038,7 @@ console.log('Passed: exclusion explanations use fixed labels and distinguish set
     const context = {
         status: { get textContent() { return text; }, set textContent(value) { text = value; writes++; } },
         toggle: { disabled: false },
-        activeBatchId: undefined, progressTimer: undefined,
+        activeBatches: new Set(), progressTimer: undefined,
         emptyStored: false, stylesheetOperationsPending: 0, hidingUnavailable: false,
         excludedVisible: false,
         document: { querySelectorAll: () => [] },
@@ -1090,9 +1091,9 @@ function resultPresentationFixture({
         enabled: true, settingEnabled: true, requireSingleDomain, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true, shuttingDown: false,
         keepUnresolvedTabs: false, personalCategories: undefined, renderInspectionDebugMode() {},
         mobileInspection: { mobile: false, ready: false }, mobileHelp: undefined, renderMobileInspection() {},
-        generation: 1, restoreGeneration: 0, settingsGeneration: 0, running: false, rescan: false,
+        generation: 1, restoreGeneration: 0, batchSequence: 0, settingsGeneration: 0, simultaneousInspections: 6, running: false, rescan: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
-        scanTimer: undefined, summaryTimer: undefined, activeBatchId: undefined,
+        scanTimer: undefined, summaryTimer: undefined, activeBatches: new Set(),
         observer: undefined, panel: undefined, status: undefined, style: undefined, toggle: undefined,
         paginationTarget: 10, paginationAuto: true, paginationComplete: false, paginationLoading: false,
         paginationNext: undefined, paginationCancel: undefined, paginationButton: undefined,
@@ -1440,6 +1441,27 @@ for ( const finalVerdict of [ 'unresolved', 'uninspected' ] ) {
     }
 }
 console.log('Passed: stale selectors are pruned and incomplete replies remain visible as unresolved');
+{
+    const batchIds = [];
+    for ( const now of [ 1000, 2000 ] ) {
+        const f = resultPresentationFixture({ names: [ 'reload' ] });
+        f.context.Date = { now: () => now };
+        const scanning = f.scan();
+        await new Promise(resolve => setImmediate(resolve));
+        batchIds.push(f.replies[0].request.batchId);
+        f.replies[0].resolve([ { id: 'reload', verdict: 'candidate' } ]);
+        await scanning;
+    }
+    assert.notEqual(batchIds[0], batchIds[1], 'A new content-script instance must not reuse a retained background batch ID');
+    const f = resultPresentationFixture();
+    let refills = 0;
+    f.context.maybeLoadMore = () => { refills += 1; };
+    f.context.simultaneousInspections = 1;
+    f.onMessage({ what: 'quereeSettingsChanged', enabled: true, simultaneousInspections: 4,
+        excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true });
+    assert.equal(f.context.simultaneousInspections, 4);
+    assert.equal(refills, 1, 'Changing the limit reevaluates the queue without waiting for a slow page');
+}
 {
     const fixture = resultPresentationFixture({ names: [ 'repeated' ] });
     const previous = fixture.scan();
@@ -1838,7 +1860,7 @@ for ( const initiallyRequired of [ false, true ] ) {
         const unchanged = JSON.stringify(decisions);
         if ( replyMode === 'progress' ) {
             for ( const [ index, decision ] of decisions.entries() ) {
-                onMessage({ what: 'quereeInspectionProgress', batchId: context.activeBatchId,
+                onMessage({ what: 'quereeInspectionProgress', batchId: Array.from(context.activeBatches).at(-1),
                     completed: index + 1, total: decisions.length, decision });
                 await flush();
                 assertHidden([ 'nonmatch', 'unknown' ]);
@@ -1877,7 +1899,7 @@ console.log('Passed: delayed inspections hide pending results, reveal only confi
     await new Promise(resolve => setTimeout(resolve, 0));
     assert.match([...styles].join(''), /Single-domain unconfirmed/);
     const decision = { id: 'pending', verdict: 'exclude', reasons: [ { kind: 'advertising' } ] };
-    onMessage({ what: 'quereeInspectionProgress', batchId: context.activeBatchId,
+    onMessage({ what: 'quereeInspectionProgress', batchId: Array.from(context.activeBatches).at(-1),
         completed: 1, total: 1, decision });
     await context.stylesheetOperation;
     assert.match([...styles].join(''), /content: "Advertising"/);
@@ -1905,14 +1927,14 @@ console.log('Passed: a provisional marker becomes the completed exclusion reason
         heading: resultElement('h3'),
     };
     items.push(later);
-    await fixture.scan();
+    const laterScan = fixture.scan();
     await flush();
     assert.equal(context.selectorReasons.has('#later'), true,
         'A result inserted during another inspection is hidden immediately');
     assert.equal(later.heading.querySelector(statusSelector).textContent, 'Single-domain unconfirmed');
-    assert.equal(context.processed.has(later.anchor), false, 'The later result remains eligible for deferred inspection');
+    assert.equal(context.processed.has(later.anchor), true, 'The later result enters the existing queue immediately');
     assert.equal(context.recorded.size, 0);
-    assert.equal(replies.length, 1, 'Presentation-only discovery must not start a replacement batch');
+    assert.equal(replies.length, 2, 'The new batch joins without waiting for or replacing the earlier one');
     let labelWrites = 0;
     const label = later.heading.querySelector(statusSelector);
     let text = label.textContent;
@@ -1923,8 +1945,8 @@ console.log('Passed: a provisional marker becomes the completed exclusion reason
     assert.equal(labelWrites, 0, 'Unchanged pending labels must not cause repeated DOM-mutation rescans');
     replies[0].resolve([{ id: 'first', verdict: 'candidate', single_domain: true }]);
     await firstScan;
-    const laterScan = fixture.scan();
     await flush();
+    assert.equal(context.running, true, 'Finishing the older batch does not stop the new one');
     assert.equal(replies.length, 2);
     assert.deepEqual(Array.from(replies[1].request.items, item => item.id), [ 'later' ]);
     fixture.onMessage({ what: 'quereeSettingsChanged', enabled: true, requireSingleDomain: false });
@@ -2001,12 +2023,12 @@ for ( const single_domain of [ false, true ] ) {
     const refreshes = [];
     const item = { id: 'measured', url: 'https://personal.example/' };
     const context = {
-        running: true, requireSingleDomain: true, activeBatchId: 'measurement', shuttingDown: false,
+        running: true, requireSingleDomain: true, activeBatches: new Set(['measurement']), shuttingDown: false,
         mobileInspection: { mobile: false, ready: false },
         activeItems: new Map([[item.id, item]]),
         recorded: new Map([[item.url, { verdict: 'candidate', cached: true }]]),
         refreshCharacteristic: remeasure => { refreshes.push(remeasure); },
-        updateProgress() {}, apply() {}, addExclusionSelectors: async () => {},
+        updateProgress() {}, maybeLoadMore() {}, apply() {}, addExclusionSelectors: async () => {},
         browser: { runtime: { onMessage: { addListener: listener => { onMessage = listener; } } } },
     };
     vm.runInNewContext(source.slice(source.indexOf('    function rememberDecision('),
@@ -2059,9 +2081,9 @@ for ( const restoring of [ false, true ] ) {
     );
     const scanContext = {
         location: { href: 'https://www.google.com/search?q=fixture' },
-        enabled: true, requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true, generation: 1, restoreGeneration: 0, running: false, rescan: false, shuttingDown: false,
+        enabled: true, requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true, generation: 1, restoreGeneration: 0, batchSequence: 0, running: false, rescan: false, shuttingDown: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
-        activeBatchId: undefined, scanTimer: undefined, panel: undefined,
+        activeBatches: new Set(), scanTimer: undefined, panel: undefined,
         mobileInspection: {mobile:false},
         activeItems: new Map(), recorded, processed,
         rememberDecision: (item, decision) => { recorded.set(item.url, decision); return false; },
@@ -2115,9 +2137,9 @@ for ( const phase of [ 'preparation', 'reply', 'presentation' ] ) {
     let onMessage;
     let progressUpdates = 0;
     const scanContext = {
-        enabled: true, requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true, generation: 1, restoreGeneration: 0, running: false, rescan: false, shuttingDown: false,
+        enabled: true, requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true, generation: 1, restoreGeneration: 0, batchSequence: 0, running: false, rescan: false, shuttingDown: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
-        activeBatchId: undefined, scanTimer: undefined, summaryTimer: undefined,
+        activeBatches: new Set(), scanTimer: undefined, summaryTimer: undefined,
         location: { href: 'https://www.google.com/search?q=fixture' },
         panel: undefined, status: undefined, style: undefined, toggle: undefined,
         observer: undefined, excludedVisible: false, hidingUnavailable: false,
@@ -2176,7 +2198,7 @@ for ( const phase of [ 'preparation', 'reply', 'presentation' ] ) {
     lifecycle.start();
     await new Promise(resolve => setTimeout(resolve, 0));
     const current = replies.at(-1);
-    const currentBatchId = scanContext.activeBatchId;
+    const currentBatchId = Array.from(scanContext.activeBatches).at(-1);
     if ( phase === 'reply' ) {
         replies[0].resolve([ { id: 'first', verdict: 'unresolved' } ]);
     } else {
@@ -2184,7 +2206,7 @@ for ( const phase of [ 'preparation', 'reply', 'presentation' ] ) {
     }
     await previousScan;
     assert.equal(scanContext.running, true, `${phase}: replacement still owns the scan`);
-    assert.equal(scanContext.activeBatchId, currentBatchId, `${phase}: replacement keeps its batch ID`);
+    assert.equal(Array.from(scanContext.activeBatches).at(-1), currentBatchId, `${phase}: replacement keeps its batch ID`);
     assert.equal(scanContext.activeItems.size, 1, `${phase}: replacement keeps its active items`);
     assert.equal(progressRunning, true, `${phase}: replacement progress still runs`);
     onMessage({
@@ -2195,11 +2217,17 @@ for ( const phase of [ 'preparation', 'reply', 'presentation' ] ) {
     assert.equal(scanContext.recorded.get(items[0].url).verdict, 'candidate');
     items.push({ id: 'second', url: 'https://personal.example/second', anchor: {} });
     const sent = replies.length;
-    await lifecycle.scan();
-    assert.equal(replies.length, sent, `${phase}: a mutation defers instead of replacing live work`);
-    assert.equal(scanContext.rescan, true);
+    const appended = lifecycle.scan();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(replies.length, sent + 1, `${phase}: new results join without replacing live work`);
+    assert.equal(scanContext.activeBatches.size, 2);
+    const appendedBatch = replies.at(-1);
     current.resolve([ { id: 'first', verdict: 'candidate' } ]);
     await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(scanContext.running, true, `${phase}: the appended batch still owns progress`);
+    assert.equal(scanContext.activeItems.size, 1);
+    appendedBatch.resolve([ { id: 'second', verdict: 'candidate' } ]);
+    await appended;
     assert.equal(scanContext.running, false);
     assert.equal(scanContext.activeItems.size, 0);
     assert.equal(progressRunning, false);
@@ -3885,7 +3913,7 @@ const bundledContext = {
     recoverInspectionTabs() {},
     settings: () => ({ personalCategories: [], enabled: true, simultaneousInspections: 2, sourceControls: {} }),
     sourceAdmissions: new Map(), sourceStates: new Map(), sourceJobs: new Map(), policyGeneration: 0,
-    cancelSource() {},
+    cancelSourceWork() {},
     releaseIdleProfile() {},
     searchPageURL: value => value,
     loadEngine: async () => {},

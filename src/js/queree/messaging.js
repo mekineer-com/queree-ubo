@@ -46,6 +46,7 @@ const onMessage = function(request, sender, callback) {
             excludeCrossSiteTracking: µb.userSettings.quereeExcludeCrossSiteTracking === true,
             excludeShoppingSignals: µb.userSettings.quereeExcludeShoppingSignals === true,
             keepUnresolvedTabs: µb.hiddenSettings.quereeKeepUnresolvedTabs === true,
+            simultaneousInspections: µb.userSettings.quereeSimultaneousInspections,
             personalCategories: µb.userSettings.quereePersonalCategories,
             mobileInspection: await getMobileInspectionState(),
         }));
