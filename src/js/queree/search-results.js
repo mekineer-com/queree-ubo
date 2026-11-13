@@ -150,7 +150,7 @@
         if ( /(^|\.)google\./.test(hostname) ) {
             return {
                 name: 'Google',
-                headingSelector: 'h3',
+                headingSelector: 'h3, [role="heading"]',
                 panelRoot: '#search',
                 containerSelector: '.MjjYud',
                 resultRoot: '#rso',
@@ -158,7 +158,7 @@
                 offsetParameter: 'start',
                 searchParameters: [ 'q', 'tbs', 'tbm', 'udm', 'safe', 'filter', 'nfpr', 'lr', 'cr', 'gl', 'hl',
                     'as_q', 'as_epq', 'as_oq', 'as_eq', 'as_sitesearch', 'as_occt', 'as_filetype', 'as_rights' ],
-                descriptionSelector: '[data-sncf], .VwiC3b',
+                descriptionSelector: '[data-sncf], .VwiC3b, .UqSP2b',
                 stableLinkParameters: [ 'q', 'url' ],
                 isRedirectURL: url =>
                     /(^|\.)google\./.test(url.hostname) &&
@@ -168,7 +168,7 @@
                     if ( anchor?.closest(this.containerSelector) === null ) { return; }
                     return anchor || undefined;
                 },
-                titlePath: linkSelector => `${linkSelector} h3`,
+                titlePath: linkSelector => `${linkSelector} :is(h3, [role="heading"])`,
                 exclusionSelectors(titlePaths) {
                     const container = `:is(${this.containerSelector}, .queree-result)`;
                     return titlePaths.map(path =>

@@ -873,7 +873,7 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         document: {
             createElement: resultElement,
             querySelectorAll: selector => {
-                assert.equal(selector, google ? 'h3' : '#b_results > li.b_algo h2');
+                assert.equal(selector, google ? 'h3, [role="heading"]' : '#b_results > li.b_algo h2');
                 return [ heading ];
             },
         },

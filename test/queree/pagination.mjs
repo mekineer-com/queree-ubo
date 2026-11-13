@@ -29,7 +29,8 @@ function element(tag, text = '') {
         removeAttribute(name) { delete this.attributeValues[name]; delete this[name]; },
         matches(selector) {
             if ( selector === '*' ) { return true; }
-            if ( selector === '[role="button"]' ) { return this.getAttribute('role') === 'button'; }
+            const role = selector.match(/^\[role="([^"]+)"\]$/);
+            if ( role !== null ) { return this.getAttribute('role') === role[1]; }
             if ( selector === '#b_results > li.b_algo h2' ) {
                 return tag === 'h2' && this.closest('li.b_algo') !== null;
             }
@@ -505,6 +506,47 @@ test('Google grouped videos keep individual boundaries, descriptions and retaine
     assert.equal(next.api.appendResultPage(f.state.document), 10);
     assert.equal(next.api.collect().length, 10);
     assert.ok(next.root.children.every(row => row.querySelectorAll('h3').length === 1));
+});
+
+test('Google News role headings use the normal collection, exclusion and pagination paths', async () => {
+    const page = fixture();
+    const wrapper = element('div');
+    wrapper.className = 'MjjYud';
+    page.root.append(wrapper);
+    for ( let i = 0; i < 10; i++ ) {
+        const card = element('div');
+        const anchor = element('a');
+        anchor.href = `https://news.example/article-${i}`;
+        const title = element('div', `Article ${i}`);
+        title.setAttribute('role', 'heading');
+        title.setAttribute('aria-level', '3');
+        const description = element('div', `News description ${i}`);
+        description.className = 'UqSP2b';
+        anchor.append(title, description);
+        card.append(anchor);
+        wrapper.append(card);
+    }
+    const dialogTitle = element('div', 'Feedback');
+    dialogTitle.setAttribute('role', 'heading');
+    page.body.append(dialogTitle);
+    const items = page.api.collect();
+    assert.equal(items.length, 10, 'Ignore headings outside actual search-result links');
+    assert.equal(wrapper.querySelectorAll('.queree-result').length, 10);
+    for ( let i = 0; i < items.length; i++ ) {
+        assert.equal(items[i].result_title, `Article ${i}`);
+        assert.equal(items[i].result_description, `News description ${i}`);
+    }
+    assert.match(page.api.adapter.titlePath('a[href="https://news.example/article-0"]'), /\[role="heading"\]/);
+    const f = fixture();
+    f.state.location.searchParams.set('tbm', 'nws');
+    page.state.document.URL = 'https://www.google.com/search?q=pond&tbm=nws&start=10';
+    const loaded = f.api.loadNextResultPage(page.state.document.URL);
+    showPage(f, page);
+    f.tick();
+    assert.equal(await loaded, page.state.document, 'A news-only page is recognized when it finishes loading');
+    assert.equal(f.api.appendResultPage(page.state.document), 10);
+    assert.equal(f.api.collect().length, 10);
+    assert.equal(f.api.collect().length, 0, 'Do not inspect unchanged articles twice');
 });
 
 test('Copied results retain missing native styles without restyling the original page or duplicating CSS', () => {
