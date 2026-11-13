@@ -7,9 +7,7 @@
 */
 
 const target = new URLSearchParams(window.location.search).get('url');
-// Finish the direct load first, so Fennec treats the destination as page-driven.
+// Page-driven navigation avoids Fennec's app handoff for direct tab loads.
 if ( target !== null && /^https?:\/\//.test(target) ) {
-    window.addEventListener('load', () => {
-        window.location.replace(target);
-    }, { once: true });
+    window.location.replace(target);
 }

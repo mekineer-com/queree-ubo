@@ -617,18 +617,12 @@ console.log('Passed: actual controller uses and releases the mobile pool');
     assert.ok(html.includes('src="js/queree/inspection-navigation.js"'),'Waiting page loads the navigation script');
     for(const target of [null,'https://fixture.example/post?a=b%26c#part','http://fixture.example/',
         'javascript:alert(1)','intent://fixture.example/']) {
-        const visited=[],loaded=[];
+        const visited=[];
         vm.runInNewContext(script,{
             URLSearchParams,
-            window:{addEventListener:(event,callback,options)=>{
-                assert.equal(event,'load');
-                assert.equal(options.once,true);
-                loaded.push(callback);
-            },location:{search:target===null?'':'?url='+encodeURIComponent(target),
+            window:{location:{search:target===null?'':'?url='+encodeURIComponent(target),
                 replace:url=>visited.push(url)}},
         });
-        assert.deepEqual(visited,[],'Wait for the direct helper load before navigating');
-        for(const callback of loaded) callback();
         assert.deepEqual(visited,target!==null && /^https?:\/\//.test(target)?[target]:[],
             'Only web destinations navigate, preserving the whole address; idle pages stay idle');
     }
