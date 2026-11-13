@@ -170,7 +170,7 @@
                 },
                 titlePath: linkSelector => `${linkSelector} h3`,
                 exclusionSelectors(titlePaths) {
-                    const container = this.containerSelector;
+                    const container = `:is(${this.containerSelector}, .queree-result)`;
                     return titlePaths.map(path =>
                         `${container}:has(${path}):not(:has(${container} ${path}))`
                     );
@@ -205,6 +205,19 @@
 
     function resultAnchor(heading) {
         return adapter.resultAnchor(heading) || undefined;
+    }
+
+    function resultContent(heading, container) {
+        if ( container.querySelectorAll(adapter.headingSelector).length <= 1 ) {
+            return container;
+        }
+        // Google Videos can put ten independent cards in one result wrapper.
+        let content = heading;
+        while ( content.parentElement !== container &&
+            content.parentElement.querySelectorAll(adapter.headingSelector).length === 1 ) {
+            content = content.parentElement;
+        }
+        return content;
     }
 
     function hrefAttributeSelectors(anchor) {
@@ -378,12 +391,8 @@
             // Import into this page's realm so Firefox recognizes links in native context menus.
             // Registered listeners are not copied; remove inline behavior and widgets too.
             let row;
-            if ( original.querySelectorAll(adapter.headingSelector).length > 1 ) {
-                let content = heading;
-                while ( content.parentElement !== original &&
-                    content.parentElement.querySelectorAll(adapter.headingSelector).length === 1 ) {
-                    content = content.parentElement;
-                }
+            const content = resultContent(heading, original);
+            if ( content !== original ) {
                 row = document.importNode(original, false);
                 row.append(document.importNode(content, true));
             } else {
@@ -913,7 +922,9 @@
                 anchor.setAttribute('href', url.href);
             }
             processed.set(anchor, anchor.href);
-            const container = anchor.closest(adapter.containerSelector);
+            const wrapper = anchor.closest(adapter.containerSelector);
+            const container = resultContent(heading, wrapper);
+            if ( container !== wrapper ) { container.classList.add('queree-result'); }
             out.push({
                 id: `${Date.now()}-${out.length}`,
                 url: url.href,

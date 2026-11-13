@@ -127,7 +127,7 @@ function fixture(engine = 'Google', previous) {
             },
         },
     };
-    const names = [ 'searchEngineAdapter', 'resultAnchor', 'resultURL', 'resultTitle',
+    const names = [ 'searchEngineAdapter', 'resultAnchor', 'resultContent', 'resultURL', 'resultTitle',
         'reasonApplies', 'excludedBySettings', 'hiddenBySettings', 'searchIdentity', 'nextResultURL', 'nextResultPage',
         'restorePagination', 'retainedResultCount',
         'loadNextResultPage', 'appendResultPage', 'renderPagination', 'maybeLoadMore', 'collect' ];
@@ -472,6 +472,39 @@ test('Google append prefers the inner result root and falls back to the adapter 
         assert.equal(parent.children[0].className, 'MjjYud queree-appended-result');
         assert.equal(parent.children.length, 1, 'Do not append beside the preferred inner result root');
     }
+});
+
+test('Google grouped videos keep individual boundaries, descriptions and retained counts', () => {
+    const f = fixture();
+    const wrapper = element('div');
+    wrapper.className = 'MjjYud';
+    f.root.append(wrapper);
+    const cards = [];
+    for ( let i = 0; i < 10; i++ ) {
+        const result = f.result(`https://video.example/${i}`, `Video ${i}`, `Description ${i}`);
+        result.row.className = '';
+        const card = element('div');
+        wrapper.append(card);
+        card.append(result.row);
+        cards.push(card);
+    }
+    const items = f.api.collect();
+    assert.equal(items.length, 10);
+    assert.equal(wrapper.className, 'MjjYud', 'Do not mark the shared batch as an individual result');
+    for ( let i = 0; i < items.length; i++ ) {
+        assert.equal(items[i].result_description, `Description ${i}`);
+        assert.equal(cards[i].matches('.queree-result'), true);
+        assert.equal(cards[i].querySelectorAll('h3').length, 1);
+        f.state.recorded.set(items[i].url, { verdict: i === 0 ? 'exclude' : 'candidate' });
+    }
+    assert.equal(f.api.retainedResultCount(), 9, 'One excluded video leaves its nine neighbors');
+    const [ selector ] = f.api.adapter.exclusionSelectors([ 'a[href="https://video.example/0"] h3' ]);
+    assert.equal(selector, ':is(.MjjYud, .queree-result):has(a[href="https://video.example/0"] h3):not(:has(:is(.MjjYud, .queree-result) a[href="https://video.example/0"] h3))');
+
+    const next = fixture();
+    assert.equal(next.api.appendResultPage(f.state.document), 10);
+    assert.equal(next.api.collect().length, 10);
+    assert.ok(next.root.children.every(row => row.querySelectorAll('h3').length === 1));
 });
 
 test('Copied results retain missing native styles without restyling the original page or duplicating CSS', () => {

@@ -615,7 +615,7 @@ const rawURLs=[
  'https://example.org/direct',
 ];
 const headings=rawURLs.map(href=>{
-    const container={querySelector:()=>({textContent:'Search description'})};
+    const container={querySelector:()=>({textContent:'Search description'}),querySelectorAll:()=>[{}]};
     const anchor={href,closest:()=>container,setAttribute(name,value){assert.equal(name,'href');this.href=value;}};
     return Object.assign(resultElement('h3', 'Search title'), { closest:()=>anchor });
 });
@@ -658,7 +658,7 @@ const bingURLs=[
 const bingRedirect='https://www.bing.com/ck/a?u=a1'+Buffer.from(bingURLs[0]).toString('base64url');
 const malformedBingRedirect='https://www.bing.com/ck/a?p=missing-target';
 const bingHeadings=[bingRedirect,bingURLs[1],bingURLs[2],malformedBingRedirect].map(href=>{
-    const container={querySelector:()=>({textContent:'Bing description'})};
+    const container={querySelector:()=>({textContent:'Bing description'}),querySelectorAll:()=>[{}]};
     const anchor={href,closest:()=>container,setAttribute(name,value){assert.equal(name,'href');this.href=value;}};
     const heading = resultElement('h2', 'Bing title');
     const querySelector = heading.querySelector;
