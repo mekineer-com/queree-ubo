@@ -134,7 +134,7 @@ assert.equal(decisionPolicyRevision, 'queree-policy-32');
 assert.deepEqual(communityDomains, [
     'askubuntu.com', 'facebook.com', 'instagram.com', 'linkedin.com', 'mathoverflow.net',
     'quora.com', 'reddit.com', 'serverfault.com', 'stackapps.com',
-    'stackexchange.com', 'stackoverflow.com', 'superuser.com', 'tiktok.com',
+    'stackexchange.com', 'stackoverflow.com', 'superuser.com', 'threads.com', 'threads.net', 'tiktok.com',
     'twitter.com', 'x.com', 'youtube.com',
 ]);
 assert.equal(communityDomainFromHostname('WWW.YOUTUBE.COM.'), 'youtube.com');
@@ -2519,7 +2519,7 @@ for ( const failure of [ 'mobile_navigation', 'desktop_navigation', 'desktop_con
             if ( failure === 'desktop_context' ) { throw new Error('Context failed'); }
             return 'isolated';
         },
-        browser: { tabs: {
+        browser: { runtime: { getURL: path => `moz-extension://fixture/${path}` }, tabs: {
             create: async () => ({ id: 10 }), hide: async () => [ 10 ], update: failNavigation,
         } },
         markInspectionTab: async () => {}, beginInspectionHistory: async () => {},
@@ -2550,7 +2550,10 @@ for ( const stalled of [ false, true ] ) {
         ...clock, pendingJobs: jobs.slice(), activeJobs: 0, dispatchPaused: false, queueTimer: undefined,
         settings: () => ({ personalCategories: [], simultaneousInspections: 1 }),
         mobileTabs: { android: true, size: 1, available: 1, acquire: () => 10 },
-        inspectionTabs: new Map(), browser: { tabs: { update: async () => {} } },
+        inspectionTabs: new Map(), browser: {
+            runtime: { getURL: path => `moz-extension://fixture/${path}` },
+            tabs: { update: async () => {} },
+        },
         µb: { hiddenSettings: {} },
         clearRecovery() {}, detachFromSource() {},
         record: (_job, verdict, reasons) => ({ verdict, reasons }),
@@ -2810,7 +2813,7 @@ for ( const restoredURL of [ url, 'https://reddit.com/restored' ] ) {
     assert.equal(job.shoppingEvidence, undefined, 'A new document cannot inherit a previous store observation');
     assert.equal(job.requestHosts.size, 0);
     assert.equal(job.requests.size, 0);
-    handlers.updated(1, { url: restoredURL, status: 'complete' });
+    handlers.updated(1, { url: restoredURL, status: 'complete' }, state.tab);
     await hooks.completed(job, job.navigationId);
     await clock.advance(30000);
     assert.equal(results.length, 0, 'Restoration acceptance without observed root evidence stays deferred');
