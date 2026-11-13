@@ -488,7 +488,7 @@
         `;
     }
 
-    function exclusionMarkerCSS(reasons, genericOnly = false) {
+    function exclusionMarkerCSS(reasons) {
         const selectors = Array.from(reasons.keys());
         const targets = `:is(${selectors.join(',\n')})`;
         let css = `
@@ -506,7 +506,6 @@
                 padding: 2px 7px !important;
             }
         `;
-        if ( genericOnly ) { return css; }
         const labels = new Set(reasons.values());
         for ( const label of labels ) {
             if ( label === 'Excluded by Quer.ee' ) { continue; }
@@ -576,17 +575,16 @@
             while ( count > 0 ) {
                 chunk = new Map(entries.slice(offset, offset + count));
                 hiddenCSS = exclusionCSS(Array.from(chunk.keys()));
-                markerCSS = exclusionMarkerCSS(chunk, true);
-                if ( hiddenCSS.length <= maxExclusionCSSLength &&
-                    markerCSS.length <= maxExclusionCSSLength ) { break; }
+                if ( hiddenCSS.length <= maxExclusionCSSLength ) {
+                    markerCSS = exclusionMarkerCSS(chunk);
+                    if ( markerCSS.length <= maxExclusionCSSLength ) { break; }
+                }
                 count = Math.floor(count / 2);
             }
             if ( count === 0 ) {
                 hidingUnavailable = true;
                 return false;
             }
-            const explainedCSS = exclusionMarkerCSS(chunk);
-            if ( explainedCSS.length <= maxExclusionCSSLength ) { markerCSS = explainedCSS; }
             sheets.set(hiddenCSS, markerCSS);
             offset += count;
         }

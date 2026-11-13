@@ -1667,29 +1667,35 @@ console.log('Passed: personal category marker labels escape quotes, backslashes 
     ]);
     const reasons = new Map(entries);
     assert.ok(exclusionMarkerCSS(reasons).length > presentationLimits.maxExclusionCSSLength);
-    assert.ok(exclusionMarkerCSS(reasons, true).length < presentationLimits.maxExclusionCSSLength);
     await addExclusionSelectors(entries);
-    const [ [ hidden, marker ] ] = context.exclusionStylesheets;
-    assert.ok(hidden.length < presentationLimits.maxExclusionCSSLength);
-    assert.equal(marker, exclusionMarkerCSS(reasons, true));
-    assert.ok(styles.has(hidden), 'Every result remains hidden despite oversized explanation CSS');
+    assert.ok(context.exclusionStylesheets.size > 1, 'Oversized explanations split rather than disappear');
+    for ( const [ hidden, marker ] of context.exclusionStylesheets ) {
+        assert.ok(hidden.length <= presentationLimits.maxExclusionCSSLength);
+        assert.ok(marker.length <= presentationLimits.maxExclusionCSSLength);
+        assert.ok(styles.has(hidden), 'Every result remains hidden');
+    }
+    for ( const [ selector, label ] of entries ) {
+        assert.ok(Array.from(context.exclusionStylesheets.values()).some(css =>
+            css.includes(selector) && css.includes(`content: "${label}"`)), 'Keep every specific reason');
+    }
     assert.equal(context.selectorReasons.size, entries.length);
     assert.equal(context.hidingUnavailable, false);
 
-    const genericOverflow = `#${'x'.repeat(33000)}`;
-    assert.ok(genericOverflow.length < presentationLimits.maxExclusionCSSLength);
-    assert.ok(exclusionMarkerCSS(new Map([ [ genericOverflow, 'Advertising' ] ]), true).length >
+    const previous = [...styles];
+    const markerOverflow = `#${'x'.repeat(33000)}`;
+    assert.ok(markerOverflow.length < presentationLimits.maxExclusionCSSLength);
+    assert.ok(exclusionMarkerCSS(new Map([ [ markerOverflow, 'Advertising' ] ])).length >
         presentationLimits.maxExclusionCSSLength);
-    assert.equal(await addExclusionSelectors([ [ genericOverflow, 'Advertising' ] ], true), false);
+    assert.equal(await addExclusionSelectors([ [ markerOverflow, 'Advertising' ] ], true), false);
     assert.equal(context.hidingUnavailable, true);
-    assert.ok(styles.has(hidden), 'A genuinely oversized generic marker retains the previous rules');
+    assert.deepEqual([...styles], previous, 'A genuinely oversized single rule retains the previous rules');
     assert.equal(context.selectorReasons.size, entries.length);
 
     await addExclusionSelectors([ [ '#short', 'Advertising' ] ], true);
     assert.match([...context.exclusionStylesheets.values()][0], /content: "Advertising"/,
         'Explanations return when the replacement fits');
 }
-console.log('Passed: oversized explanations fall back to bounded generic markers without losing hiding');
+console.log('Passed: oversized explanations split into bounded batches without losing reasons or hiding');
 for ( const [ requireSingleDomain, maxSelectors ] of [ [ false, 256 ], [ true, 256 ], [ true, 1 ] ] ) {
     const fixture = resultPresentationFixture({ requireSingleDomain, maxSelectors, oldRules: true,
         names: [ `measured${requireSingleDomain && maxSelectors === 1
