@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { domainToASCII } from 'node:url';
+import process from 'node:process';
 import { trackingAssetKey, trackingRules, trackingSource } from '../../src/js/queree/tracking-sources.js';
 import { AstFilterParser } from '../../src/js/static-filtering-parser.js';
 import { CompiledListReader, CompiledListWriter } from '../../src/js/static-filtering-io.js';
@@ -59,9 +60,62 @@ const cases = [
     [ 'https://tracker0.example.other.example/pixel', 'image', 'https://publisher.example/', 0 ],
     [ 'https://statistics.example/pixel', 'image', 'https://publisher.example/', 0 ],
 ];
-for ( const [ url, type, originURL, expected ] of cases ) {
+function match(url, type, originURL) {
     const context = new FilteringContext().fromDetails({ url, type, originURL }).setTabOrigin(originURL).setMethod('GET');
-    assert.equal(engine.matchRequest(context), expected, url);
+    return engine.matchRequest(context);
+}
+for ( const [ url, type, originURL, expected ] of cases ) {
+    assert.equal(match(url, type, originURL), expected, url);
+}
+
+// Optional publisher download verifies native wiring without bundling its data.
+if ( process.argv[2] !== undefined ) {
+    const upstream = trackingRules(readFileSync(process.argv[2], 'utf8'));
+    engine.reset();
+    engine.fromCompiled(new CompiledListReader(compile(upstream)));
+    engine.freeze();
+    engine.optimize();
+    const positive = [
+        [ 'adobe_advertising_cloud', 'https://cm.everesttech.net/cm/dd', 'image' ],
+        [ 'adroll_pixel', 'https://d.adroll.com/pixel/EXAMPLE', 'image' ],
+        [ 'adroll_roundtrip', 'https://s.adroll.com/j/roundtrip.js', 'script' ],
+        [ 'bing_ads', 'https://bat.bing.com/action/0?ti=12345', 'image' ],
+        [ 'criteo', 'https://gum.criteo.com/syncframe', 'sub_frame' ],
+        [ 'doubleclick_ad_buyer', 'https://www.googleadservices.com/pagead/conversion.js', 'script' ],
+        [ 'doubleclick_floodlight', 'https://12345.fls.doubleclick.net/activityi;src=12345', 'image' ],
+        [ 'facebook_custom_audience', 'https://www.facebook.com/tr?id=12345&ev=PageView', 'image' ],
+        [ 'google_remarketing', 'https://googleads.g.doubleclick.net/pagead/viewthroughconversion/12345/', 'image' ],
+        [ 'linkedin_ads', 'https://ads.linkedin.com/collect?v=2&pid=12345', 'image' ],
+        [ 'linkedin_analytics', 'https://snap.licdn.com/li.lms-analytics/insight.min.js', 'script' ],
+        [ 'outbrain_amplify', 'https://amplify.outbrain.com/cp/obtp.js', 'script' ],
+        [ 'outbrain_pixel', 'https://tr.outbrain.com/pixel?ob_click_id=EXAMPLE', 'image' ],
+        [ 'pinterest_conversion_tracker', 'https://s.pinimg.com/ct/core.js', 'script' ],
+        [ 'reddit_ads', 'https://www.redditstatic.com/ads/pixel.js', 'script' ],
+        [ 'snapchat', 'https://sc-static.net/scevent.min.js', 'script' ],
+        [ 'tradedesk', 'https://insight.adsrvr.org/track/up?adv=EXAMPLE', 'image' ],
+        [ 'twitter_conversion_tracking', 'https://t.co/i/adsct?txn_id=EXAMPLE', 'image' ],
+        [ 'yahoo_dot_tag', 'https://s.yimg.com/wi/ytc.js', 'script' ],
+    ];
+    assert.deepEqual(positive.map(([ key ]) => key), trackingSource.patterns);
+    for ( const [ key, url, type ] of positive ) {
+        assert.equal(match(url, type, 'https://publisher.example/'), 1, key);
+    }
+    for ( const [ url, type, originURL, expected ] of cases.filter(test => test[3] === 0) ) {
+        assert.equal(match(url, type, originURL), expected, url);
+    }
+    for ( const url of [
+        'https://assets.pinterest.com/js/pinit.js',
+        'https://www.tiktok.com/embed.js',
+        'https://dpm.demdex.net/id?d_orgid=EXAMPLE',
+        'https://example.sc.omtrdc.net/b/ss/example/1',
+        'https://assets.adobedtm.com/example/launch.js',
+        'https://widgets.outbrain.com/outbrain.js',
+        'https://s.yimg.com/ny/api/res/example.jpg',
+    ] ) {
+        assert.equal(match(url, 'script', 'https://publisher.example/'), 0, url);
+    }
+    assert.equal(match('https://www.criteo.com/about/', 'xmlhttprequest', 'https://www.criteo.com/'), 0);
+    console.log(`Passed: ${trackingSource.patterns.length} upstream tracking records / ${upstream.split('\n').length} rules, native matches and analytics/widget controls`);
 }
 let writeTime = 1;
 let loads = 0;

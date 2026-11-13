@@ -28,6 +28,19 @@ index with `node tools/make-queree-domain-index.mjs`. This preserves the selecte
 upstream scopes, not the full Super SEO aggregate. URL-pattern matching uses the
 unchanged vendored uBlacklist library.
 
+## Tracking Rule Checks
+
+The offline suite uses synthetic data. To check native rule matching against
+a [fresh TrackerDB download](https://github.com/ghostery/trackerdb/releases/latest/download/trackerdb.json)
+kept outside the source tree:
+
+```sh
+node test/queree/tracking-profile.mjs /path/to/trackerdb.json
+```
+
+This checks selected request matches and analytics/widget controls, not broad-web
+effectiveness. The downloaded dataset is not bundled in release artifacts.
+
 ## Isolated Firefox Checks
 
 `test/queree/run-firefox.mjs` accepts `QUEREE_TEST_XPI` to choose the package.

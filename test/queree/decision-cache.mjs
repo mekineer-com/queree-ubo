@@ -6,6 +6,7 @@ import {
     sharedDecisionCompatibility,
 } from '../../src/js/queree/decision-cache.js';
 import { matchPersonalCategory, personalDisplayRecord } from '../../src/js/queree/personal-categories.js';
+import { trackingSource } from '../../src/js/queree/tracking-sources.js';
 import adultSources from '../../src/js/queree/vendor/adult-domains.js';
 import assert from 'node:assert/strict';
 import { communityDomainFromHostname } from '../../src/js/queree/community-domains.js';
@@ -173,6 +174,17 @@ promotionProfile.url_pattern_matcher = '@ublacklist/match-pattern@next';
 assert.notEqual((await sharedDecisionCompatibility(promotionProfile)).advertising,
     changedPromotionCompatibility.advertising);
 console.log('Passed: URL-list and matcher updates invalidate the correct decision fingerprints');
+const trackingProfile = { tracking_lists: [ {
+    ...trackingSource, patterns: trackingSource.patterns.slice(0, -1),
+} ] };
+const trackingCompatibility = await sharedDecisionCompatibility(trackingProfile);
+const trackingFingerprint = await decisionPolicyFingerprint(trackingProfile);
+trackingProfile.tracking_lists = [ trackingSource ];
+const expandedTrackingCompatibility = await sharedDecisionCompatibility(trackingProfile);
+assert.notEqual(await decisionPolicyFingerprint(trackingProfile), trackingFingerprint);
+assert.notEqual(expandedTrackingCompatibility.cross_site_tracking, trackingCompatibility.cross_site_tracking);
+assert.equal(expandedTrackingCompatibility.advertising, trackingCompatibility.advertising);
+console.log('Passed: tracking selection changes refresh local checks and shared tracking compatibility');
 const changedFingerprint = await decisionPolicyFingerprint({
     domain_lists: [ { sha256: 'b'.repeat(64) } ],
 });
