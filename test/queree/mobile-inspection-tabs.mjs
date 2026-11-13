@@ -133,6 +133,30 @@ for (const options of [{os:'linux'}, {allowed:false}, {privateTab:false}]) {
 }
 console.log('Passed: Android setup, reuse, capacity, idle recovery, permission/normal-tab rejection and disable cleanup');
 
+for(const action of ['navigate','close']) for(const discovering of [false,true]) {
+    const h=harness();
+    await h.pool.initialize();
+    const id=20,idle=h.browser.runtime.getURL('queree-inspection.html');
+    h.current.set(id,{id,incognito:true,active:false,url:idle,status:'complete'});
+    if(!discovering) await h.pool.status();
+    const query=h.browser.tabs.query;
+    let releaseSnapshot,snapshotReady;
+    const ready=new Promise(resolve=>{snapshotReady=resolve;});
+    h.browser.tabs.query=async options=>{
+        const snapshot=(await query(options)).map(tab=>({...tab}));
+        return new Promise(resolve=>{releaseSnapshot=()=>resolve(snapshot);snapshotReady();});
+    };
+    const stale=h.pool.status();
+    await ready;
+    if(action==='close') await h.browser.tabs.remove(id);
+    else await h.browser.tabs.update(id,{url:'https://personal.example/user-page'});
+    releaseSnapshot();
+    await stale;
+    assert.equal(h.pool.acquire(),undefined,
+        'A stale snapshot cannot adopt or reclaim a navigated or closed tab');
+    if(action==='navigate') assert.equal(h.current.get(id).url,'https://personal.example/user-page');
+}
+
 {
     const h=harness();
     await h.pool.initialize();

@@ -19,6 +19,7 @@ export function createMobileInspectionTabs({ browser, enabled, limit, changed })
     let published;
     let background = 'unchecked';
     let settingsReturn;
+    let navigationGeneration = 0;
 
     function state() {
         const tabsReady = tabs.size !== 0;
@@ -35,6 +36,7 @@ export function createMobileInspectionTabs({ browser, enabled, limit, changed })
     }
 
     async function refresh() {
+        const queryGeneration = navigationGeneration;
         const knownTabs = new Map(tabs);
         const knownRetained = new Set(retained);
         const current = await browser.tabs.query({});
@@ -49,7 +51,8 @@ export function createMobileInspectionTabs({ browser, enabled, limit, changed })
             if ( privateTabs.has(id) === false ) { retained.delete(id); }
         }
         for ( const tab of current ) {
-            if ( tab.incognito && tab.url === idleURL &&
+            // Navigation/close events invalidate discovery from an older query.
+            if ( queryGeneration === navigationGeneration && tab.incognito && tab.url === idleURL &&
                 tabs.has(tab.id) === false && retained.has(tab.id) === false ) {
                 tabs.set(tab.id, false);
             }
@@ -237,6 +240,7 @@ export function createMobileInspectionTabs({ browser, enabled, limit, changed })
             };
             browser.tabs.onActivated.addListener(({ tabId }) => check(tabId));
             browser.tabs.onUpdated.addListener((id, changes) => {
+                if ( typeof changes.url === 'string' ) { navigationGeneration += 1; }
                 if ( tabs.get(id) === false && typeof changes.url === 'string' && changes.url !== idleURL ) {
                     tabs.delete(id);
                     publish();
@@ -245,6 +249,7 @@ export function createMobileInspectionTabs({ browser, enabled, limit, changed })
                 if ( changes.status === 'complete' ) { return check(id); }
             });
             browser.tabs.onRemoved.addListener(id => {
+                navigationGeneration += 1;
                 if ( settingsReturn?.id === id ) { settingsReturn = undefined; }
                 retained.delete(id);
                 if ( tabs.delete(id) ) {
