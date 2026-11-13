@@ -26,6 +26,10 @@ for ( const url of ['https://notexample.org/', 'https://example.org.evil.test/',
 assert.equal(matchPersonalCategory('https://elsewhere.test/page#:~:text=highlight', groups).name, 'Favorites');
 assert.equal(matchPersonalCategory('https://other.test/secret', groups).enabled, false);
 assert.equal(matchPersonalCategory('https://quora.com/question', defaultPersonalCategories).enabled, true);
+for ( const host of [ 'instagram.com', 'www.instagram.com', 'tiktok.com', 'vm.tiktok.com' ] ) {
+    assert.equal(matchPersonalCategory(`https://${host}/post`, defaultPersonalCategories).enabled, true);
+    assert.equal(matchPersonalCategory(`https://${host}.example.org/post`, defaultPersonalCategories), undefined);
+}
 for ( const url of [ 'https://user@example.org/', 'https://:pass@example.org/',
     'https://user:pass@example.org/', 'https://[invalid', 'ftp://example.org/file' ] ) {
     assert.equal(matchPersonalCategory(url, groups), undefined, url);
