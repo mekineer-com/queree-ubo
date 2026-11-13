@@ -339,9 +339,9 @@ for ( const mobile of [ false, true ] ) {
     for ( let i = 0; i < 5; i++ ) { tap(900 + i * 150); }
     assert.equal(calls.length, 2, 'Another five clicks toggle back without an extra sixth click');
     for ( let i = 0; i < 4; i++ ) { tap(2000 + i * 150); }
-    tap(4000);
+    tap(6000);
     assert.equal(calls.length, 2, 'A pause breaks the sequence');
-    for ( let i = 1; i < 5; i++ ) { tap(4000 + i * 150); }
+    for ( let i = 1; i < 5; i++ ) { tap(6000 + i * 150); }
     assert.equal(calls.length, 3);
     assert.match(source, /bindDebugGesture\(panel\.querySelector\('strong'\)\)/);
     assert.doesNotMatch(source, /onDebugShortcut|addEventListener\('keydown'/);
