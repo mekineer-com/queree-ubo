@@ -1377,10 +1377,11 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
             return {sameStyle:metrics(original) === metrics(appended),
                 icon:appended.querySelector('img.native-icon')?.complete,
                 address:appended.querySelector('cite')?.textContent,
+                nativeLinks:Array.from(appended.querySelectorAll('a[href]')).every(a => a instanceof HTMLAnchorElement),
                 widgets:appended.querySelectorAll('button, [onclick], script').length};
         `);
         if ( appearance.sameStyle !== true || appearance.icon !== true ||
-            !appearance.address || appearance.widgets !== 0 ) {
+            !appearance.address || appearance.nativeLinks !== true || appearance.widgets !== 0 ) {
             throw Error(`Result appearance changed: ${JSON.stringify(appearance)}`);
         }
         const title = `return document.querySelector('#queree-results-control strong').textContent;`;

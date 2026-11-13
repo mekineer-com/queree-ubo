@@ -95,6 +95,7 @@ function fixture(engine = 'Google', previous) {
     if ( previous === undefined ) { body.append(panelRoot); panelRoot.append(root); }
     const timers = new Map();
     const frames = [];
+    const imports = [];
     let timerId = 0;
     let now = 0;
     const state = {
@@ -112,6 +113,10 @@ function fixture(engine = 'Google', previous) {
             URL: location.href, readyState: 'complete', hidden: false, body, documentElement: body,
             querySelectorAll: selector => body.querySelectorAll(selector),
             querySelector: selector => body.querySelector(selector),
+            importNode(node, deep) {
+                imports.push({ node, deep });
+                return node.cloneNode(deep);
+            },
             createElement(tag) {
                 const node = element(tag);
                 if ( tag === 'iframe' ) {
@@ -161,7 +166,7 @@ function fixture(engine = 'Google', previous) {
         timers.clear();
         for ( const callback of callbacks ) { callback(); }
     }
-    return { state, api, root, panelRoot, body, frames, timers, result, next, tick };
+    return { state, api, root, panelRoot, body, frames, imports, timers, result, next, tick };
 }
 
 function presentation(f) {
@@ -405,6 +410,9 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         assert.equal(copy.querySelector(engine === 'Bing' ? 'h2' : 'h3').className, 'native-title');
         assert.ok(copy.querySelector('.native-caption'));
         assert.notEqual(copy, first.row, 'Copy the display without moving the rendered page');
+        assert.equal(f.imports.length, 2);
+        assert.equal(f.imports[0].node, first.row, 'Foreign results must be imported into this document, not cloned in their old realm');
+        assert.equal(f.imports[0].deep, true);
         assert.equal(f.root.querySelectorAll('script').length, 0);
         assert.equal(copy.querySelectorAll('style, link, audio, video').length, 0);
         const links = copy.querySelectorAll('a');

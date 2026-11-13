@@ -371,7 +371,8 @@
             if ( original === null ) { continue; }
             urls.add(url.href);
             // Keep native favicon, address, typography and spacing under the source page's CSS.
-            // cloneNode does not copy registered listeners; remove inline behavior and widgets too.
+            // Import into this page's realm so Firefox recognizes links in native context menus.
+            // Registered listeners are not copied; remove inline behavior and widgets too.
             let row;
             if ( original.querySelectorAll(adapter.headingSelector).length > 1 ) {
                 let content = heading;
@@ -379,10 +380,10 @@
                     content.parentElement.querySelectorAll(adapter.headingSelector).length === 1 ) {
                     content = content.parentElement;
                 }
-                row = original.cloneNode(false);
-                row.append(content.cloneNode(true));
+                row = document.importNode(original, false);
+                row.append(document.importNode(content, true));
             } else {
-                row = original.cloneNode(true);
+                row = document.importNode(original, true);
             }
             row.classList.add('queree-appended-result');
             for ( const widget of row.querySelectorAll(
