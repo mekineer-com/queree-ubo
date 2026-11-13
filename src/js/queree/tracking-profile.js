@@ -51,21 +51,20 @@ export function loadTrackingEngine() {
     const current = generation;
     const task = (async () => {
         await initialize();
-        const epoch = sourceEpoch;
-        const details = await assets.get(trackingAssetKey);
-        const rules = trackingRules(details.content);
-        const compiled = µb.compileFilters(rules, { assetKey: trackingAssetKey, trustedSource: false });
         const frame = await waitForPolicyEngine(frameId);
-        const before = await sourceVersion();
-        if ( current !== generation || epoch !== sourceEpoch ) {
-            throw new Error('Quer.ee tracking profile changed while loading');
-        }
-        await loadPolicyFrame(frame, {
-            compiledLists: [ compiled ], pslSelfie: publicSuffixList.toSelfie(),
-        });
-        if ( current !== generation || epoch !== sourceEpoch || before !== await sourceVersion() ) {
-            throw new Error('Quer.ee tracking sources changed while loading');
-        }
+        let before;
+        do {
+            before = await sourceVersion();
+            const details = await assets.get(trackingAssetKey);
+            const rules = trackingRules(details.content);
+            const compiled = µb.compileFilters(rules, { assetKey: trackingAssetKey, trustedSource: false });
+            if ( current !== generation ) { throw new Error('Quer.ee tracking profile changed while loading'); }
+            await loadPolicyFrame(frame, {
+                compiledLists: [ compiled ], pslSelfie: publicSuffixList.toSelfie(),
+            });
+            if ( current !== generation ) { throw new Error('Quer.ee tracking profile changed while loading'); }
+            // A first download writes the cache too; reread it, rather than fail.
+        } while ( before !== await sourceVersion() );
         readyFrame = frame;
         version = before;
         return frame;

@@ -122,9 +122,24 @@ context.waitForPolicyEngine = async () => {
     assetObserver('after-asset-updated', { assetKey: trackingAssetKey });
     return frame;
 };
-await assert.rejects(api.loadTrackingEngine(), /profile changed while loading/,
-    'A download completed after reading the old rules cannot mark them as current');
-context.waitForPolicyEngine = async () => frame;
 await api.loadTrackingEngine();
-assert.equal(loads, 4, 'A later stable load recovers normally');
+assert.equal(loads, 4, 'Rules are read after frame preparation, not before its concurrent update');
+context.waitForPolicyEngine = async () => frame;
+api.resetTrackingEngine();
+const get = context.assets.get;
+let firstDownload = true;
+let reads = 0;
+context.assets.get = async key => {
+    reads += 1;
+    const result = await get(key);
+    if ( firstDownload ) {
+        firstDownload = false;
+        writeTime += 1;
+        assetObserver('after-asset-updated', { assetKey: trackingAssetKey });
+    }
+    return result;
+};
+await api.loadTrackingEngine();
+assert.equal(reads, 2, 'First-download cache writes are reread without rejecting the inspection');
+assert.equal(loads, 6);
 console.log('Passed: native tracking rules, request controls, selection and isolated profile lifecycle');
