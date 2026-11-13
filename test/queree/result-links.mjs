@@ -132,9 +132,9 @@ const inspectionHistory=readFileSync(root + '/src/js/queree/inspection-history.j
 const startup=readFileSync(root + '/src/js/start.js','utf8');
 assert.equal(decisionPolicyRevision, 'queree-policy-31');
 assert.deepEqual(communityDomains, [
-    'askubuntu.com', 'facebook.com', 'linkedin.com', 'mathoverflow.net',
+    'askubuntu.com', 'facebook.com', 'instagram.com', 'linkedin.com', 'mathoverflow.net',
     'quora.com', 'reddit.com', 'serverfault.com', 'stackapps.com',
-    'stackexchange.com', 'stackoverflow.com', 'superuser.com',
+    'stackexchange.com', 'stackoverflow.com', 'superuser.com', 'tiktok.com',
     'twitter.com', 'x.com', 'youtube.com',
 ]);
 assert.equal(communityDomainFromHostname('WWW.YOUTUBE.COM.'), 'youtube.com');
