@@ -22,7 +22,7 @@ const lifetimeDays = {
     exclude: 180,
 };
 export const sharedReasonKinds = new Set([
-    'advertising', 'affiliate_link',
+    'advertising', 'affiliate_link', 'cross_site_tracking',
     'commercial_store', 'adult_domain', 'scam',
 ]);
 
@@ -143,6 +143,7 @@ export function adultSourceProfile(profile = {}) {
 export async function sharedDecisionCompatibility(profile) {
     const inputs = {
         advertising: [ profile.url_pattern_matcher, profile.promotion_lists ],
+        cross_site_tracking: [ profile.tracking_lists ],
         affiliate_link: [],
         // Routine ad-list updates use expiry, not platform-specific compilation.
         page_observation: [ `sha256:${await sha256(JSON.stringify(profile))}` ],

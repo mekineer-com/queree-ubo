@@ -1,4 +1,5 @@
 import * as sfp from '../../src/js/static-filtering-parser.js';
+import { trackingAssetKey } from '../../src/js/queree/tracking-sources.js';
 
 import { CompiledListReader, CompiledListWriter } from '../../src/js/static-filtering-io.js';
 import {
@@ -285,6 +286,7 @@ runInNewContext(
     storage.slice(storage.indexOf('µb.assetObserver =')),
     {
         µb: native,
+        trackingAssetKey,
         preserveAdProfileFallbacks,
         io: {
             toCache: (key, content) => cached.set(key, content),
@@ -351,9 +353,13 @@ for ( const enabled of [ false, true ] ) {
     }
 }
 native.hiddenSettings.userResourcesLocation = 'custom';
-for ( const key of [ popupAdsAssetKey, 'spa-0' ] ) {
+for ( const key of [ popupAdsAssetKey, 'spa-0', trackingAssetKey ] ) {
     const before = selfiesDestroyed;
+    const previousCompiles = compiled.length;
     update(key, 'profile-only');
+    if ( key === trackingAssetKey ) {
+        assert.equal(compiled.length, previousCompiles, 'JSON updates do not enter the ordinary rule compiler');
+    }
     assert.equal(selfiesDestroyed, before, 'Profile-only writes leave the main engine selfie valid');
     native.assetObserver('after-assets-updated', { assetKeys: [ key ] });
     assert.equal(reloads, 0, 'Profile-only batches do not reload the main engine');
@@ -373,7 +379,7 @@ assert.equal(reloads, 2, 'Selected and mixed batches reload the main engine');
 assert.equal(resourcesInvalidated, 2);
 native.assetObserver('after-assets-updated', { assetKeys: [] });
 assert.equal(reloads, 2, 'Empty batches do not reload');
-assert.equal(scheduled, 5, 'Every completed batch schedules native updates');
+assert.equal(scheduled, 6, 'Every completed batch schedules native updates');
 assert.equal(native.selectedFilterLists, selected, 'Native observer never replaces ordinary selections');
 assert.deepEqual(selected, [ 'ordinary', 'easylist' ]);
 console.log('Passed: native asset observer preserves profile, selection, bad-list and deletion behavior');
@@ -1012,6 +1018,7 @@ function updaterFixture({ differential = true, failWrite = false, keys = [ 'spa-
         setTimeout, clearTimeout, inspectionTimeout: 90000,
         Object,
         µb: ublock,
+        trackingAssetKey,
         preserveAdProfileFallbacks,
         assets: {
             metadata: async () => structuredClone(registry),

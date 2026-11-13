@@ -55,6 +55,9 @@ import {
     waitForPolicyEngine,
 } from './policy-frame.js';
 import {
+    loadTrackingEngine, matchTrackingRequest, refreshTrackingEngine, resetTrackingEngine,
+} from './tracking-profile.js';
+import {
     markInspectionTab,
     startInspectionTabRecovery,
 } from './inspection-tab-recovery.js';
@@ -63,6 +66,7 @@ import {
     restrictedSourceNamespaceFromHostname,
     restrictedSourceNamespaces,
 } from './restricted-namespaces.js';
+import { trackingAssetKey, trackingSource } from './tracking-sources.js';
 import assets from '../assets.js';
 import cacheStorage from '../cachestorage.js';
 import { communityDomainFromHostname } from './community-domains.js';
@@ -139,6 +143,7 @@ const deterministicProfile = {
         sha256: commerceFingerprintsSHA256,
     },
     malware_lists: requiredMalwareLists,
+    tracking_lists: [ trackingSource ],
     shopping_lists: shoppingDomainLists.map(item => ({
         name: item.name,
         sha256: item.sha256,
@@ -1280,7 +1285,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
     let adFailure;
     if ( prepared.some(entry => entry.item !== undefined) ) {
         try {
-            await prepareProfile(loadEngine(), profileDeadline);
+            await prepareProfile(Promise.all([ loadEngine(), loadTrackingEngine() ]), profileDeadline);
         } catch (reason) {
             adFailure = String(reason);
         }
@@ -1420,7 +1425,14 @@ export function filterInspectionPopup(sourceTabId, tabId, url) {
             finish(job, exclusionRecord(job, [ malwareReason(url, malware, 'popup') ]));
             return;
         }
+        const tracking = matchTrackingRequest(details);
         const match = policyCommand({ what: 'matchRequest', details });
+        if ( tracking.result === 1 ) {
+            const reasons = [ trackingReason(details, tracking) ];
+            if ( match.result === 1 ) { reasons.push(advertisingReason(details, match)); }
+            finish(job, exclusionRecord(job, reasons));
+            return;
+        }
         if ( match.result === 1 ) { cancelAdvertisingRequest(job, details, match); }
     } catch (reason) {
         finish(job, record(job, 'unresolved', [ { kind: 'policy_engine_error', detail: String(reason) } ]));
@@ -1461,6 +1473,13 @@ function advertisingReason(fctxt, match, url = fctxt.url) {
         rule: match.raw,
         request_url: url,
         request_type: fctxt.type,
+    };
+}
+
+function trackingReason(fctxt, match, url = fctxt.url) {
+    return {
+        kind: 'cross_site_tracking', list: trackingSource.name,
+        rule: match.raw, request_url: url, request_type: fctxt.type,
     };
 }
 
@@ -1548,10 +1567,13 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
         return { cancel: true };
     }
     let match;
+    let tracking;
     try {
+        const request = { ...contextDetails(fctxt), url: replay ? details.url : fctxt.url };
+        tracking = matchTrackingRequest(request);
         match = policyCommand({
             what: 'matchRequest',
-            details: { ...contextDetails(fctxt), url: replay ? details.url : fctxt.url },
+            details: request,
         });
     } catch (reason) {
         if ( current === false ) { return { cancel: true }; }
@@ -1559,6 +1581,15 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
             kind: 'policy_engine_error',
             detail: reason instanceof Error ? reason.message : String(reason),
         } ]));
+        return { cancel: true };
+    }
+    if ( tracking.result === 1 ) {
+        if ( current ) {
+            const url = replay ? details.url : fctxt.url;
+            const reasons = [ trackingReason(fctxt, tracking, url) ];
+            if ( match?.result === 1 ) { reasons.push(advertisingReason(fctxt, match, url)); }
+            finish(job, exclusionRecord(job, reasons));
+        }
         return { cancel: true };
     }
     if ( match?.result === 1 ) {
@@ -1822,6 +1853,7 @@ function releaseIdleProfile() {
     if ( settings().enabled === false ) {
         pendingProfileUpdate = undefined;
         resetMalwareEngine();
+        resetTrackingEngine();
         resetProfile('filtering_disabled');
         return;
     }
@@ -1829,7 +1861,9 @@ function releaseIdleProfile() {
     const message = pendingProfileUpdate;
     pendingProfileUpdate = undefined;
     // No batch can use a frame while it is being replaced.
-    profileRefresh = Promise.allSettled([ refreshProfile(message), refreshMalwareEngine(message) ])
+    profileRefresh = Promise.allSettled([
+        refreshProfile(message), refreshMalwareEngine(message), refreshTrackingEngine(message),
+    ])
         .then(results => {
             for ( const result of results ) {
                 if ( result.status === 'rejected' ) {
@@ -1867,6 +1901,7 @@ async function notifyEnabledChanged(enabled, sourceControlsChanged = false) {
             sourceControlsChanged,
             requireSingleDomain: µb.userSettings.quereeRequireSingleDomain === true,
             excludeAdvertisingSignals: µb.userSettings.quereeExcludeAdvertisingSignals === true,
+            excludeCrossSiteTracking: µb.userSettings.quereeExcludeCrossSiteTracking === true,
             excludeShoppingSignals: µb.userSettings.quereeExcludeShoppingSignals === true,
             keepUnresolvedTabs: µb.hiddenSettings.quereeKeepUnresolvedTabs === true,
             personalCategories: µb.userSettings.quereePersonalCategories,
@@ -2025,6 +2060,7 @@ browser.storage.onChanged.addListener((changes, area) => {
         changes.quereeIncludePublicInterestOrganizations !== undefined;
     if ( changes.quereeEnabled !== undefined || changes.quereeRequireSingleDomain !== undefined ||
         changes.quereeExcludeAdvertisingSignals !== undefined ||
+        changes.quereeExcludeCrossSiteTracking !== undefined ||
         changes.quereeExcludeShoppingSignals !== undefined || sourceControlsChanged ) {
         const enabled = changes.quereeEnabled !== undefined
             ? changes.quereeEnabled.newValue !== false
@@ -2035,6 +2071,7 @@ browser.storage.onChanged.addListener((changes, area) => {
                 if ( job.kept ) { releaseKeptInspection(job); }
             }
             resetMalwareEngine();
+            resetTrackingEngine();
             resetProfile('filtering_disabled');
         }
     }
@@ -2058,7 +2095,9 @@ onBroadcast(message => {
     const suffixUpdated = message.what === 'assetUpdated' &&
         message.key === µb.pslAssetKey && message.cached === true;
     const malwareUpdated = message.what === 'quereeMalwareProfileChanged';
-    if ( message.what === 'staticFilteringDataChanged' || suffixUpdated || malwareUpdated ) {
+    const trackingUpdated = message.what === 'assetUpdated' &&
+        message.key === trackingAssetKey && message.cached === true;
+    if ( message.what === 'staticFilteringDataChanged' || suffixUpdated || malwareUpdated || trackingUpdated ) {
         const update = suffixUpdated ? { listKeys: [ message.key ] }
             : malwareUpdated ? { listKeys: requiredMalwareLists } : message;
         // Coalesced notices may concern different sources; check both profiles.

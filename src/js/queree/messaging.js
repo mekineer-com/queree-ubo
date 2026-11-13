@@ -43,6 +43,7 @@ const onMessage = function(request, sender, callback) {
             enabled: µb.userSettings.quereeEnabled === true,
             requireSingleDomain: µb.userSettings.quereeRequireSingleDomain === true,
             excludeAdvertisingSignals: µb.userSettings.quereeExcludeAdvertisingSignals === true,
+            excludeCrossSiteTracking: µb.userSettings.quereeExcludeCrossSiteTracking === true,
             excludeShoppingSignals: µb.userSettings.quereeExcludeShoppingSignals === true,
             keepUnresolvedTabs: µb.hiddenSettings.quereeKeepUnresolvedTabs === true,
             personalCategories: µb.userSettings.quereePersonalCategories,

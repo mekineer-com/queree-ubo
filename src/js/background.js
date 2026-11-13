@@ -125,6 +125,7 @@ const userSettingsDefault = {
     quereeEnabled: true,
     quereeRequireSingleDomain: false,
     quereeExcludeAdvertisingSignals: true,
+    quereeExcludeCrossSiteTracking: true,
     quereeExcludeShoppingSignals: true,
     quereeIncludeCommercialCorporate: false,
     quereePersonalCategories: defaultPersonalCategories,

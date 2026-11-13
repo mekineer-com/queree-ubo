@@ -130,7 +130,7 @@ const scriptletFiltering=readFileSync(root + '/src/js/scriptlet-filtering.js','u
 const inspectionContext=readFileSync(root + '/src/js/queree/inspection-context.js','utf8');
 const inspectionHistory=readFileSync(root + '/src/js/queree/inspection-history.js','utf8');
 const startup=readFileSync(root + '/src/js/start.js','utf8');
-assert.equal(decisionPolicyRevision, 'queree-policy-31');
+assert.equal(decisionPolicyRevision, 'queree-policy-32');
 assert.deepEqual(communityDomains, [
     'askubuntu.com', 'facebook.com', 'instagram.com', 'linkedin.com', 'mathoverflow.net',
     'quora.com', 'reddit.com', 'serverfault.com', 'stackapps.com',
@@ -232,9 +232,12 @@ assert.equal(messageCalls.length, 0);
 assert.equal(messageReplies.length, 0);
 for ( const enabled of [ true, false, 'true' ] ) {
     quereeMessagingContext.µb.userSettings.quereeEnabled = enabled;
+    quereeMessagingContext.µb.userSettings.quereeExcludeCrossSiteTracking = enabled;
     await quereeMessageListener({ what: 'getSettings' }, {}, messageCallback);
     assert.equal(messageReplies.length, 1);
-    assert.equal(messageReplies.shift().enabled, enabled === true);
+    const reply = messageReplies.shift();
+    assert.equal(reply.enabled, enabled === true);
+    assert.equal(reply.excludeCrossSiteTracking, enabled === true);
 }
 {
     let finishStartup;
@@ -248,7 +251,7 @@ for ( const enabled of [ true, false, 'true' ] ) {
     finishStartup();
     await pending;
     assert.deepEqual(messageReplies.splice(0).map(value => ({ ...value })), [ {
-        enabled: false, requireSingleDomain: true, excludeAdvertisingSignals: false,
+        enabled: false, requireSingleDomain: true, excludeAdvertisingSignals: false, excludeCrossSiteTracking: false,
         excludeShoppingSignals: false, keepUnresolvedTabs: false, personalCategories: [],
         mobileInspection: { mobile: false, ready: false },
     } ]);
@@ -366,7 +369,7 @@ for ( const [ href, supported ] of [
     let synced = 0;
     const removed = [];
     const context = {
-        shuttingDown: false, settingsGeneration: 0, settingEnabled: false, requireSingleDomain: false, excludeAdvertisingSignals: true, excludeShoppingSignals: true,
+        shuttingDown: false, settingsGeneration: 0, settingEnabled: false, requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
         onPageShow() {}, onMessage() {}, stop: () => { stopped += 1; },
         syncSearchMode: () => { synced += 1; },
         vAPI: {
@@ -826,7 +829,7 @@ for ( const requireSingleDomain of [ false, true ] ) {
         const heading = resultElement('h3');
         const labels = heading.children;
         const context = {
-            requireSingleDomain, excludeAdvertisingSignals: true, excludeShoppingSignals: true,
+            requireSingleDomain, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
             selectorsForExcludedResult: () => [ '#result' ],
             document: { createElement: resultElement },
         };
@@ -865,7 +868,7 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         anchor.append(titleSpan);
     }
     const context = {
-        requireSingleDomain: false, excludeAdvertisingSignals: true, excludeShoppingSignals: true,
+        requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
         selectorsForExcludedResult: () => [],
         document: {
             createElement: resultElement,
@@ -936,15 +939,16 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
     assert.deepEqual(heading.children, originalChildren);
     context.processed = new WeakMap();
     assert.equal(collect()[0].result_title, title);
-    for ( const [ kind, setting ] of [
-        [ 'advertising', 'excludeAdvertisingSignals' ],
-        [ 'commercial_store', 'excludeShoppingSignals' ],
+    for ( const [ kind, setting, expected ] of [
+        [ 'advertising', 'excludeAdvertisingSignals', 'Advertising' ],
+        [ 'cross_site_tracking', 'excludeCrossSiteTracking', 'Cross-site tracking' ],
+        [ 'commercial_store', 'excludeShoppingSignals', 'Shopping' ],
     ] ) {
         context[setting] = false;
         apply(item, { verdict: 'exclude', reasons: [ { kind } ] }, []);
         const finding = heading.querySelector(statusSelector);
         assert.equal(finding.className, 'queree-characteristic');
-        assert.equal(finding.textContent, kind === 'advertising' ? 'Advertising' : 'Shopping');
+        assert.equal(finding.textContent, expected);
         assert.equal(resultTitle(heading), title, 'Inspection status never enters the contributed title');
         apply(item, { verdict: 'candidate' }, []);
         assert.equal(heading.querySelector(statusSelector), null, 'A completed inspection removes the warning');
@@ -954,11 +958,13 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
     context.selectorsForExcludedResult = () => [ '#personal-result' ];
     for ( const [ kind, expected ] of [
         [ 'advertising', 'Advertising' ], [ 'commercial_store', 'Shopping' ],
+        [ 'cross_site_tracking', 'Cross-site tracking' ],
         [ 'adult_domain', 'Adult content' ], [ 'scam', 'Fake store / scam' ],
         [ 'malware', 'Malware' ],
     ] ) {
         // Disabled signal controls must not erase evidence on a personally shown page.
         context.excludeAdvertisingSignals = false;
+        context.excludeCrossSiteTracking = false;
         context.excludeShoppingSignals = false;
         const decision = { verdict: 'exclude', reasons: [ { kind } ], single_domain: false,
             shopping_signals: true, personal_category: { name: 'My pages', enabled: true } };
@@ -993,10 +999,11 @@ const presentationLimits = vm.runInNewContext(source.slice(
 ) + ';({ maxExcludedSelectors, maxExclusionCSSLength })');
 const exclusionLabel = vm.runInNewContext(source.slice(
     source.indexOf('    function reasonApplies('), source.indexOf('    function apply(')
-) + ';exclusionLabel', { excludeAdvertisingSignals: true, excludeShoppingSignals: true });
+) + ';exclusionLabel', { excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true });
 for ( const [ kind, expected ] of [
     [ 'advertising', 'Advertising' ], [ 'search_advertising', 'Ad result' ],
     [ 'affiliate_link', 'Affiliate links' ],
+    [ 'cross_site_tracking', 'Cross-site tracking' ],
     [ 'malware', 'Malware' ],
     [ 'commercial_store', 'Shopping' ], [ 'adult_domain', 'Adult content' ],
 ] ) {
@@ -1080,7 +1087,7 @@ function resultPresentationFixture({
     const scheduledScans = [];
     let onMessage;
     const context = {
-        enabled: true, settingEnabled: true, requireSingleDomain, excludeAdvertisingSignals: true, excludeShoppingSignals: true, shuttingDown: false,
+        enabled: true, settingEnabled: true, requireSingleDomain, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true, shuttingDown: false,
         keepUnresolvedTabs: false, personalCategories: undefined, renderInspectionDebugMode() {},
         mobileInspection: { mobile: false, ready: false }, mobileHelp: undefined, renderMobileInspection() {},
         generation: 1, restoreGeneration: 0, settingsGeneration: 0, running: false, rescan: false,
@@ -1508,11 +1515,33 @@ for ( const previouslyEnabled of [ false, true ] ) {
     await new Promise(resolve => setImmediate(resolve));
 }
 console.log('Passed: Back applies settings changed while the page was cached, including re-enabling');
+{
+    const f = resultPresentationFixture({ names: [ 'tracked-back' ] });
+    const { context } = f;
+    const item = f.items[0];
+    const decision = { verdict: 'exclude', reasons: [ { kind: 'cross_site_tracking' } ] };
+    context.recorded.set(item.url, decision);
+    await f.refreshCharacteristic(false);
+    assert.equal(context.selectorReasons.get('#tracked-back'), 'Cross-site tracking');
+    for ( const excludeCrossSiteTracking of [ false, true ] ) {
+        context.backgroundSettings = { enabled: true, excludeCrossSiteTracking };
+        await f.onPageShow({ persisted: true });
+        await context.stylesheetOperation;
+        await f.scan();
+        assert.equal(context.selectorReasons.has('#tracked-back'), excludeCrossSiteTracking);
+        assert.equal(context.stylesheetOperationsPending, 0);
+        assert.equal(context.recorded.get(item.url), decision, 'History restoration retains the intrinsic exclusion');
+        assert.equal(item.heading.querySelector(statusSelector)?.textContent,
+            excludeCrossSiteTracking ? undefined : 'Cross-site tracking');
+        assert.equal(f.replies.length, 0, 'Back/Forward toggles reuse the finished observation');
+    }
+}
+console.log('Passed: Back/Forward restores tracking settings without reinspection or promoting exclusions');
 for ( const [ before, after ] of [ [ false, true ], [ true, false ], [ false, undefined ], [ true, true ] ] ) {
     const f = resultPresentationFixture({ names: [ 'personal-back' ] });
     const category = { name: 'My pages', enabled: before, entries: [ f.items[0].url ] };
     const initialSettings = { enabled: true, requireSingleDomain: false,
-        excludeAdvertisingSignals: true, excludeShoppingSignals: true,
+        excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
         personalCategories: [ category ] };
     f.onMessage({ what: 'quereeSettingsChanged', ...initialSettings });
     const pending = f.scan();
@@ -1570,7 +1599,7 @@ console.log('Passed: Back refreshes changed and deleted personal categories but 
     assert.equal(fixture.replies.length, 0, 'Turning shopping filtering off reopens no pages');
     fixture.onMessage({
         what: 'quereeSettingsChanged', enabled: true,
-        requireSingleDomain: false, excludeAdvertisingSignals: true, excludeShoppingSignals: true,
+        requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
     });
     await context.stylesheetOperation;
     assert.deepEqual([...context.selectorReasons.keys()], [ '#software', '#offer', '#ad' ]);
@@ -1581,9 +1610,12 @@ console.log('Passed: Shopping signals toggles reuse software/offer observations 
     const reasons = {
         ad: [ 'advertising' ], affiliate: [ 'affiliate_link' ],
         promotion: [ 'advertising' ], search: [ 'search_advertising' ],
+        tracking: [ 'cross_site_tracking' ],
+        trackedAd: [ 'cross_site_tracking', 'advertising' ],
+        trackedShop: [ 'cross_site_tracking', 'commercial_store' ],
         shop: [ 'commercial_store' ], scam: [ 'scam' ], adult: [ 'adult_domain' ],
         malware: [ 'malware' ], bank: [ 'source_category' ],
-        mixed: [ 'advertising', 'commercial_store', 'scam' ],
+        mixed: [ 'advertising', 'cross_site_tracking', 'commercial_store', 'scam' ],
         optional: [ 'advertising', 'commercial_store' ], unknown: [ 'unknown' ], empty: [],
     };
     const fixture = resultPresentationFixture({ names: Object.keys(reasons) });
@@ -1596,26 +1628,31 @@ console.log('Passed: Shopping signals toggles reuse software/offer observations 
     const snapshot = JSON.stringify([...context.recorded]);
     await fixture.refreshCharacteristic(false);
     assert.equal(context.selectorReasons.size, Object.keys(reasons).length);
-    for ( const advertising of [ false, true ] ) {
-        for ( const shopping of [ false, true ] ) {
-            fixture.onMessage({
-                what: 'quereeSettingsChanged', enabled: true, requireSingleDomain: false,
-                excludeAdvertisingSignals: advertising, excludeShoppingSignals: shopping,
-            });
-            await context.stylesheetOperation;
-            const expected = Object.keys(reasons).filter(name =>
-                [ 'scam', 'adult', 'malware', 'bank', 'mixed', 'unknown', 'empty' ].includes(name) ||
-                (advertising && [ 'ad', 'affiliate', 'promotion', 'search', 'optional' ].includes(name)) ||
-                (shopping && [ 'shop', 'optional' ].includes(name)));
-            assert.deepEqual([...context.selectorReasons.keys()], expected.map(name => `#${name}`));
-            assert.equal(context.selectorReasons.get('#mixed'), advertising ? 'Advertising' : shopping ? 'Shopping' : 'Fake store / scam');
-            assert.equal(JSON.stringify([...context.recorded]), snapshot,
-                'Showing an excluded result must never turn it into an indexable candidate');
+    for ( const tracking of [ false, true ] ) {
+        for ( const advertising of [ false, true ] ) {
+            for ( const shopping of [ false, true ] ) {
+                fixture.onMessage({
+                    what: 'quereeSettingsChanged', enabled: true, requireSingleDomain: false,
+                    excludeAdvertisingSignals: advertising, excludeCrossSiteTracking: tracking,
+                    excludeShoppingSignals: shopping,
+                });
+                await context.stylesheetOperation;
+                const expected = Object.keys(reasons).filter(name =>
+                    [ 'scam', 'adult', 'malware', 'bank', 'mixed', 'unknown', 'empty' ].includes(name) ||
+                    (advertising && [ 'ad', 'affiliate', 'promotion', 'search', 'optional', 'trackedAd' ].includes(name)) ||
+                    (tracking && [ 'tracking', 'trackedAd', 'trackedShop' ].includes(name)) ||
+                    (shopping && [ 'shop', 'optional', 'trackedShop' ].includes(name)));
+                assert.deepEqual([...context.selectorReasons.keys()], expected.map(name => `#${name}`));
+                assert.equal(context.selectorReasons.get('#mixed'), advertising ? 'Advertising'
+                    : tracking ? 'Cross-site tracking' : shopping ? 'Shopping' : 'Fake store / scam');
+                assert.equal(JSON.stringify([...context.recorded]), snapshot,
+                    'Showing an excluded result must never turn it into an indexable candidate');
+            }
         }
     }
     assert.equal(fixture.replies.length, 0, 'All filter changes reuse observations without inspecting pages');
 }
-console.log('Passed: advertising and shopping controls are independent and mixed reasons cannot waive safety');
+console.log('Passed: advertising, tracking and shopping controls are independent and mixed reasons cannot waive safety');
 {
     const fixture = resultPresentationFixture();
     const { context, styles, addExclusionSelectors } = fixture;
@@ -2021,7 +2058,7 @@ for ( const restoring of [ false, true ] ) {
     );
     const scanContext = {
         location: { href: 'https://www.google.com/search?q=fixture' },
-        enabled: true, requireSingleDomain: false, excludeAdvertisingSignals: true, excludeShoppingSignals: true, generation: 1, restoreGeneration: 0, running: false, rescan: false, shuttingDown: false,
+        enabled: true, requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true, generation: 1, restoreGeneration: 0, running: false, rescan: false, shuttingDown: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         activeBatchId: undefined, scanTimer: undefined, panel: undefined,
         mobileInspection: {mobile:false},
@@ -2077,7 +2114,7 @@ for ( const phase of [ 'preparation', 'reply', 'presentation' ] ) {
     let onMessage;
     let progressUpdates = 0;
     const scanContext = {
-        enabled: true, requireSingleDomain: false, excludeAdvertisingSignals: true, excludeShoppingSignals: true, generation: 1, restoreGeneration: 0, running: false, rescan: false, shuttingDown: false,
+        enabled: true, requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true, generation: 1, restoreGeneration: 0, running: false, rescan: false, shuttingDown: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         activeBatchId: undefined, scanTimer: undefined, summaryTimer: undefined,
         location: { href: 'https://www.google.com/search?q=fixture' },
@@ -2598,6 +2635,7 @@ function recoveryFixture(targetURL = url) {
             µb: { hiddenSettings: {} },
             matchMalwareRequest: () => ({ result: 0 }),
             matchMalwareHeaders: () => ({ result: 0 }),
+            matchTrackingRequest: () => ({ result: 0 }),
             malwareDecision: () => undefined, recheckMalwareResult: result => result,
             isLANAddress: () => false,
             browser: {
@@ -2631,6 +2669,7 @@ function recoveryFixture(targetURL = url) {
             contextDetails: () => ({}),
             policyCommand: () => ({ result: state.advertising ? 1 : 0 }),
             advertisingReason: () => ({ kind: 'advertising' }),
+            trackingReason: () => ({ kind: 'cross_site_tracking' }),
             observeHistoryCommit: () => {}, updateSourceLocation: () => {},
             commerceDecision: (...args) => state.commerce(...args),
             advanceScroll: async job => {
@@ -3846,6 +3885,7 @@ const bundledContext = {
     releaseIdleProfile() {},
     searchPageURL: value => value,
     loadEngine: async () => {},
+    loadTrackingEngine: async () => {},
     loadMalwareEngine: async () => {},
     loadDomainIndex: async () => {},
     getMalwareGeneration: () => 0,
@@ -4156,6 +4196,7 @@ const redirectHooks = vm.runInNewContext(
         matchPersonalCategory, settings: () => ({ personalCategories: [] }), inspectionPollInterval: 3000,
         matchMalwareRequest: () => ({ result: 0 }),
         matchMalwareHeaders: () => ({ result: 0 }),
+        matchTrackingRequest: () => ({ result: redirectMode.startsWith('request-tracking') ? 1 : 0 }),
         setTimeout: callback => { redirectTimers.set(++nextRedirectTimer, callback); return nextRedirectTimer; },
         clearTimeout: id => redirectTimers.delete(id),
         completed: () => { redirectDecision = 'completed'; },
@@ -4178,6 +4219,7 @@ const redirectHooks = vm.runInNewContext(
         policyCommand: request => ({
             result: (
                 (redirectMode === 'request-ad' && request.what === 'matchRequest') ||
+                (redirectMode === 'request-tracking-ad' && request.what === 'matchRequest') ||
                 (redirectMode === 'header-ad' && request.what === 'matchHeaders') ||
                 redirectMode === 'native-urlskip-block'
             ) ? 1 : 0,
@@ -4185,14 +4227,16 @@ const redirectHooks = vm.runInNewContext(
                 ? 'https://personal.example/cleaned' : undefined,
         }),
         contextDetails: () => ({}),
-        advertisingReason: fctxt => ({ kind: 'advertising', request_url: fctxt.url }),
+        advertisingReason: (fctxt, _match, url = fctxt.url) => ({ kind: 'advertising', request_url: url }),
+        trackingReason: (fctxt, _match, url = fctxt.url) => ({ kind: 'cross_site_tracking', request_url: url }),
         isLANAddress: () => false,
         finish: (_job, decision) => { redirectDecision = decision; },
     }
 );
 const redirectSource = 'https://shortcut.example/article';
 const blockedTarget = 'https://store.example/product';
-for ( const mode of [ 'adult', 'scam', 'domain', 'category', 'request-ad', 'header-ad', 'subresource-ad', 'original-route' ] ) {
+for ( const mode of [ 'adult', 'scam', 'domain', 'category', 'request-ad', 'request-tracking',
+    'request-tracking-ad', 'header-ad', 'subresource-ad', 'original-route' ] ) {
     redirectMode = mode === 'original-route' ? 'domain' : mode;
     redirectDecision = undefined;
     const original = mode === 'original-route' ? `${redirectSource}#/chapter` : redirectSource;
@@ -4228,6 +4272,12 @@ for ( const mode of [ 'adult', 'scam', 'domain', 'category', 'request-ad', 'head
     assert.equal(uploaded.result.url, original, mode);
     assert.equal(uploaded.decision.final_url, expected, mode);
     assert.equal(uploaded.document, undefined, 'Blocked destinations contribute no page text');
+    if ( mode.startsWith('request-tracking') ) {
+        assert.deepEqual(Array.from(uploaded.decision.reasons, reason => reason.kind),
+            mode === 'request-tracking-ad' ? [ 'cross_site_tracking', 'advertising' ] : [ 'cross_site_tracking' ]);
+        assert.ok(redirectDecision.reasons.every(reason => reason.request_url === blockedTarget));
+        assert.ok(uploaded.decision.reasons.every(reason => reason.host === 'store.example'));
+    }
     if ( mode === 'adult' ) {
         assert.equal(uploaded.decision.reasons[0].kind, 'adult_domain');
         assert.deepEqual(uploaded.decision.sender_profile,
@@ -4722,11 +4772,18 @@ console.log('Passed: sponsored links exclude while ordinary Spotify and newslett
 {
     const resets = [];
     let malwareResets = 0;
+    let trackingResets = 0;
+    const refreshes = [];
     const state = {
         engineReady: Promise.resolve(),
+        profileRefresh: undefined, pendingProfileUpdate: undefined,
         sourceStates: new Map([[1, { pending: true }]]),
         settings: () => ({ personalCategories: [], enabled: false }),
         resetMalwareEngine: () => { malwareResets += 1; },
+        resetTrackingEngine: () => { trackingResets += 1; },
+        refreshProfile: message => { refreshes.push([ 'advertising', message ]); },
+        refreshMalwareEngine: message => { refreshes.push([ 'malware', message ]); },
+        refreshTrackingEngine: message => { refreshes.push([ 'tracking', message ]); },
         resetProfile: kind => {
             resets.push(kind);
             state.engineReady = undefined;
@@ -4739,16 +4796,31 @@ console.log('Passed: sponsored links exclude while ordinary Spotify and newslett
     release();
     assert.equal(resets.length, 0, 'Idle cleanup cannot reset an engine while a batch is pending');
     assert.equal(malwareResets, 0);
+    assert.equal(trackingResets, 0);
     state.sourceStates.get(1).pending = false;
     release();
     assert.deepEqual(resets, ['filtering_disabled']);
-    assert.equal(malwareResets, 1, 'Idle disabling releases both isolated engines');
+    assert.equal(malwareResets, 1, 'Idle disabling releases the malware engine');
+    assert.equal(trackingResets, 1, 'Idle disabling releases the tracking engine');
     state.engineReady = undefined;
     release();
     assert.equal(malwareResets, 2, 'Release malware even if the advertising engine never loaded');
+    assert.equal(trackingResets, 2, 'Release tracking even if the advertising engine never loaded');
+    const message = { assetKey: 'fixture-profile-update' };
+    state.settings = () => ({ enabled: true });
+    state.pendingProfileUpdate = message;
+    state.sourceStates.get(1).pending = true;
+    release();
+    assert.equal(refreshes.length, 0, 'Profile updates wait for active batches to drain');
+    state.sourceStates.get(1).pending = false;
+    release();
+    await state.profileRefresh;
+    assert.deepEqual(refreshes, [ [ 'advertising', message ], [ 'malware', message ], [ 'tracking', message ] ]);
+    assert.equal(state.profileRefresh, undefined);
+    assert.equal(state.pendingProfileUpdate, undefined);
 }
 
-{
+for ( const stalledEngine of [ 'advertising', 'tracking' ] ) {
     let expire;
     let finishLoad;
     let loadFinished = false;
@@ -4759,7 +4831,8 @@ console.log('Passed: sponsored links exclude while ordinary Spotify and newslett
         sourceAdmissions: new Map(), sourceStates: new Map(), sourceJobs: new Map(),
         policyGeneration: 0,
         settings: () => ({ personalCategories: [], enabled: true, simultaneousInspections: 2, sourceControls: {} }),
-        loadEngine: () => sharedLoad,
+        loadEngine: () => stalledEngine === 'advertising' ? sharedLoad : Promise.resolve(),
+        loadTrackingEngine: () => stalledEngine === 'tracking' ? sharedLoad : Promise.resolve(),
         setTimeout: callback => { expire = callback; return 1; },
     };
     const inspect = vm.runInNewContext(controller.slice(
@@ -4774,7 +4847,7 @@ console.log('Passed: sponsored links exclude while ordinary Spotify and newslett
     assert.equal(results[0].verdict, 'unresolved');
     assert.equal(results[0].reasons[0].kind, 'profile_unavailable');
     assert.match(results[0].reasons[0].detail, /timed out/);
-    assert.equal(loadFinished, false, 'A timed-out batch leaves the shared load intact');
+    assert.equal(loadFinished, false, `A timed-out batch leaves the shared ${stalledEngine} load intact`);
     finishLoad();
     await sharedLoad;
     assert.equal(loadFinished, true);

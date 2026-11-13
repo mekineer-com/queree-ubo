@@ -84,7 +84,7 @@ console.log('Passed: inspection popups are marked then closed, ordinary popups r
 const controller = readFileSync(new URL('../../src/js/queree/controller.js', import.meta.url), 'utf8');
 const section = (start, end) => controller.slice(controller.indexOf(start), controller.indexOf(end))
     .replace(/^export /gm, '');
-for ( const mode of [ 'allow', 'advertising', 'malware' ] ) {
+for ( const mode of [ 'allow', 'advertising', 'malware', 'tracking' ] ) {
     const results = [];
     const popups = new Set();
     const job = { url: 'https://publisher.example/article', finished: false };
@@ -100,6 +100,10 @@ for ( const mode of [ 'allow', 'advertising', 'malware' ] ) {
                 return { result: mode === 'malware' ? 1 : 0, raw: 'malware-rule' };
             },
             policyCommand: () => ({ result: mode === 'advertising' ? 1 : 0, raw: 'ad-rule' }),
+            matchTrackingRequest: () => ({ result: mode === 'tracking' ? 1 : 0, raw: 'tracking-rule' }),
+            trackingReason: (details, match) => ({ kind: 'cross_site_tracking', request_url: details.url,
+                request_type: details.type, rule: match.raw }),
+            advertisingReason: () => ({ kind: 'advertising' }),
             malwareReason: (url, match, type) => ({ kind: 'malware', request_url: url, request_type: type, rule: match.raw }),
             record: (_job, verdict, reasons) => ({ verdict, reasons }),
             exclusionRecord: (_job, reasons) => ({ verdict: 'exclude', reasons }),
@@ -114,7 +118,7 @@ for ( const mode of [ 'allow', 'advertising', 'malware' ] ) {
     assert.equal(hooks.filterInspectionHeaders({ tabId: 10 }, [], [], 200, undefined, {}).cancel, true);
     assert.equal(results.length, mode === 'allow' ? 0 : 1, 'Closing a popup alone is not advertising evidence');
     if ( results.length ) {
-        assert.equal(results[0].reasons[0].kind, mode);
+        assert.equal(results[0].reasons[0].kind, mode === 'tracking' ? 'cross_site_tracking' : mode);
         assert.equal(results[0].reasons[0].request_url, target);
         assert.equal(results[0].reasons[0].request_type, 'popup');
     }

@@ -122,6 +122,7 @@ function harness(options = {}) {
             },
         },
         isInspectionTab: id => inspectionTabs.has(id),
+        matchTrackingRequest: () => ({ result: 0 }),
         matchMalwareRequest(details) {
             state.malwareMatches.push(details);
             return options.malwareMatch ? options.malwareMatch(details, job) : { result: 0 };

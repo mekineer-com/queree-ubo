@@ -10,5 +10,5 @@
 
 */
 
-// Recheck observations made before fixed alias and popup evidence matching.
-export const decisionPolicyRevision = 'queree-policy-31';
+// Recheck pages inspected before the separate tracking profile was available.
+export const decisionPolicyRevision = 'queree-policy-32';

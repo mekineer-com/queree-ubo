@@ -104,7 +104,7 @@ function fixture(engine = 'Google', previous) {
         paginationTarget: 10, paginationAuto: true, paginationComplete: false, paginationLoading: false,
         paginationNext: undefined, paginationCancel: undefined, paginationButton: undefined,
         paginationSource: undefined,
-        requireSingleDomain: false, excludeAdvertisingSignals: true, excludeShoppingSignals: true,
+        requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
         recorded: new Map(), panel: element('aside'), window: { innerWidth: 1000, innerHeight: 800 },
         setTimeout: callback => { timers.set(++timerId, callback); return timerId; },
         clearTimeout: id => timers.delete(id), scans: 0,
@@ -224,11 +224,11 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
     });
 }
 
-test('Finished ad and shopping findings stay finished when their display filters are off', () => {
+test('Finished ad, tracking and shopping findings stay finished when their display filters are off', () => {
     const f = fixture();
     const p = presentation(f);
-    Object.assign(f.state, { excludeAdvertisingSignals: false, excludeShoppingSignals: false });
-    for ( const [ kind, text ] of [ [ 'advertising', 'Advertising' ], [ 'commercial_store', 'Shopping' ] ] ) {
+    Object.assign(f.state, { excludeAdvertisingSignals: false, excludeCrossSiteTracking: false, excludeShoppingSignals: false });
+    for ( const [ kind, text ] of [ [ 'advertising', 'Advertising' ], [ 'cross_site_tracking', 'Cross-site tracking' ], [ 'commercial_store', 'Shopping' ] ] ) {
         f.result(`https://personal.example/${kind}`);
         const [ item ] = f.api.collect();
         const decision = { verdict: 'exclude', reasons: [ { kind } ] };
@@ -239,7 +239,7 @@ test('Finished ad and shopping findings stay finished when their display filters
         p.apply(item, { verdict: 'candidate' }, []);
         assert.equal(item.heading.querySelector('.queree-characteristic'), null);
     }
-    assert.equal(f.api.retainedResultCount(), 2);
+    assert.equal(f.api.retainedResultCount(), 3);
     p.updateStatus();
     assert.equal(f.state.status.textContent, '0 excluded, 0 unresolved (still checking)');
     f.result('https://personal.example/unresolved');
@@ -275,6 +275,10 @@ test('Shopping negatives avoid rebuilds; changed exclusions preserve labels with
     deliver(items[1], shopping);
     await settle();
     assert.equal(p.swaps.length, 1, 'Repeated final decisions do not rebuild again');
+    deliver(items[1], { verdict: 'exclude', reasons: [ { kind: 'cross_site_tracking' } ] });
+    await settle();
+    assert.equal(f.state.selectorReasons.get(items[1].url), 'Cross-site tracking');
+    assert.equal(p.swaps.length, 1, 'A new finished reason updates its label without restarting progress');
     await p.advance(400);
     assert.equal(f.state.status.textContent, '2 of 2 results inspected..');
     deliver(items[1], { verdict: 'candidate', shopping_signals: false });
@@ -514,6 +518,12 @@ for ( const [ label, decision, settings, expected ] of [
     [ 'unresolved', { verdict: 'unresolved' }, {}, 0 ],
     [ 'excluded', { verdict: 'exclude', reasons: [ { kind: 'advertising' } ] }, {}, 0 ],
     [ 'finished advertising shown', { verdict: 'exclude', reasons: [ { kind: 'advertising' } ] }, { excludeAdvertisingSignals: false }, 1 ],
+    [ 'tracking hidden', { verdict: 'exclude', reasons: [ { kind: 'cross_site_tracking' } ] }, {}, 0 ],
+    [ 'finished tracking shown', { verdict: 'exclude', reasons: [ { kind: 'cross_site_tracking' } ] }, { excludeCrossSiteTracking: false }, 1 ],
+    [ 'waived tracking with ads still hidden', { verdict: 'exclude', reasons: [ { kind: 'cross_site_tracking' }, { kind: 'advertising' } ] }, { excludeCrossSiteTracking: false }, 0 ],
+    [ 'waived ads with tracking still hidden', { verdict: 'exclude', reasons: [ { kind: 'advertising' }, { kind: 'cross_site_tracking' } ] }, { excludeAdvertisingSignals: false }, 0 ],
+    [ 'personal overrides tracking', { verdict: 'exclude', reasons: [ { kind: 'cross_site_tracking' } ], personal_category: { enabled: true } }, {}, 1 ],
+    [ 'personal hides waived tracking', { verdict: 'exclude', reasons: [ { kind: 'cross_site_tracking' } ], personal_category: { enabled: false } }, { excludeCrossSiteTracking: false }, 0 ],
     [ 'finished shopping shown', { verdict: 'exclude', shopping_signals: true, reasons: [ { kind: 'commercial_store' } ] }, { excludeShoppingSignals: false }, 1 ],
     [ 'waived ads with shopping still hidden', { verdict: 'exclude', shopping_signals: true, reasons: [ { kind: 'advertising' } ] }, { excludeAdvertisingSignals: false }, 0 ],
     [ 'waived ads with another exclusion', { verdict: 'exclude', reasons: [ { kind: 'advertising' }, { kind: 'scam' } ] }, { excludeAdvertisingSignals: false }, 0 ],
@@ -630,33 +640,42 @@ test('Paging waits for inspections, stops at ten, and More advances the retained
     await settle();
 });
 
-test('Tightening filters refills the existing target unless the user explicitly stopped', async () => {
-    const f = readyToPage();
-    for ( let i = 1; i < 10; i++ ) {
-        const url = `https://personal.example/${i}`;
-        f.result(url);
-        f.state.recorded.set(url, { verdict: 'candidate', single_domain: true });
-    }
-    await f.api.maybeLoadMore();
-    assert.equal(f.frames.length, 0);
-    const ui = presentation(f);
-    Object.assign(f.state, { settingsGeneration: 0, personalCategories: '[]',
-        renderInspectionDebugMode() {}, syncSearchMode() {} });
-    ui.onMessage({ what: 'quereeSettingsChanged', enabled: true,
-        personalCategories: [], requireSingleDomain: true,
-        excludeAdvertisingSignals: true, excludeShoppingSignals: true });
-    await settle();
-    assert.equal(f.state.paginationComplete, false, 'A deliberate filter change permits refilling');
-    assert.equal(f.api.retainedResultCount(), 9);
-    const pending = f.api.maybeLoadMore();
-    assert.equal(f.frames.length, 1, 'A stricter filter restarts paging without a More click');
-    assert.equal(f.state.paginationTarget, 10);
-    f.state.paginationButton.click({ isTrusted: true });
-    await pending;
-    await f.api.maybeLoadMore();
-    assert.equal(f.frames.length, 1, 'The same deficit cannot undo explicit Stop');
-    assert.equal(f.state.paginationAuto, false);
-});
+for ( const characteristic of [ 'requireSingleDomain', 'excludeCrossSiteTracking' ] ) {
+    test(`Tightening ${characteristic} refills the existing target unless the user explicitly stopped`, async () => {
+        const f = readyToPage();
+        if ( characteristic === 'excludeCrossSiteTracking' ) {
+            f.state.excludeCrossSiteTracking = false;
+            f.state.recorded.set('https://personal.example/first', {
+                verdict: 'exclude', reasons: [ { kind: 'cross_site_tracking' } ],
+            });
+        }
+        for ( let i = 1; i < 10; i++ ) {
+            const url = `https://personal.example/${i}`;
+            f.result(url);
+            f.state.recorded.set(url, { verdict: 'candidate', single_domain: true });
+        }
+        await f.api.maybeLoadMore();
+        assert.equal(f.frames.length, 0);
+        const ui = presentation(f);
+        Object.assign(f.state, { settingsGeneration: 0, personalCategories: '[]',
+            renderInspectionDebugMode() {}, syncSearchMode() {} });
+        ui.onMessage({ what: 'quereeSettingsChanged', enabled: true,
+            personalCategories: [], requireSingleDomain: false,
+            excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
+            [characteristic]: true });
+        await settle();
+        assert.equal(f.state.paginationComplete, false, 'A deliberate filter change permits refilling');
+        assert.equal(f.api.retainedResultCount(), 9);
+        const pending = f.api.maybeLoadMore();
+        assert.equal(f.frames.length, 1, 'A stricter filter restarts paging without a More click');
+        assert.equal(f.state.paginationTarget, 10);
+        f.state.paginationButton.click({ isTrusted: true });
+        await pending;
+        await f.api.maybeLoadMore();
+        assert.equal(f.frames.length, 1, 'The same deficit cannot undo explicit Stop');
+        assert.equal(f.state.paginationAuto, false);
+    });
+}
 
 for ( const engine of [ 'Google', 'Bing' ] ) {
     test(`${engine}: completed ten-plus results stay complete through tab return and reinjection`, async () => {

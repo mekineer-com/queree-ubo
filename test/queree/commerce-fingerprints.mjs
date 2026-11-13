@@ -10,6 +10,7 @@ import { generateCommerceFingerprints } from '../../tools/make-queree-commerce-f
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import vm from 'node:vm';
+import { trackingSource } from '../../src/js/queree/tracking-sources.js';
 
 const root = new URL('../../', import.meta.url);
 const read = path => readFileSync(new URL(path, root), 'utf8');
@@ -39,6 +40,7 @@ const profileFor = sha256 => vm.runInNewContext(profileCode, {
     urlPatternMatcher: {}, promotionSources: [], corporateDomainLists: [],
     institutionalDomainLists: [], restrictedSourceNamespaces: [],
     publicInterestDomainLists: [],
+    trackingSource,
     requiredMalwareLists: [ 'ublock-badware', 'urlhaus-1' ],
 });
 assert.equal(profileFor(commerceFingerprintsSHA256).fingerprints.sha256, commerceFingerprintsSHA256);

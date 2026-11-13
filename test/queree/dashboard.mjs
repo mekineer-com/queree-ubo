@@ -135,7 +135,8 @@ async function dashboard(saved = {}, options = {}) {
     const details = {
         quereeEnabled: true, quereeCleanHistory: false,
         quereeSimultaneousInspections: 6, quereeRequireSingleDomain: false,
-        quereeExcludeAdvertisingSignals: true, quereeExcludeShoppingSignals: true,
+        quereeExcludeAdvertisingSignals: true, quereeExcludeCrossSiteTracking: true,
+        quereeExcludeShoppingSignals: true,
         quereePersonalCategories: structuredClone(defaultPersonalCategories),
         ...Object.fromEntries(categoryKeys.map(name => [name, name !== 'quereeIncludeCommercialCorporate'])),
         ...saved,
@@ -491,6 +492,27 @@ test('Advertising signals defaults on, saves independently and restores the save
     assert.match(background, /quereeExcludeAdvertisingSignals: true/);
 });
 
+test('Cross-site tracking defaults on, saves independently and restores the saved choice', async () => {
+    const { setting, change, messages } = await dashboard();
+    assert.equal(setting('quereeExcludeCrossSiteTracking').checked, true);
+    await change('quereeExcludeCrossSiteTracking', false);
+    assert.deepEqual(messages.at(-1), {
+        channel: 'queree', what: 'setUserSetting', name: 'quereeExcludeCrossSiteTracking', value: false,
+    });
+    assert.equal(setting('quereeExcludeAdvertisingSignals').checked, true);
+    assert.equal(setting('quereeExcludeShoppingSignals').checked, true);
+    assert.equal((await dashboard({ quereeExcludeCrossSiteTracking: false }))
+        .setting('quereeExcludeCrossSiteTracking').checked, false);
+    assert.match(html, /<span>Cross-site tracking<\/span>/);
+    const name = 'data-setting-name="quereeExcludeCrossSiteTracking"';
+    assert.ok(html.indexOf('data-setting-name="quereeExcludeAdvertisingSignals"') < html.indexOf(name));
+    assert.ok(html.indexOf(name) < html.indexOf('data-setting-name="quereeExcludeShoppingSignals"'));
+    assert.match(html, /aria-describedby="queree-tracking-description"/);
+    assert.match(html, /id="queree-tracking-description"/);
+    const background = readFileSync(new URL('../../src/js/background.js', import.meta.url), 'utf8');
+    assert.match(background, /quereeExcludeCrossSiteTracking: true/);
+});
+
 function assertUnavailable(ui) {
     assert.equal(ui.controls.every(control => control.disabled), true);
     for (const id of ['#quereeHistoryStatus', '#quereeContributionStatus']) {
@@ -525,7 +547,7 @@ test('native saves acknowledge false settings, including history', async () => {
 
 test('lost or failed writes restore confirmed choices, indicators and concurrency', async () => {
     for (const stage of ['write', 'rejected', 'throw', 'mismatch']) {
-        for (const name of ['quereeIncludeCommercialCorporate', 'quereeCleanHistory', 'quereeSimultaneousInspections']) {
+        for (const name of ['quereeIncludeCommercialCorporate', 'quereeCleanHistory', 'quereeExcludeCrossSiteTracking', 'quereeSimultaneousInspections']) {
             const options = {};
             const ui = await dashboard({
                 quereeIncludeCommercialCorporate: true, quereeCleanHistory: true,

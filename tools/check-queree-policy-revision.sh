@@ -7,6 +7,7 @@ set -- \
     assets/assets.json \
     assets/queree/adult-lists \
     assets/queree/website-lists \
+    assets/queree/ghostery-trackerdb.json \
     src/js/queree \
     src/js/arglist-parser.js \
     src/js/assets.js \

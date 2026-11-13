@@ -46,6 +46,7 @@ import { redirectEngine } from './redirect-engine.js';
 import staticExtFilteringEngine from './static-ext-filtering.js';
 import { staticFilteringReverseLookup } from './reverselookup.js';
 import staticNetFilteringEngine from './static-net-filtering.js';
+import { trackingAssetKey } from './queree/tracking-sources.js';
 import µb from './background.js';
 
 /******************************************************************************/
@@ -1600,12 +1601,14 @@ onBroadcast(msg => {
 
 µb.assetObserver = function(topic, details) {
     const quereeProfileAsset = this.quereeFilterLists.has(details.assetKey);
+    const quereeDataAsset = details.assetKey === trackingAssetKey;
     const inUse = this.selectedFilterLists.includes(details.assetKey) ||
         (this.userSettings.quereeEnabled === true && quereeProfileAsset);
     // Do not update filter list if not in use.
     // Also, ignore really bad lists, i.e. those which should not even be
     // fetched from a remote server.
     if ( topic === 'before-asset-updated' ) {
+        if ( quereeDataAsset ) { return this.userSettings.quereeEnabled === true; }
         if ( details.type === 'filters' ) {
             if (
                 (Object.hasOwn(this.availableFilterLists, details.assetKey) === false &&
@@ -1658,7 +1661,8 @@ onBroadcast(msg => {
         // https://github.com/gorhill/uBlock/issues/2585
         //   Whenever an asset is overwritten, the current selfie is quite
         //   likely no longer valid.
-        if ( quereeProfileAsset === false || this.selectedFilterLists.includes(details.assetKey) ) {
+        if ( (quereeProfileAsset === false && quereeDataAsset === false) ||
+            this.selectedFilterLists.includes(details.assetKey) ) {
             this.selfieManager.destroy();
         }
         return;
@@ -1678,7 +1682,7 @@ onBroadcast(msg => {
     if ( topic === 'after-assets-updated' ) {
         if ( details.assetKeys.length !== 0 ) {
             const mainEngineChanged = details.assetKeys.some(key =>
-                this.quereeFilterLists.has(key) === false ||
+                (this.quereeFilterLists.has(key) === false && key !== trackingAssetKey) ||
                 this.selectedFilterLists.includes(key)
             );
             // https://github.com/gorhill/uBlock/pull/2314#issuecomment-278716960

@@ -27,6 +27,7 @@
     let settingEnabled = false;
     let requireSingleDomain = false;
     let excludeAdvertisingSignals = true;
+    let excludeCrossSiteTracking = true;
     let excludeShoppingSignals = true;
     let keepUnresolvedTabs = false;
     let personalCategories;
@@ -930,6 +931,8 @@
         case 'search_advertising':
         case 'affiliate_link':
             return excludeAdvertisingSignals;
+        case 'cross_site_tracking':
+            return excludeCrossSiteTracking;
         case 'commercial_store':
             return excludeShoppingSignals;
         default:
@@ -969,6 +972,7 @@
             advertising: 'Advertising',
             search_advertising: 'Ad result',
             affiliate_link: 'Affiliate links',
+            cross_site_tracking: 'Cross-site tracking',
             commercial_store: 'Shopping',
             adult_domain: 'Adult content',
             scam: 'Fake store / scam',
@@ -1416,9 +1420,11 @@
             if ( message.mobileInspection ) { setMobileInspection(message.mobileInspection); }
             const changed = requireSingleDomain !== (message.requireSingleDomain === true) ||
                 excludeAdvertisingSignals !== (message.excludeAdvertisingSignals !== false) ||
+                excludeCrossSiteTracking !== (message.excludeCrossSiteTracking !== false) ||
                 excludeShoppingSignals !== (message.excludeShoppingSignals !== false);
             requireSingleDomain = message.requireSingleDomain === true;
             excludeAdvertisingSignals = message.excludeAdvertisingSignals !== false;
+            excludeCrossSiteTracking = message.excludeCrossSiteTracking !== false;
             excludeShoppingSignals = message.excludeShoppingSignals !== false;
             if ( changed || categoriesChanged || message.sourceControlsChanged === true ) {
                 paginationComplete = false;
