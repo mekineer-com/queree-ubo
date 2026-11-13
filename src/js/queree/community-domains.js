@@ -23,6 +23,8 @@ export const communityDomains = [
     'stackexchange.com',
     'stackoverflow.com',
     'superuser.com',
+    'threads.com',
+    'threads.net',
     'tiktok.com',
     'twitter.com',
     'x.com',
