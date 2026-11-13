@@ -240,16 +240,12 @@ It is licensed under MIT. The complete notice is included alongside the code
 under js/queree/vendor/ublacklist/LICENSE in the XPI, and under
 src/js/queree/vendor/ublacklist/LICENSE in the source archive.
 
-Ghostery TrackerDB
-------------------
-Selected advertising-tracking request rules come from Ghostery GmbH's TrackerDB:
+Ghostery TrackerDB (downloaded data)
+-----------------------------------
+The extension downloads selected advertising-tracking request rules directly
+from Ghostery's published TrackerDB data:
 https://github.com/ghostery/trackerdb
-Copyright 2017 Ghostery GmbH. Data license: CC BY-NC-SA 4.0:
+Copyright 2017 Ghostery GmbH. Downloaded data license: CC BY-NC-SA 4.0:
 https://creativecommons.org/licenses/by-nc-sa/4.0/
-The bundled fallback selects six product records from revision
-27d9c7bd7105e72861ec9e9ae34cd66e2b0e810a (November 13, 2026); the selection is
-an adaptation under the same data license, not GPL. The extension downloads
-current TrackerDB data and selects those products' explicit request filters.
-Company-domain metadata and unrelated products are not used as tracking rules.
-The data license does not apply to Ghostery logos or marks. No Ghostery matcher
-code is included. The original data notice is assets/queree/ghostery-LICENSE.
+No TrackerDB dataset or Ghostery matcher code is bundled in this extension.
+The downloaded data retains its own license, not the extension's GPL license.

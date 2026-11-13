@@ -3,6 +3,10 @@
 Quer.ee's ordinary content blocking and search-result filtering run locally in
 the browser and do not require data transmission to Quer.ee.
 
+Tracking rules are downloaded from Ghostery's published TrackerDB and cached
+locally through uBO's asset updater. These downloads send ordinary connection
+metadata, not search terms or inspected page addresses, to the download host.
+
 ## Search-Result Inspection
 
 Quer.ee can load further Google/Bing search pages in an offscreen frame while

@@ -24,7 +24,7 @@ assets.addObserver((topic, details) => {
 async function initialize() {
     registered ??= assets.registerAssetSource(trackingAssetKey, {
         content: 'text',
-        contentURL: [ trackingSource.url, 'assets/queree/ghostery-trackerdb.json' ],
+        contentURL: [ trackingSource.url ],
         title: 'Ghostery TrackerDB (Quer.ee tracking)',
         submitter: 'queree',
         updateAfter: 1,
@@ -52,7 +52,7 @@ export function loadTrackingEngine() {
     const task = (async () => {
         await initialize();
         const epoch = sourceEpoch;
-        const details = await assets.get(trackingAssetKey, { favorLocal: true });
+        const details = await assets.get(trackingAssetKey);
         const rules = trackingRules(details.content);
         const compiled = µb.compileFilters(rules, { assetKey: trackingAssetKey, trustedSource: false });
         const frame = await waitForPolicyEngine(frameId);
