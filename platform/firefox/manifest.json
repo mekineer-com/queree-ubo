@@ -100,6 +100,25 @@
     },
     {
       "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "include_globs": [
+        "*://www.google.*/*",
+        "*://www.bing.com/*",
+        "*://duckduckgo.com/*",
+        "*://yandex.*/*",
+        "*://www.mojeek.com/*",
+        "*://quer.ee/*"
+      ],
+      "js": [
+        "/js/queree/search-links.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
+    },
+    {
+      "matches": [
         "https://www.google.com/search*",
         "https://www.google.com.pe/search*",
         "https://www.google.com/sorry/*",

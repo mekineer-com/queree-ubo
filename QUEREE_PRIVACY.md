@@ -7,6 +7,10 @@ Tracking rules are downloaded from Ghostery's published TrackerDB and cached
 locally through uBO's asset updater. These downloads send ordinary connection
 metadata, not search terms or inspected page addresses, to the download host.
 
+The floating Search also links carry the current query to another search engine
+when followed. Creating the links makes no network requests. Quer.ee search
+links keep the query in the URL fragment used by its website.
+
 ## Search-Result Inspection
 
 Quer.ee can load further Google/Bing search pages in an offscreen frame while

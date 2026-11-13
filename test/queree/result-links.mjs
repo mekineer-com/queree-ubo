@@ -4876,3 +4876,94 @@ for ( const blocked of [ false, true ] ) {
     }
 }
 console.log('Passed: profile deadlines, drain-before-release and native root redirects');
+
+{
+    const script = readFileSync(root + '/src/js/queree/search-links.js', 'utf8');
+    const registration = JSON.parse(firefoxManifest).content_scripts.find(entry =>
+        entry.js.includes('/js/queree/search-links.js')
+    );
+    assert.equal(registration.all_frames, false);
+    assert.equal(registration.run_at, 'document_idle');
+    assert.deepEqual(registration.include_globs, [
+        '*://www.google.*/*', '*://www.bing.com/*', '*://duckduckgo.com/*',
+        '*://yandex.*/*', '*://www.mojeek.com/*', '*://quer.ee/*',
+    ]);
+    function searchLinksPage(url) {
+        const body = resultElement('body');
+        const cleanup = [];
+        const document = {
+            body,
+            getElementById: id => body.querySelector(`#${id}`),
+            createElement(tag) {
+                const node = resultElement(tag);
+                node.style = {};
+                node.events = {};
+                node.addEventListener = (type, callback) => { node.events[type] = callback; };
+                return node;
+            },
+        };
+        const context = vm.createContext({
+            document, location: new URL(url), URL, URLSearchParams,
+            vAPI: { shutdown: { add: callback => cleanup.push(callback) } },
+        });
+        const inject = () => vm.runInContext(script, context);
+        inject();
+        return { body, document, context, cleanup, inject };
+    }
+    const query = 'cats & dogs + 50%';
+    const incoming = [
+        [ 'Google', 'https://www.google.com/search', 'q' ],
+        [ 'Google', 'https://www.google.com.pe/search', 'q' ],
+        [ 'Google', 'https://www.google.co.uk/search', 'q' ],
+        [ 'Bing', 'https://www.bing.com/search', 'q' ],
+        [ 'DuckGo', 'https://duckduckgo.com/', 'q' ],
+        [ 'Yandex', 'https://yandex.ru/search/', 'text' ],
+        [ 'Mojeek', 'https://www.mojeek.com/search', 'q' ],
+        [ 'Quer.ee', 'https://quer.ee/', 'q' ],
+    ];
+    for ( const [ current, rawURL, param ] of incoming ) {
+        const url = new URL(rawURL);
+        if ( current === 'Quer.ee' ) { url.hash = new URLSearchParams({ q: query }); }
+        else { url.searchParams.set(param, query); }
+        const f = searchLinksPage(url.href);
+        const box = f.body.children[0];
+        const links = box.querySelectorAll('a');
+        assert.equal(links.length, 5, current);
+        assert.equal(links.some(link => link.textContent === current), false);
+        assert.equal(links.some(link => link.textContent === 'DuckDuckGo'), false);
+        assert.equal(box.style.position, 'fixed');
+        assert.equal(box.style.top, '6px');
+        assert.equal(box.style.right, '10px');
+        assert.equal(box.style.background, 'transparent');
+        assert.equal(box.style.pointerEvents, 'none');
+        for ( const link of links ) {
+            const target = new URL(link.href);
+            const params = link.textContent === 'Quer.ee'
+                ? new URLSearchParams(target.hash.slice(1)) : target.searchParams;
+            assert.equal(params.get(link.textContent === 'Yandex' ? 'text' : 'q'), query);
+            assert.equal(target.searchParams.has('q'), link.textContent !== 'Quer.ee' && link.textContent !== 'Yandex');
+            assert.equal(link.style.pointerEvents, 'auto');
+        }
+        for ( const type of [ 'pointerdown', 'focusin', 'click' ] ) {
+            const nextQuery = `new query ${type}`;
+            if ( current === 'Quer.ee' ) { f.context.location.hash = new URLSearchParams({ q: nextQuery }); }
+            else { f.context.location.searchParams.set(param, nextQuery); }
+            box.events[type]();
+            const link = links.find(item => item.textContent !== 'Quer.ee' && item.textContent !== 'Yandex');
+            assert.equal(new URL(link.href).searchParams.get('q'), nextQuery);
+        }
+        f.inject();
+        assert.equal(f.body.children.length, 1, 'Reinjection replaces the old strip');
+        f.cleanup[0]();
+        assert.equal(f.body.children.length, 1, 'Old cleanup cannot remove the replacement');
+        f.cleanup[1]();
+        assert.equal(f.body.children.length, 0);
+    }
+    for ( const url of [ 'https://example.com/?q=test', 'https://quer.ee/support/',
+        'https://notduckduckgo.com/?q=test', 'https://www.bing.com.evil.test/search?q=test' ] ) {
+        assert.equal(searchLinksPage(url).body.children.length, 0, url);
+    }
+    const empty = searchLinksPage('https://duckduckgo.com/');
+    assert.ok(empty.body.querySelectorAll('a').every(link => new URL(link.href).search === ''));
+    console.log('Passed: floating search links preserve queries, native link actions, transparent placement and reinjection across six engines');
+}
