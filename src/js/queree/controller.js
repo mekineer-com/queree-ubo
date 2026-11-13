@@ -1019,13 +1019,15 @@ function searchPageURL(rawURL) {
         url.hash = '';
         return url.href;
     }
-    // Keep these identity keys aligned with the content-script adapters.
+    // Keep identity keys and query normalization aligned with the content-script adapters.
     const keys = bing ? [ 'q', 'filters', 'qft', 'scope', 'cc', 'setlang', 'mkt', 'adlt' ]
         : [ 'q', 'tbs', 'tbm', 'udm', 'safe', 'filter', 'nfpr', 'lr', 'cr', 'gl', 'hl',
             'as_q', 'as_epq', 'as_oq', 'as_eq', 'as_sitesearch', 'as_occt', 'as_filetype', 'as_rights' ];
     const stable = new URL(`${url.origin}${url.pathname}`);
     for ( const key of keys ) {
-        for ( const value of url.searchParams.getAll(key) ) { stable.searchParams.append(key, value); }
+        for ( const value of url.searchParams.getAll(key) ) {
+            stable.searchParams.append(key, key === 'q' ? value.trim() : value);
+        }
     }
     const offsetKey = bing ? 'first' : 'start';
     const offset = Number(url.searchParams.get(offsetKey));

@@ -358,6 +358,33 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
             `${f.state.location.href}&${offset}=10`), null, 'A fetched page cannot point backwards or to itself');
     });
 
+    test(`${engine}: keyboard-added query padding cannot stop paging when every result is excluded`, async () => {
+        const f = fixture(engine);
+        f.state.location.searchParams.set('q', ' short shorts ');
+        const clean = new URL(f.state.location);
+        clean.searchParams.set('q', 'short shorts');
+        clean.searchParams.set(f.api.adapter.offsetParameter, '10');
+        f.next(clean.href);
+        f.result('https://shop.example/shorts');
+        f.state.recorded.set('https://shop.example/shorts', {
+            verdict: 'exclude', reasons: [ { kind: 'advertising' } ],
+        });
+        assert.equal(f.api.retainedResultCount(), 0);
+        assert.equal(f.api.nextResultPage(), clean.href);
+        const loading = f.api.maybeLoadMore();
+        assert.equal(f.frames.length, 1, 'Follow the native next link despite zero retained results');
+        assert.equal(f.frames[0].src, clean.href);
+        f.state.paginationAuto = false;
+        f.state.paginationCancel();
+        await loading;
+        const quoted = new URL(clean);
+        quoted.searchParams.set('q', '"short shorts "');
+        const different = new URL(quoted);
+        different.searchParams.set('q', '"short shorts"');
+        assert.notEqual(f.api.searchIdentity(quoted), f.api.searchIdentity(different),
+            'Spaces inside quotes remain part of the query');
+    });
+
     test(`${engine}: append discards duplicate directives, preserves routes and source order`, () => {
         const f = fixture(engine);
         const page = fixture(engine);

@@ -250,8 +250,11 @@
     // github.com/hoothin/UserScripts/blob/master/Pagetual/pagetualRules.json
     function searchIdentity(rawURL, includeOffset = false) {
         const url = new URL(rawURL);
+        // Google drops keyboard-added query padding from its next-page links.
         return JSON.stringify([ url.origin, url.pathname,
-            ...adapter.searchParameters.map(name => [ name, url.searchParams.getAll(name) ]),
+            ...adapter.searchParameters.map(name => [ name,
+                url.searchParams.getAll(name).map(value => name === 'q' ? value.trim() : value),
+            ]),
             ...(includeOffset ? [ Number(url.searchParams.get(adapter.offsetParameter)) ] : []),
         ]);
     }
