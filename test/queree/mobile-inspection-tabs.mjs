@@ -592,19 +592,59 @@ const section=(from,to)=>controller.slice(controller.indexOf(from),controller.in
         activeJobs:0, inspectionTimeout:90000, setTimeout:()=>1,
         mobileTabs:{android:true,acquire:()=>17,release:async id=>{seen.push(['idle',id]);return true;}},
         inspectionTabs:jobs,
-        browser:{tabs:{update:async (id,details)=>{seen.push(['navigate',id,details.url]);}}},
+        browser:{runtime:{getURL:path=>`moz-extension://fixture/${path}`},
+            tabs:{update:async (id,details)=>{seen.push(['navigate',id,details.url]);}}},
         finish:()=>assert.fail('Unexpected failure'),
         record:(_job,verdict,reasons)=>({verdict,reasons}),
     };
     const hooks=vm.runInNewContext(section('async function start(', 'function dispatch(') +
         section('async function cleanupJobResources(', 'function finalizeJobResources(') + ';({start,cleanupJobResources})',context);
-    const job={url:'https://fixture.example/'};
+    const job={url:'https://fixture.example/post?next=a%26b&lang=es#part-two'};
     await hooks.start(job);
     assert.equal(job.mobileTab,true);
     assert.equal(jobs.get(17),job);
-    assert.deepEqual(seen,[['navigate',17,job.url]]);
+    assert.deepEqual(seen,[['navigate',17,
+        'moz-extension://fixture/queree-inspection.html?url='+encodeURIComponent(job.url)]]);
     assert.equal(await hooks.cleanupJobResources(job),true);
     assert.equal(jobs.size,0);
     assert.deepEqual(seen[1],['idle',17],'Mobile cleanup releases to pool without desktop history/container work');
 }
 console.log('Passed: actual controller uses and releases the mobile pool');
+
+{
+    const script=readFileSync(new URL('../../src/js/queree/inspection-navigation.js',import.meta.url),'utf8');
+    const html=readFileSync(new URL('../../src/queree-inspection.html',import.meta.url),'utf8');
+    assert.ok(html.includes('src="js/queree/inspection-navigation.js"'),'Waiting page loads the navigation script');
+    for(const target of [null,'https://fixture.example/post?a=b%26c#part','http://fixture.example/',
+        'javascript:alert(1)','intent://fixture.example/']) {
+        const visited=[];
+        vm.runInNewContext(script,{
+            URLSearchParams,
+            window:{location:{search:target===null?'':'?url='+encodeURIComponent(target),
+                replace:url=>visited.push(url)}},
+        });
+        assert.deepEqual(visited,target!==null && /^https?:\/\//.test(target)?[target]:[],
+            'Only web destinations navigate, preserving the whole address; idle pages stay idle');
+    }
+}
+{
+    let updated;
+    const job={finished:false,destinationURL:'https://fixture.example/',loaded:false};
+    const jobs=new Map([[17,job]]), scheduled=[];
+    vm.runInNewContext(section('browser.tabs.onUpdated.addListener(',
+        'browser.webNavigation.onCommitted.addListener('),{
+        sourceStates:new Map(),inspectionTabs:jobs,
+        browser:{tabs:{onUpdated:{addListener:callback=>{updated=callback;}}}},
+        updateSourceLocation(){},scheduleCompletion:job=>scheduled.push(job),
+    });
+    updated(17,{status:'complete'},{url:'moz-extension://fixture/queree-inspection.html?url=encoded'});
+    assert.equal(job.loaded,false,'The helper completing is not a completed result page');
+    assert.equal(scheduled.length,0);
+    updated(17,{status:'complete'},{url:job.destinationURL});
+    assert.equal(job.loaded,true);
+    assert.equal(scheduled.length,1,'Web pages still follow the existing completion path');
+    jobs.delete(17);
+    updated(17,{status:'complete'},{url:job.destinationURL});
+    assert.equal(scheduled.length,1,'Canceled inspections do not resume on late navigation events');
+}
+console.log('Passed: page-driven web navigation preserves addresses and ignores idle, helper and canceled completions');

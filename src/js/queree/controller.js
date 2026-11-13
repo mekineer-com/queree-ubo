@@ -823,7 +823,10 @@ async function start(job) {
                 return;
             }
             inspectionTabs.set(job.tabId, job);
-            await browser.tabs.update(job.tabId, { url: job.url });
+            await browser.tabs.update(job.tabId, {
+                url: browser.runtime.getURL('queree-inspection.html') +
+                    '?url=' + encodeURIComponent(job.url),
+            });
             return;
         }
         job.contextPromise = createInspectionCookieStore();
@@ -1933,7 +1936,7 @@ async function refreshProfile(message) {
     );
 }
 
-browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
+browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     const source = sourceStates.get(tabId);
     if ( changeInfo.url && source !== undefined ) {
         clearTimeout(source.navigationTimer);
@@ -1971,7 +1974,7 @@ browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
         job.settleTimer = undefined;
         return;
     }
-    if ( changeInfo.status !== 'complete' ) { return; }
+    if ( changeInfo.status !== 'complete' || /^https?:/.test(tab.url) === false ) { return; }
     job.loaded = true;
     scheduleCompletion(job);
 });
