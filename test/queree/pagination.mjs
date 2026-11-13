@@ -1182,6 +1182,33 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
     });
 }
 
+test('Five slow title taps toggle debug, with pauses resetting the count', () => {
+    let click;
+    let toggles = 0;
+    const bind = vm.runInNewContext(helper('bindDebugGesture') + ';bindDebugGesture', {
+        vAPI: { messaging: { send(channel, message) {
+            assert.equal(channel, 'queree');
+            assert.equal(message.what, 'toggleKeepUnresolvedTabs');
+            toggles += 1;
+        } } },
+    });
+    bind({ addEventListener(type, callback) { assert.equal(type, 'click'); click = callback; } });
+    const tap = (timeStamp, isTrusted = true) => click({ timeStamp, isTrusted });
+    tap(0);
+    tap(100);
+    assert.equal(toggles, 0, 'A double-tap is not the debug gesture');
+    for ( const time of [ 5000, 6500, 8000, 9500 ] ) { tap(time); }
+    assert.equal(toggles, 0);
+    tap(10000, false);
+    assert.equal(toggles, 0, 'Synthetic clicks do not count');
+    tap(11000);
+    assert.equal(toggles, 1, 'Five taps spaced 1.5 seconds apart enable debug');
+    for ( const time of [ 15000, 17000, 19000, 21000, 23000 ] ) { tap(time); }
+    assert.equal(toggles, 2, 'The same slow gesture disables debug');
+    for ( const time of [ 27000, 29000, 31000, 33000, 37000 ] ) { tap(time); }
+    assert.equal(toggles, 2, 'A long pause starts a new gesture');
+});
+
 test('Synthesized More and Stop clicks cannot request or cancel another page', async () => {
     const f = readyToPage();
     f.api.renderPagination();

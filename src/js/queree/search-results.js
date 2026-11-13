@@ -1377,7 +1377,7 @@
         let previous = -Infinity;
         heading.addEventListener('click', event => {
             if ( event.isTrusted !== true ) { return; }
-            clicks = event.timeStamp - previous <= 1000 ? clicks + 1 : 1;
+            clicks = event.timeStamp - previous <= 3000 ? clicks + 1 : 1;
             previous = event.timeStamp;
             if ( clicks !== 5 ) { return; }
             clicks = 0;
