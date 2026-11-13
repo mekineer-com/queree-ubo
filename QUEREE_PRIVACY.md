@@ -1,136 +1,55 @@
 # Quer.ee Extension Privacy
 
-Quer.ee's ordinary content blocking and search-result filtering run locally in
-the browser and do not require data transmission to Quer.ee.
+Using the extension does not require sharing data with Quer.ee.
 
-Tracking rules are downloaded from Ghostery's published TrackerDB and cached
-locally through uBO's asset updater. These downloads send ordinary connection
-metadata, not search terms or inspected page addresses, to the download host.
+## Background Page Visits
 
-The floating Search also links carry the current query to another search engine
-when followed. Creating the links makes no network requests. Quer.ee search
-links keep the query in the URL fragment used by its website.
+Quer.ee opens Google/Bing result websites for inspection, including results you
+do not click. Those sites receive your IP address and can run page scripts.
 
-## Search-Result Inspection
+Desktop inspections do not use your ordinary cookies or logins. Android
+inspections share cookies and logins with your other private tabs, not normal
+tabs. If logged in there, inspected pages and contributed text can contain
+personalized information. Private searches
+themselves are not inspected or contributed.
 
-Quer.ee can load further Google/Bing search pages in an offscreen frame while
-the search tab is visible, until enough results remain under the user's filters.
-These requests use the search tab's normal session and send its search query to
-that search engine. Stop loading stops further search-page requests, keeping
-results already loaded. The next-page position and More/Stop choice are kept
-in the search page for restoration when the extension is reloaded.
+Inspection visits may appear in history or be visible to other extensions.
+Desktop history cleanup tries to remove only inspection visits, but a
+simultaneous visit to the same address could also be removed. History changes
+may sync to other devices.
 
-Filtering controls and result labels are part of the search page's document.
-The search engine's page scripts can read those labels and personal category
-names displayed there. Personal categories are not sent to Quer.ee.
+Google and Bing can read Quer.ee's labels and personal category names displayed
+on their pages.
 
-On desktop, when filtering is enabled, Quer.ee loads each recognized Google or Bing result
-in a normal hidden Firefox tab. Each tab uses a fresh disposable container, so
-it does not receive cookies or logins from the user's ordinary tabs or another
-inspection. After the tab closes, Quer.ee removes the owned container instead
-of reusing its cookies and container-scoped site storage.
-Sites can still receive the user's IP address and ordinary browser/network
-metadata. Firefox normally removes closed inspection tabs from Recently Closed
-when their containers are deleted. If a window closes during an inspection, its
-saved tabs may include an inspection tab. Other installed extensions may also
-run in the hidden tabs.
-Quer.ee tags its inspection tabs using Firefox's sessions API and closes tagged
-hidden tabs that are restored after the inspection has ended.
+## Optional Contribution
 
-On Android, Quer.ee uses reusable private background tabs. A Q on the search
-page blinks amber when setup is needed. Tapping it can activate an existing
-private tab, prepare inspection tabs and return to the search; otherwise it
-shows instructions. Firefox must allow Quer.ee to run in private browsing.
-Setup can load Quer.ee's tiny static icon in an owned private tab to check its
-background timer. This sends no search terms or result addresses.
-These tabs remain visible in the private tab list and share cookies, logins and
-site storage with other private tabs. They do not use normal browsing cookies.
-Quer.ee returns idle inspection tabs to its blank inspection page and keeps them
-for later searches. It does not clear shared private cookies or close the user's
-private tabs. Private searches themselves are not inspected or contributed.
-Optional contributions from normal searches can include content seen using the
-shared private session, including personalized content if logged in there.
+Contribution is off by default and requires an invitation key and your
+permission. It shares result addresses, titles, limited page text and reports
+about the checks, including results you did not click. Addresses and text can
+contain identifying information. The extension also asks Quer.ee for earlier
+reports about those addresses.
 
-Desktop history cleanup is on by default and uses Firefox's `history` permission. Quer.ee checks
-an exact URL before inspection and preserves it when prior visits exist. After
-inspection it deletes the URL only when it recorded its own visit, observed no
-ordinary visit, and exactly one new visit remains. Firefox deletion removes all
-visits to that exact URL and the final check is not atomic: an indistinguishable
-simultaneous or accidental visit can still be removed in the narrow interval
-before deletion. With history cleanup off, inspection visits remain in history.
-Firefox Sync may propagate an exact-URL history deletion to other devices;
-Quer.ee cannot inspect unsynced visits on those devices before deleting.
+Accepted pages become publicly searchable. Other invited contributors can look
+up an address and see its observations, inspection time and exclusion reasons,
+but not the contributing key or a list of that contributor's inspected pages.
 
-Quer.ee ends each inspection after a bounded check, closing desktop tabs and
-blanking reusable Android tabs. Optional debug mode instead leaves unresolved
-pages open until the user closes them or turns debug off. It cancels advertising
-requests recognized by its inspection filter and attachment responses, but it
-cannot guarantee that a page will not create another side effect. Unconfirmed
-tab closure preserves history. Cleanup failures are reported separately and do
-not replace completed inspection verdicts; failed container removal retains the
-owned ID for bounded retry.
-Disabling Quer.ee cancels active inspections and prevents new result batches.
-Completed observations already queued may still be contributed if contribution
-remains enabled.
+Contributions are linked through your invitation key. Error logs can record
+your IP address; routine contribution requests are not logged.
 
-Quer.ee locally remembers page decisions using URL hashes so the same
-page can reuse a passed or excluded decision without another hidden visit.
-Each entry stores a URL hash, verdict, observation time and expiry day. It can
-also store single-domain and shopping observations or
-a short exclusion reason. Advertising signals
-and Shopping signals are on by default; disabling them changes which results are hidden, not index admission
-or the stored observations. Adult, fake-store/scam and malware findings exclude
-pages from our index. Personal categories override search-result visibility,
-not index admission or uBO's browsing protection. An unchecked personal category
-skips inspection; pages on our internal Social list are not inspected or indexed.
-Valid cached observations are reused directly, without starting inspection
-engines or opening inspection tabs. Fresh inspections require local malware
-checks; their malware exclusions are not cached or shared with Quer.ee.
-It stores neither
-the plaintext URL, rule details nor later access times. Someone able to read the
-browser profile can still test guessed URLs against their hashes. Entries expire
-automatically after 90 days for passed pages and 180 days for excluded pages;
-incompatible policy or source-data changes are not reused. Category choices
-are reapplied to saved observations.
+Shared records have no automatic deletion period, and backups can retain earlier
+copies. Turning contribution off stops uploads and clears waiting uploads;
+already-shared data remains.
 
-## Optional Shared-Index Contribution
+## Saved Checks
 
-Contribution is off by default. If a user enables it, Firefox asks permission to
-transmit these data types:
+Saved checks may let someone with access to your browser profile work out which
+pages were inspected. Passed decisions expire after 90 days and
+excluded decisions after 180 days. These reuse periods also apply to shared
+reports; expiry does not delete the server's stored records.
 
-- **Browsing activity:** result addresses for shared observation lookup and
-  inspection reports, including results the user does not click.
-- **Authentication information:** the invitation capability key used to
-  authorize contribution.
-- **Technical and interaction data:** extension release, policy revision, and
-  filter/profile digests needed to identify which policy produced a candidate.
-- **Website content:** eligible pages' titles, bounded page text and indexing
-  directives, available search-result titles/descriptions, single-domain and
-  shopping observations, separate shopping software, product-offer and
-  purchase evidence, and exclusion reasons including filter lists, matched
-  rules and blocked request hosts.
+## Features Without Added Data Collection
 
-Quer.ee sends page text for eligible results and address/reason records for
-excluded results. It also asks the server about result addresses to reuse
-compatible page observations and exclusions. Shopping observations are reusable
-whether signals were present or absent; each user's setting controls hiding.
-Other invited contributors can look up an address and see its shared observations,
-inspection time and exclusion reasons, but not the contributing key or a list of
-inspected addresses.
-Addresses retain parameters needed to identify the page.
-This feature does not intentionally send Google/Bing search terms, clicks,
-HTML, cookies, or ordinary browsing history. Page addresses and text can contain
-identifying information.
-
-The contribution endpoint stores eligible page data and the technical producer
-tuple for the shared index. It stores only a hash of the invitation key, with a
-private association to contributed pages. The server receives the contributor's
-IP address and standard request headers while handling the request; API access
-logging is disabled. The web server's error log can record the client's address,
-including when rate limits reject a request. Records currently have no automatic deletion
-period. They can be overwritten, removed by an operator or evicted for capacity;
-backups can retain earlier copies.
-
-Disabling contribution stops transmission and clears unsent entries. It cannot
-recall data already received by the server. Revoking any Firefox data permission
-also disables contribution and clears the outbox.
+- Local advertising, tracking, malware and category filtering.
+- Single-domain and shopping-signal checks.
+- Progress displays and show/hide controls.
+- Search-engine switching links.
