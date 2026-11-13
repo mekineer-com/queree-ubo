@@ -1448,8 +1448,8 @@ try {
         "function isSearchPage() {\n        if (['localhost', '127.0.0.1'].includes(location.hostname)) { return location.protocol === 'http:' && location.pathname.startsWith('/search'); }"
     );
     const fixtureResults = replaceOnce(fixtureScope,
-        'const adapter = searchEngineAdapter(location.hostname);',
-        "const adapter = searchEngineAdapter(['localhost', '127.0.0.1'].includes(location.hostname) ? new URL(location.href).searchParams.get('engine') === 'bing' ? 'www.bing.com' : 'www.google.com' : location.hostname);"
+        'function searchEngineAdapter(hostname, pathname) {',
+        "function searchEngineAdapter(hostname, pathname) {\n        if (['localhost', '127.0.0.1'].includes(hostname)) { hostname = new URL(location.href).searchParams.get('engine') === 'bing' ? 'www.bing.com' : 'www.google.com'; }"
     );
     await writeFile(resultsPath, fixtureResults);
     const contributionPath = resolve(extension, 'js/queree/contribution.js');

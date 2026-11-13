@@ -1823,8 +1823,9 @@ function updateSourceLocation(tabId, url) {
     const pageURL = searchPageURL(url);
     const previousURL = source?.pageURL ?? sourceLocations.get(tabId);
     const next = new URL(url);
-    const isSearch = next.pathname === '/search' &&
-        (/(^|\.)google\./.test(next.hostname) || next.hostname === 'www.bing.com');
+    const isSearch = next.hostname === 'www.bing.com'
+        ? /^\/(?:news\/)?search$/.test(next.pathname)
+        : /(^|\.)google\./.test(next.hostname) && next.pathname === '/search';
     if ( isSearch ) {
         sourceLocations.set(tabId, pageURL);
     } else {

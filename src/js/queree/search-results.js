@@ -16,7 +16,7 @@
     if ( typeof vAPI !== 'object' ) { return; }
     function isSearchPage() {
         return location.protocol === 'https:' &&
-            /^(?:www\.google\.com(?:\.pe)?\/(?:search|sorry\/)|www\.bing\.com\/(?:search|turing\/))/.test(`${location.hostname}${location.pathname}`);
+            /^(?:www\.google\.com(?:\.pe)?\/(?:search|sorry\/)|www\.bing\.com\/(?:search|news\/search|turing\/))/.test(`${location.hostname}${location.pathname}`);
     }
     // Native startup reinjection does not apply the manifest's URL matches.
     if ( isSearchPage() === false ) { return; }
@@ -86,14 +86,15 @@
             params.getAll('tbm').includes('isch');
     }
 
-    function searchEngineAdapter(hostname) {
+    function searchEngineAdapter(hostname, pathname) {
         if ( hostname === 'www.bing.com' ) {
+            const news = pathname === '/news/search';
             return {
                 name: 'Bing',
-                headingSelector: '#b_results > li.b_algo h2',
-                panelRoot: '#b_content',
-                containerSelector: '#b_results > li.b_algo',
-                resultRoot: '#b_results',
+                headingSelector: news ? '.newscard a.title' : '#b_results > li.b_algo h2',
+                panelRoot: news ? '#coreid' : '#b_content',
+                containerSelector: news ? '.newscard' : '#b_results > li.b_algo',
+                resultRoot: news ? '#coreresults' : '#b_results',
                 nextSelector: 'a.sb_pagN, a.sb_halfnext, a.sb_fullnpl, a[rel="next"]',
                 offsetParameter: 'first',
                 searchParameters: [ 'q', 'filters', 'qft', 'scope', 'cc', 'setlang', 'mkt', 'adlt' ],
@@ -101,8 +102,8 @@
                 stableLinkParameters: [ 'u' ],
                 isRedirectURL: url =>
                     url.hostname === 'www.bing.com' && url.pathname === '/ck/a',
-                resultAnchor: heading => heading.querySelector('a[href]'),
-                titlePath: linkSelector => `h2 ${linkSelector}`,
+                resultAnchor: heading => news ? heading : heading.querySelector('a[href]'),
+                titlePath: linkSelector => news ? `a.title${linkSelector}` : `h2 ${linkSelector}`,
                 exclusionSelectors(titlePaths) {
                     return titlePaths.map(path =>
                         `${this.containerSelector}:has(${path})`
@@ -199,7 +200,7 @@
         }
     }
 
-    const adapter = searchEngineAdapter(location.hostname);
+    let adapter = searchEngineAdapter(location.hostname, location.pathname);
     if ( adapter === undefined ) { return; }
     let sourceSearchIdentity = searchIdentity(location.href, true);
 
@@ -1453,6 +1454,7 @@
             if ( identity === sourceSearchIdentity ) { return; }
             sourceSearchIdentity = identity;
             stop();
+            adapter = searchEngineAdapter(location.hostname, location.pathname);
             paginationSource = undefined;
             paginationNext = undefined;
             paginationTarget = 10;

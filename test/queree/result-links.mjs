@@ -1098,6 +1098,7 @@ function resultPresentationFixture({
         paginationNext: undefined, paginationCancel: undefined, paginationButton: undefined,
         paginationSource: undefined,
         maybeLoadMore() {}, renderPagination() {},
+        searchEngineAdapter: () => ({}),
         location: { href: 'initial' }, sourceSearchIdentity: 'initial', searchIdentity: href => href,
         recorded: new Map(), activeItems: new Map(),
         selectorReasons: new Map(oldRules ? [ [ '#old', 'Excluded by Quer.ee' ] ] : []),

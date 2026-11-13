@@ -35,6 +35,9 @@ function element(tag, text = '') {
                 return tag === 'h2' && this.closest('li.b_algo') !== null;
             }
             if ( selector === '#b_results > li.b_algo' ) { selector = 'li.b_algo'; }
+            if ( selector === '.newscard a.title' ) {
+                return this.matches('a.title') && this.closest('.newscard') !== null;
+            }
             if ( selector === '.b_caption p' ) {
                 return tag === 'p' && this.closest('.b_caption') !== null;
             }
@@ -86,13 +89,14 @@ function element(tag, text = '') {
 }
 
 function fixture(engine = 'Google', previous) {
-    const bing = engine === 'Bing';
-    const location = new URL(previous?.state.location.href || `https://www.${bing ? 'bing' : 'google'}.com/search?q=pond`);
+    const news = engine === 'Bing News';
+    const bing = engine.startsWith('Bing');
+    const location = new URL(previous?.state.location.href || `https://www.${bing ? 'bing' : 'google'}.com/${news ? 'news/' : ''}search?q=pond`);
     const body = previous?.body || element('body');
     const panelRoot = previous?.panelRoot || element('div');
-    panelRoot.id = bing ? 'b_content' : 'search';
-    const root = previous?.root || element(bing ? 'ol' : 'div');
-    root.id = bing ? 'b_results' : 'rso';
+    panelRoot.id = news ? 'coreid' : bing ? 'b_content' : 'search';
+    const root = previous?.root || element(bing && !news ? 'ol' : 'div');
+    root.id = news ? 'coreresults' : bing ? 'b_results' : 'rso';
     if ( previous === undefined ) { body.append(panelRoot); panelRoot.append(root); }
     const timers = new Map();
     const frames = [];
@@ -133,21 +137,22 @@ function fixture(engine = 'Google', previous) {
         'restorePagination', 'retainedResultCount',
         'loadNextResultPage', 'appendResultPage', 'renderPagination', 'maybeLoadMore', 'collect' ];
     const api = vm.runInNewContext(names.map(helper).join('\n') +
-        '\nconst adapter = searchEngineAdapter(location.hostname);' +
-        `\n;({ ${names.join(', ')}, adapter })`, state);
+        '\nlet adapter = searchEngineAdapter(location.hostname, location.pathname);' +
+        `\n;({ ${names.join(', ')}, get adapter() { return adapter; } })`, state);
     api.restorePagination();
     state.sourceSearchIdentity = api.searchIdentity(location.href, true);
     function result(url, title = 'Search title', description = 'Search description') {
-        const row = element(bing ? 'li' : 'div');
-        row.className = bing ? 'b_algo' : 'MjjYud';
-        const heading = element(bing ? 'h2' : 'h3', bing ? '' : title);
-        const anchor = element('a', bing ? title : '');
+        const row = element(bing && !news ? 'li' : 'div');
+        row.className = news ? 'newscard' : bing ? 'b_algo' : 'MjjYud';
+        const heading = element(news ? 'a' : bing ? 'h2' : 'h3', bing && !news ? '' : title);
+        const anchor = news ? heading : element('a', bing ? title : '');
         anchor.href = url;
-        if ( bing ) { heading.append(anchor); row.append(heading); }
+        if ( news ) { anchor.className = 'title itemlink'; row.append(anchor); }
+        else if ( bing ) { heading.append(anchor); row.append(heading); }
         else { anchor.append(heading); row.append(anchor); }
         const caption = element('div', bing ? '' : description);
-        caption.className = bing ? 'b_caption' : 'VwiC3b';
-        if ( bing ) { caption.append(element('p', description)); }
+        caption.className = news ? 'caption' : bing ? 'b_caption' : 'VwiC3b';
+        if ( bing && !news ) { caption.append(element('p', description)); }
         row.append(caption);
         root.append(row);
         return { row, heading, anchor };
@@ -473,6 +478,45 @@ test('Google append prefers the inner result root and falls back to the adapter 
         assert.equal(parent.children[0].className, 'MjjYud queree-appended-result');
         assert.equal(parent.children.length, 1, 'Do not append beside the preferred inner result root');
     }
+});
+
+test('Bing News reuses collection and card copying without matching regular Bing links', () => {
+    const f = fixture('Bing News');
+    const first = f.result('https://news.example/first', 'First article');
+    f.result('https://news.example/second', 'Second article');
+    const navigation = element('a', 'Not an article');
+    navigation.className = 'title';
+    navigation.href = 'https://www.bing.com/news/search?q=other';
+    f.body.append(navigation);
+    const items = f.api.collect();
+    assert.deepEqual(Array.from(items, item => item.result_title), [ 'First article', 'Second article' ]);
+    assert.equal(items[0].anchor, first.heading, 'The News title is itself the link');
+    assert.equal(items[0].result_description, '', 'Do not substitute publisher metadata for a missing description');
+    const [ selector ] = f.api.adapter.exclusionSelectors([
+        f.api.adapter.titlePath('[href="https://news.example/first"]'),
+    ]);
+    assert.equal(selector, '.newscard:has(a.title[href="https://news.example/first"])');
+    assert.equal(f.api.nextResultPage(), null, 'Do not invent paging when Bing provides no next link');
+    f.state.recorded.set(items[0].url, { verdict: 'exclude' });
+    f.state.recorded.set(items[1].url, { verdict: 'candidate' });
+    assert.equal(f.api.retainedResultCount(), 1);
+    const appended = fixture('Bing News');
+    assert.equal(appended.api.appendResultPage(f.state.document), 2);
+    assert.equal(appended.api.collect().length, 2);
+    assert.equal(appended.api.appendResultPage(f.state.document), 0);
+});
+
+test('Bing News is a search source, while Bing Videos remains outside inspection', () => {
+    for ( const [ path, expected ] of [ [ '/search', true ], [ '/news/search', true ],
+        [ '/videos/search', false ], [ '/images/search', false ] ] ) {
+        assert.equal(vm.runInNewContext(helper('isSearchPage') + ';isSearchPage()', {
+            location: new URL(`https://www.bing.com${path}?q=pond`),
+        }), expected, path);
+    }
+    const registration = JSON.parse(readFileSync(new URL('../../platform/firefox/manifest.json', import.meta.url), 'utf8'))
+        .content_scripts.find(item => item.js.includes('/js/queree/search-results.js'));
+    assert.ok(registration.matches.includes('https://www.bing.com/news/search*'));
+    assert.ok(registration.matches.every(pattern => pattern.includes('/videos/') === false));
 });
 
 test('Google grouped videos keep individual boundaries, descriptions and retained counts', () => {
@@ -898,6 +942,17 @@ test('URL notifications preserve tracking changes but retire meaningful changes 
             assert.equal(f.state.generation, resetGeneration, 'Duplicate notifications cannot reset twice');
         }
     }
+});
+
+test('Bing route changes select the matching Web or News adapter', () => {
+    const f = readyToPage('Bing');
+    const api = lifecycle(f);
+    f.state.location.pathname = '/news/search';
+    api.onMessage({ what: 'quereeSearchURLChanged' });
+    assert.equal(f.api.adapter.headingSelector, '.newscard a.title');
+    f.state.location.pathname = '/search';
+    api.onMessage({ what: 'quereeSearchURLChanged' });
+    assert.equal(f.api.adapter.headingSelector, '#b_results > li.b_algo h2');
 });
 
 test('Reinjection restores the saved frontier, target and pause while retaining appended rows', async () => {
