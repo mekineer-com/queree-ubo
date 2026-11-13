@@ -435,6 +435,32 @@ test('Google append prefers the inner result root and falls back to the adapter 
     }
 });
 
+test('Copied results retain missing native styles without restyling the original page or duplicating CSS', () => {
+    const f = fixture();
+    const shared = element('style', '.native-title { color: blue; }');
+    f.body.append(shared);
+    const css = '.chapters { display:flex; width:max-content; } .chapter { flex:none; width:120px; }';
+    for ( const suffix of [ 'first', 'second' ] ) {
+        const page = fixture();
+        page.body.append(element('style', shared.textContent));
+        const result = page.result(`https://video.example/${suffix}`);
+        const nativeStyle = element('style', css);
+        result.row.append(nativeStyle);
+        assert.equal(f.api.appendResultPage(page.state.document), 1);
+        const copied = f.root.querySelector('.queree-appended-result');
+        assert.equal(copied.querySelector('style'), null, 'Raw styles must not escape their result');
+        assert.equal(result.row.querySelector('style'), nativeStyle, 'The source page stays intact');
+    }
+    const styles = f.root.querySelectorAll('style');
+    assert.equal(styles.length, 1, 'Reuse card styles across additional pages; shared first-page CSS is not copied');
+    assert.equal(styles[0].textContent, `@scope (.queree-appended-result) {\n${css}\n}`);
+    const duplicate = fixture();
+    duplicate.result('https://video.example/first');
+    duplicate.body.append(element('style', '.unused { color:red; }'));
+    assert.equal(f.api.appendResultPage(duplicate.state.document), 0);
+    assert.equal(f.root.querySelectorAll('style').length, 1, 'A duplicate-only page adds no styles');
+});
+
 for ( const engine of [ 'Google', 'Bing' ] ) {
     test(`${engine}: next links and rendered redirects preserve filters but tolerate tracking changes`, async () => {
         const filters = engine === 'Google'

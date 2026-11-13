@@ -405,6 +405,19 @@
             root.insertBefore(row, root.querySelector(':scope > .b_pag'));
             added += 1;
         }
+        if ( added !== 0 ) {
+            // Later pages can introduce card styles absent from the first page.
+            // Scope them to copied results instead of restyling the search page.
+            const styles = new Set(Array.from(document.querySelectorAll('style'), node => node.textContent));
+            for ( const original of doc.querySelectorAll('style') ) {
+                const css = `@scope (.queree-appended-result) {\n${original.textContent}\n}`;
+                if ( styles.has(original.textContent) || styles.has(css) ) { continue; }
+                const style = document.createElement('style');
+                style.textContent = css;
+                root.append(style);
+                styles.add(css);
+            }
+        }
         return added;
     }
 
