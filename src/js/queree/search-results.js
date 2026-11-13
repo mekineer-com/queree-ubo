@@ -32,6 +32,7 @@
     let personalCategories;
     let paginationTarget = 10;
     let paginationAuto = true;
+    let paginationComplete = false;
     let paginationLoading = false;
     let paginationNext;
     let paginationCancel;
@@ -282,6 +283,7 @@
         paginationNext = undefined;
         paginationTarget = 10;
         paginationAuto = true;
+        paginationComplete = false;
         let saved;
         try { saved = JSON.parse(document.documentElement.getAttribute('data-queree-pagination')); } catch { }
         if ( saved?.source !== source || typeof saved.auto !== 'boolean' ||
@@ -291,6 +293,7 @@
         paginationNext = saved.next;
         paginationTarget = saved.target;
         paginationAuto = saved.auto;
+        paginationComplete = saved.complete === true;
     }
 
     function retainedResultCount() {
@@ -409,7 +412,7 @@
         if ( panel === undefined ) { return; }
         restorePagination();
         const saved = JSON.stringify({ source:paginationSource, next:paginationNext,
-            target:paginationTarget, auto:paginationAuto });
+            target:paginationTarget, auto:paginationAuto, complete:paginationComplete });
         if ( document.documentElement.getAttribute('data-queree-pagination') !== saved ) {
             document.documentElement.setAttribute('data-queree-pagination', saved);
         }
@@ -422,12 +425,13 @@
             panel.append(paginationButton);
             paginationButton.addEventListener('click', event => {
                 if ( event.isTrusted !== true ) { return; }
-                if ( paginationAuto && (running || paginationLoading) ) {
+                if ( paginationAuto && paginationComplete === false && (running || paginationLoading) ) {
                     paginationAuto = false;
                     paginationCancel?.();
                 } else {
                     paginationTarget = retainedResultCount() + 10;
                     paginationAuto = true;
+                    paginationComplete = false;
                     maybeLoadMore();
                 }
                 renderPagination();
@@ -435,16 +439,17 @@
         }
         paginationButton.disabled = next === null && paginationLoading === false;
         const text = paginationButton.disabled ? 'No more results'
-            : paginationAuto && (running || paginationLoading) ? 'Stop loading'
+            : paginationAuto && paginationComplete === false && (running || paginationLoading) ? 'Stop loading'
                 : paginationButton.dataset.problem || 'More results';
         if ( paginationButton.textContent !== text ) { paginationButton.textContent = text; }
     }
 
     async function maybeLoadMore() {
         restorePagination();
-        if ( enabled === false || document.hidden || running || paginationLoading || paginationAuto === false ||
+        if ( enabled === false || document.hidden || running || paginationLoading || paginationAuto === false || paginationComplete ||
             recorded.size === 0 ) { renderPagination(); return; }
         if ( retainedResultCount() >= paginationTarget ) {
+            paginationComplete = true;
             renderPagination();
             return;
         }
@@ -1403,6 +1408,9 @@
             requireSingleDomain = message.requireSingleDomain === true;
             excludeAdvertisingSignals = message.excludeAdvertisingSignals !== false;
             excludeShoppingSignals = message.excludeShoppingSignals !== false;
+            if ( changed || categoriesChanged || message.sourceControlsChanged === true ) {
+                paginationComplete = false;
+            }
             if ( (categoriesChanged || message.sourceControlsChanged === true) && wasEnabled ) { stop(); }
             syncSearchMode();
             if ( changed && wasEnabled && enabled ) { refreshCharacteristic(); }
@@ -1417,6 +1425,7 @@
             paginationNext = undefined;
             paginationTarget = 10;
             paginationAuto = true;
+            paginationComplete = false;
             document.documentElement.removeAttribute('data-queree-pagination');
             for ( const row of document.querySelectorAll('.queree-appended-result') ) { row.remove(); }
             syncSearchMode();

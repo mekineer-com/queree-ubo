@@ -100,7 +100,7 @@ function fixture(engine = 'Google', previous) {
     const state = {
         URL, TextDecoder, Uint8Array, atob, location, Date: { now: () => now },
         enabled: true, running: false, generation: 1, processed: new WeakMap(),
-        paginationTarget: 10, paginationAuto: true, paginationLoading: false,
+        paginationTarget: 10, paginationAuto: true, paginationComplete: false, paginationLoading: false,
         paginationNext: undefined, paginationCancel: undefined, paginationButton: undefined,
         paginationSource: undefined,
         requireSingleDomain: false, excludeAdvertisingSignals: true, excludeShoppingSignals: true,
@@ -586,10 +586,11 @@ test('Paging waits for inspections, stops at ten, and More advances the retained
     }
     await f.api.maybeLoadMore();
     assert.equal(f.frames.length, 0);
-    assert.equal(f.state.paginationAuto, true, 'Reaching the target does not pause automatic refills');
+    assert.equal(f.state.paginationComplete, true, 'Reaching the target completes this loading cycle');
     assert.equal(f.state.paginationButton.textContent, 'More results');
     f.state.paginationButton.click({ isTrusted: true });
     assert.equal(f.state.paginationTarget, 20);
+    assert.equal(f.state.paginationComplete, false, 'More starts a fresh loading cycle');
     assert.equal(f.frames.length, 1);
     f.state.paginationButton.click({ isTrusted: true });
     await settle();
@@ -604,7 +605,14 @@ test('Tightening filters refills the existing target unless the user explicitly 
     }
     await f.api.maybeLoadMore();
     assert.equal(f.frames.length, 0);
-    f.state.requireSingleDomain = true;
+    const ui = presentation(f);
+    Object.assign(f.state, { settingsGeneration: 0, personalCategories: '[]',
+        renderInspectionDebugMode() {}, syncSearchMode() {} });
+    ui.onMessage({ what: 'quereeSettingsChanged', enabled: true,
+        personalCategories: [], requireSingleDomain: true,
+        excludeAdvertisingSignals: true, excludeShoppingSignals: true });
+    await settle();
+    assert.equal(f.state.paginationComplete, false, 'A deliberate filter change permits refilling');
     assert.equal(f.api.retainedResultCount(), 9);
     const pending = f.api.maybeLoadMore();
     assert.equal(f.frames.length, 1, 'A stricter filter restarts paging without a More click');
@@ -615,6 +623,42 @@ test('Tightening filters refills the existing target unless the user explicitly 
     assert.equal(f.frames.length, 1, 'The same deficit cannot undo explicit Stop');
     assert.equal(f.state.paginationAuto, false);
 });
+
+for ( const engine of [ 'Google', 'Bing' ] ) {
+    test(`${engine}: completed ten-plus results stay complete through tab return and reinjection`, async () => {
+        for ( const count of [ 10, 12 ] ) {
+            const f = readyToPage(engine);
+            for ( let i = 1; i < count; i++ ) {
+                const url = `https://personal.example/${i}`;
+                f.result(url);
+                f.state.recorded.set(url, { verdict: 'candidate' });
+            }
+            await f.api.maybeLoadMore();
+            assert.equal(f.state.paginationComplete, true);
+            assert.equal(JSON.parse(f.body.getAttribute('data-queree-pagination')).complete, true);
+            f.state.document.hidden = true;
+            await f.api.maybeLoadMore();
+            for ( const row of f.root.children.slice(-3) ) { row.remove(); }
+            f.state.document.hidden = false;
+            assert.ok(f.api.retainedResultCount() < 10, 'A redraw can temporarily shrink the visible count');
+            await f.api.maybeLoadMore();
+            assert.equal(f.frames.length, 0, 'Returning must not refill a completed cycle');
+            const fresh = fixture(engine, f);
+            for ( const item of fresh.api.collect() ) {
+                fresh.state.recorded.set(item.url, { verdict: 'candidate' });
+            }
+            await fresh.api.maybeLoadMore();
+            assert.equal(fresh.frames.length, 0, 'Reinjection must preserve completion, not just the target');
+            const retained = fresh.api.retainedResultCount();
+            fresh.state.paginationButton.click({ isTrusted: true });
+            assert.equal(fresh.state.paginationComplete, false);
+            assert.equal(fresh.state.paginationTarget, retained + 10);
+            assert.equal(fresh.frames.length, 1, 'More explicitly starts another cycle');
+            fresh.state.paginationButton.click({ isTrusted: true });
+            await settle();
+        }
+    });
+}
 
 test('Idle More requests another ten instead of silently switching automatic paging off', async () => {
     const f = readyToPage();
