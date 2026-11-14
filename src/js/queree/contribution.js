@@ -257,7 +257,7 @@ function capacityRetryAt(state) {
 function clearBatchRetry(state, error = '') {
     const deadline = capacityRetryAt(state);
     if ( deadline ) {
-        Object.assign(state, { retryAt: deadline, lastError: 'inbox_full' });
+        Object.assign(state, { attempts: 0, retryAt: deadline, lastError: 'inbox_full' });
         return;
     }
     Object.assign(state, { attempts: 0, retryAt: 0, lastError: error });

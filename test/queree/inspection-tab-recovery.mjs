@@ -119,7 +119,7 @@ const lifecycle = vm.createContext({
     mobileTabs: { android: false },
     inspectionTabs: ownedTabs, inspectionPopups: new Set(),
     sourceLocations,
-    sessionMalware: new Map(), normalizeShareableURL,
+    sessionMalware: new Map(), normalizeShareableURL, getMalwareGeneration: () => 0,
     browser: { tabs: {
         remove: async id => {
             if ( closeFails ) { throw new Error('close failed'); }

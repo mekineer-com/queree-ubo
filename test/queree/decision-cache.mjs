@@ -800,7 +800,7 @@ for ( const requireSingleDomain of [ false, true ] ) {
         const observation = { verdict: 'candidate', single_domain, shopping_signals: false, observed_at: new Date(freshnessTime).toISOString() };
         const context = {
             URL, communityDomainFromHostname, matchPersonalCategory, needsCharacteristicChecks, mobileTabs: { android: false },
-            sessionMalware: new Map(), normalizeShareableURL,
+            sessionMalwareDecision: () => undefined, normalizeShareableURL,
             loadDomainIndex: async () => {}, sourceDecision: () => undefined,
             currentSettings: { requireSingleDomain, personalCategories: [] },
             cacheFingerprint: fingerprint,
@@ -868,7 +868,7 @@ const finalize = vm.runInNewContext(
         return (${completedResultSource})(result);
     }\nfinalize`, {
     decisionCache: redirectCache, cacheFingerprint: adultFingerprint,
-    sessionMalware: new Map(), normalizeShareableURL,
+    sessionMalware: new Map(), normalizeShareableURL, getMalwareGeneration: () => 0,
     staleBatchReason: () => undefined, report: result => result,
     enqueueObservations: async () => {},
     record: (item, verdict, reasons) => ({ ...item, verdict, reasons }),
@@ -938,7 +938,7 @@ for ( const scenario of [ 'completed', 'local-excluded', 'pending-write', 'no-ca
     const context = {
         batchStartedAt: freshnessTime,
         batchJobs: new Set([ searchB ]),
-        sessionMalware: new Map(),
+        sessionMalwareDecision: () => undefined,
         currentSettings: { requireSingleDomain: [ 'measured', 'measurement-needed' ].includes(scenario), personalCategories: [] },
         settings: () => context.currentSettings,
         matchPersonalCategory, needsCharacteristicChecks,
@@ -1048,7 +1048,7 @@ for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled
     const context = {
         batchJobs: new Set([ searchB ]), cacheFingerprint: fingerprint,
         batchStartedAt: freshnessTime,
-        sessionMalware: new Map(), rememberMalware: () => false,
+        sessionMalwareDecision: () => undefined, rememberMalware: () => false,
         prepared: [ { item: searchB } ], index: 0,
         recheckMalwareResult: result => result,
         currentSettings: { requireSingleDomain: false, personalCategories: [] },
@@ -1098,7 +1098,7 @@ for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled
             prepared: [ { item: { url } } ], index: 0,
             staleBatchReason: () => undefined, recheckMalwareResult: result => result,
             report: result => result, enqueueObservations: async () => {},
-            rememberMalware: () => false,
+            sessionMalwareDecision: () => undefined, rememberMalware: () => false,
         }
     );
     const local = { url, verdict: scenario === 'exclude' ? 'exclude' : 'candidate',

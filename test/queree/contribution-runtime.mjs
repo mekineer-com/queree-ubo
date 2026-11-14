@@ -845,7 +845,7 @@ console.log('Passed: marker-blocked documents preserve identity and timing while
     assert.deepEqual(fixture.state.outbox, [ { ...firstExclusion, retryAt: fixture.state.retryAt } ], 'Keep the blocked exclusion for retry');
     assert.equal(fixture.state.discarded, 0);
     assert.equal(fixture.state.lastError, 'inbox_full');
-    assert.equal(fixture.state.attempts, 1);
+    assert.equal(fixture.state.attempts, 0, 'A successful document upload resets network retries despite waiting exclusions');
     const deadline = fixture.state.retryAt;
     assert.equal(deadline, fixture.now + 60e3);
     await fixture.fireAlarm();
@@ -879,6 +879,23 @@ console.log('Passed: marker-blocked documents preserve identity and timing while
     assert.equal(fixture.state.outbox.length, 2);
     await fixture.fireAlarm();
     assert.equal(fixture.requests.length, 2);
+}
+{
+    const deadline = Date.now() + 3600e3;
+    const fixture = createRuntime({
+        outbox: [ { ...firstExclusion, retryAt: deadline }, restartState.outbox[0] ],
+        attempts: 3, retryAt: deadline, lastError: 'inbox_full',
+    });
+    await fixture.start();
+    assert.equal(fixture.requests.length, 1, 'The ready document can upload while an exclusion waits');
+    assert.equal(fixture.state.attempts, 0);
+    assert.equal(fixture.state.retryAt, deadline, 'The exclusion keeps its own capacity deadline');
+    fixture.status = 503;
+    fixture.body = { schema: 2, error: 'database_busy' };
+    await fixture.enqueue({ ...decision, contribution_epoch: fixture.api.getContributionEpoch() });
+    assert.equal(fixture.state.attempts, 1);
+    assert.equal(fixture.state.retryAt, fixture.now + 60e3, 'The first later network error waits one minute, not two hours');
+    assert.equal(fixture.state.outbox.find(entry => entry.id === firstExclusion.id).retryAt, deadline);
 }
 console.log('Passed: a full exclusions inbox delays only exclusions; documents continue across restarts without losing the retry.');
 

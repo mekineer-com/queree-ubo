@@ -4124,7 +4124,7 @@ const bundledUploads = [];
 let bundledFingerprint = 'first-policy';
 let bundledContext = {
     URL, needsCharacteristicChecks, normalizeShareableURL,
-    sessionMalware: new Map(), rememberMalware: () => false, settingsRevision: 0,
+    sessionMalwareDecision: () => undefined, rememberMalware: () => false, settingsRevision: 0,
     communityDomainFromHostname, matchPersonalCategory, personalDisplayRecord,
     profileRefresh: undefined,
     mobileTabs: { android: false, initialize: async () => {} },
@@ -4272,8 +4272,9 @@ console.log('Passed: full candidate cache reuse requires a Shopping signals obse
         classifications += 1;
         return { categories: [] };
     };
-    bundledContext.enqueue = (sourceTabId, sourceWindowId, item, jobs) => new Promise(resolve => {
-        const job = { item, resolve, sourceTabId, sourceWindowId };
+    bundledContext.enqueue = (sourceTabId, sourceWindowId, item, jobs, sharedLookup) => new Promise(resolve => {
+        const job = { item, resolve, sourceTabId, sourceWindowId,
+            sharedLookups: new Set(sharedLookup === undefined ? [] : [ sharedLookup ]) };
         queued.push(job);
         jobs.add(job);
     });

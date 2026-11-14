@@ -26,7 +26,7 @@ function fixture({ mobile = false, debug = true, cancelled = false } = {}) {
         activeJobs: 1, inspectionTabs: new Map([[ 10, job ]]), inspectionPopups: new Set(),
         sourceLocations: new Map(), cancelSource() {},
         pendingJobs: [], dispatchPaused: false, queueTimer: undefined,
-        sessionMalware: new Map(), normalizeShareableURL,
+        sessionMalware: new Map(), normalizeShareableURL, getMalwareGeneration: () => 0,
         queueStallTimeout: 100000, resourceCleanupTimeout: 5000,
         settings: () => ({ simultaneousInspections: 1 }),
         setTimeout: callback => { timers.set(++nextTimer, callback); return nextTimer; },
@@ -368,6 +368,13 @@ async function integratedMobileFixture() {
     });
     h.browser.tabs.sendMessage = async () => {};
     h.browser.tabs.onRemoved.addListener(f.state.onRemoved);
+    Object.assign(f.state, {
+        observeHistoryCommit() {}, updateSourceLocation() {},
+        resetDestination: () => assert.fail('A user takeover must not become an inspection destination'),
+        finishKnownDestination: () => assert.fail('A user takeover must not be inspected'),
+    });
+    vm.runInNewContext(section('browser.webNavigation.onCommitted.addListener(',
+        'browser.webNavigation.onHistoryStateUpdated.addListener('), f.state);
     h.pool = vm.runInNewContext(
         section('const mobileTabs = createMobileInspectionTabs(', 'export async function getMobileInspectionState(') +
         ';mobileTabs', f.state);
@@ -384,6 +391,21 @@ async function integratedMobileFixture() {
 
 mock.timers.enable({ apis: ['setTimeout'] });
 try {
+    for ( const transitionType of [ 'typed', 'auto_bookmark', 'keyword' ] ) {
+        const { f, h, flush } = await integratedMobileFixture();
+        const probes = h.calls.filter(call => call[0] === 'probe').length;
+        await h.browser.webNavigation.onCommitted.emit({
+            tabId: 10, frameId: 0, transitionType, url: 'https://personal.example/chosen',
+        });
+        await flush();
+        assert.equal(f.job.finished, true, 'The later pool listener releases the controller job');
+        assert.equal(f.results[0].reasons[0].kind, 'inspection_taken_over');
+        assert.equal(f.state.inspectionTabs.has(10), false);
+        assert.equal(h.current.has(10), true, 'The user keeps the tab');
+        assert.equal(h.calls.filter(call => call[0] === 'probe').length, probes,
+            'No controller scripts are injected into the user-selected destination');
+        assert.equal(h.calls.some(call => call[0] === 'remove' && call[1] === 10), false);
+    }
     {
         const { f, h, flush } = await integratedMobileFixture();
         await h.browser.tabs.update(10, {url:'https://evidence.example/first'});
