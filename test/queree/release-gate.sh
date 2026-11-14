@@ -634,7 +634,9 @@ mkdir -p "$package/tools" "$package/platform/firefox" \
     "$package/src/assets/queree" "$package/input/js/queree/vendor" \
     "$package/input/_locales/nb" "$package/input/img" \
     "$package/input/assets/queree/adult-lists" \
-    "$package/input/assets/queree/website-lists/fake-stores"
+    "$package/input/assets/queree/website-lists/fake-stores" \
+    "$package/input/assets/queree/website-lists/affiliate-publishers" \
+    "$package/input/assets/queree/website-lists/affiliate-links"
 cp tools/make-firefox.sh "$package/tools/"
 printf 'if (process.env.TEST_GENERATED_FAIL) throw new Error("stale generated pair");\n' >"$package/tools/check-queree-generated.mjs"
 cat >"$package/tools/copy-common-files.sh" <<'EOF'
@@ -652,6 +654,10 @@ printf 'icon\n' >"$package/input/img/icon_128.png"
 printf 'runtime\n' >"$package/input/js/queree/runtime.js"
 printf 'packaged input\n' >"$package/input/assets/queree/adult-lists/domains.txt"
 printf 'store input\n' >"$package/input/assets/queree/website-lists/fake-stores/domains.txt"
+printf 'publisher input\n' >"$package/input/assets/queree/website-lists/affiliate-publishers/English.txt"
+for name in soteria.txt SOTERIA_README.md dropship-redirects.txt; do
+    printf 'attributed link input\n' >"$package/input/assets/queree/website-lists/affiliate-links/$name"
+done
 printf 'URL input\n' >"$package/input/assets/queree/website-lists/advertorials.txt"
 printf '{}\n' >"$package/input/assets/queree/website-lists/provenance.json"
 printf 'required terms\n' >"$package/input/assets/queree/website-lists/LICENSE"
@@ -696,8 +702,12 @@ with ZipFile(sys.argv[1]) as archive:
     assert not any(name.startswith('assets/queree/adult-lists/') for name in names)
     assert {name for name in names if name.startswith('assets/queree/website-lists/') and not name.endswith('/')} == {
         'assets/queree/website-lists/LICENSE',
+        'assets/queree/website-lists/affiliate-links/soteria.txt',
+        'assets/queree/website-lists/affiliate-links/SOTERIA_README.md',
+        'assets/queree/website-lists/affiliate-links/dropship-redirects.txt',
     }
     assert archive.read('assets/queree/website-lists/LICENSE') == b'required terms\n'
+    assert archive.read('assets/queree/website-lists/affiliate-links/SOTERIA_README.md') == b'attributed link input\n'
     for fallback in ('popupads', 'adguard-ads', 'easylist-spanish'):
         assert archive.read(f'assets/queree/{fallback}.txt') == b'bundled fallback\n'
     assert archive.read('manifest.json') == b'{}\n'
