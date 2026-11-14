@@ -344,7 +344,7 @@ printf 'dist/build/\ndist/releases/\nbin/\n' >"$work/.gitignore"
 printf '{"type":"module"}\n' >"$work/package.json"
 printf 'export default { categories: {} };\n' \
     >"$work/src/js/queree/vendor/domain-index-data.js"
-printf 'export const promotionSources = [];\n' \
+printf 'export const promotionSources = [];\nexport const affiliateLinkSources = [{ name: "test_links", license: "test terms", sha256: "fixture", source: "https://example.invalid/links" }];\n' \
     >"$work/src/js/queree/vendor/website-lists.js"
 mkdir -p "$work/src/js/queree/vendor/ublacklist"
 printf '// matcher fixture\n' >"$work/src/js/queree/vendor/ublacklist/match-pattern.js"
@@ -462,6 +462,8 @@ PATH="$work/bin:$PATH" TEST_RELEASE_CONCURRENT=1 TEST_RELEASE_ROOT="$work" \
 [ "$(git -C "$work" rev-parse queree-v2.2.10)" = \
     "$(git -C "$work" rev-parse HEAD)" ]
 release=$(find "$work/dist/releases" -name SHA256SUMS)
+grep -Fq 'Link data: test_links | test terms | sha256:fixture | https://example.invalid/links' \
+    "$(dirname "$release")/SOURCE-MANIFEST.txt"
 (cd "$(dirname "$release")" && sha256sum -c SHA256SUMS)
 python3 - "$(dirname "$release")" <<'PY'
 import sys
