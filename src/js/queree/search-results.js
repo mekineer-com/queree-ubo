@@ -438,7 +438,7 @@
                     }
                     if ( attribute.name === 'href' || attribute.name === 'xlink:href' ) {
                         let url;
-                        try { url = new URL(attribute.value, doc.URL); } catch { }
+                        try { url = new URL(attribute.value, doc.baseURI); } catch { }
                         if ( /^https?:$/.test(url?.protocol) === false ) {
                             node.removeAttribute(attribute.name);
                         } else {

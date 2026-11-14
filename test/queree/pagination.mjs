@@ -120,6 +120,7 @@ function fixture(engine = 'Google', previous) {
         scheduleScan() { state.scans += 1; },
         document: {
             URL: location.href, readyState: 'complete', hidden: false, body, documentElement: body,
+            get baseURI() { return this.URL; },
             querySelectorAll: selector => body.querySelectorAll(selector),
             querySelector: selector => body.querySelector(selector),
             importNode(node, deep) {
@@ -466,7 +467,7 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         }
         assert.equal(links.find(node => node.textContent === 'Cached page').href, ordinaryLink.href);
         assert.equal(links.find(node => node.textContent === 'Relative link').href,
-            new URL('/relative', page.state.document.URL).href);
+            new URL('/relative', page.state.document.baseURI).href);
         assert.equal(links.find(node => node.textContent === 'Relative link').getAttribute('ping'), null);
         assert.ok(links.every(node => node.getAttribute('xlink:href') === null));
         assert.ok(first.row.querySelector('style'), 'Sanitizing a clone must not alter the fetched document');
@@ -475,6 +476,37 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         f.state.recorded.set(items[1].url, { verdict: 'candidate' });
         f.result('https://personal.example/article#chapter:~:text=duplicate');
         assert.equal(f.api.resultCounts().retained, 2, 'Counting and collection use the same normalized keys');
+    });
+
+    test(`${engine}: copied links preserve the fetched document's effective base URI`, () => {
+        const f = fixture(engine);
+        const page = fixture(engine);
+        page.state.document.URL = `${page.state.location.href}&${page.api.adapter.offsetParameter}=10`;
+        const baseURI = 'https://personal.example/base/?from=base';
+        Object.defineProperty(page.state.document, 'baseURI', { value: baseURI });
+        const destination = new URL('article', baseURI).href;
+        const result = page.result(destination);
+        // Native anchors expose a resolved href while retaining the relative attribute.
+        result.anchor.setAttribute('href', 'article');
+        result.anchor.href = destination;
+        for ( const attribute of [ 'href', 'xlink:href' ] ) {
+            for ( const relative of [ 'details', '/elsewhere', '?page=2', '#chapter' ] ) {
+                const link = element('a', `${attribute}: ${relative}`);
+                link.setAttribute(attribute, relative);
+                result.row.append(link);
+            }
+        }
+        assert.equal(f.api.appendResultPage(page.state.document), 1);
+        const [ item ] = f.api.collect();
+        assert.equal(item.url, destination, 'The copied result keeps its original destination');
+        const copy = item.anchor.closest(f.api.adapter.containerSelector);
+        for ( const attribute of [ 'href', 'xlink:href' ] ) {
+            for ( const relative of [ 'details', '/elsewhere', '?page=2', '#chapter' ] ) {
+                const link = copy.querySelectorAll('a').find(node => node.textContent === `${attribute}: ${relative}`);
+                assert.equal(link.getAttribute(attribute), new URL(relative, baseURI).href);
+            }
+        }
+        assert.equal(result.anchor.getAttribute('href'), 'article', 'The fetched document stays unchanged');
     });
 }
 
