@@ -16,7 +16,7 @@
     if ( typeof vAPI !== 'object' ) { return; }
     function isSearchPage() {
         return location.protocol === 'https:' &&
-            /^(?:www\.google\.com(?:\.pe)?\/(?:search|sorry\/)|www\.bing\.com\/(?:search|news\/search|turing\/))/.test(`${location.hostname}${location.pathname}`);
+            /^(?:www\.google\.com(?:\.pe)?\/(?:search$|sorry\/)|www\.bing\.com\/(?:search$|news\/search$|turing\/))/.test(`${location.hostname}${location.pathname}`);
     }
     // Native startup reinjection does not apply the manifest's URL matches.
     if ( isSearchPage() === false ) { return; }
@@ -31,6 +31,8 @@
     let excludeShoppingSignals = true;
     let keepUnresolvedTabs = false;
     let personalCategories;
+    let sourceControls;
+    let settingsRevision = -1;
     let simultaneousInspections = 6;
     let paginationTarget = 10;
     let paginationAuto = true;
@@ -40,6 +42,7 @@
     let paginationCancel;
     let paginationButton;
     let paginationSource;
+    let paginationInspected = 0;
     let generation = 0;
     let batchSequence = 0;
     let restoreGeneration = 0;
@@ -258,7 +261,12 @@
     }
 
     function selectorsForExcludedResult(anchor) {
-        const titlePaths = hrefAttributeSelectors(anchor).map(adapter.titlePath);
+        const links = hrefAttributeSelectors(anchor);
+        // A compact News card can be the title link itself, not its descendant.
+        if ( anchor.matches('.queree-result') ) {
+            return links.map(link => `.queree-result${link}`);
+        }
+        const titlePaths = links.map(adapter.titlePath);
         return adapter.exclusionSelectors(titlePaths);
     }
 
@@ -304,6 +312,7 @@
         paginationTarget = 10;
         paginationAuto = true;
         paginationComplete = false;
+        paginationInspected = 0;
         let saved;
         try { saved = JSON.parse(document.documentElement.getAttribute('data-queree-pagination')); } catch { }
         if ( saved?.source !== source || typeof saved.auto !== 'boolean' ||
@@ -311,7 +320,8 @@
         if ( saved.next !== undefined && saved.next !== null &&
             nextResultURL(saved.next, location.href) === null ) { return; }
         paginationNext = saved.next;
-        paginationTarget = saved.target;
+        paginationTarget = Math.min(saved.target,
+            Math.max(10, document.querySelectorAll(adapter.headingSelector).length + 10));
         paginationAuto = saved.auto;
         paginationComplete = saved.complete === true;
     }
@@ -319,22 +329,32 @@
     function resultCounts() {
         const retained = new Set();
         const pending = new Set();
+        const inspected = new Set();
+        const unresolved = new Set();
         for ( const heading of document.querySelectorAll(adapter.headingSelector) ) {
             const anchor = resultAnchor(heading);
             if ( anchor === undefined ) { continue; }
             const url = resultURL(anchor);
             if ( url === undefined ) { continue; }
             const decision = recorded.get(url.href);
+            const boundary = resultContent(heading, anchor.closest(adapter.containerSelector));
+            if ( boundary.checkVisibility({ visibilityProperty: true }) === false &&
+                hiddenBySettings(decision) === false ) { continue; }
             if ( decision === undefined ||
                 (needsCharacteristicMeasurement(decision) && decision.cached === true) ) {
                 pending.add(url.href);
                 continue;
             }
-            if ( decision.verdict === 'unresolved' ||
-                needsCharacteristicMeasurement(decision) || hiddenBySettings(decision) ) { continue; }
+            if ( decision.verdict === 'unresolved' || needsCharacteristicMeasurement(decision) ) {
+                unresolved.add(url.href);
+                continue;
+            }
+            inspected.add(url.href);
+            if ( hiddenBySettings(decision) ) { continue; }
             retained.add(url.href);
         }
-        return { retained: retained.size, pending: pending.size };
+        return { retained: retained.size, pending: pending.size,
+            inspected: inspected.size, unresolved: unresolved.size };
     }
 
     function loadNextResultPage(url) {
@@ -409,11 +429,12 @@
             }
             row.classList.add('queree-appended-result');
             for ( const widget of row.querySelectorAll(
-                'script, style, link, audio, video, iframe, object, embed, form, button, input, select, textarea, [role="button"]'
+                'script, style, link, base, meta, template, animate, set, audio, video, iframe, object, embed, form, button, input, select, textarea, [role="button"]'
             ) ) { widget.remove(); }
             for ( const node of [ row, ...row.querySelectorAll('*') ] ) {
                 for ( const attribute of [ ...node.attributes ] ) {
-                    if ( /^on/i.test(attribute.name) || /^js(?:action|controller|data|name|model)$/.test(attribute.name) ) {
+                    if ( /^on/i.test(attribute.name) || /^js(?:action|controller|data|name|model)$/.test(attribute.name) ||
+                        [ 'id', 'ping', 'srcdoc' ].includes(attribute.name) ) {
                         node.removeAttribute(attribute.name);
                     }
                     if ( attribute.name === 'href' || attribute.name === 'xlink:href' ) {
@@ -421,6 +442,8 @@
                         try { url = new URL(attribute.value, doc.URL); } catch { }
                         if ( /^https?:$/.test(url?.protocol) === false ) {
                             node.removeAttribute(attribute.name);
+                        } else {
+                            node.setAttribute(attribute.name, url.href);
                         }
                     }
                 }
@@ -433,9 +456,13 @@
             // Scope them to copied results instead of restyling the search page.
             const styles = new Set(Array.from(document.querySelectorAll('style'), node => node.textContent));
             for ( const original of doc.querySelectorAll('style') ) {
-                const css = `@scope (.queree-appended-result) {\n${original.textContent}\n}`;
+                // Use the browser's parsed rules; raw text can close the scope early.
+                const rules = Array.from(original.sheet?.cssRules || [], rule => rule.cssText).join('\n');
+                if ( rules === '' ) { continue; }
+                const css = `@scope (.queree-appended-result) {\n${rules}\n}`;
                 if ( styles.has(original.textContent) || styles.has(css) ) { continue; }
                 const style = document.createElement('style');
+                style.className = 'queree-appended-style';
                 style.textContent = css;
                 root.append(style);
                 styles.add(css);
@@ -466,6 +493,7 @@
                     paginationCancel?.();
                 } else {
                     paginationTarget = resultCounts().retained + 10;
+                    paginationInspected = -1;
                     paginationAuto = true;
                     paginationComplete = false;
                     maybeLoadMore();
@@ -493,9 +521,19 @@
         }
         // Refill before the last slow page finishes, without running pages ahead of the queue.
         if ( paginationLoading || counts.pending >= simultaneousInspections ) { renderPagination(); return; }
+        if ( counts.pending === 0 && counts.unresolved !== 0 && counts.inspected <= paginationInspected ) {
+            paginationAuto = false;
+            renderPagination();
+            if ( paginationButton !== undefined ) {
+                paginationButton.dataset.problem = 'Next page unavailable. Retry';
+                renderPagination();
+            }
+            return;
+        }
         const next = paginationNext === undefined ? nextResultPage() : paginationNext;
         if ( next === null ) { renderPagination(); return; }
         paginationLoading = true;
+        paginationInspected = counts.inspected;
         const currentGeneration = generation;
         const currentSearch = paginationSource;
         renderPagination();
@@ -777,7 +815,6 @@
         if ( mobileQ === undefined || mobileQ.disabled ) { return; }
         const button = mobileQ;
         const help = mobileHelp;
-        setMobileInspection({ ...mobileInspection, ready: false, background: 'unchecked' });
         const copied = copySettings
             ? navigator.clipboard.writeText(backgroundSettingsURL).then(() => true, () => false)
             : Promise.resolve(backgroundSettingsCopied);
@@ -794,8 +831,10 @@
             if ( mobileInspection.ready ) { help.hidden = true; }
             else if ( mobileInspection.background === 'waiting' ) {
                 renderMobileInspection();
-            } else if ( mobileInspection.tabsReady ) {
+            } else if ( mobileInspection.background === 'paused' ) {
                 showBackgroundSetup();
+            } else if ( mobileInspection.tabsReady ) {
+                help.textContent = 'Could not check background execution. Tap Q to retry.';
             } else {
                 help.textContent = reply?.problem === 'private_permission_needed'
                     ? 'In Fennec Extensions, allow uBlock Origin + Quer.ee to run in private browsing. Then tap Q again.'
@@ -814,6 +853,7 @@
     }
 
     function setMobileInspection(next) {
+        if ( next.revision <= mobileInspection.revision ) { return; }
         const becameReady = mobileInspection.ready !== true && next.ready === true;
         const tabsBecameReady = mobileInspection.tabsReady !== true && next.tabsReady === true;
         mobileInspection = next;
@@ -1072,7 +1112,7 @@
     }
 
     function rememberDecision(item, decision) {
-        if ( mobileInspection.tabsReady &&
+        if ( mobileInspection.tabsReady && item.inspectionPoolState !== mobileInspection &&
             decision.reasons?.some(reason => reason.kind === 'private_tab_needed') ) {
             processed.delete(item.anchor);
             rescan = true;
@@ -1235,6 +1275,7 @@
             }
             for ( const item of freshItems ) {
                 item.inspectionSettingsGeneration = settingsGeneration;
+                item.inspectionPoolState = mobileInspection;
                 activeItems.set(item.id, item);
             }
             await addExclusionSelectors(pendingSelectors);
@@ -1349,7 +1390,8 @@
         if ( enabled ) { return; }
         enabled = true;
         generation += 1;
-        observer = new MutationObserver(( ) => {
+        observer = new MutationObserver(records => {
+            if ( records.every(record => panel?.contains(record.target)) ) { return; }
             if ( emptyStored === false && recorded.size === 0 ) {
                 clearTimeout(emptyTimer);
                 emptyTimer = undefined;
@@ -1452,11 +1494,16 @@
             return;
         }
         if ( message?.what === 'quereeSettingsChanged' ) {
+            if ( message.revision < settingsRevision ) { return; }
+            settingsRevision = message.revision;
             settingsGeneration += 1;
             const wasEnabled = enabled;
             const nextCategories = JSON.stringify(message.personalCategories);
             const categoriesChanged = personalCategories !== undefined && nextCategories !== personalCategories;
             personalCategories = nextCategories;
+            const nextSources = JSON.stringify(message.sourceControls);
+            const sourcesChanged = sourceControls !== undefined && sourceControls !== nextSources;
+            sourceControls = nextSources;
             simultaneousInspections = message.simultaneousInspections ?? simultaneousInspections;
             settingEnabled = message.enabled === true;
             keepUnresolvedTabs = message.keepUnresolvedTabs === true;
@@ -1470,10 +1517,10 @@
             excludeAdvertisingSignals = message.excludeAdvertisingSignals !== false;
             excludeCrossSiteTracking = message.excludeCrossSiteTracking !== false;
             excludeShoppingSignals = message.excludeShoppingSignals !== false;
-            if ( changed || categoriesChanged || message.sourceControlsChanged === true ) {
+            if ( changed || categoriesChanged || sourcesChanged ) {
                 paginationComplete = false;
             }
-            if ( (categoriesChanged || message.sourceControlsChanged === true) && wasEnabled ) { stop(); }
+            if ( (categoriesChanged || sourcesChanged) && wasEnabled ) { stop(); }
             syncSearchMode();
             if ( changed && wasEnabled && enabled ) { refreshCharacteristic(); }
             maybeLoadMore();
@@ -1491,7 +1538,7 @@
             paginationAuto = true;
             paginationComplete = false;
             document.documentElement.removeAttribute('data-queree-pagination');
-            for ( const row of document.querySelectorAll('.queree-appended-result') ) { row.remove(); }
+            for ( const row of document.querySelectorAll('.queree-appended-result, .queree-appended-style') ) { row.remove(); }
             syncSearchMode();
         }
     }

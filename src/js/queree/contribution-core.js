@@ -12,6 +12,7 @@ export const maxDocumentBytes = 160 * 1024;
 export const maxAge = 24 * 60 * 60 * 1000;
 
 const bytes = value => encoder.encode(JSON.stringify(value)).length;
+const contributionReasonKinds = new Set([ ...sharedReasonKinds, 'malware' ]);
 const localSuffixes = [
     '.localhost', '.local', '.home.arpa', '.internal',
     '.lan', '.localdomain', '.intranet', '.corp', '.home', '.private',
@@ -85,13 +86,13 @@ function mayIndex(directives) {
     for ( const header of directives.x_robots_tag ) {
         let scope;
         for ( const part of header.toLowerCase().split(',') ) {
-            let directive = part.trim();
+            let directive = part.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '');
             const colon = directive.indexOf(':');
             if ( colon !== -1 ) {
-                const prefix = directive.slice(0, colon).trim();
+                const prefix = directive.slice(0, colon).replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '');
                 if ( valueDirectives.has(prefix) === false ) {
                     scope = prefix;
-                    directive = directive.slice(colon + 1).trim();
+                    directive = directive.slice(colon + 1).replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '');
                 }
             }
             if ( (scope === undefined || scope === 'queree') && hasNoIndex(directive) ) {
@@ -153,8 +154,8 @@ export function contributionDocument(decision, producer, metadata = {}) {
 
 export { sharedReasonKinds };
 
-export function normalizeSharedReason(reason) {
-    if ( sharedReasonKinds.has(reason?.kind) === false ) { return; }
+function normalizeContributionReason(reason) {
+    if ( contributionReasonKinds.has(reason?.kind) === false ) { return; }
     const clean = { kind: reason.kind };
     for ( const name of [ 'rule', 'list' ] ) {
         if ( typeof reason[name] === 'string' ) {
@@ -163,6 +164,10 @@ export function normalizeSharedReason(reason) {
     }
     if ( validReasonHost(reason.host) ) { clean.host = reason.host; }
     return clean;
+}
+
+export function normalizeSharedReason(reason) {
+    if ( sharedReasonKinds.has(reason?.kind) ) { return normalizeContributionReason(reason); }
 }
 
 export function contributionObservation(value, producer) {
@@ -192,7 +197,7 @@ export function contributionObservation(value, producer) {
             if ( host === undefined && reason.request_url ) {
                 try { host = new URL(reason.request_url).hostname; } catch { }
             }
-            const clean = normalizeSharedReason({ ...reason, host });
+            const clean = normalizeContributionReason({ ...reason, host });
             if ( clean === undefined ) { continue; }
             decision.reasons.push(clean);
             if ( decision.reasons.length === 8 ) { break; }
@@ -252,7 +257,7 @@ export function sanitizeState(raw, now = Date.now()) {
                     (entry.decision.verdict === 'exclude' && entry.document === undefined &&
                         Array.isArray(entry.decision.reasons) &&
                         entry.decision.reasons.length > 0 && entry.decision.reasons.length <= 8 &&
-                        entry.decision.reasons.every(reason => sharedReasonKinds.has(reason?.kind)))
+                        entry.decision.reasons.every(reason => contributionReasonKinds.has(reason?.kind)))
                 )
             );
             state.discarded += raw.outbox.length - state.outbox.length;

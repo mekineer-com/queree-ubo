@@ -14,6 +14,7 @@ import {
     getMobileInspectionState,
     inspectResults,
     prepareMobileInspections,
+    settingsSnapshot,
     toggleKeepUnresolvedTabs,
 } from './controller.js';
 import {
@@ -39,17 +40,11 @@ const onMessage = function(request, sender, callback) {
         if ( extensionPage === false ) { return vAPI.messaging.UNHANDLED; }
         return getContributionState().then(callback, ( ) => callback());
     case 'getSettings':
-        return µb.isReadyPromise.then(async ( ) => callback({
-            enabled: µb.userSettings.quereeEnabled === true,
-            requireSingleDomain: µb.userSettings.quereeRequireSingleDomain === true,
-            excludeAdvertisingSignals: µb.userSettings.quereeExcludeAdvertisingSignals === true,
-            excludeCrossSiteTracking: µb.userSettings.quereeExcludeCrossSiteTracking === true,
-            excludeShoppingSignals: µb.userSettings.quereeExcludeShoppingSignals === true,
-            keepUnresolvedTabs: µb.hiddenSettings.quereeKeepUnresolvedTabs === true,
-            simultaneousInspections: µb.userSettings.quereeSimultaneousInspections,
-            personalCategories: µb.userSettings.quereePersonalCategories,
-            mobileInspection: await getMobileInspectionState(),
-        }));
+        return µb.isReadyPromise.then(async ( ) => {
+            // A failed Android discovery must not make the ordinary switch unusable.
+            const mobileInspection = await getMobileInspectionState().catch(() => undefined);
+            callback({ ...settingsSnapshot(), mobileInspection });
+        });
     case 'setUserSetting':
         if ( extensionPage === false ) { return vAPI.messaging.UNHANDLED; }
         settingWrite = settingWrite.then(( ) => µb.isReadyPromise).then(async ( ) => {
@@ -76,7 +71,7 @@ const onMessage = function(request, sender, callback) {
         return settingWrite;
     case 'setPersonalCategories':
         if ( extensionPage === false ) { return vAPI.messaging.UNHANDLED; }
-        return µb.isReadyPromise.then(async ( ) => {
+        settingWrite = settingWrite.then(( ) => µb.isReadyPromise).then(async ( ) => {
             const previous = µb.userSettings.quereePersonalCategories;
             let categories;
             try {
@@ -92,6 +87,7 @@ const onMessage = function(request, sender, callback) {
                 callback({ error: reason.message });
             }
         });
+        return settingWrite;
     case 'toggleKeepUnresolvedTabs':
         return toggleKeepUnresolvedTabs().then(callback);
     case 'prepareMobileInspections':

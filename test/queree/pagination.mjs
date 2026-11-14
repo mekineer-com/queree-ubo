@@ -18,6 +18,8 @@ function element(tag, text = '') {
     let textNode = { textContent: text };
     return {
         tagName: tag.toUpperCase(), children: [], style: {}, dataset: {}, attributeValues: {},
+        checkVisibility() { return this.visible !== false; },
+        get sheet() { return tag === 'style' ? { cssRules: [ { cssText: text } ] } : undefined; },
         get attributes() { return Object.entries(this.attributeValues).map(([name, value]) => ({ name, value })); },
         get classList() { return { add: name => { this.className += ` ${name}`; } }; },
         get textContent() { return text + this.children.map(node => node.textContent).join(''); },
@@ -106,10 +108,11 @@ function fixture(engine = 'Google', previous) {
     const state = {
         URL, TextDecoder, Uint8Array, atob, location, Date: { now: () => now },
         enabled: true, running: false, generation: 1, simultaneousInspections: 6, processed: new WeakMap(),
+        settingsRevision: -1, sourceControls: undefined,
         activeBatches: new Set(),
         paginationTarget: 10, paginationAuto: true, paginationComplete: false, paginationLoading: false,
         paginationNext: undefined, paginationCancel: undefined, paginationButton: undefined,
-        paginationSource: undefined,
+        paginationSource: undefined, paginationInspected: 0,
         requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
         recorded: new Map(), panel: element('aside'), window: { innerWidth: 1000, innerHeight: 800 },
         setTimeout: callback => { timers.set(++timerId, callback); return timerId; },
@@ -401,7 +404,7 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         page.result('https://personal.example/article#chapter:~:text=another');
         page.result('https://personal.example/article#other');
         page.result('javascript:alert(1)');
-        for ( const tag of [ 'script', 'style', 'link', 'audio', 'video' ] ) {
+        for ( const tag of [ 'script', 'style', 'link', 'base', 'meta', 'template', 'animate', 'set', 'audio', 'video' ] ) {
             const active = element(tag, tag === 'style' ? 'body { display:none }' : 'remoteCode()');
             active.setAttribute('autoplay', '');
             first.row.append(active);
@@ -414,6 +417,10 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         const ordinaryLink = element('a', 'Cached page');
         ordinaryLink.setAttribute('href', 'https://personal.example/cached');
         first.row.append(ordinaryLink);
+        const relativeLink = element('a', 'Relative link');
+        relativeLink.setAttribute('href', '/relative');
+        relativeLink.setAttribute('ping', 'https://ping.example/');
+        first.row.append(relativeLink);
         const svgLink = element('a');
         svgLink.setAttribute('xlink:href', 'javascript:alert(1)');
         first.row.append(svgLink);
@@ -452,12 +459,15 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         assert.equal(f.imports[0].node, first.row, 'Foreign results must be imported into this document, not cloned in their old realm');
         assert.equal(f.imports[0].deep, true);
         assert.equal(f.root.querySelectorAll('script').length, 0);
-        assert.equal(copy.querySelectorAll('style, link, audio, video').length, 0);
+        assert.equal(copy.querySelectorAll('style, link, base, meta, template, animate, set, audio, video').length, 0);
         const links = copy.querySelectorAll('a');
         for ( const link of links.filter(node => node.textContent === 'Extra link') ) {
             assert.equal(link.getAttribute('href'), null, 'Active or malformed secondary links lose their targets');
         }
         assert.equal(links.find(node => node.textContent === 'Cached page').href, ordinaryLink.href);
+        assert.equal(links.find(node => node.textContent === 'Relative link').href,
+            new URL('/relative', page.state.document.URL).href);
+        assert.equal(links.find(node => node.textContent === 'Relative link').getAttribute('ping'), null);
         assert.ok(links.every(node => node.getAttribute('xlink:href') === null));
         assert.ok(first.row.querySelector('style'), 'Sanitizing a clone must not alter the fetched document');
         assert.equal(f.api.appendResultPage(page.state.document), 0, 'Repeating a page adds nothing');
@@ -918,6 +928,62 @@ test('Idle More requests another ten instead of silently switching automatic pag
     await settle();
 });
 
+test('All unresolved results stop automatic pagination; exclusions still allow refill', async () => {
+    for ( const verdict of [ 'unresolved', 'exclude' ] ) {
+        const f = readyToPage();
+        f.state.recorded.set('https://personal.example/first', {
+            verdict, reasons: [ { kind: verdict === 'exclude' ? 'advertising' : 'private_tab_needed' } ],
+        });
+        const pending = f.api.maybeLoadMore();
+        assert.equal(f.frames.length, verdict === 'exclude' ? 1 : 0);
+        if ( verdict === 'unresolved' ) {
+            assert.equal(f.state.paginationAuto, false);
+            assert.equal(f.state.paginationButton.textContent, 'Next page unavailable. Retry');
+        } else {
+            f.state.paginationCancel();
+        }
+        await pending;
+    }
+});
+
+test('Native hidden results do not satisfy the ten-result target', () => {
+    const f = readyToPage();
+    const result = f.result('https://native-hidden.example/');
+    result.row.visible = false;
+    f.state.recorded.set(result.anchor.href, { verdict: 'candidate' });
+    assert.equal(f.api.resultCounts().retained, 1);
+});
+
+test('A forged saved pagination target is bounded by the existing result frontier', () => {
+    const f = readyToPage();
+    f.body.setAttribute('data-queree-pagination', JSON.stringify({
+        source: f.state.paginationSource, target: Number.MAX_SAFE_INTEGER, auto: true, complete: false,
+    }));
+    const fresh = fixture('Google', f);
+    assert.equal(fresh.state.paginationTarget, 11);
+});
+
+test('Progress animation mutations do not rescan the result page', () => {
+    const f = readyToPage();
+    const api = lifecycle(f);
+    let notify;
+    f.state.MutationObserver = class {
+        constructor(callback) { notify = callback; }
+        observe() {}
+        disconnect() {}
+    };
+    const progress = {};
+    f.state.panel = { contains: node => node === progress };
+    f.state.emptyStored = false;
+    f.state.enabled = false;
+    api.start();
+    const initial = f.state.scans;
+    notify([ { target: progress } ]);
+    assert.equal(f.state.scans, initial);
+    notify([ { target: f.root }, { target: progress } ]);
+    assert.equal(f.state.scans, initial + 1, 'Real result mutations still trigger collection');
+});
+
 test('Disable uses the real stop helper to cancel and release a pending frame', async () => {
     const f = readyToPage();
     const api = lifecycle(f);
@@ -1025,7 +1091,7 @@ test('Reinjection restores the saved frontier, target and pause while retaining 
             const fresh = fixture('Google', f);
             const next = hasNext ? 'https://www.google.com/search?q=pond&start=20' : null;
             assert.equal(fresh.state.paginationNext, next);
-            assert.equal(fresh.state.paginationTarget, 30);
+            assert.equal(fresh.state.paginationTarget, 12, 'Saved targets cannot exceed the visible frontier by more than one batch');
             assert.equal(fresh.state.paginationAuto, automatic);
             const items = Array.from(fresh.api.collect());
             assert.deepEqual(items.map(item => item.url), [

@@ -6,11 +6,12 @@ import {
     loadDomainIndexFromBuffer,
 } from '../../src/js/queree/domain-index.js';
 import { matchPersonalCategory, personalDisplayRecord, validatePersonalCategories } from '../../src/js/queree/personal-categories.js';
+import { needsCharacteristicChecks, withoutTextDirective } from '../../src/js/queree/decision-cache.js';
 import { promotionSources, storefrontSources } from '../../src/js/queree/vendor/website-lists.js';
 import { Buffer } from 'node:buffer';
 import assert from 'node:assert/strict';
 import commerceFingerprints from '../../src/js/queree/vendor/commerce-fingerprints.js';
-import { contributionObservation } from '../../src/js/queree/contribution-core.js';
+import { contributionObservation, normalizeShareableURL } from '../../src/js/queree/contribution-core.js';
 import { decisionPolicyRevision } from '../../src/js/queree/policy.js';
 import { detect } from '../../src/js/queree/vendor/opentechalyzer/detect/engine.js';
 import { domainFromHostname } from '../../src/js/uri-utils.js';
@@ -22,7 +23,6 @@ import {readFileSync} from 'node:fs';
 import { restrictedSourceNamespaceFromHostname } from '../../src/js/queree/restricted-namespaces.js';
 import { setImmediate } from 'node:timers';
 import vm from 'node:vm';
-import { needsCharacteristicChecks, withoutTextDirective } from '../../src/js/queree/decision-cache.js';
 
 function sourcePosition(text, anchor, from = 0) {
     const position = text.indexOf(anchor, from);
@@ -172,6 +172,8 @@ const messageResponse = { status: 'ok' };
 const messageRegistrations = [];
 const unhandledMessage = Symbol('unhandled');
 const quereeMessagingContext = {
+    settingsRevision: 0,
+    maxSimultaneousInspections: 8,
     ...Object.fromEntries(privilegedOperations.map(([ what ]) => [
         what, async (...args) => {
             messageCalls.push({ what, args });
@@ -190,6 +192,11 @@ const quereeMessagingContext = {
         listen: registration => messageRegistrations.push(registration),
     } },
 };
+quereeMessagingContext.settingsSnapshot = vm.runInNewContext(
+    controller.match(/^function settings\(\) \{[\s\S]*?^\}/m)[0] + '\n' +
+    controller.match(/^export function settingsSnapshot\(\) \{[\s\S]*?^\}/m)[0].replace('export ', '') +
+    '\nsettingsSnapshot', quereeMessagingContext
+);
 const registerQuereeMessaging = vm.runInNewContext(
     quereeMessaging.replace(/^import[\s\S]*?;\n/gm, '')
         .replace(/^export /gm, '') + ';registerQuereeMessaging',
@@ -250,10 +257,13 @@ for ( const enabled of [ true, false, 'true' ] ) {
     };
     finishStartup();
     await pending;
-    assert.deepEqual(messageReplies.splice(0).map(value => ({ ...value })), [ {
+    assert.deepEqual(messageReplies.splice(0).map(value => JSON.parse(JSON.stringify(value))), [ {
         enabled: false, requireSingleDomain: true, excludeAdvertisingSignals: false, excludeCrossSiteTracking: false,
         excludeShoppingSignals: false, keepUnresolvedTabs: false, personalCategories: [],
-        simultaneousInspections: undefined,
+        simultaneousInspections: 6,
+        cleanHistory: false, revision: 0,
+        sourceControls: { commercial_corporate: false, government_education: false,
+            professional_publication: false, public_interest_organization: false },
         mobileInspection: { mobile: false, ready: false },
     } ]);
     quereeMessagingContext.µb.isReadyPromise = Promise.resolve();
@@ -314,14 +324,16 @@ console.log('Passed: deferred Quer.ee registration preserves native order, privi
     await new Promise(resolve => setImmediate(resolve));
     const newer = save('Newer');
     await new Promise(resolve => setImmediate(resolve));
+    assert.equal(writes.length, 2, 'Category saves share the ordered settings-write queue');
+    writes[1].reject(new Error('Older save failed late'));
+    await older;
+    assert.equal(replies.pop().error, 'Older save failed late');
+    await new Promise(resolve => setImmediate(resolve));
     writes[2].resolve();
     await newer;
     const saved = replies.pop().categories;
     assert.equal(saved[0].name, 'Newer');
     assert.equal(writes[2].values.quereePersonalCategories, saved);
-    writes[1].reject(new Error('Older save failed late'));
-    await older;
-    assert.equal(replies.pop().error, 'Older save failed late');
     assert.equal(quereeMessagingContext.µb.userSettings.quereePersonalCategories, saved,
         'A stale failed write must not roll back a newer successful save');
     quereeMessagingContext.µb.userSettings.quereePersonalCategories = previous;
@@ -1091,7 +1103,8 @@ function resultPresentationFixture({
     let onMessage;
     const context = {
         enabled: true, settingEnabled: true, requireSingleDomain, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true, shuttingDown: false,
-        keepUnresolvedTabs: false, personalCategories: undefined, renderInspectionDebugMode() {},
+        keepUnresolvedTabs: false, personalCategories: undefined, sourceControls: undefined,
+        settingsRevision: -1, renderInspectionDebugMode() {},
         mobileInspection: { mobile: false, ready: false }, mobileHelp: undefined, renderMobileInspection() {},
         generation: 1, restoreGeneration: 0, batchSequence: 0, settingsGeneration: 0, simultaneousInspections: 6, running: false, rescan: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
@@ -1331,9 +1344,13 @@ for ( const background of [ 'unchecked', 'checking', 'paused' ] ) {
     }
     await context.mobileQ.click({ isTrusted: true });
     assert.deepEqual(copied,[context.backgroundSettingsURL],'The same Q copies the filtered settings address');
-    assert.match(context.mobileHelp.textContent,/Settings address copied/);
-    assert.match(context.mobileHelp.textContent,/set dom.suspend_inactive.enabled to false/,
-        'Setup instructions must not depend on a new inspection or an already-started timer');
+    if ( background === 'paused' ) {
+        assert.match(context.mobileHelp.textContent,/Settings address copied/);
+        assert.match(context.mobileHelp.textContent,/set dom.suspend_inactive.enabled to false/);
+    } else {
+        assert.match(context.mobileHelp.textContent,/Could not check background execution/,
+            'An incomplete probe must not diagnose a preference failure');
+    }
     assert.doesNotMatch(context.mobileHelp.textContent,/Checking background execution on the next/);
     if ( background !== 'paused' ) {
         assert.doesNotMatch(context.mobileHelp.textContent,/Background pages are not running/,
@@ -1507,12 +1524,13 @@ console.log('Passed: in-page search changes retire old replies and reinspect rep
 console.log('Passed: personal category changes retire stale replies and refresh visibility');
 {
     const f = resultPresentationFixture({ names: [ 'source-category' ] });
-    const settings = { what: 'quereeSettingsChanged', enabled: true, personalCategories: [] };
+    const settings = { what: 'quereeSettingsChanged', enabled: true, personalCategories: [],
+        sourceControls: { commercial_corporate: false } };
     f.onMessage(settings);
     const previous = f.scan();
     await new Promise(resolve => setImmediate(resolve));
     const generation = f.context.generation;
-    f.onMessage({ ...settings, sourceControlsChanged: true });
+    f.onMessage({ ...settings, sourceControls: { commercial_corporate: true } });
     await new Promise(resolve => setImmediate(resolve));
     assert.ok(f.context.generation > generation, 'Source controls must restart classification even with unchanged display flags');
     assert.equal(f.replies.length, 2);
@@ -1526,6 +1544,17 @@ console.log('Passed: personal category changes retire stale replies and refresh 
     assert.equal(f.styles.size, 0);
 }
 console.log('Passed: source-category notifications retire stale replies and request updated classification');
+{
+    const f = resultPresentationFixture();
+    f.onMessage({ what: 'quereeSettingsChanged', revision: 2, enabled: false });
+    f.onMessage({ what: 'quereeSettingsChanged', revision: 1, enabled: true });
+    assert.equal(f.context.settingEnabled, false, 'A delayed older settings reply cannot re-enable filtering');
+    f.onMessage({ what: 'quereeMobileInspectionState', revision: 3,
+        mobile: true, ready: false, tabsReady: false });
+    f.onMessage({ what: 'quereeMobileInspectionState', revision: 2,
+        mobile: true, ready: true, tabsReady: true });
+    assert.equal(f.context.mobileInspection.ready, false, 'An older pool reply cannot turn Q green');
+}
 for ( const previouslyEnabled of [ false, true ] ) {
     const fixture = resultPresentationFixture({ names: [ 'restored' ] });
     fixture.context.enabled = previouslyEnabled;
@@ -2645,7 +2674,7 @@ for ( const stalled of [ false, true ] ) {
             tabs: { update: async () => {} },
         },
         µb: { hiddenSettings: {} },
-        clearRecovery() {}, detachFromSource() {},
+        clearRecovery() {}, detachFromSource() {}, rememberMalware() {},
         record: (_job, verdict, reasons) => ({ verdict, reasons }),
         finalizeJobResources: job => {
             if ( job.started === false ) { return Promise.resolve(true); }
@@ -2716,6 +2745,8 @@ function recoveryFixture(targetURL = url) {
         controller.slice(controller.indexOf('const inspectionPollInterval'), controller.indexOf('const queueStallTimeout')) +
         controller.slice(controller.indexOf('const challengeTitle'), controller.indexOf('const shoppingDomainLists')) +
         controller.slice(controller.indexOf('function clearRecovery('), controller.indexOf('async function advanceScroll(')) +
+        controller.slice(controller.indexOf('function updateInspectionRoute('),
+            controller.indexOf('browser.tabs.onUpdated.addListener(')) +
         candidateRecordCode +
         completionCode +
         controller.slice(controller.indexOf('export function filterInspectionRequest('),
@@ -2734,6 +2765,7 @@ function recoveryFixture(targetURL = url) {
             matchMalwareHeaders: () => ({ result: 0 }),
             matchTrackingRequest: () => ({ result: state.tracking ? 1 : 0 }),
             malwareDecision: () => undefined, recheckMalwareResult: result => result,
+            rememberMalware() {},
             isLANAddress: () => false,
             browser: {
                 tabs: {
@@ -4027,7 +4059,8 @@ const bundledCache = new Map();
 const bundledUploads = [];
 let bundledFingerprint = 'first-policy';
 let bundledContext = {
-    URL, needsCharacteristicChecks,
+    URL, needsCharacteristicChecks, normalizeShareableURL,
+    sessionMalware: new Map(), rememberMalware: () => false, settingsRevision: 0,
     communityDomainFromHostname, matchPersonalCategory, personalDisplayRecord,
     profileRefresh: undefined,
     mobileTabs: { android: false, initialize: async () => {} },
@@ -4106,7 +4139,8 @@ const inspectBundledAgain = () => inspectBundled(
     assert.equal(bundledUploads.length, 0);
     bundledContext.inspectionTabs.clear();
 }
-assert.equal((await inspectBundledAgain())[0].verdict, 'exclude');
+const firstBundled = (await inspectBundledAgain())[0];
+assert.equal(firstBundled.verdict, 'exclude', JSON.stringify(firstBundled));
 assert.equal(bundledUploads.length, 1);
 assert.equal((await inspectBundledAgain())[0].cached, true);
 assert.equal(bundledUploads.length, 1, 'Unchanged bundled exclusions must not upload repeatedly');
@@ -4235,6 +4269,7 @@ console.log('Passed: actual message handler uses native tab/window identity and 
         ...bundledContext,
         sourceAdmissions: new Map(), sourceStates: new Map(), sourceJobs: new Map(),
         maxSimultaneousInspections: 8,
+        cancelSource() {},
         µb: { isReadyPromise: Promise.resolve(), hiddenSettings: {}, userSettings: {
             quereeEnabled: true, quereePersonalCategories: [],
             quereeExcludeAdvertisingSignals: true, quereeExcludeShoppingSignals: true,
@@ -4261,7 +4296,7 @@ console.log('Passed: actual message handler uses native tab/window identity and 
         },
     };
     const { inspectResults: inspect, notifyEnabledChanged: notify } = vm.runInNewContext(
-        controller.slice(controller.indexOf('function settings()'), controller.indexOf('async function sha256(')) +
+        controller.slice(controller.indexOf('function settings()'), controller.indexOf('async function sha256(')).replace(/^export /gm, '') +
         controller.slice(controller.indexOf('async function notifyEnabledChanged('), controller.indexOf('async function refreshProfile(')) +
         controller.slice(controller.indexOf('browser.storage.onChanged.addListener('), controller.indexOf('\nonBroadcast(message =>')) +
         controller.slice(controller.indexOf('export async function inspectResults('), controller.indexOf('export function isInspectionTab('))
@@ -4276,7 +4311,7 @@ console.log('Passed: actual message handler uses native tab/window identity and 
     storageChanged({ quereeIncludeCommercialCorporate: { oldValue: false, newValue: true } }, 'local');
     await new Promise(resolve => setImmediate(resolve));
     await f.context.stylesheetOperation;
-    assert.equal(notifications.find(message => message.sourceControlsChanged)?.what, 'quereeSettingsChanged');
+    assert.equal(notifications.find(message => message.sourceControls?.commercial_corporate)?.what, 'quereeSettingsChanged');
     assert.deepEqual(controlsRead, [ false, true ], 'Restarted inspection rereads the actual controller source controls');
     assert.equal(f.context.recorded.get(f.items[0].url).verdict, 'candidate');
     assert.equal(f.styles.size, 0, 'A changed source control releases the old hide without reloading the page');
@@ -5123,7 +5158,8 @@ console.log('Passed: profile deadlines, drain-before-release and native root red
         assert.equal(f.body.children.length, 0);
     }
     for ( const url of [ 'https://example.com/?q=test', 'https://quer.ee/support/',
-        'https://notduckduckgo.com/?q=test', 'https://www.bing.com.evil.test/search?q=test' ] ) {
+        'https://notduckduckgo.com/?q=test', 'https://www.bing.com.evil.test/search?q=test',
+        'https://www.google.evil.example/search?q=test', 'https://yandex.evil.example/?text=test' ] ) {
         assert.equal(searchLinksPage(url).body.children.length, 0, url);
     }
     const empty = searchLinksPage('https://duckduckgo.com/');

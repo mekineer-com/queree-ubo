@@ -337,6 +337,19 @@ for ( const separator of [ '\uFEFF', '\x1c', '\x1d', '\x1e', '\x1f' ] ) {
 assert.equal(normalizeSharedReason({ kind: 'advertising', rule: 'a'.repeat(255) + '\u{1F680}' }).rule,
     'a'.repeat(255), 'A truncated reason must remain valid Unicode');
 assert.equal(normalizeSharedReason({ kind: 'advertising', rule: '\uD800' }).rule, '\uFFFD');
+{
+    const malware = contributionObservation({
+        verdict: 'exclude', original_url: 'https://page.example/',
+        observed_at: new Date(5000).toISOString(),
+        reasons: [ { kind: 'malware', request_url: 'https://bad.example/payload.js', rule: '||bad.example^' } ],
+    }, producer('a'));
+    assert.equal(malware.document, undefined, 'Malware withdrawals contain no page text');
+    assert.equal(malware.decision.reasons[0].kind, 'malware');
+    assert.equal(normalizeSharedReason(malware.decision.reasons[0]), undefined,
+        'A malware withdrawal must not become a reusable shared verdict');
+    const queued = enqueue(emptyState(), [{ id: 'malware', ...malware }], 5000);
+    assert.equal(nextBatch(sanitizeState(queued, 5000)).payload.exclusions[0].decision.reasons[0].kind, 'malware');
+}
 assert(contributionDocument({ ...capture, document: {
     ...capture.document,
     indexing_directives: {

@@ -1551,7 +1551,7 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
     let fixtureContributionCore = contributionCore;
     for ( const [ from, to ] of [
         [ "hostname === 'localhost' ||", "hostname === 'queree-invalid-fixture' ||" ],
-        [ "localSuffixes.some(suffix => hostname.endsWith(suffix)) ||", "localSuffixes.some(suffix => hostname.endsWith(suffix) && hostname !== 'community.localhost') ||" ],
+        [ "localSuffixes.some(suffix => hostname === suffix.slice(1) || hostname.endsWith(suffix)) ||", "localSuffixes.some(suffix => (hostname === suffix.slice(1) || hostname.endsWith(suffix)) && hostname !== 'community.localhost') ||" ],
         [ "hostname.includes('.') === false ||", "hostname === 'queree-single-label-fixture' ||" ],
     ] ) {
         fixtureContributionCore = replaceOnce(fixtureContributionCore, from, to);

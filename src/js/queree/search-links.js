@@ -23,10 +23,10 @@
 
     function currentEngine() {
         const host = location.hostname;
-        if ( /^www\.google\.[a-z.]+$/.test(host) ) { return 'Google'; }
+        if ( /^www\.google\.(?:com|[a-z]{2}|(?:com|co)\.[a-z]{2})$/.test(host) ) { return 'Google'; }
         if ( host === 'www.bing.com' ) { return 'Bing'; }
         if ( host === 'duckduckgo.com' ) { return 'DuckGo'; }
-        if ( /^yandex\.[a-z.]+$/.test(host) ) { return 'Yandex'; }
+        if ( /^yandex\.(?:com|ru|by|kz|uz|com\.tr)$/.test(host) ) { return 'Yandex'; }
         if ( host === 'www.mojeek.com' ) { return 'Mojeek'; }
         if ( host === 'quer.ee' && location.pathname === '/' ) { return 'Quer.ee'; }
     }
@@ -42,17 +42,19 @@
     Object.assign(box.style, {
         position: 'fixed', top: '6px', right: '10px', zIndex: '2147483647',
         font: '11px/1.4 Verdana, sans-serif', color: '#555',
-        padding: '3px 6px', whiteSpace: 'nowrap', background: 'transparent',
+        padding: '3px 6px', maxWidth: 'calc(100vw - 20px)', background: 'transparent',
         pointerEvents: 'none',
     });
     const label = document.createElement('span');
     label.textContent = 'Search also: ';
     box.append(label);
     const alternatives = Object.keys(engines).filter(name => name !== current);
+    const links = [];
     alternatives.forEach((name, index) => {
         if ( index !== 0 ) {
             const separator = document.createElement('span');
             separator.textContent = '\u00b7';
+            separator.setAttribute('aria-hidden', 'true');
             box.append(separator);
         }
         const link = document.createElement('a');
@@ -62,6 +64,7 @@
             pointerEvents: 'auto',
         });
         box.append(link);
+        links.push([ name, link ]);
     });
 
     function refreshLinks() {
@@ -69,8 +72,7 @@
         const params = current === 'Quer.ee'
             ? new URLSearchParams(source.hash.slice(1)) : source.searchParams;
         const query = params.get(engines[current].param) || '';
-        for ( const link of box.querySelectorAll('a') ) {
-            const name = link.textContent;
+        for ( const [ name, link ] of links ) {
             const destination = new URL(engines[name].url);
             if ( query !== '' ) {
                 const params = new URLSearchParams({ [engines[name].param]: query });

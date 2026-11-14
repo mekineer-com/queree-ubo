@@ -7,6 +7,9 @@ Using the extension does not require sharing data with Quer.ee.
 Quer.ee opens Google/Bing result websites for inspection, including results you
 do not click. Those sites receive your IP address and can run page scripts.
 
+Filter-list updates contact their providers, and Android's background check
+contacts Quer.ee. These requests expose your IP address, not your searches.
+
 Desktop inspections do not use your ordinary cookies or logins. Android
 inspections share cookies and logins with your other private tabs, not normal
 tabs. If logged in there, inspected pages and contributed text can contain

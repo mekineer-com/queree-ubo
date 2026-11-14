@@ -1449,7 +1449,8 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         if ( staleReason === undefined && prepared[index].item !== undefined ) {
             result = recheckMalwareResult(result);
         }
-        if ( rememberMalware(result) ) {
+        const malware = rememberMalware(result);
+        if ( malware ) {
             decisionCache.remove(result.url, cacheFingerprint).catch(() => {});
         }
         const visible = { ...result };
@@ -1465,7 +1466,8 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         if ( reusable ) {
             decisionCache.put([ visible ], cacheFingerprint).catch(( ) => { });
         }
-        if ( reusable && result.cached !== true ) {
+        // Malware is a text-free index withdrawal, never a reusable saved check.
+        if ( (reusable || malware) && result.cached !== true ) {
             enqueueObservations([ result ]).catch(( ) => { });
         }
         return report(visible);
