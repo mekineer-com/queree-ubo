@@ -282,6 +282,7 @@ async function send(snapshot) {
     if ( [ 401, 429, 503 ].includes(response.status) &&
         snapshot.batch.payload.exclusions !== undefined && body?.results !== undefined ) {
         await acknowledge(snapshot, body, true);
+        if ( contributionAllowed === false || snapshot.generation !== permissionGeneration ) { return false; }
     }
     if ( response.status === 401 || response.status === 403 ||
         (response.status === 429 && body?.error === 'quota_exhausted') ) {
