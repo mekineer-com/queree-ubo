@@ -2,6 +2,7 @@
 
 import { closeSync, createReadStream, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { domainToASCII, fileURLToPath, pathToFileURL } from 'node:url';
+import { isNonExclusiveHost, nonExclusiveHostFromHostname } from '../src/js/queree/nonexclusive-hosts.js';
 import { isProfileAddress, profileAddressSource } from './queree-profile-addresses.mjs';
 import HNTrieContainer from '../src/js/hntrie.js';
 import commercial from '../src/js/queree/vendor/commercial-domains.js';
@@ -9,7 +10,6 @@ import { communityDomainFromHostname } from '../src/js/queree/community-domains.
 import corporate from '../src/js/queree/vendor/corporate-domains.js';
 import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
-import { isNonExclusiveHost } from '../src/js/queree/nonexclusive-hosts.js';
 import { openSourceSnapshot } from './queree-source-snapshot.mjs';
 import { ownershipHostnameKind } from './queree-ownership-sources.mjs';
 import process from 'node:process';
@@ -59,25 +59,33 @@ function hostname(raw) {
     const host = domainToASCII(url.hostname.toLowerCase().replace(/\.$/, ''))
         .replace(/^www\./, '');
     if ( ownershipHostnameKind(host) === undefined ) { return; }
-    if ( publicSuffixList.suffixInPSL(publicSuffixList.getPublicSuffix(host)) === false ) { return; }
-    if ( host.split('.').some(label =>
-        /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label) === false
-    ) ) { return; }
+    const suffix = publicSuffixList.getPublicSuffix(host);
+    // Wildcard expansions and exception parents are not literal PSL rules.
+    if ( publicSuffixList.suffixInPSL(suffix) === false &&
+        publicSuffixList.suffixInPSL(`*.${suffix}`) === false &&
+        publicSuffixList.suffixInPSL(`*.${suffix.slice(suffix.indexOf('.') + 1)}`) === false ) { return; }
     return host;
 }
 
 // Offline generation uses uBO's existing trie, not a second runtime matcher.
 const knownCommercial = new HNTrieContainer();
-const inheritedCommercial = [];
+const inheritedCommercial = new Map();
 const exactCommercial = new Set();
-for ( const domain of [ ...commercial, ...corporate ].flatMap(source => source.domains) ) {
-    if ( ownershipHostnameKind(domain) === 'exact' ) {
+// Shopping-domain lists describe page signals, not publisher ownership.
+for ( const domain of [ ...commercial.filter(source => source.name === 'ut1_bank'), ...corporate ]
+    .flatMap(source => source.domains) ) {
+    const kind = ownershipHostnameKind(domain);
+    if ( kind === undefined ) { continue; }
+    if ( kind === 'exact' ) {
         exactCommercial.add(domain);
     } else {
-        inheritedCommercial.push(domain);
+        const boundary = nonExclusiveHostFromHostname(domain);
+        if ( inheritedCommercial.has(boundary) === false ) { inheritedCommercial.set(boundary, []); }
+        inheritedCommercial.get(boundary).push(domain);
     }
 }
-const commercialRoot = knownCommercial.createTrieFromIterable(inheritedCommercial);
+const commercialRoots = new Map(Array.from(inheritedCommercial, ([ boundary, domains ]) =>
+    [ boundary, knownCommercial.createTrieFromIterable(domains) ]));
 const domains = new Map();
 const excluded = { invalid: 0, platform: 0, nonexclusive_host: 0, known_commercial: 0, profile_address: 0 };
 const zipFD = openSourceSnapshot(zipPath);
@@ -111,7 +119,9 @@ for await ( const line of lines ) {
         continue;
     }
     knownCommercial.setNeedle(domain);
-    if ( exactCommercial.has(domain) || knownCommercial.matches(commercialRoot) !== -1 ) {
+    const commercialRoot = commercialRoots.get(nonExclusiveHostFromHostname(domain));
+    if ( exactCommercial.has(domain) ||
+        (commercialRoot !== undefined && knownCommercial.matches(commercialRoot) !== -1) ) {
         excluded.known_commercial += 1;
         continue;
     }

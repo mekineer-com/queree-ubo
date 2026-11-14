@@ -67,7 +67,15 @@ try {
         charity('000000017', 'https://typo.0rg') +
         charity('000000021', 'https://www.inaturalist.org/people/example?utm_source=directory') +
         charity('000000022', 'https://troopwebhost.org/TroopExample') +
-        charity('000000023', 'https://charity.squarespace.com/'));
+        charity('000000023', 'https://charity.squarespace.com/') +
+        charity('000000024', 'https://magatama-sato.com/information') +
+        charity('000000025', 'https://abbey.herts.sch.uk/') +
+        charity('000000026', 'https://charity.school.ck/') +
+        charity('000000027', 'https://charity.myshopify.com/') +
+        charity('000000028', 'https://charity.apps.apple.com/') +
+        charity('000000029', 'https://sub.skyvern.com/') +
+        charity('000000030', 'https://creditunion.usf.edu/') +
+        charity('000000031', 'https://city.kawasaki.jp/'));
     rows.push([ '000000016', '2025', 'Unknown', 'T', 'F', '', '', 'https://absent.example.org' ]);
     makeZip();
     generate();
@@ -76,14 +84,19 @@ try {
     assert.deepEqual(sources[0], { name: 'preserved_source', domains: [ 'example.net' ] });
     assert.equal(sources.length, 2, 'Refresh must replace the current IRS source');
     const irs = sources.find(source => source.name === 'irs_charities');
-    assert.deepEqual(irs.domains, [ 'charity.squarespace.com', 'good.example.org', 'org.github.io', 'puerto-rico.example.org' ]);
+    const retainedDomains = [
+        'abbey.herts.sch.uk', 'charity.apps.apple.com', 'charity.myshopify.com',
+        'charity.school.ck', 'charity.squarespace.com', 'magatama-sato.com',
+    ];
+    assert.deepEqual(irs.domains, [ ...retainedDomains, 'good.example.org', 'org.github.io', 'puerto-rico.example.org' ].sort());
     assert.deepEqual(irs.items_by_domain['good.example.org'], [ '000000001', '000000015' ]);
     assert.equal(irs.status_sources.length, 4);
     assert.equal(irs.counts.not_current_charity, 3);
     assert.equal(irs.counts.stale, 1);
     assert.equal(irs.counts.terminated, 1);
     assert.equal(irs.counts.missing_website, 1);
-    assert.deepEqual(irs.excluded, { invalid: 4, platform: 1, nonexclusive_host: 2, known_commercial: 1, profile_address: 1 });
+    // The listed city.kawasaki.jp PSL exception is commercial evidence, not an invalid host.
+    assert.deepEqual(irs.excluded, { invalid: 4, platform: 1, nonexclusive_host: 2, known_commercial: 4, profile_address: 1 });
     assert.equal(irs.profile_address_source.license, 'MIT');
     const sha256 = value => createHash('sha256').update(value).digest('hex');
     assert.equal(irs.content_sha256, sha256(rows.map(row => row.join('|')).join('\n') + '\n\n'));
@@ -116,9 +129,9 @@ try {
     const combinedText = readFileSync(output, 'utf8');
     const combined = JSON.parse(combinedText.split('export default ')[1].trim().slice(0, -1))
         .find(source => source.name === 'irs_charities');
-    assert.deepEqual(combined.domains, [
-        'charity.squarespace.com', 'full-only.example.org', 'good.example.org', 'later.example.org', 'new.example.org',
-    ]);
+    assert.deepEqual(combined.domains, [ ...retainedDomains,
+        'full-only.example.org', 'good.example.org', 'later.example.org', 'new.example.org',
+    ].sort());
     assert.equal(combined.counts.ambiguous_ties, 1);
     assert.equal(combined.counts.blank_latest_with_prior_website, 4);
     assert.equal(combined.return_sources.length, 3);

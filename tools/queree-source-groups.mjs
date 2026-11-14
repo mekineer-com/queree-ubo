@@ -1,3 +1,4 @@
+import { withoutInvalidOwnershipHosts, withoutSharedHostDeclarations } from './queree-ownership-sources.mjs';
 import commercial from '../src/js/queree/vendor/commercial-domains.js';
 import { communityDomains } from '../src/js/queree/community-domains.js';
 import corporate from '../src/js/queree/vendor/corporate-domains.js';
@@ -6,15 +7,16 @@ import { loadAdultSources } from './queree-adult-sources.mjs';
 import publicInterest from '../src/js/queree/vendor/public-interest-domains.js';
 import { restrictedSourceNamespaces } from '../src/js/queree/restricted-namespaces.js';
 import { storefrontSources } from '../src/js/queree/vendor/website-lists.js';
-import { withoutSharedHostDeclarations } from './queree-ownership-sources.mjs';
 
 export const sourceGroups = {
     adult_domain: loadAdultSources(),
     shopping_domain: commercial.filter(source => source.name !== 'ut1_bank'),
     scam_domain: storefrontSources,
-    commercial_corporate: [ ...corporate, ...commercial.filter(source => source.name === 'ut1_bank') ],
-    professional_publication: institutional,
-    public_interest_organization: publicInterest.map(withoutSharedHostDeclarations),
+    commercial_corporate: [ ...corporate, ...commercial.filter(source => source.name === 'ut1_bank') ]
+        .map(withoutInvalidOwnershipHosts),
+    professional_publication: institutional.map(withoutInvalidOwnershipHosts),
+    public_interest_organization: publicInterest.map(withoutSharedHostDeclarations)
+        .map(withoutInvalidOwnershipHosts),
 };
 
 export const taxonomyGroups = {

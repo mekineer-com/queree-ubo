@@ -4,9 +4,9 @@ import {
     listedSourceDomainReasons,
     loadDomainIndexFromBuffer,
 } from '../../src/js/queree/domain-index.js';
-import { isNonExclusiveHost, nonExclusiveHostSuffixes, nonExclusiveHosts } from '../../src/js/queree/nonexclusive-hosts.js';
+import { isNonExclusiveHost, nonExclusiveHostFromHostname, nonExclusiveHostSuffixes, nonExclusiveHosts } from '../../src/js/queree/nonexclusive-hosts.js';
 import { isProfileAddress, profileAddressSource } from '../../tools/queree-profile-addresses.mjs';
-import { ownershipCategories, ownershipHostnameKind, withoutSharedHostDeclarations } from '../../tools/queree-ownership-sources.mjs';
+import { ownershipCategories, ownershipHostnameKind, withoutInvalidOwnershipHosts, withoutSharedHostDeclarations } from '../../tools/queree-ownership-sources.mjs';
 import HNTrieContainer from '../../src/js/hntrie.js';
 import assert from 'node:assert/strict';
 import { buildTaxonomy } from '../../tools/queree-taxonomy.mjs';
@@ -51,6 +51,19 @@ const guarded = withoutSharedHostDeclarations({
 });
 assert.deepEqual(guarded.domains, [ 'inaturalist.org', 'charity.wordpress.com' ]);
 assert.equal(guarded.shared_host_excluded, 2);
+const malformedHosts = [
+    'gujaga.org,au', '1=museum.nhra.com', 'a..example.org', '-bad.example.org',
+    'bad-.example.org', 'bad_host.example.org', `${'a'.repeat(64)}.org`,
+    `${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(63)}`,
+];
+for ( const host of malformedHosts ) { assert.equal(ownershipHostnameKind(host), undefined, host); }
+const validHosts = [ 'abbey.herts.sch.uk', 'tenant.school.ck', 'xn--fa-hia.de',
+    [ 'a'.repeat(63), 'b'.repeat(63), 'c'.repeat(63), 'd'.repeat(57), 'org' ].join('.'),
+];
+for ( const host of validHosts ) { assert.equal(ownershipHostnameKind(host), 'inherited', host); }
+const validSnapshot = withoutInvalidOwnershipHosts({ name: 'old_snapshot', domains: [ ...malformedHosts, ...validHosts ] });
+assert.deepEqual(validSnapshot.domains, validHosts);
+assert.equal(validSnapshot.invalid_host_excluded, malformedHosts.length);
 
 try {
     writeFileSync(output, 'export default [{"name":"preserved_source","domains":["example.net"]}];\n');
@@ -214,7 +227,7 @@ const generator = readSource('tools/make-queree-domain-index.mjs');
 const fixtureContainer = new HNTrieContainer();
 const indexSource = runInNewContext(
     generator.match(/^function indexSource\([\s\S]*?^\}/m)[0] + ';indexSource',
-    { container: fixtureContainer, ownershipCategories, ownershipHostnameKind }
+    { container: fixtureContainer, ownershipCategories, ownershipHostnameKind, nonExclusiveHostFromHostname }
 );
 const ownership = [
     'commercial_corporate', 'professional_publication', 'public_interest_organization',
@@ -226,7 +239,7 @@ for ( const category of ownership ) {
         domains: [
             'squarespace.com', 'listed.squarespace.com', 'ordinary.example',
             'google.com', 'sites.google.com', 'listed.google.com', 'reddit.com',
-            'ruhr-uni-bochum.de',
+            'ruhr-uni-bochum.de', 'apple.com', 'listed.apps.apple.com',
         ],
     }, category) ];
     assert.deepEqual(Array.from(fixtureCategories[category][0].nonexclusive_domains), [
@@ -234,10 +247,12 @@ for ( const category of ownership ) {
     ]);
 }
 const nonprofit = indexSource({
-    name: 'nonprofit', domains: [ 'charity.squarespace.com', 'charity.ordinary.example' ],
+    name: 'nonprofit', domains: [ 'charity.squarespace.com', 'charity.ordinary.example', 'charity.apps.apple.com' ],
 }, 'public_interest_organization');
 const blanketLists = [ 'shopping_domain', 'scam_domain' ].map(category =>
-    indexSource({ name: category, domains: [ 'squarespace.com', 'listed.squarespace.com' ] }, category)
+    indexSource({ name: category,
+        domains: [ 'squarespace.com', 'listed.squarespace.com', 'apple.com', 'listed.apps.apple.com' ],
+    }, category)
 );
 assert.deepEqual(Array.from(blanketLists[0].nonexclusive_domains), [
     'squarespace.com',
@@ -256,7 +271,7 @@ const fixtureIndex = runInNewContext(
         .replace(/^export \{ domainIndexData \};\n?/m, '')
         .replace(/^export /gm, '') +
         ';({ listedDomainReasons, listedSourceDomainReasons, loadDomainIndexFromBuffer })',
-    { HNTrieContainer, domainIndexData: fixtureData, isNonExclusiveHost, URL, Uint32Array }
+    { HNTrieContainer, domainIndexData: fixtureData, nonExclusiveHostFromHostname, URL, Uint32Array }
 );
 fixtureIndex.loadDomainIndexFromBuffer(selfie.buf32.buffer.slice(
     selfie.buf32.byteOffset, selfie.buf32.byteOffset + selfie.buf32.byteLength
@@ -283,6 +298,9 @@ for ( const category of ownership ) {
         [ 'unknown.reddit.com', 'reddit.com' ],
         [ 'ruhr-uni-bochum.de', 'ruhr-uni-bochum.de' ],
         [ 'www.ruhr-uni-bochum.de', 'ruhr-uni-bochum.de' ],
+        [ 'news.apple.com', 'apple.com' ],
+        [ 'listed.apps.apple.com', 'listed.apps.apple.com' ],
+        [ 'child.listed.apps.apple.com', 'listed.apps.apple.com' ],
     ] ) {
         assert.equal(reasons(host)[0]?.matched_hostname, matched, `${category}: ${host}`);
         assert.equal(reasons(host).length, 1, 'Do not duplicate root/www evidence');
@@ -292,6 +310,8 @@ for ( const category of ownership ) {
         'www.www.squarespace.com', 'squarespace.com.evil.test',
         'unknown.sites.google.com', 'child.listed.google.com',
         'independent.ruhr-uni-bochum.de',
+        'apps.apple.com', 'www.apps.apple.com', 'unlisted.apps.apple.com',
+        'unlisted.apps.apple.com.evil.test',
     ] ) {
         assert.equal(reasons(host).length, 0, `${category}: ${host}`);
     }
@@ -300,13 +320,16 @@ for ( const category of ownership ) {
     }
     assert.equal(fixtureIndex.listedSourceDomainReasons('https://squarespace.com/', lists, 'custom')[0].kind,
         'custom');
-    assert.equal(fixtureIndex.listedDomainReasons('https://listed.squarespace.com/', lists)[0].matched_hostname,
+    assert.equal(fixtureIndex.listedSourceDomainReasons('https://listed.squarespace.com/', lists)[0].matched_hostname,
         'listed.squarespace.com', 'Removing the parent must retain same-source tenant evidence');
 }
 const corporateLists = fixtureCategories.commercial_corporate;
 assert.equal(fixtureIndex.listedSourceDomainReasons('https://charity.squarespace.com/', corporateLists).length, 0);
 assert.equal(fixtureIndex.listedSourceDomainReasons('https://charity.squarespace.com/', [ nonprofit ])[0].matched_hostname,
     'charity.squarespace.com', 'A hosting company must not override the tenant nonprofit');
+assert.equal(fixtureIndex.listedSourceDomainReasons('https://charity.apps.apple.com/', corporateLists).length, 0);
+assert.equal(fixtureIndex.listedSourceDomainReasons('https://charity.apps.apple.com/', [ nonprofit ])[0].matched_hostname,
+    'charity.apps.apple.com', 'An ancestor corporation must not override an independently listed tenant');
 assert.equal(fixtureIndex.listedSourceDomainReasons('https://charity.ordinary.example/', corporateLists)[0].matched_hostname,
     'ordinary.example', 'Ordinary corporate ownership must still precede nonprofit evidence');
 assert.equal(fixtureIndex.listedSourceDomainReasons(
@@ -315,6 +338,16 @@ assert.equal(fixtureIndex.listedSourceDomainReasons(
 assert.equal(fixtureIndex.listedDomainReasons(
     'https://fictional-person.squarespace.com/', [ blanketLists[1] ]
 )[0].matched_hostname, 'squarespace.com');
+for ( const [ host, shopping ] of [
+    [ 'apps.apple.com', undefined ], [ 'unknown.apps.apple.com', undefined ],
+    [ 'listed.apps.apple.com', 'listed.apps.apple.com' ],
+    [ 'child.listed.apps.apple.com', 'listed.apps.apple.com' ],
+] ) {
+    assert.equal(fixtureIndex.listedSourceDomainReasons(`https://${host}/`, [ blanketLists[0] ])[0]?.matched_hostname,
+        shopping, host);
+    assert.equal(fixtureIndex.listedDomainReasons(`https://${host}/`, [ blanketLists[1] ])[0].matched_hostname,
+        'apple.com', 'Safety-list wildcards must not stop at ownership boundaries');
+}
 for ( const [ host, matched ] of [
     [ 'unlisted.myshopify.com', undefined ],
     [ 'myshopify.com', 'myshopify.com' ],
@@ -329,7 +362,7 @@ for ( const [ host, matched ] of [
 console.log('Passed: synthetic ownership indexes retain same-source tenants and exact services without blanket exemptions');
 
 for ( const category of ownership ) {
-    for ( const domain of [ 'fr', 'gov.uk', 'gob.mx', 'ba.gov.br', 'http', '0.0.0.1' ] ) {
+    for ( const domain of [ 'fr', 'gov.uk', 'gob.mx', 'ba.gov.br', 'http', '0.0.0.1', ...malformedHosts ] ) {
         assert.throws(( ) => indexSource({ name: 'invalid', domains: [ domain ] }, category),
             /Invalid ownership domain/, `${category}: ${domain}`);
     }
@@ -338,6 +371,9 @@ for ( const category of ownership ) {
 const binary = readFileSync(new URL('../../src/assets/queree/domain-index.bin', import.meta.url));
 loadDomainIndexFromBuffer(binary.buffer.slice(binary.byteOffset, binary.byteOffset + binary.byteLength));
 const bundledCorporate = domainIndexData.categories.commercial_corporate;
+for ( const host of [ 'apps.apple.com', 'www.apps.apple.com', 'queree-test.apps.apple.com' ] ) {
+    assert.equal(listedSourceDomainReasons(`https://${host}/`, bundledCorporate).length, 0, host);
+}
 assert.equal(listedSourceDomainReasons('https://fictional-person.squarespace.com/', bundledCorporate).length, 0);
 for ( const host of [ 'squarespace.com', 'www.squarespace.com' ] ) {
     assert.ok(listedSourceDomainReasons(`https://${host}/`, bundledCorporate)
@@ -349,6 +385,9 @@ for ( const host of [ 'fictional-person.fr', 'ordinary.gob.mx', 'ordinary.ba.gov
     assert.equal(listedSourceDomainReasons(`https://${host}/`, bundledCorporate).length, 0, host);
 }
 const bundledPublicInterest = domainIndexData.categories.public_interest_organization;
+for ( const host of malformedHosts ) {
+    assert.equal(listedSourceDomainReasons(`https://${host}/`, bundledPublicInterest).length, 0, host);
+}
 for ( const host of [
     'teamunify.com', 'eteamz.com', 'troopwebhost.org', 'bridgewebs.com',
     'leagueathletics.com', 'teamsnap.com', 'patreon.com', 'fb.com', 'fb.me',

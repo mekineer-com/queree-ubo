@@ -7,6 +7,7 @@ import { ownershipCategories, ownershipHostnameKind } from './queree-ownership-s
 import HNTrieContainer from '../src/js/hntrie.js';
 import { createHash } from 'node:crypto';
 import { sourceGroups as groups } from './queree-source-groups.mjs';
+import { nonExclusiveHostFromHostname } from '../src/js/queree/nonexclusive-hosts.js';
 import { withStagedOutputs } from './queree-generated-files.mjs';
 
 const outputBinary = process.argv[2] || 'src/assets/queree/domain-index.bin';
@@ -19,6 +20,7 @@ function indexSource(source, category) {
     const bounded = ownership || category === 'shopping_domain';
     const nonexclusiveDomains = [];
     const inheritedDomains = [];
+    const scopedDomains = new Map();
     for ( const domain of source.domains ) {
         const kind = bounded ? ownershipHostnameKind(domain) : 'inherited';
         if ( kind === undefined && ownership ) {
@@ -27,16 +29,24 @@ function indexSource(source, category) {
         if ( kind === 'exact' ) {
             nonexclusiveDomains.push(domain);
         } else {
-            inheritedDomains.push(domain);
+            const boundary = bounded ? nonExclusiveHostFromHostname(domain) : undefined;
+            if ( boundary === undefined ) {
+                inheritedDomains.push(domain);
+            } else {
+                if ( scopedDomains.has(boundary) === false ) { scopedDomains.set(boundary, []); }
+                scopedDomains.get(boundary).push(domain);
+            }
         }
     }
     const root = container.createTrieFromIterable(inheritedDomains);
     const { domains, items_by_domain, ...metadata } = source;
     void domains;
     void items_by_domain;
-    // Shared parents must not erase independently listed tenants in this trie.
+    // Separate roots keep uBO's shortest-match trie from discarding listed tenants.
     return bounded
-        ? { ...metadata, root, nonexclusive_domains: nonexclusiveDomains.sort() }
+        ? { ...metadata, root, nonexclusive_domains: nonexclusiveDomains.sort(),
+            scoped_roots: Object.fromEntries(Array.from(scopedDomains, ([ boundary, domains ]) =>
+                [ boundary, container.createTrieFromIterable(domains) ])) }
         : { ...metadata, root };
 }
 
@@ -50,7 +60,10 @@ for ( const [ category, sources ] of Object.entries(groups) ) {
         for ( const domain of sources[i].domains ) {
             if ( indexed.nonexclusive_domains?.includes(domain) ) { continue; }
             container.setNeedle(domain);
-            if ( container.matches(indexed.root) === -1 ) {
+            const boundary = nonExclusiveHostFromHostname(domain);
+            const root = indexed.scoped_roots === undefined || boundary === undefined
+                ? indexed.root : indexed.scoped_roots[boundary];
+            if ( root === undefined || container.matches(root) === -1 ) {
                 throw new Error(`Domain index lost ${domain} from ${sources[i].name}`);
             }
         }

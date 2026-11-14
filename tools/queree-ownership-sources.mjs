@@ -31,7 +31,15 @@ export function withoutSharedHostDeclarations(source) {
     };
 }
 
+export function withoutInvalidOwnershipHosts(source) {
+    const domains = source.domains.filter(domain => ownershipHostnameKind(domain) !== undefined);
+    return { ...source, domains, invalid_host_excluded: source.domains.length - domains.length };
+}
+
 export function ownershipHostnameKind(hostname) {
+    if ( hostname.length > 253 || hostname.split('.').some(label =>
+        /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label) === false
+    ) ) { return; }
     let url;
     try { url = new URL(`https://${hostname}/`); } catch { return; }
     if ( url.hostname !== hostname || isIP(hostname) !== 0 ) { return; }

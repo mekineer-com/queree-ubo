@@ -1,5 +1,6 @@
 import HNTrieContainer from '../hntrie.js';
 import domainIndexData from './vendor/domain-index-data.js';
+import { nonExclusiveHostFromHostname } from './nonexclusive-hosts.js';
 
 const container = new HNTrieContainer();
 let loaded = false;
@@ -49,8 +50,8 @@ export function listedSourceDomainReasons(rawURL, lists, kind = 'source_category
     }
     if ( url.protocol !== 'http:' && url.protocol !== 'https:' ) { return []; }
     const target = url.hostname.toLowerCase().replace(/\.$/, '');
-    // The generator already separates inherited domains from exact shared hosts.
-    const reasons = listedHostnameReasons(target, lists, kind);
+    const boundary = nonExclusiveHostFromHostname(target);
+    const reasons = listedHostnameReasons(target, lists, kind, boundary);
     for ( const list of lists ) {
         const matched = list.nonexclusive_domains?.find(domain =>
             target === domain || target === `www.${domain}`
@@ -63,7 +64,7 @@ export function listedSourceDomainReasons(rawURL, lists, kind = 'source_category
     return reasons;
 }
 
-export function listedHostnameReasons(rawHostname, lists, kind) {
+export function listedHostnameReasons(rawHostname, lists, kind, boundary) {
     if ( loaded === false ) { throw new Error('Quer.ee domain index is not loaded'); }
     if ( typeof rawHostname !== 'string' ) { return []; }
     const target = rawHostname.toLowerCase().replace(/\.$/, '');
@@ -73,11 +74,15 @@ export function listedHostnameReasons(rawHostname, lists, kind) {
     } catch {
         return [];
     }
-    if ( target === '' || target.length > 253 || parsed !== target ) { return []; }
+    if ( target === '' || target.length > 253 || parsed !== target || target.split('.').some(label =>
+        /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label) === false
+    ) ) { return []; }
     container.setNeedle(target);
     const reasons = [];
     for ( const list of lists ) {
-        const index = container.matches(list.root);
+        const root = boundary === undefined ? list.root : list.scoped_roots?.[boundary];
+        if ( root === undefined ) { continue; }
+        const index = container.matches(root);
         if ( index === -1 ) { continue; }
         reasons.push({
             kind,

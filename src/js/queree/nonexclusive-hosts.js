@@ -97,3 +97,13 @@ export function isNonExclusiveHost(domain) {
     return nonExclusiveHosts.has(domain) ||
         nonExclusiveHostSuffixes.some(suffix => domain.endsWith(`.${suffix}`));
 }
+
+export function nonExclusiveHostFromHostname(hostname) {
+    let domain = hostname.replace(/^www\./, '');
+    for (;;) {
+        if ( isNonExclusiveHost(domain) ) { return domain; }
+        const dot = domain.indexOf('.');
+        if ( dot === -1 ) { return; }
+        domain = domain.slice(dot + 1);
+    }
+}
