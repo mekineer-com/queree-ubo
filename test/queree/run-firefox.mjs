@@ -1467,6 +1467,10 @@ try {
     );
     if ( historyNavigationOnly || retentionOnly ) {
         // Exercise real cleanup and navigation with short local-fixture deadlines.
+        // Keep the production cold-start budget while shortening page checks.
+        fixtureController = replaceOnce(fixtureController,
+            'const profileDeadline = Date.now() + inspectionTimeout;',
+            'const profileDeadline = Date.now() + 90000;');
         for ( const [ from, to ] of [
             [ 'const observationPeriod = 20000;', 'const observationPeriod = 2000;' ],
             [ 'const inspectionTimeout = 90000;', `const inspectionTimeout = ${retentionOnly ? 15000 : 6000};` ],
@@ -1762,6 +1766,32 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
             checked, unchecked, bothOff, cached, visits: Object.fromEntries(shoppingVisits), cleanup,
         } }));
     } else if ( historyNavigationOnly ) {
+        navigationVisits.clear();
+        const reloadURL = `${origin}/search-history-navigation?reload=1`;
+        await navigate(endpoint, session, reloadURL);
+        await waitForValue(endpoint, session, `
+            return {
+                status: document.querySelector('#queree-results-control span')?.textContent || '',
+                problems: [...document.querySelectorAll('.queree-unresolved')].map(node => ({
+                    reason: node.dataset.reason, detail: node.title,
+                })),
+            };
+        `, value => /^[1-8] of 9 results inspected/.test(value.status), 120000);
+        await navigate(endpoint, session, reloadURL);
+        const reloaded = await waitForResults(endpoint, session, 60000);
+        if ( reloaded.unresolved !== 0 || navigationVisits.size !== 9 ||
+            Array.from(navigationVisits.values()).some(count => count !== 1) ) {
+            throw new Error(`Reload repeated or lost inspections: ${JSON.stringify({
+                reloaded, visits: Object.fromEntries(navigationVisits),
+            })}`);
+        }
+        const reloadCleanup = await readInspectionState(endpoint, session, extensionURL, []);
+        if ( reloadCleanup.inspectionTabs !== 0 || reloadCleanup.owned !== 0 ) {
+            throw new Error(`Reload cleanup failed: ${JSON.stringify(reloadCleanup)}`);
+        }
+        console.log(JSON.stringify({ passed: true, reload: reloaded,
+            visits: Object.fromEntries(navigationVisits), cleanup: reloadCleanup }));
+        await clearDecisionCacheAside(endpoint, session, extensionURL);
         for ( const timeout of [ false, true ] ) {
         navigationVisits.clear();
         await navigate(endpoint, session, `${origin}/search-history-navigation${timeout ? '?timeout=1' : ''}`);
