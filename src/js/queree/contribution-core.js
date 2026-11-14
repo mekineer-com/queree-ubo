@@ -105,6 +105,7 @@ function mayIndex(directives) {
 }
 
 export function contributionDocument(decision, producer, metadata = {}) {
+    if ( decision?.source_categories?.includes('commercial_corporate') ) { return; }
     const source = decision?.document;
     const url = normalizeShareableURL(source?.url);
     if (

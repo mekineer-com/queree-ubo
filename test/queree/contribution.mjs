@@ -199,6 +199,16 @@ const capture = {
 const document = contributionDocument(capture, producer('a'));
 assert.equal(document.body, capture.document.body, 'Text beyond the old 32 KiB limit survives');
 assert.equal(document.truncated, false);
+const corporateCapture = { ...capture, source_categories: [ 'commercial_corporate' ] };
+assert.equal(contributionDocument(corporateCapture, producer('a')), undefined);
+assert.equal(contributionObservation(corporateCapture, producer('a')), undefined,
+    'Showing a company result does not permit contributing its text');
+const corporateExclusion = contributionObservation({ ...corporateCapture,
+    verdict: 'exclude', reasons: [ { kind: 'advertising', list: 'fixture' } ],
+}, producer('a'));
+assert.equal(corporateExclusion.document, undefined);
+assert.equal(corporateExclusion.decision.reasons[0].kind, 'advertising',
+    'Independent page exclusions remain shareable on company pages');
 const nulText = contributionObservation({ ...capture,
     result_title: '\0Result\0 title', result_description: 'Result\0 description\0',
     document: { ...capture.document, title: '\0Page\0 title', body: '\0Page\0 body\0' },

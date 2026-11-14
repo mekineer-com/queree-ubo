@@ -358,9 +358,11 @@ async function candidateRecord(job, navigationId, url) {
     const recovery = job.recovery;
     let document;
     let documentError;
-    if ( job.captureDocument === true && !job.exclusionReasons?.length && job.localConnection ) {
+    const capture = job.captureDocument === true && !job.exclusionReasons?.length &&
+        job.sourceCategories?.includes('commercial_corporate') !== true;
+    if ( capture && job.localConnection ) {
         documentError = 'Local-network page not captured';
-    } else if ( job.captureDocument === true && !job.exclusionReasons?.length ) {
+    } else if ( capture ) {
         try {
             [ document ] = await browser.tabs.executeScript(job.tabId, {
                 file: '/js/queree/document-capture.js',

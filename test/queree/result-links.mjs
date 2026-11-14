@@ -2557,6 +2557,13 @@ assert.deepEqual(
     [ 'noindex' ]
 );
 assert.equal(captureResult.document.indexing_directives.complete, true);
+const beforeCorporateCapture = captureCalls;
+for ( const sourceCategories of [ [ 'commercial_corporate' ], [ 'government_education' ], [] ] ) {
+    const result = await captureCandidate({ ...captureJob, sourceCategories }, 1, url);
+    assert.equal(result.verdict, 'candidate', 'Index admission must not hide external company results');
+    assert.equal(result.document !== undefined, !sourceCategories.includes('commercial_corporate'));
+}
+assert.equal(captureCalls, beforeCorporateCapture + 2, 'Company pages must not run document capture');
 captureJob.xRobotsTags = Array(9).fill('index');
 captureResult = await captureCandidate(captureJob, 1, url);
 assert.equal(captureResult.document.indexing_directives.complete, false);
@@ -3516,6 +3523,11 @@ for ( const category of [ 'public_interest_organization', 'government_education'
         assert.equal(decision.verdict, store ? 'exclude' : 'candidate', `${category}: ${JSON.stringify(shopping_evidence)}`);
         assert.deepEqual(decision.shopping_evidence, shopping_evidence);
         const shared = contributionObservation(decision, {});
+        if ( category === 'commercial_corporate' && !store ) {
+            assert.equal(shared, undefined, 'Company informational pages never contribute text');
+            assert.equal(decision.document, undefined);
+            continue;
+        }
         assert.ok(shared, 'Both candidate articles and excluded stores remain contributable');
         assert.deepEqual(shared.decision.shopping_evidence, shopping_evidence);
         assert.equal(shared.decision.shopping_signals, shopping_evidence.software || shopping_evidence.product_offer);
