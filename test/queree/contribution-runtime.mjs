@@ -1050,6 +1050,37 @@ console.log('Passed: background startup/pump storage failures are bounded, logge
 }
 console.log('Passed: invalid batch acknowledgments increment persisted/pane discard counts exactly once per rejected entry.');
 
+for ( const status of [ 401, 429, 503 ] ) {
+    const third = { ...secondExclusion, id: 'partial-waiting', url: 'https://waiting.example/new',
+        result: { url: 'https://waiting.example/new' },
+        decision: { ...secondExclusion.decision, final_url: 'https://waiting.example/new' },
+    };
+    const fixture = createRuntime({ outbox: [ firstExclusion, secondExclusion, third ] });
+    fixture.status = status;
+    fixture.body = { schema: 2,
+        error: status === 401 ? 'authentication' : status === 429 ? 'quota_exhausted' : 'inbox_full',
+        results: [ { index: 0, status: 'acknowledged' }, { index: 1, status: 'invalid' } ],
+    };
+    await fixture.api.setContributionConsent(true);
+    await fixture.settle();
+    assert.deepEqual(fixture.state.outbox.map(entry => entry.id), [ third.id ]);
+    assert.equal(fixture.state.discarded, 1);
+    fixture.status = 202;
+    fixture.body = undefined;
+    if ( status === 503 ) {
+        fixture.now = fixture.state.retryAt;
+        await fixture.fireAlarm();
+    } else {
+        await fixture.api.setContributionKey(replacementKey);
+        await fixture.settle();
+    }
+    assert.equal(fixture.requests.at(-1).payload.exclusions.length, 1);
+    assert.equal(fixture.requests.at(-1).payload.exclusions[0].result.url, third.url);
+    assert.equal(fixture.state.outbox.length, 0);
+    assert.equal(fixture.state.discarded, 1);
+}
+console.log('Passed: partial failure acknowledgments remove committed/invalid entries before retrying or pausing.');
+
 for ( const [ status, body ] of [
     [ 202, undefined ], [ 401, undefined ],
     [ 429, { schema: 1, error: 'quota_exhausted' } ],

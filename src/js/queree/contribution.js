@@ -258,7 +258,7 @@ async function send(snapshot) {
         response = await postJSON(endpoint, snapshot.key, JSON.stringify(snapshot.batch.payload), request.signal);
         if ( response.ok ) {
             body = await response.json();
-        } else if ( [ 400, 429, 503 ].includes(response.status) ) {
+        } else if ( [ 400, 401, 429, 503 ].includes(response.status) ) {
             body = await response.json().catch(( ) => undefined);
         }
     } finally {
@@ -278,6 +278,10 @@ async function send(snapshot) {
             clearBatchRetry(state, snapshot.batch, 'Some pages could not be contributed');
         });
         return true;
+    }
+    if ( [ 401, 429, 503 ].includes(response.status) &&
+        snapshot.batch.payload.exclusions !== undefined && body?.results !== undefined ) {
+        await acknowledge(snapshot, body, true);
     }
     if ( response.status === 401 || response.status === 403 ||
         (response.status === 429 && body?.error === 'quota_exhausted') ) {
@@ -299,42 +303,43 @@ async function send(snapshot) {
         await retry(`server_${response.status}`, backoff.at(-1));
         return false;
     }
+    const removed = await acknowledge(snapshot, body);
+    if ( removed === undefined ) {
+        await retry('invalid_response');
+        return false;
+    }
+    return removed !== 0;
+}
+
+async function acknowledge(snapshot, body, partial = false) {
     const remove = new Set();
     const invalid = new Set();
     if ( snapshot.batch.payload.document !== undefined ) {
         if ( body?.schema !== 2 || body.status !== 'acknowledged' ) {
-            await retry('invalid_response');
-            return false;
+            return;
         }
         remove.add(snapshot.batch.entries[0].id);
     } else {
         if ( body?.schema !== 2 || Array.isArray(body.results) === false ) {
-            await retry('invalid_response');
-            return false;
+            return;
         }
         for ( const result of body.results ) {
-            if (
-                Number.isInteger(result?.index) &&
-                [ 'acknowledged', 'invalid' ].includes(result.status)
-            ) {
-                const entry = snapshot.batch.entries[result.index];
-                if ( entry !== undefined ) {
-                    remove.add(entry.id);
-                    if ( result.status === 'invalid' ) { invalid.add(entry.id); }
-                }
-            }
+            if ( Number.isInteger(result?.index) === false ||
+                [ 'acknowledged', 'invalid' ].includes(result.status) === false ) { return; }
+            const entry = snapshot.batch.entries[result.index];
+            if ( entry === undefined || remove.has(entry.id) ) { return; }
+            remove.add(entry.id);
+            if ( result.status === 'invalid' ) { invalid.add(entry.id); }
         }
-        if ( remove.size !== snapshot.batch.entries.length ) {
-            await retry('invalid_response');
-            return false;
-        }
+        if ( partial === false && remove.size !== snapshot.batch.entries.length ) { return; }
     }
+    if ( remove.size === 0 ) { return 0; }
     await mutate(state => {
         state.discarded += state.outbox.filter(entry => invalid.has(entry.id)).length;
         state.outbox = state.outbox.filter(entry => remove.has(entry.id) === false);
         clearBatchRetry(state, snapshot.batch, invalid.size ? 'Some pages could not be contributed' : '');
     });
-    return remove.size !== 0;
+    return remove.size;
 }
 
 async function pump() {
