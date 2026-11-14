@@ -1,12 +1,14 @@
 import { buildTaxonomy, writeTaxonomy } from '../../tools/queree-taxonomy.mjs';
 import { checkGenerated, checkServerTaxonomy } from '../../tools/check-queree-generated.mjs';
 import { execFileSync, spawn } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { join } from 'node:path';
+import { loadWebsiteDomains } from '../../tools/make-queree-website-domains.mjs';
 import { mock } from 'node:test';
 import { once } from 'node:events';
 import process from 'node:process';
@@ -60,6 +62,67 @@ try {
         assert.equal(code, 0);
     }
     assert.deepEqual(outputs.map(path => readFileSync(path, 'utf8')), [ '2', '2' ], 'Concurrent updates must serialize reads and pair publication');
+
+    // Recover the original domain lists offline, without touching runtime data.
+    const domainManifestURL = new URL('../../tools/vendor/website-domains/provenance.json', import.meta.url);
+    const domainManifest = JSON.parse(readFileSync(domainManifestURL, 'utf8'));
+    const domainOutput = join(work, 'domain-output');
+    const runDomainImport = manifest => execFileSync(process.execPath, [
+        'tools/make-queree-website-domains.mjs', manifest, domainOutput,
+    ], { stdio: 'pipe' });
+    execFileSync(process.execPath, [ 'tools/make-queree-website-domains.mjs' ]);
+    runDomainImport(fileURLToPath(domainManifestURL));
+    for ( const name of [ 'commercial-domains.js', 'institutional-domains.js' ] ) {
+        assert.equal(readFileSync(join(domainOutput, name), 'utf8'),
+            readFileSync(new URL('../../src/js/queree/vendor/' + name, import.meta.url), 'utf8'),
+            'Recovered inputs must reproduce complete modules, including untouched DOAJ data');
+    }
+    const previousDomains = readFileSync(join(domainOutput, 'commercial-domains.js'), 'utf8');
+    const testManifest = join(work, 'domain-manifest.json');
+    const badDomainManifest = JSON.parse(JSON.stringify(domainManifest));
+    for ( const source of badDomainManifest.sources ) {
+        for ( const file of source.files ) { file.file = new URL(file.file, domainManifestURL).href; }
+    }
+    const firstInput = badDomainManifest.sources[0].files[0];
+    const oldSize = firstInput.bytes;
+    firstInput.bytes++;
+    writeFileSync(testManifest, JSON.stringify(badDomainManifest));
+    assert.throws(() => runDomainImport(testManifest), /Source hash\/size mismatch/);
+    firstInput.bytes = oldSize;
+    const oldBlob = firstInput.git_blob_sha;
+    firstInput.git_blob_sha = '0'.repeat(40);
+    writeFileSync(testManifest, JSON.stringify(badDomainManifest));
+    assert.throws(() => runDomainImport(testManifest), /Source Git blob mismatch/);
+    firstInput.git_blob_sha = oldBlob;
+    badDomainManifest.sources.pop();
+    writeFileSync(testManifest, JSON.stringify(badDomainManifest));
+    assert.throws(() => runDomainImport(testManifest), /manifest must cover/);
+    assert.equal(readFileSync(join(domainOutput, 'commercial-domains.js'), 'utf8'), previousDomains,
+        'A broken input or incomplete manifest must not publish partial updates');
+
+    const tinyInput = join(work, 'domains.txt');
+    const tinyFile = text => {
+        writeFileSync(tinyInput, text);
+        return { file: tinyInput, bytes: new TextEncoder().encode(text).length,
+            sha256: createHash('sha256').update(text).digest('hex') };
+    };
+    const tinySource = { name: 'ut1_shopping', module: 'commercial-domains.js',
+        source: 'https://source.example/', format: 'domains' };
+    const readTiny = () => loadWebsiteDomains(pathToFileURL(testManifest));
+    tinySource.files = [ tinyFile('# comment\r\nSECOND.example\r\nfirst.example\r\nsecond.example\r\n') ];
+    writeFileSync(testManifest, JSON.stringify({ license: 'CC-BY-SA-4.0', sources: [ tinySource ] }));
+    assert.deepEqual(readTiny()[0].data.domains, [ 'second.example', 'first.example' ],
+        'Preserve original normalization, de-duplication and insertion order');
+    tinySource.format = 'dropship-retailers';
+    tinySource.files = [ tinyFile(JSON.stringify({ search: [ { domains: [ 'shop.example', 'SECOND.example' ] } ] })) ];
+    writeFileSync(testManifest, JSON.stringify({ license: 'CC-BY-SA-4.0', sources: [ tinySource ] }));
+    assert.deepEqual(readTiny()[0].data.domains, [ 'shop.example', 'second.example' ]);
+    for ( const data of [ {}, { search: [ { domains: 'shop.example' } ] },
+        { search: [ { domains: [ 'shop.example/path' ] } ] } ] ) {
+        tinySource.files = [ tinyFile(JSON.stringify(data)) ];
+        writeFileSync(testManifest, JSON.stringify({ sources: [ tinySource ] }));
+        assert.throws(readTiny);
+    }
 
     const output = join(work, 'taxonomy.sqlite3');
     const manifestPath = `${output}.json`;
@@ -170,7 +233,11 @@ try {
             "import {writeFileSync} from 'node:fs'; import {resolve} from 'node:path';" +
             "for (const path of " + destinations + ") writeFileSync(path, 'current');");
     }
+    writeFileSync(join(work, 'tools', 'make-queree-website-domains.mjs'), '');
     checkGenerated(work);
+    writeFileSync(join(work, 'tools', 'make-queree-website-domains.mjs'), 'throw new Error("changed raw domain source");');
+    assert.throws(() => checkGenerated(work), /Command failed/);
+    writeFileSync(join(work, 'tools', 'make-queree-website-domains.mjs'), '');
     for ( const path of generated ) {
         writeFileSync(join(work, path), 'stale');
         assert.throws(() => checkGenerated(work), /Stale generated file/);

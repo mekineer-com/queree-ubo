@@ -19,6 +19,7 @@ export function checkGenerated(root) {
         }
     };
     try {
+        run('make-queree-website-domains.mjs', []);
         run('make-queree-website-lists.mjs', [
             'assets/queree/website-lists/provenance.json', join(work, 'website-lists.js'),
         ]);
