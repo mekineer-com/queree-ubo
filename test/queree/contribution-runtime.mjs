@@ -787,13 +787,62 @@ for ( const [ status, body, invalidJSON, retryAfter, delay ] of [
 console.log('Passed: rate limits/HTML, Retry-After bounds and unknown HTTP errors retain data and recover at the deadline.');
 
 {
+    const blocked = { ...restartState.outbox[0], id: 'waiting-for-marker',
+        result: { url: 'https://redirect.example/start' } };
+    const unrelated = { ...restartState.outbox[0], id: 'unrelated-document' };
+    const fixture = createRuntime({ outbox: [ blocked, unrelated, firstExclusion ] });
+    fixture.retryAfter = '3600';
+    fixture.replies.push({ status: 503, body: { schema: 2, error: 'inbox_full' } });
+    await fixture.start();
+    assert.equal(fixture.requests.length, 3, 'A document waiting only for its marker must not block other work');
+    assert.deepEqual(fixture.state.outbox.map(entry => entry.id), [ blocked.id ]);
+    const deadline = fixture.state.retryAt;
+    const restarted = createRuntime(fixture.state);
+    await restarted.start();
+    assert.equal(restarted.requests.length, 0, 'Restart respects the marker retry deadline');
+    await restarted.enqueue({ ...decision, original_url: 'https://new.example/page',
+        document: { ...decision.document, url: 'https://new.example/page' },
+        contribution_epoch: restarted.api.getContributionEpoch() });
+    assert.equal(restarted.requests.length, 1, 'Fresh work bypasses the waiting marker after restart');
+    assert.deepEqual(restarted.state.outbox.map(entry => entry.id), [ blocked.id ]);
+    assert.equal(restarted.state.outbox[0].addedAt, blocked.addedAt);
+    await restarted.api.setContributionKey(replacementKey);
+    await restarted.settle();
+    assert.equal(restarted.requests.length, 1, 'Replacing a key must not bypass a capacity wait');
+    assert.equal(restarted.alarms.at(-1).when, deadline, 'Re-arm the per-entry wait even after the global retry is reset');
+    restarted.now = deadline;
+    await restarted.fireAlarm();
+    assert.equal(restarted.requests[1].payload.submission_id, blocked.id);
+    assert.deepEqual(restarted.requests[1].payload, fixture.requests[0].payload);
+    assert.equal(restarted.requests[1].options.headers.Authorization, `Bearer ${replacementKey}`);
+    assert.equal(restarted.state.outbox.length, 0);
+    assert.equal(restarted.state.discarded, 0);
+
+    const persistent = createRuntime({ outbox: [ blocked, unrelated ] });
+    Object.assign(persistent, { status: 503, body: { schema: 2, error: 'inbox_full' }, retryAfter: '3600' });
+    persistent.replies.push(
+        { status: 503, body: { schema: 2, error: 'inbox_full' } },
+        { status: 202, body: { schema: 2, status: 'acknowledged' } }
+    );
+    await persistent.start();
+    for ( let hour = 0; hour < 24; hour++ ) {
+        persistent.now = persistent.state.retryAt;
+        await persistent.fireAlarm();
+    }
+    assert.equal(persistent.requests.filter(request => request.payload.submission_id === unrelated.id).length, 1);
+    assert.equal(persistent.state.outbox.length, 0);
+    assert.equal(persistent.state.discarded, 1, 'Only the still-blocked marker expires, not the unrelated page');
+}
+console.log('Passed: marker-blocked documents preserve identity and timing while unrelated work proceeds across restart.');
+
+{
     const fixture = createRuntime({ outbox: [ firstExclusion, restartState.outbox[0] ] });
     fixture.replies.push({ status: 503, body: { schema: 2, error: 'inbox_full' } });
     await fixture.start();
     assert.equal(fixture.requests.length, 2, 'A full exclusions inbox must not hold up a document');
     assert(fixture.requests[0].payload.exclusions);
     assert(fixture.requests[1].payload.document);
-    assert.deepEqual(fixture.state.outbox, [ firstExclusion ], 'Keep the blocked exclusion for retry');
+    assert.deepEqual(fixture.state.outbox, [ { ...firstExclusion, retryAt: fixture.state.retryAt } ], 'Keep the blocked exclusion for retry');
     assert.equal(fixture.state.discarded, 0);
     assert.equal(fixture.state.lastError, 'inbox_full');
     assert.equal(fixture.state.attempts, 1);
@@ -809,7 +858,7 @@ console.log('Passed: rate limits/HTML, Retry-After bounds and unknown HTTP error
     assert.equal(restarted.requests.length, 1, 'New documents bypass a blocked exclusion after restart');
     assert(restarted.requests[0].payload.document);
     assert.equal(restarted.state.retryAt, deadline);
-    assert.deepEqual(restarted.state.outbox, [ firstExclusion ]);
+    assert.deepEqual(restarted.state.outbox, fixture.state.outbox);
     restarted.now = deadline;
     await restarted.fireAlarm();
     assert.equal(restarted.requests.length, 2);
@@ -845,25 +894,20 @@ console.log('Passed: a full exclusions inbox delays only exclusions; documents c
     let fixture = createRuntime({ outbox });
     Object.assign(fixture, blocked);
     await fixture.start();
-    assert.equal(fixture.requests.length, 1);
+    assert.equal(fixture.requests.length, 3, 'Try each unblocked producer/batch before waiting');
     assert.equal(fixture.requests[0].payload.exclusions.length, 20);
     assert.deepEqual(fixture.state.outbox.map(entry => entry.addedAt), outbox.map(entry => entry.addedAt),
         'Rotating a full batch does not renew any observation');
-    const sentURLs = new Set(fixture.requests[0].payload.exclusions.map(entry => entry.result.url));
+    const sentURLs = new Set(fixture.requests.flatMap(request => request.payload.exclusions.map(entry => entry.result.url)));
+    assert.equal(sentURLs.size, outbox.length,
+        'Later withdrawals and other producers reach the server even while earlier exclusions stay blocked');
     fixture = createRuntime(fixture.state);
     Object.assign(fixture, blocked);
     await fixture.start();
     assert.equal(fixture.requests.length, 0, 'Restart retains the full-inbox backoff');
-    for ( let attempt = 0; attempt < 2; attempt++ ) {
-        fixture.now = fixture.state.retryAt;
-        await fixture.fireAlarm();
-        for ( const entry of fixture.requests.at(-1).payload.exclusions ) { sentURLs.add(entry.result.url); }
-    }
-    assert.equal(sentURLs.size, outbox.length,
-        'Later withdrawals and other producers reach the server even while earlier exclusions stay blocked');
     assert.equal(fixture.state.outbox.length, outbox.length);
     assert.equal(fixture.state.discarded, 0);
-    fixture.now = fixture.state.retryAt;
+    fixture.now = Math.max(...fixture.state.outbox.map(entry => entry.retryAt));
     Object.assign(fixture, { status: 202, body: undefined });
     await fixture.fireAlarm();
     assert.equal(fixture.state.outbox.length, 0, 'All rotated entries drain when capacity returns');

@@ -225,26 +225,41 @@ export async function lookupSharedObservations(rawURLs, compatibility) {
 async function retry(reason, retryAfter = 0, blocked = []) {
     await mutate(state => {
         if ( contributionAllowed === false || state.consent === false ) { return; }
-        if ( blocked.length !== 0 ) {
-            const ids = new Set(blocked.map(entry => entry.id));
-            state.outbox = [
-                ...state.outbox.filter(entry => ids.has(entry.id) === false),
-                ...state.outbox.filter(entry => ids.has(entry.id)),
-            ];
-        }
         state.attempts += 1;
         const delay = retryAfter || backoff[Math.min(
             state.attempts - 1, backoff.length - 1
         )];
         state.retryAt = Date.now() + delay;
+        if ( blocked.length !== 0 ) {
+            // Capacity waits follow entries across restarts, without renewing their age.
+            const ids = new Set(blocked.map(entry => entry.id));
+            for ( const entry of state.outbox ) {
+                if ( ids.has(entry.id) ) { entry.retryAt = state.retryAt; }
+            }
+            state.outbox = [
+                ...state.outbox.filter(entry => ids.has(entry.id) === false),
+                ...state.outbox.filter(entry => ids.has(entry.id)),
+            ];
+        }
+        if ( reason === 'inbox_full' ) {
+            state.retryAt = capacityRetryAt(state);
+        }
         state.lastError = reason;
-        vAPI.alarms.create(alarmName, { when: state.retryAt });
+        if ( state.retryAt ) { vAPI.alarms.create(alarmName, { when: state.retryAt }); }
     });
 }
 
-function clearBatchRetry(state, batch, error = '') {
-    // A document upload does not tell us whether the exclusions inbox has room.
-    if ( state.lastError === 'inbox_full' && batch.payload.document !== undefined ) { return; }
+function capacityRetryAt(state) {
+    const deadlines = state.outbox.map(entry => entry.retryAt).filter(time => time > Date.now());
+    return deadlines.length === 0 ? 0 : Math.min(...deadlines);
+}
+
+function clearBatchRetry(state, error = '') {
+    const deadline = capacityRetryAt(state);
+    if ( deadline ) {
+        Object.assign(state, { retryAt: deadline, lastError: 'inbox_full' });
+        return;
+    }
     Object.assign(state, { attempts: 0, retryAt: 0, lastError: error });
 }
 
@@ -275,7 +290,7 @@ async function send(snapshot) {
         await mutate(state => {
             state.discarded += state.outbox.filter(entry => rejected.has(entry.id)).length;
             state.outbox = state.outbox.filter(entry => rejected.has(entry.id) === false);
-            clearBatchRetry(state, snapshot.batch, 'Some pages could not be contributed');
+            clearBatchRetry(state, 'Some pages could not be contributed');
         });
         return true;
     }
@@ -294,8 +309,7 @@ async function send(snapshot) {
         const retryAfter = Number.isFinite(seconds)
             ? Math.min(Math.max(seconds * 1000, 60e3), 2 * 60 * 60e3)
             : 0;
-        const inboxFull = response.status === 503 && body?.schema === 2 &&
-            body.error === 'inbox_full' && snapshot.batch.payload.exclusions !== undefined;
+        const inboxFull = response.status === 503 && body?.schema === 2 && body.error === 'inbox_full';
         await retry(inboxFull ? 'inbox_full' : 'temporary', retryAfter,
             inboxFull ? snapshot.batch.entries : []);
         return inboxFull;
@@ -338,7 +352,7 @@ async function acknowledge(snapshot, body, partial = false) {
     await mutate(state => {
         state.discarded += state.outbox.filter(entry => invalid.has(entry.id)).length;
         state.outbox = state.outbox.filter(entry => remove.has(entry.id) === false);
-        clearBatchRetry(state, snapshot.batch, invalid.size ? 'Some pages could not be contributed' : '');
+        clearBatchRetry(state, invalid.size ? 'Some pages could not be contributed' : '');
     });
     return remove.size;
 }
@@ -359,12 +373,11 @@ async function pump() {
                 ) {
                     return;
                 }
-                const waiting = state.retryAt > Date.now();
-                if ( waiting ) {
-                    vAPI.alarms.create(alarmName, { when: state.retryAt });
-                    if ( state.lastError !== 'inbox_full' ) { return; }
-                }
-                const batch = nextBatch(state, waiting);
+                const waiting = state.retryAt > Date.now() && state.lastError !== 'inbox_full';
+                const deadline = waiting ? state.retryAt : capacityRetryAt(state);
+                if ( deadline ) { vAPI.alarms.create(alarmName, { when: deadline }); }
+                if ( waiting ) { return; }
+                const batch = nextBatch(state);
                 return batch && { batch, key: state.key, generation: permissionGeneration };
             }, false);
             if ( snapshot === undefined ) { break; }

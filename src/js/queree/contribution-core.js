@@ -305,10 +305,9 @@ export function enqueue(state, entries, now = Date.now()) {
     return sanitizeState(state, now);
 }
 
-export function nextBatch(state, documentsOnly = false) {
-    const first = documentsOnly
-        ? state.outbox.find(entry => entry.document !== undefined)
-        : state.outbox[0];
+export function nextBatch(state, now = Date.now()) {
+    const ready = entry => (entry.retryAt || 0) <= now;
+    const first = state.outbox.find(ready);
     if ( first === undefined ) { return; }
     if ( first.document !== undefined ) {
         return {
@@ -324,7 +323,7 @@ export function nextBatch(state, documentsOnly = false) {
     const producerKey = JSON.stringify(first.producer);
     for ( const entry of state.outbox ) {
         if ( entries.length === maxBatchEntries ) { break; }
-        if ( entry.decision.verdict !== 'exclude' || JSON.stringify(entry.producer) !== producerKey ) { continue; }
+        if ( ready(entry) === false || entry.decision.verdict !== 'exclude' || JSON.stringify(entry.producer) !== producerKey ) { continue; }
         const exclusions = [ ...payload.exclusions, {
             submission_id: entry.id, result: entry.result, decision: entry.decision,
         } ];
