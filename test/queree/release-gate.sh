@@ -177,6 +177,57 @@ for revision in queree-policy-10 queree-policy-2 queree-policy-3; do
 done
 echo "Passed: compatible watched changes, numeric policy revisions, completed baselines and ad snapshot exemptions"
 
+(
+    work="$work/merged-history"
+    mkdir -p "$work/tools" "$work/src/js/queree" "$work/dist"
+    cp tools/check-queree-policy-revision.sh "$work/tools/"
+    git -C "$work" init -q
+    git -C "$work" config user.name test
+    git -C "$work" config user.email test@example.invalid
+    commit_at() {
+        GIT_AUTHOR_DATE="@$1 +0000" GIT_COMMITTER_DATE="@$1 +0000" \
+            git -C "$work" commit --allow-empty -qm "$2"
+    }
+    candidate() {
+        printf '%s\n' "$1" >"$work/dist/version"
+        printf "export const decisionPolicyRevision = 'queree-policy-%s';\n" "$2" \
+            >"$work/src/js/queree/policy.js"
+        git -C "$work" add .
+        commit_at "$3" "$1-policy$2"
+    }
+    candidate 2.2.9 9 1000000000
+    git -C "$work" tag queree-v2.2.9
+    git -C "$work" branch older-release
+    candidate 2.2.50 50 1000000100
+    git -C "$work" tag queree-v2.2.50
+    git -C "$work" branch newer-release
+    git -C "$work" switch -q older-release
+    # The old branch has more commits and a later date, but a lower release.
+    for timestamp in 1000000201 1000000202 1000000203; do
+        commit_at "$timestamp" older-branch-work
+    done
+    candidate 2.2.40 40 1000000300
+    git -C "$work" tag queree-v2.2.40
+    git -C "$work" switch -q newer-release
+    GIT_AUTHOR_DATE='@1000000400 +0000' GIT_COMMITTER_DATE='@1000000400 +0000' \
+        git -C "$work" merge -q --no-ff -s ours older-release -m merge-older-release
+    candidate 2.2.41 41 1000000500
+    [ "$(git -C "$work" describe --tags --match 'queree-v*' --abbrev=0 HEAD)" = queree-v2.2.40 ]
+    expect_failure 'version must increase: 2.2.50 -> 2.2.41'
+    candidate 2.2.50 50 1000000600
+    expect_failure 'version must increase: 2.2.50 -> 2.2.50'
+    candidate 2.2.51 41 1000000700
+    expect_failure 'decisionPolicyRevision must not decrease numerically: queree-policy-50 -> queree-policy-41'
+    printf 'compatible presentation change\n' >"$work/src/js/queree/controller.js"
+    candidate 2.2.51 50 1000000800
+    output=$("$work/tools/check-queree-policy-revision.sh")
+    printf '%s\n' "$output" | grep -q 'Policy revision unchanged; confirm saved decisions remain compatible: queree-policy-50'
+    candidate 2.2.51 51 1000000900
+    "$work/tools/check-queree-policy-revision.sh"
+)
+find "$work/merged-history" -depth -delete
+echo "Passed: merged older releases cannot bypass version/policy monotonicity; compatible policy reuse remains allowed"
+
 # Run the release lifecycle in the disposable repo with simulated test/build
 # output, not the extension build or its dependency checkouts.
 cp tools/make-queree-private-release.sh "$work/tools/"

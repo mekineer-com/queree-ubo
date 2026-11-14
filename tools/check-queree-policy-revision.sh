@@ -57,7 +57,10 @@ if [ "$mode" = --watched-paths ]; then
     exit 0
 fi
 
-previous=$(git -C "$ROOT" describe --tags --match 'queree-v*' --abbrev=0 HEAD) || {
+# A merged older release can be nearer in history than the highest version.
+previous=$(git -C "$ROOT" tag --merged HEAD --list 'queree-v*' --sort=-version:refname |
+    sed -n '1p')
+[ -n "$previous" ] || {
     echo "Missing completed release baseline: tag the last built release queree-v<version>" >&2
     exit 1
 }
