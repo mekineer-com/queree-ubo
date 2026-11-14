@@ -952,43 +952,51 @@ function dispatch() {
 }
 
 function enqueue(sourceTabId, sourceWindowId, item, batchJobs) {
-    return new Promise(resolve => {
-        const job = {
-            id: item.id,
-            url: item.url,
-            result_title: item.result_title,
-            result_description: item.result_description,
-            sourceTabId,
-            sourceWindowId,
-            resolve,
-            started: false,
-            finished: false,
-            requests: new Set(),
-            requestHosts: new Set(),
-            rootHeaders: {},
-            xRobotsTags: [],
-            setCookies: [],
-            sourceControls: item.sourceControls,
-            cleanHistory: settings().cleanHistory,
-            captureDocument: item.captureDocument === true,
-            contributionEpoch: item.contributionEpoch,
-            sharedCompatibility: item.sharedCompatibility,
-            profile: profile && { id: profile.id, version: profile.version },
-            sourceCategories: item.sourceCategories || [],
-            navigationId: 0,
-            scrollSteps: 0,
-            scrollDone: false,
-        };
-        batchJobs.add(job);
-        let jobs = sourceJobs.get(sourceTabId);
-        if ( jobs === undefined ) {
-            jobs = new Set();
-            sourceJobs.set(sourceTabId, jobs);
+    let jobs = sourceJobs.get(sourceTabId);
+    if ( jobs === undefined ) {
+        jobs = new Set();
+        sourceJobs.set(sourceTabId, jobs);
+    }
+    // A reload changes result IDs, not the page already being inspected.
+    for ( const job of jobs ) {
+        if ( job.url === item.url && job.contributionEpoch === item.contributionEpoch ) {
+            batchJobs.add(job);
+            return job.promise;
         }
-        jobs.add(job);
-        pendingJobs.push(job);
-        dispatch();
-    });
+    }
+    const { promise, resolve } = Promise.withResolvers();
+    const job = {
+        id: item.id,
+        url: item.url,
+        result_title: item.result_title,
+        result_description: item.result_description,
+        sourceTabId,
+        sourceWindowId,
+        promise,
+        resolve,
+        started: false,
+        finished: false,
+        requests: new Set(),
+        requestHosts: new Set(),
+        rootHeaders: {},
+        xRobotsTags: [],
+        setCookies: [],
+        sourceControls: item.sourceControls,
+        cleanHistory: settings().cleanHistory,
+        captureDocument: item.captureDocument === true,
+        contributionEpoch: item.contributionEpoch,
+        sharedCompatibility: item.sharedCompatibility,
+        profile: profile && { id: profile.id, version: profile.version },
+        sourceCategories: item.sourceCategories || [],
+        navigationId: 0,
+        scrollSteps: 0,
+        scrollDone: false,
+    };
+    batchJobs.add(job);
+    jobs.add(job);
+    pendingJobs.push(job);
+    dispatch();
+    return promise;
 }
 
 function sourceDecision(rawURL, controls) {
@@ -1288,7 +1296,6 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
     if ( setupStaleReason !== undefined ) {
         return merge(items.map(item => unavailable(item, setupStaleReason)));
     }
-    const seen = new Map();
     const batchJobs = new Set();
     const listed = await Promise.all(items.map(async rawItem => {
         const item = { ...rawItem, sharedCompatibility, contributionEpoch: getContributionEpoch() };
@@ -1374,8 +1381,9 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         const personal = matchPersonalCategory(url, currentSettings.personalCategories);
         if ( personal?.enabled && observation.verdict === 'exclude' &&
             observation.reasons?.every(reason => reason.kind === 'source_category') ) { return; }
+        // Reloaded results can join this job after characteristic settings change.
         if ( (observation.verdict === 'candidate' && typeof observation.shopping_signals !== 'boolean') ||
-            needsCharacteristicChecks({ ...observation, personal_category: personal }, currentSettings) ) { return; }
+            needsCharacteristicChecks({ ...observation, personal_category: personal }, settings()) ) { return; }
         return { ...observation, server_sourced: local === false, cached: true };
     };
     let adFailure;
@@ -1434,19 +1442,15 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             if ( observation !== undefined ) { return cachedRecord(item, observation); }
             return unavailable(item, 'profile_unavailable', adFailure);
         }
-        let pending = seen.get(item.url);
-        if ( pending === undefined ) {
-            const epoch = normalizeShareableURL(item.url) === undefined
-                ? undefined
-                : getContributionEpoch();
-            pending = enqueue(sourceTabId, sourceTab.windowId, {
-                ...item,
-                captureDocument: epoch !== undefined,
-                contributionEpoch: epoch,
-                sourceControls: currentSettings.sourceControls,
-            }, batchJobs);
-            seen.set(item.url, pending);
-        }
+        const epoch = normalizeShareableURL(item.url) === undefined
+            ? undefined
+            : getContributionEpoch();
+        const pending = enqueue(sourceTabId, sourceTab.windowId, {
+            ...item,
+            captureDocument: epoch !== undefined,
+            contributionEpoch: epoch,
+            sourceControls: currentSettings.sourceControls,
+        }, batchJobs);
         return pending.then(result => ({ ...result, id: item.id }));
     }).map((pending, index) => Promise.resolve(pending).then(result => {
         const staleReason = staleBatchReason();
