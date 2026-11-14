@@ -26,6 +26,30 @@ export const sharedReasonKinds = new Set([
     'commercial_store', 'adult_domain', 'scam',
 ]);
 
+export function needsCharacteristicChecks(decision, settings) {
+    if ( decision?.personal_category !== undefined ||
+        (decision?.verdict !== 'candidate' && decision?.verdict !== 'exclude') ) { return false; }
+    const advertising = settings.excludeAdvertisingSignals !== false;
+    const tracking = settings.excludeCrossSiteTracking !== false;
+    const shopping = settings.excludeShoppingSignals !== false;
+    if ( decision.verdict === 'exclude' ) {
+        const reasons = decision.reasons || [];
+        if ( reasons.length === 0 || reasons.some(reason => {
+            switch ( reason.kind ) {
+            case 'advertising': case 'search_advertising': case 'affiliate_link': return advertising;
+            case 'cross_site_tracking': return tracking;
+            case 'commercial_store': return shopping;
+            default: return true;
+            }
+        }) ) { return false; }
+    }
+    if ( (shopping && decision.shopping_signals === true) ||
+        (settings.requireSingleDomain === true && decision.single_domain === false) ) { return false; }
+    return (decision.verdict === 'exclude' && decision.checks_complete !== true && (advertising || tracking)) ||
+        (shopping && typeof decision.shopping_signals !== 'boolean') ||
+        (settings.requireSingleDomain === true && typeof decision.single_domain !== 'boolean');
+}
+
 function reasonCodes(reasons = []) {
     const codes = new Set();
     for ( const reason of reasons ) {
@@ -103,7 +127,7 @@ function liveEntry(value, now) {
     return Array.isArray(value) &&
         ((value[0] === 'p' && value.length === 5 &&
             [ value[3], value[4] ].every(item => item === null || typeof item === 'boolean')) ||
-            (value[0] === 'x' && value.length === 6 &&
+            (value[0] === 'x' && (value.length === 6 || (value.length === 7 && value[6] === true)) &&
                 Array.isArray(value[3]) &&
                 value[3].length <= sharedReasonKinds.size &&
                 new Set(value[3]).size === value[3].length &&
@@ -228,10 +252,6 @@ class DecisionCache {
         return keys.concat(overflow);
     }
 
-    async get(rawURL, policyFingerprint) {
-        return (await this.getObservation(rawURL, policyFingerprint))?.verdict;
-    }
-
     async getObservation(rawURL, policyFingerprint) {
         try {
             const key = await decisionKey(rawURL, policyFingerprint);
@@ -252,6 +272,7 @@ class DecisionCache {
                         .map((field, index) => [ field, value[index + (value[0] === 'p' ? 3 : 4)] ])
                         .filter(([ , measured ]) => typeof measured === 'boolean')),
                     ...(value[0] === 'x' && value[3].length !== 0 ? { reasons: value[3].map(cachedReason) } : {}),
+                    ...(value[0] === 'x' && value[6] ? { checks_complete: true } : {}),
                 };
             });
             this.serial = run.catch(( ) => { });
@@ -290,6 +311,7 @@ class DecisionCache {
                 }
                 value.push(...[ 'single_domain', 'shopping_signals' ]
                     .map(field => typeof decision[field] === 'boolean' ? decision[field] : null));
+                if ( decision.verdict === 'exclude' && decision.checks_complete === true ) { value.push(true); }
                 if ( value[1] <= day ) { continue; }
                 const stored = entries.get(key);
                 const previous = liveEntry(stored, this.now()) ? stored : undefined;
@@ -297,6 +319,8 @@ class DecisionCache {
                 if ( previous !== undefined && observed === previous[2] &&
                     value[0] === 'x' && previous[0] === 'x' ) {
                     value[3] = Array.from(new Set([ ...previous[3], ...value[3] ]));
+                    // Equal-time partial reports cannot erase completed checks.
+                    if ( previous[6] === true && value.length === 6 ) { value.push(true); }
                 }
                 entries.set(key, value);
                 additions[key] = value;

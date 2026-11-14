@@ -353,12 +353,12 @@ console.log('Passed: shared shopping observations retain both boolean values wit
 sharedShopping = undefined;
 sharedKind = 'commercial_store';
 for ( const value of [ undefined, false, true ] ) {
-    sharedFlags = value === undefined ? {} : { single_domain: value, shopping_signals: value };
+    sharedFlags = value === undefined ? {} : { single_domain: value, shopping_signals: value, checks_complete: value };
     const observations = await ctx.api.lookupSharedObservations(['https://example.net/store'], {});
     assert.equal(observations.length, 1);
     assert.equal(observations[0].verdict, 'exclude');
     assert.equal(observations[0].reasons[0].kind, 'commercial_store');
-    for ( const field of [ 'single_domain', 'shopping_signals' ] ) {
+    for ( const field of [ 'single_domain', 'shopping_signals', 'checks_complete' ] ) {
         assert.equal(observations[0][field], value);
         assert.equal(Object.hasOwn(observations[0], field), value !== undefined);
     }

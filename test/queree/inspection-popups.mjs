@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { markInspectionTab } from '../../src/js/queree/inspection-tab-recovery.js';
+import { needsCharacteristicChecks } from '../../src/js/queree/decision-cache.js';
+import { personalDisplayRecord } from '../../src/js/queree/personal-categories.js';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
@@ -92,8 +94,10 @@ for ( const mode of [ 'allow', 'advertising', 'malware', 'tracking' ] ) {
     const hooks = runInNewContext(
         section('export function isInspectionTab(', 'export async function getDecisionCacheState(') +
         section('export function filterInspectionRequest(', 'function resetDestination(') +
+        section('function rememberExclusion(', 'function malwareDecision(') +
         ';({ isInspectionTab, filterInspectionPopup, filterInspectionRequest, filterInspectionHeaders })', {
             URL, inspectionTabs: new Map([[ 1, job ]]), inspectionPopups: popups,
+            needsCharacteristicChecks, personalDisplayRecord, settings: () => ({ personalCategories: [] }),
             matchMalwareRequest: details => {
                 assert.equal(details.type, 'main_frame');
                 assert.equal(details.originURL, target);
@@ -106,7 +110,7 @@ for ( const mode of [ 'allow', 'advertising', 'malware', 'tracking' ] ) {
             advertisingReason: () => ({ kind: 'advertising' }),
             malwareReason: (url, match, type) => ({ kind: 'malware', request_url: url, request_type: type, rule: match.raw }),
             record: (_job, verdict, reasons) => ({ verdict, reasons }),
-            exclusionRecord: (_job, reasons) => ({ verdict: 'exclude', reasons }),
+            exclusionRecord: (_job, reasons) => ({ verdict: 'exclude', reasons: [ ...(_job.exclusionReasons || []), ...reasons ] }),
             finish: (_job, result) => results.push(result),
             cancelAdvertisingRequest: (_job, details, match) => results.push({ verdict: 'exclude', reasons: [ {
                 kind: 'advertising', request_url: details.url, request_type: details.type, rule: match.raw,

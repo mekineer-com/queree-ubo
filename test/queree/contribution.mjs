@@ -391,14 +391,14 @@ for ( const verdict of [ 'candidate', 'exclude' ] ) {
         const observation = contributionObservation({
             ...capture, verdict, observed_at: new Date(5000).toISOString(),
             reasons: verdict === 'exclude' ? [ { kind: 'commercial_store' } ] : [],
-            single_domain: flag, shopping_signals: flag, shopping_evidence,
+            single_domain: flag, shopping_signals: flag, checks_complete: flag, shopping_evidence,
         }, producer('a'));
         const queued = enqueue(emptyState(), [ { id: `${verdict}-${flag}`, ...observation } ], 5000);
         const batch = nextBatch(sanitizeState(JSON.parse(JSON.stringify(queued)), 5000));
         const decision = verdict === 'candidate' ? batch.payload.decision : batch.payload.exclusions[0].decision;
         assert.equal(Object.hasOwn(decision, 'referral_signals'), false);
         assert.deepEqual(decision.shopping_evidence, shopping_evidence);
-        for ( const field of [ 'single_domain', 'shopping_signals' ] ) {
+        for ( const field of [ 'single_domain', 'shopping_signals', 'checks_complete' ] ) {
             assert.equal(decision[field], flag);
             assert.equal(Object.hasOwn(decision, field), flag !== undefined);
         }

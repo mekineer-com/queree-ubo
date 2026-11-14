@@ -210,7 +210,7 @@ export async function lookupSharedObservations(rawURLs, compatibility) {
                 const reasons = item.reasons.map(normalizeSharedReason).filter(Boolean);
                 if ( reasons.length ) {
                     const decision = { url: item.url, observed_at: item.observed_at, verdict: 'exclude', reasons };
-                    for ( const field of [ 'single_domain', 'shopping_signals' ] ) {
+                    for ( const field of [ 'single_domain', 'shopping_signals', 'checks_complete' ] ) {
                         if ( typeof item[field] === 'boolean' ) { decision[field] = item[field]; }
                     }
                     results.push(decision);

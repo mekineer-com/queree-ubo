@@ -3,6 +3,7 @@ import {
     canonicalPageURL,
     createDecisionCache,
     decisionPolicyFingerprint,
+    needsCharacteristicChecks,
     sharedDecisionCompatibility,
 } from '../../src/js/queree/decision-cache.js';
 import { matchPersonalCategory, personalDisplayRecord } from '../../src/js/queree/personal-categories.js';
@@ -15,6 +16,10 @@ import { decisionPolicyRevision } from '../../src/js/queree/policy.js';
 import { loadAdultSources } from '../../tools/queree-adult-sources.mjs';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+
+async function cachedVerdict(cache, url, policy) {
+    return (await cache.getObservation(url, policy))?.verdict;
+}
 
 assert.equal(
     canonicalPageURL(
@@ -200,11 +205,11 @@ const pdlFingerprint = await decisionPolicyFingerprint({
 for ( const url of [ 'https://en.wikipedia.org/wiki/Example', 'https://urlhaus.abuse.ch/' ] ) {
     await rollbackCache.put([ { url, verdict: 'candidate' } ], fingerprint);
     await rollbackCache.put([ { url, verdict: 'exclude' } ], pdlFingerprint);
-    assert.equal(await rollbackCache.get(url, fingerprint), 'candidate');
-    assert.equal(await rollbackCache.get(url, pdlFingerprint), 'exclude');
+    assert.equal(await cachedVerdict(rollbackCache, url, fingerprint), 'candidate');
+    assert.equal(await cachedVerdict(rollbackCache, url, pdlFingerprint), 'exclude');
 }
 await rollbackCache.put([ { url: 'https://example.com/other', verdict: 'exclude' } ], fingerprint);
-assert.equal(await rollbackCache.get('https://example.com/other', fingerprint), 'exclude');
+assert.equal(await cachedVerdict(rollbackCache, 'https://example.com/other', fingerprint), 'exclude');
 assert.equal(rollbackStorage.data.size, 5, 'Rollback ignores incompatible verdicts without clearing saved decisions');
 
 const storage = new MemoryStorage();
@@ -218,16 +223,16 @@ await cache.put([ {
 } ], fingerprint);
 const writesAfterPut = storage.setCalls;
 assert.equal(
-    await cache.get('https://example.com/article?fbclid=tracking', fingerprint),
+    await cachedVerdict(cache, 'https://example.com/article?fbclid=tracking', fingerprint),
     'candidate'
 );
 assert.equal(storage.setCalls, writesAfterPut);
 assert.equal(
-    await cache.get('https://example.com/article?edition=print', fingerprint),
+    await cachedVerdict(cache, 'https://example.com/article?edition=print', fingerprint),
     undefined
 );
 assert.equal(
-    await cache.get('https://example.com/article', changedFingerprint),
+    await cachedVerdict(cache, 'https://example.com/article', changedFingerprint),
     undefined
 );
 
@@ -237,10 +242,10 @@ await cache.put([
     { url: 'https://newest.example/', verdict: 'candidate' },
 ], fingerprint);
 assert.equal(storage.data.size, 2);
-assert.equal(await cache.get('https://unresolved.example/', fingerprint), undefined);
+assert.equal(await cachedVerdict(cache, 'https://unresolved.example/', fingerprint), undefined);
 
 time += 181 * 24 * 60 * 60 * 1000;
-assert.equal(await cache.get('https://excluded.example/', fingerprint), undefined);
+assert.equal(await cachedVerdict(cache, 'https://excluded.example/', fingerprint), undefined);
 assert.equal(await cache.count(), 0);
 await cache.clear();
 assert.equal(await cache.count(), 0);
@@ -259,17 +264,17 @@ const coldCache = createDecisionCache(flakyStorage, {
     onError: reason => errors.push(reason),
 });
 assert.equal(
-    await coldCache.get('https://resilient.example/', fingerprint),
+    await cachedVerdict(coldCache, 'https://resilient.example/', fingerprint),
     undefined
 );
 assert.equal(flakyStorage.data.size, 1);
 await coldCache.put([ {
     url: 'https://recovery-write.example/', verdict: 'exclude',
 } ], fingerprint);
-assert.equal(await coldCache.get('https://recovery-write.example/', fingerprint), 'exclude',
+assert.equal(await cachedVerdict(coldCache, 'https://recovery-write.example/', fingerprint), 'exclude',
     'A failed serialized read must not poison subsequent writes');
 assert.equal(
-    await coldCache.get('https://resilient.example/', fingerprint),
+    await cachedVerdict(coldCache, 'https://resilient.example/', fingerprint),
     'candidate'
 );
 assert.equal(errors.length, 1);
@@ -280,14 +285,14 @@ await sharedCache.put([{
     url:'https://example.net/#/one', verdict:'exclude',
     observed_at:new Date(time - 170 * 864e5).toISOString(),
 }], fingerprint);
-assert.equal(await sharedCache.get('https://example.net/#/one',fingerprint),'exclude');
-assert.equal(await sharedCache.get('https://example.net/#/two',fingerprint),undefined);
+assert.equal(await cachedVerdict(sharedCache, 'https://example.net/#/one',fingerprint),'exclude');
+assert.equal(await cachedVerdict(sharedCache, 'https://example.net/#/two',fingerprint),undefined);
 assert.deepEqual(await sharedCache.getObservation('https://example.net/#/one', fingerprint), {
     verdict: 'exclude', observed_at: new Date(time - 170 * 864e5).toISOString(),
 }, 'Metadata retains the original server observation age');
 time += 11 * 864e5;
 assert.equal(await sharedCache.getObservation('https://example.net/#/one', fingerprint), undefined);
-assert.equal(await sharedCache.get('https://example.net/#/one',fingerprint),undefined);
+assert.equal(await cachedVerdict(sharedCache, 'https://example.net/#/one',fingerprint),undefined);
 console.log('Passed: cache separates routes and preserves shared exclusion expiry');
 
 const adultStorage = new MemoryStorage();
@@ -310,12 +315,12 @@ assert.equal(JSON.stringify(Array.from(adultStorage.data)).includes('listed.exam
 assert.deepEqual(Array.from(adultStorage.data.values())[0].slice(3),
     [ [ 'adult_domain' ], null, null ]);
 assert.equal(JSON.stringify(Array.from(adultStorage.data)).includes('Must not persist'), false);
-assert.equal(await adultCache.get(adultURL, await decisionPolicyFingerprint(adultProfile)), undefined,
+assert.equal(await cachedVerdict(adultCache, adultURL, await decisionPolicyFingerprint(adultProfile)), undefined,
     'Removing or changing adult input must invalidate its cached exclusion');
-assert.equal(await adultCache.get('https://sibling.example/page', adultFingerprint), undefined);
-assert.equal(await adultCache.get(`${adultURL}/other`, adultFingerprint), undefined);
+assert.equal(await cachedVerdict(adultCache, 'https://sibling.example/page', adultFingerprint), undefined);
+assert.equal(await cachedVerdict(adultCache, `${adultURL}/other`, adultFingerprint), undefined);
 time += 11 * 864e5;
-assert.equal(await adultCache.get(adultURL, adultFingerprint), undefined,
+assert.equal(await cachedVerdict(adultCache, adultURL, adultFingerprint), undefined,
     'Adult evidence expires from its original observation time');
 console.log('Passed: adult cache retains only the reason kind and original expiry');
 
@@ -379,9 +384,9 @@ console.log('Passed: bounded reason codes, equal-time writes and privacy');
     const retired = [...storage.data.values()].find(value => value[0] === 'x');
     retired[3] = [ 'paid_promotion' ];
     const restored = createDecisionCache(storage, { now: () => time });
-    assert.equal(await restored.get('https://retired.example/', fingerprint), undefined,
+    assert.equal(await cachedVerdict(restored, 'https://retired.example/', fingerprint), undefined,
         'Retired paid-promotion evidence is not a reusable exclusion');
-    assert.equal(await restored.get('https://current.example/', fingerprint), 'candidate',
+    assert.equal(await cachedVerdict(restored, 'https://current.example/', fingerprint), 'candidate',
         'Retiring one kind does not invalidate current cache entries');
     assert.equal(storage.data.size, 1);
     assert.equal(Object.hasOwn(await sharedDecisionCompatibility({}), 'paid_promotion'), false);
@@ -453,7 +458,7 @@ for ( const verdict of [ 'candidate', 'exclude' ] ) {
     assert.equal([...storage.data.values()][0][1], day + (verdict === 'candidate' ? 90 : 180));
     const opposite = verdict === 'candidate' ? 'exclude' : 'candidate';
     await cache.put([ { url, verdict: opposite } ], fingerprint);
-    assert.equal(await cache.get(url, fingerprint), opposite,
+    assert.equal(await cachedVerdict(cache, url, fingerprint), opposite,
         'A future input must not prevent a subsequent local observation from replacing it');
 }
 
@@ -539,14 +544,14 @@ for ( const verdict of [ 'candidate', 'exclude' ] ) {
     await freshnessCache.put([ {
         url, verdict: opposite, observed_at: new Date(freshnessTime - 1).toISOString(),
     } ], fingerprint);
-    assert.equal(await freshnessCache.get(url, fingerprint), verdict,
+    assert.equal(await cachedVerdict(freshnessCache, url, fingerprint), verdict,
         'Reloaded cache rejects same-day observations even one millisecond older');
     assert.equal(freshnessStorage.setCalls, writes, 'Rejected stale observations do not write storage');
     if ( verdict === 'candidate' ) {
         await freshnessCache.put([ {
             url, verdict: 'exclude', observed_at: new Date(freshnessTime - 170 * 864e5).toISOString(),
         } ], fingerprint);
-        assert.equal(await freshnessCache.get(url, fingerprint), 'candidate',
+        assert.equal(await cachedVerdict(freshnessCache, url, fingerprint), 'candidate',
             'A late shared exclusion must not overwrite a completed local pass');
     }
     const newerStamp = new Date(freshnessTime + 1).toISOString();
@@ -563,7 +568,7 @@ for ( const verdict of [ 'candidate', 'exclude' ] ) {
         verdict: opposite, observed_at: newerStamp,
     }, 'Serialized writes compare observation time, not differing verdict expiration dates');
     await freshnessCache.put([ { url, verdict, observed_at: newerStamp } ], fingerprint);
-    assert.equal(await freshnessCache.get(url, fingerprint), verdict,
+    assert.equal(await cachedVerdict(freshnessCache, url, fingerprint), verdict,
         'Equal-time writes retain the existing last-write behavior');
     assert.equal(await freshnessCache.getObservation(`${url}/missing`, fingerprint), undefined);
 }
@@ -632,6 +637,35 @@ for ( const invalidEntry of [ [ 'x', day + 180, freshnessTime ],
 }
 console.log('Passed: policy 24 exclusions round-trip optional flags, reject old shapes and ignore policy 23 decisions');
 
+{
+    const storage = new MemoryStorage();
+    const url = 'https://partial.example/article';
+    const stamp = new Date(freshnessTime).toISOString();
+    const cache = createDecisionCache(storage, { now: () => freshnessTime });
+    await cache.put([ { url, verdict: 'exclude', observed_at: stamp,
+        reasons: [ { kind: 'cross_site_tracking' } ], single_domain: false, shopping_signals: false } ], fingerprint);
+    assert.equal([...storage.data.values()][0].length, 6, 'Partial rows keep the existing compact shape');
+    const restored = createDecisionCache(storage, { now: () => freshnessTime });
+    const partial = await restored.getObservation(url, fingerprint);
+    assert.equal(partial.observed_at, stamp);
+    assert.equal(needsCharacteristicChecks(partial, {}), false, 'A sufficient enabled reason reuses an existing row');
+    assert.equal(needsCharacteristicChecks(partial, { excludeCrossSiteTracking: false }), true,
+        'Existing rows do not invent passed Advertising checks');
+    await restored.put([ { url, ...partial, checks_complete: true } ], fingerprint);
+    assert.equal([...storage.data.values()][0].length, 7);
+    const complete = await createDecisionCache(storage, { now: () => freshnessTime }).getObservation(url, fingerprint);
+    assert.equal(complete.checks_complete, true);
+    assert.equal(needsCharacteristicChecks(complete, { excludeCrossSiteTracking: false }), false);
+    await restored.put([ { url, ...partial } ], fingerprint);
+    assert.equal((await restored.getObservation(url, fingerprint)).checks_complete, true,
+        'An equal-time partial observation cannot erase completed checks');
+    const [ key ] = storage.data.keys();
+    storage.data.set(key, [ ...storage.data.get(key).slice(0, 6), false ]);
+    assert.equal(await createDecisionCache(storage, { now: () => freshnessTime }).getObservation(url, fingerprint), undefined,
+        'The optional completion slot accepts only true');
+}
+console.log('Passed: six-field exclusions survive and only fully checked rows gain a trailing completion marker');
+
 for ( const verdict of [ 'candidate', 'exclude' ] ) {
     for ( const kinds of [ [ 'malware' ], [ 'advertising', 'malware' ],
         [ 'malware', 'adult_domain' ], [ 'source_category', 'malware' ] ] ) {
@@ -672,7 +706,7 @@ for ( const mandatory of [ 'scam', 'adult_domain' ] ) {
         assert.equal(observation.shopping_signals, shopping_signals);
         assert.equal(observation.single_domain, false);
         assert.equal(observation.verdict, 'candidate');
-        assert.equal(await restored.get(`${url}/different-page`, fingerprint), undefined);
+        assert.equal(await cachedVerdict(restored, `${url}/different-page`, fingerprint), undefined);
     }
     const profile = { engine: 'current', fingerprints: { sha256: 'a'.repeat(64) } };
     const storedManifestDigest = `sha256:${createHash('sha256').update(JSON.stringify(profile)).digest('hex')}`;
@@ -707,7 +741,7 @@ for ( const mandatory of [ 'scam', 'adult_domain' ] ) {
     assert.equal((await cache.getObservation(url, fingerprint)).single_domain, false,
         'Failed remeasurement does not overwrite a reusable intrinsic pass');
     await cache.put([{ url, verdict: 'exclude', single_domain: true }], fingerprint);
-    assert.equal([...storage.data.values()][0].length, 6, 'Exclusions retain known characteristics');
+    assert.equal([...storage.data.values()][0].length, 6, 'Partial exclusions retain their compact format');
     assert.equal((await cache.getObservation(url, fingerprint)).single_domain, true);
 }
 
@@ -726,7 +760,7 @@ for ( const requireSingleDomain of [ false, true ] ) {
     for ( const single_domain of [ undefined, false, true ] ) {
         const observation = { verdict: 'candidate', single_domain, shopping_signals: false, observed_at: new Date(freshnessTime).toISOString() };
         const context = {
-            URL, communityDomainFromHostname, matchPersonalCategory, mobileTabs: { android: false },
+            URL, communityDomainFromHostname, matchPersonalCategory, needsCharacteristicChecks, mobileTabs: { android: false },
             loadDomainIndex: async () => {}, sourceDecision: () => undefined,
             currentSettings: { requireSingleDomain, personalCategories: [] },
             cacheFingerprint: fingerprint,
@@ -809,8 +843,8 @@ assert.equal(finalized.url, adultURL);
 for ( const field of [ 'document', 'document_error', 'contribution_epoch' ] ) {
     assert.equal(Object.hasOwn(finalized, field), false, 'Final replies and cache writes omit private capture fields');
 }
-assert.equal(await redirectCache.get(adultURL, adultFingerprint), 'exclude');
-assert.equal(await redirectCache.get('https://clean.example/original', adultFingerprint), undefined,
+assert.equal(await cachedVerdict(redirectCache, adultURL, adultFingerprint), 'exclude');
+assert.equal(await cachedVerdict(redirectCache, 'https://clean.example/original', adultFingerprint), undefined,
     'A forwarding address cannot inherit the inspected destination\'s verdict');
 assert.deepEqual(await redirectCache.getObservation(adultURL, adultFingerprint), {
     verdict: 'exclude', observed_at: new Date(freshnessTime).toISOString(),
@@ -825,7 +859,7 @@ for ( const failure of [ false, true ] ) {
     const result = finalize({ url, verdict: 'candidate', reasons: [] }, { item: {} });
     assert.equal(result.verdict, failure ? 'unresolved' : 'exclude');
     assert.equal(result.reasons[0].kind, failure ? 'malware_profile_unavailable' : 'malware');
-    assert.equal(await redirectCache.get(url, adultFingerprint), undefined,
+    assert.equal(await cachedVerdict(redirectCache, url, adultFingerprint), undefined,
         'A candidate overturned by the final malware check never enters the reusable cache');
 }
 console.log('Passed: adult preparation and destination-only caching retain reason kinds');
@@ -840,8 +874,8 @@ for ( const scenario of [ 'completed', 'local-excluded', 'pending-write', 'no-ca
     const url = 'https://simultaneous.example/page';
     const searchA = { id: 'search-a', url, finished: false };
     const searchB = { id: 'search-b', url, finished: false };
-    assert.equal(await replyCache.get(searchA.url, fingerprint), undefined);
-    assert.equal(await replyCache.get(searchB.url, fingerprint), undefined);
+    assert.equal(await cachedVerdict(replyCache, searchA.url, fingerprint), undefined);
+    assert.equal(await cachedVerdict(replyCache, searchB.url, fingerprint), undefined);
     const local = { url, verdict: 'candidate', shopping_signals: false, observed_at: new Date(freshnessTime).toISOString() };
     if ( scenario === 'local-excluded' ) {
         local.verdict = 'exclude';
@@ -861,7 +895,7 @@ for ( const scenario of [ 'completed', 'local-excluded', 'pending-write', 'no-ca
     const context = {
         batchJobs: new Set([ searchB ]),
         currentSettings: { requireSingleDomain: [ 'measured', 'measurement-needed' ].includes(scenario), personalCategories: [] },
-        matchPersonalCategory,
+        matchPersonalCategory, needsCharacteristicChecks,
         cacheFingerprint: fingerprint,
         normalizeShareableURL: canonicalPageURL,
         staleBatchReason: () => enabled ? stale : 'filtering_disabled',
@@ -940,7 +974,7 @@ for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled
     const replyCache = createDecisionCache(storage, { now: () => freshnessTime });
     const url = 'https://queued-local.example/page';
     const searchB = { id: 'search-b', url, finished: false };
-    await replyCache.get(url, fingerprint);
+    await cachedVerdict(replyCache, url, fingerprint);
     assert.equal(replyCache.writeGeneration, 0, 'Reads must not advance write generation');
     let releaseStorage, storageSuspended;
     const suspended = new Promise(resolve => { storageSuspended = resolve; });
@@ -970,7 +1004,7 @@ for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled
         prepared: [ { item: searchB } ], index: 0,
         recheckMalwareResult: result => result,
         currentSettings: { requireSingleDomain: false, personalCategories: [] },
-        matchPersonalCategory, personalDisplayRecord,
+        matchPersonalCategory, personalDisplayRecord, needsCharacteristicChecks,
         normalizeShareableURL: canonicalPageURL,
         staleBatchReason: () => enabled ? stale : 'filtering_disabled',
         decisionCache: {
@@ -1032,7 +1066,7 @@ for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled
         ...(local.verdict === 'candidate' ? { shopping_signals: false } : {}),
     });
     assert.equal(replyCache.writeGeneration, 2, 'Retrying metadata must not queue cache writes');
-    assert.equal(await replyCache.get(`${url}/other`, fingerprint), undefined);
+    assert.equal(await cachedVerdict(replyCache, `${url}/other`, fingerprint), undefined);
     if ( [ 'finished', 'stale', 'disabled' ].includes(scenario) ) {
         assert.equal(finished.length, 0, `Retry must recheck ${scenario} after awaiting metadata`);
         assert.equal(dispatches, 0);

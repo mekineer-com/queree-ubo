@@ -2,6 +2,8 @@ import { domainFromHostname, hostnameFromNetworkURL, hostnameFromURI, originFrom
 import { FilteringContext } from '../../src/js/filtering-context.js';
 import assert from 'node:assert/strict';
 import { communityDomainFromHostname } from '../../src/js/queree/community-domains.js';
+import { needsCharacteristicChecks } from '../../src/js/queree/decision-cache.js';
+import { personalDisplayRecord } from '../../src/js/queree/personal-categories.js';
 import { domainToASCII } from 'node:url';
 import publicSuffixList from '../../src/lib/publicsuffixlist/publicsuffixlist.js';
 import { readFileSync } from 'node:fs';
@@ -108,6 +110,7 @@ function harness(options = {}) {
         '({ net, inspectionRequestFinished });',
     ].join('\n').replace(/^export /gm, ''), {
         FilteringContext, URL, Promise, domainFromHostname, hostnameFromURI,
+        needsCharacteristicChecks, personalDisplayRecord, settings: () => ({ personalCategories: [] }),
         hostnameFromNetworkURL, originFromURI, communityDomainFromHostname,
         Date: class extends Date { static now() { return ++now; } },
         vAPI: api, µBlock: ub, µb: ub, inspectionTabs, inspectionPopups: new Set(),
@@ -137,7 +140,7 @@ function harness(options = {}) {
         clearRecovery() {}, resetScroll() { state.rootResets += 1; }, clearTimeout() {},
         scheduleCompletion() { state.completions += 1; },
         record: (_job, verdict, reasons) => ({ verdict, reasons }),
-        exclusionRecord: (_job, reasons) => ({ verdict: 'exclude', reasons }),
+        exclusionRecord: (_job, reasons) => ({ verdict: 'exclude', reasons: [ ...(_job.exclusionReasons || []), ...reasons ] }),
         finish(target, result) { target.finished = true; state.finishes.push(result); },
         logger: { enabled: false },
         patchLocalRedirectURL: url => url.startsWith('/') ? api.getURL(url) : url,

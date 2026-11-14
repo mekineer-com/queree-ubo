@@ -135,7 +135,7 @@ function fixture(engine = 'Google', previous) {
     };
     const names = [ 'searchEngineAdapter', 'resultAnchor', 'resultContent', 'resultURL', 'resultTitle',
         'reasonApplies', 'excludedBySettings', 'hiddenBySettings', 'searchIdentity', 'nextResultURL', 'nextResultPage',
-        'restorePagination', 'resultCounts', 'needsSingleDomainMeasurement',
+        'restorePagination', 'resultCounts', 'needsCharacteristicMeasurement',
         'loadNextResultPage', 'appendResultPage', 'renderPagination', 'maybeLoadMore', 'collect' ];
     const api = vm.runInNewContext(names.map(helper).join('\n') +
         '\nlet adapter = searchEngineAdapter(location.hostname, location.pathname);' +
@@ -197,7 +197,7 @@ function presentation(f) {
         setTimeout(callback, delay) { timers.set(++id, { callback, at: now + delay }); return id; },
         clearTimeout: timer => timers.delete(timer),
     });
-    const names = [ 'exclusionLabel', 'apply', 'rememberDecision', 'needsSingleDomainMeasurement', 'refreshCharacteristic', 'onMessage',
+    const names = [ 'exclusionLabel', 'apply', 'rememberDecision', 'needsCharacteristicMeasurement', 'refreshCharacteristic', 'onMessage',
         'updateStatus', 'renderProgress', 'stopProgress', 'animateProgress', 'startProgress',
         'updateProgress', 'holdStatusSummary' ];
     const api = vm.runInNewContext(names.map(helper).join('\n') + `;({ ${names.join(', ')} })`, f.state);
@@ -664,14 +664,16 @@ for ( const [ label, decision, settings, expected ] of [
     [ 'accepted', { verdict: 'candidate' }, {}, 1 ],
     [ 'unresolved', { verdict: 'unresolved' }, {}, 0 ],
     [ 'excluded', { verdict: 'exclude', reasons: [ { kind: 'advertising' } ] }, {}, 0 ],
-    [ 'finished advertising shown', { verdict: 'exclude', reasons: [ { kind: 'advertising' } ] }, { excludeAdvertisingSignals: false }, 1 ],
+    [ 'finished advertising shown', { verdict: 'exclude', checks_complete: true, shopping_signals: false, reasons: [ { kind: 'advertising' } ] }, { excludeAdvertisingSignals: false }, 1 ],
     [ 'tracking hidden', { verdict: 'exclude', reasons: [ { kind: 'cross_site_tracking' } ] }, {}, 0 ],
-    [ 'finished tracking shown', { verdict: 'exclude', reasons: [ { kind: 'cross_site_tracking' } ] }, { excludeCrossSiteTracking: false }, 1 ],
+    [ 'finished tracking shown', { verdict: 'exclude', checks_complete: true, shopping_signals: false, reasons: [ { kind: 'cross_site_tracking' } ] }, { excludeCrossSiteTracking: false }, 1 ],
+    [ 'fresh incomplete tracking does not reach target', { verdict: 'exclude', reasons: [ { kind: 'cross_site_tracking' } ] }, { excludeCrossSiteTracking: false }, 0 ],
+    [ 'cached tracking awaits remaining checks', { verdict: 'exclude', cached: true, reasons: [ { kind: 'cross_site_tracking' } ] }, { excludeCrossSiteTracking: false }, 0 ],
     [ 'waived tracking with ads still hidden', { verdict: 'exclude', reasons: [ { kind: 'cross_site_tracking' }, { kind: 'advertising' } ] }, { excludeCrossSiteTracking: false }, 0 ],
     [ 'waived ads with tracking still hidden', { verdict: 'exclude', reasons: [ { kind: 'advertising' }, { kind: 'cross_site_tracking' } ] }, { excludeAdvertisingSignals: false }, 0 ],
     [ 'personal overrides tracking', { verdict: 'exclude', reasons: [ { kind: 'cross_site_tracking' } ], personal_category: { enabled: true } }, {}, 1 ],
     [ 'personal hides waived tracking', { verdict: 'exclude', reasons: [ { kind: 'cross_site_tracking' } ], personal_category: { enabled: false } }, { excludeCrossSiteTracking: false }, 0 ],
-    [ 'finished shopping shown', { verdict: 'exclude', shopping_signals: true, reasons: [ { kind: 'commercial_store' } ] }, { excludeShoppingSignals: false }, 1 ],
+    [ 'finished shopping shown', { verdict: 'exclude', checks_complete: true, shopping_signals: true, reasons: [ { kind: 'commercial_store' } ] }, { excludeShoppingSignals: false }, 1 ],
     [ 'waived ads with shopping still hidden', { verdict: 'exclude', shopping_signals: true, reasons: [ { kind: 'advertising' } ] }, { excludeAdvertisingSignals: false }, 0 ],
     [ 'waived ads with another exclusion', { verdict: 'exclude', reasons: [ { kind: 'advertising' }, { kind: 'scam' } ] }, { excludeAdvertisingSignals: false }, 0 ],
     [ 'shopping observation', { verdict: 'candidate', shopping_signals: true }, {}, 0 ],
@@ -694,6 +696,12 @@ for ( const [ label, decision, settings, expected ] of [
         f.state.recorded.set('https://personal.example/gone', { verdict: 'candidate' });
         Object.assign(f.state, settings, { excludedVisible: true });
         assert.equal(f.api.resultCounts().retained, expected);
+        if ( label === 'cached tracking awaits remaining checks' ) {
+            assert.equal(f.api.resultCounts().pending, 1, 'Duplicate URLs count as one pending reinspection');
+        }
+        if ( label === 'fresh incomplete tracking does not reach target' ) {
+            assert.equal(f.api.resultCounts().pending, 0, 'A timed-out fresh inspection stays incomplete, not pending forever');
+        }
     });
 }
 
@@ -830,7 +838,8 @@ for ( const characteristic of [ 'requireSingleDomain', 'excludeCrossSiteTracking
         if ( characteristic === 'excludeCrossSiteTracking' ) {
             f.state.excludeCrossSiteTracking = false;
             f.state.recorded.set('https://personal.example/first', {
-                verdict: 'exclude', reasons: [ { kind: 'cross_site_tracking' } ],
+                verdict: 'exclude', checks_complete: true, shopping_signals: false,
+                reasons: [ { kind: 'cross_site_tracking' } ],
             });
         }
         for ( let i = 1; i < 10; i++ ) {

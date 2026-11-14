@@ -24,6 +24,7 @@ import commerceFingerprints, { commerceFingerprintsSHA256 } from './vendor/comme
 import {
     createDecisionCache,
     decisionPolicyFingerprint,
+    needsCharacteristicChecks,
     sharedDecisionCompatibility,
     withoutTextDirective,
 } from './decision-cache.js';
@@ -198,6 +199,9 @@ function settings() {
     return {
         enabled: µb.userSettings.quereeEnabled === true,
         requireSingleDomain: µb.userSettings.quereeRequireSingleDomain === true,
+        excludeAdvertisingSignals: µb.userSettings.quereeExcludeAdvertisingSignals === true,
+        excludeCrossSiteTracking: µb.userSettings.quereeExcludeCrossSiteTracking === true,
+        excludeShoppingSignals: µb.userSettings.quereeExcludeShoppingSignals === true,
         cleanHistory: µb.userSettings.quereeCleanHistory === true,
         personalCategories: µb.userSettings.quereePersonalCategories,
         sourceControls: {
@@ -278,18 +282,26 @@ async function loadEngine() {
 }
 
 function record(job, verdict, reasons = []) {
+    const known = job.exclusionReasons || [];
+    // A failed display check cannot undo an observed index exclusion.
+    const incomplete = verdict === 'unresolved' && known.length !== 0 && job.cancelled !== true;
+    const finalURL = incomplete ? job.observedURL || (job.destinationURL === job.url.split('#', 1)[0]
+        ? job.url : job.destinationURL) : job.observedURL;
     return {
         schema: 1,
         id: job.id,
-        url: job.observedURL || job.url,
+        url: finalURL || job.url,
         original_url: job.url,
-        final_url: job.observedURL,
+        final_url: finalURL,
         result_title: job.result_title,
         result_description: job.result_description,
         contribution_epoch: job.localConnection ? undefined : job.contributionEpoch,
         shared_compatibility: job.sharedCompatibility,
-        verdict,
-        reasons,
+        verdict: incomplete ? 'exclude' : verdict,
+        reasons: incomplete ? known : verdict === 'unresolved' ? reasons
+            : [ ...known, ...reasons.filter(reason => known.some(item => item.kind === reason.kind) === false) ],
+        ...(incomplete ? { inspection_error: reasons[0] } : {}),
+        checks_complete: false,
         profile: job.profile,
         deterministic_profile: deterministicProfile,
         ...(job.shoppingEvidence !== undefined
@@ -324,9 +336,9 @@ async function candidateRecord(job, navigationId, url) {
     const recovery = job.recovery;
     let document;
     let documentError;
-    if ( job.captureDocument === true && job.localConnection ) {
+    if ( job.captureDocument === true && !job.exclusionReasons?.length && job.localConnection ) {
         documentError = 'Local-network page not captured';
-    } else if ( job.captureDocument === true ) {
+    } else if ( job.captureDocument === true && !job.exclusionReasons?.length ) {
         try {
             [ document ] = await browser.tabs.executeScript(job.tabId, {
                 file: '/js/queree/document-capture.js',
@@ -367,7 +379,8 @@ async function candidateRecord(job, navigationId, url) {
     ) {
         return record(job, 'unresolved', [ { kind: 'stale_observation' } ]);
     }
-    const result = record(job, 'candidate');
+    const result = record(job, job.exclusionReasons?.length ? 'exclude' : 'candidate');
+    result.checks_complete = true;
     result.shopping_signals = job.shoppingSignals === true;
     result.url = result.final_url = withoutTextDirective(tab.url);
     const hostname = new URL(tab.url).hostname;
@@ -797,8 +810,7 @@ async function completed(job, navigationId) {
         job.shoppingSignals = commerce.shopping_signals;
         job.shoppingEvidence = commerce.shopping_evidence;
         if ( commerce.reasons.length !== 0 ) {
-            finish(job, record(job, 'exclude', commerce.reasons));
-            return;
+            rememberExclusion(job, commerce.reasons);
         }
     } else if ( commerce !== undefined ) {
         finish(job, record(job, 'unresolved', [ commerce ]));
@@ -1134,6 +1146,10 @@ async function prepareProfile(promise, deadline) {
     }
 }
 
+// The deterministic profile is fixed for this controller's lifetime.
+let cacheFingerprintPromise;
+let sharedCompatibilityPromise;
+
 async function inspectBatch(sourceTab, allItems, batchId, source, currentSettings) {
     const sourceTabId = sourceTab.id;
     const sourceGeneration = source.generation;
@@ -1147,7 +1163,8 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             return 'profile_updated';
         }
     };
-    const cacheFingerprint = await decisionPolicyFingerprint(deterministicProfile);
+    const cacheFingerprint = await (cacheFingerprintPromise ??=
+        decisionPolicyFingerprint(deterministicProfile));
     let completed = 0;
     const report = result => {
         completed += 1;
@@ -1163,6 +1180,9 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
                 reasons: result.reasons,
                 single_domain: result.single_domain,
                 shopping_signals: result.shopping_signals,
+                checks_complete: result.checks_complete,
+                inspection_error: result.inspection_error,
+                cached: result.cached,
                 personal_category: personalDisplayRecord(result, currentSettings.personalCategories).personal_category,
             },
         }).catch(( ) => { });
@@ -1186,10 +1206,9 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         // A saved category-only hide is not an inspection of a personally shown page.
         if ( personal?.enabled && observation?.verdict === 'exclude' &&
             observation.reasons?.every(reason => reason.kind === 'source_category') ) { return; }
-        if ( observation?.verdict === 'exclude' ||
-            (typeof observation?.shopping_signals === 'boolean' &&
-                (personal?.enabled === true || currentSettings.requireSingleDomain === false ||
-                    typeof observation.single_domain === 'boolean')) ) {
+        if ( (observation?.verdict === 'exclude' ||
+            (observation?.verdict === 'candidate' && typeof observation.shopping_signals === 'boolean')) &&
+            needsCharacteristicChecks({ ...observation, personal_category: personal }, currentSettings) === false ) {
             if ( personal === undefined ) {
                 await loadDomainIndex();
                 const source = sourceDecision(item.url, currentSettings.sourceControls);
@@ -1229,7 +1248,8 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
     if ( staleReason !== undefined ) {
         return merge(items.map(item => unavailable(item, staleReason)));
     }
-    const sharedCompatibility = await sharedDecisionCompatibility(deterministicProfile);
+    const sharedCompatibility = await (sharedCompatibilityPromise ??=
+        sharedDecisionCompatibility(deterministicProfile));
     const setupStaleReason = staleBatchReason();
     if ( setupStaleReason !== undefined ) {
         return merge(items.map(item => unavailable(item, setupStaleReason)));
@@ -1267,7 +1287,11 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         const reasons = deterministicExclusionReasons(item.url);
         if ( reasons.length !== 0 ) {
             const decision = record(categorizedItem, 'exclude', reasons);
-            return { decision, cacheDecision: true };
+            if ( needsCharacteristicChecks(personalDisplayRecord(decision, currentSettings.personalCategories),
+                currentSettings) === false ) {
+                return { decision, cacheDecision: true };
+            }
+            categorizedItem.exclusionReasons = reasons;
         }
         return { item: categorizedItem };
     }));
@@ -1290,7 +1314,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             return { decision: unavailable(entry.item, 'malware_profile_unavailable', malwareFailure) };
         }
         try {
-            const decision = malwareDecision(entry.item);
+            const decision = entry.item.exclusionReasons?.length ? undefined : malwareDecision(entry.item);
             return decision === undefined ? entry : { decision };
         } catch (reason) {
             return { decision: unavailable(entry.item, 'malware_profile_unavailable', String(reason)) };
@@ -1335,12 +1359,10 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             if ( matchPersonalCategory(job.url, currentSettings.personalCategories)?.enabled &&
                 observation.verdict === 'exclude' &&
                 observation.reasons?.every(reason => reason.kind === 'source_category') ) { continue; }
-            if ( observation.verdict === 'candidate' && (
-                typeof observation.shopping_signals !== 'boolean' ||
-                (matchPersonalCategory(job.url, currentSettings.personalCategories)?.enabled !== true &&
-                    currentSettings.requireSingleDomain &&
-                    typeof observation.single_domain !== 'boolean')
-            ) ) { continue; }
+            if ( (observation.verdict === 'candidate' && typeof observation.shopping_signals !== 'boolean') ||
+                needsCharacteristicChecks({ ...observation,
+                    personal_category: matchPersonalCategory(job.url, currentSettings.personalCategories),
+                }, currentSettings) ) { continue; }
             const wasPaused = dispatchPaused;
             dispatchPaused = true;
             try {
@@ -1444,7 +1466,7 @@ export function filterInspectionPopup(sourceTabId, tabId, url) {
         if ( tracking.result === 1 ) {
             const reasons = [ trackingReason(details, tracking) ];
             if ( match.result === 1 ) { reasons.push(advertisingReason(details, match)); }
-            finish(job, exclusionRecord(job, reasons));
+            observeExclusion(job, reasons);
             return;
         }
         if ( match.result === 1 ) { cancelAdvertisingRequest(job, details, match); }
@@ -1499,6 +1521,27 @@ function trackingReason(fctxt, match, url = fctxt.url) {
 
 function malwareReason(url, match, type = 'main_frame') {
     return { kind: 'malware', rule: match.raw, request_url: url, request_type: type };
+}
+
+function rememberExclusion(job, reasons) {
+    job.exclusionReasons ??= [];
+    for ( const reason of reasons ) {
+        if ( job.exclusionReasons.some(item => item.kind === reason.kind) ) { continue; }
+        job.exclusionReasons.push(reason);
+    }
+}
+
+function observeExclusion(job, reasons) {
+    rememberExclusion(job, reasons);
+    const decision = exclusionRecord(job, []);
+    const currentSettings = settings();
+    // A canceled document cannot finish its other checks; do not wait for its failure timer.
+    const rootBlocked = reasons.some(reason => reason.request_type === 'main_frame');
+    if ( rootBlocked === false &&
+        needsCharacteristicChecks(personalDisplayRecord(decision, currentSettings.personalCategories),
+            currentSettings) ) { return false; }
+    finish(job, decision);
+    return true;
 }
 
 function malwareDecision(item, url = item.url) {
@@ -1562,7 +1605,8 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
     }
     try {
         const url = replay ? details.url : fctxt.url;
-        const match = matchMalwareRequest({ ...contextDetails(fctxt), url });
+        const match = job.exclusionReasons?.length ? { result: 0 }
+            : matchMalwareRequest({ ...contextDetails(fctxt), url });
         if ( match.result === 1 ) {
             if ( current ) {
                 finish(job, exclusionRecord(job, [ malwareReason(url, match, fctxt.type) ]));
@@ -1602,7 +1646,7 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
             const url = replay ? details.url : fctxt.url;
             const reasons = [ trackingReason(fctxt, tracking, url) ];
             if ( match?.result === 1 ) { reasons.push(advertisingReason(fctxt, match, url)); }
-            finish(job, exclusionRecord(job, reasons));
+            observeExclusion(job, reasons);
         }
         return { cancel: true };
     }
@@ -1632,7 +1676,8 @@ export function filterInspectionHeaders(
         fctxt.type === 'websocket' || job.requests.has(requestId)
     );
     try {
-        const match = matchMalwareHeaders(contextDetails(fctxt), responseHeaders, requestHeaders);
+        const match = job.exclusionReasons?.length ? { result: 0 }
+            : matchMalwareHeaders(contextDetails(fctxt), responseHeaders, requestHeaders);
         if ( match.result === 1 ) {
             if ( current ) {
                 finish(job, exclusionRecord(job, [ malwareReason(fctxt.url, match, fctxt.type) ]));
@@ -1726,6 +1771,7 @@ function resetDestination(job, url) {
     job.rootHeaders = {};
     job.shoppingSignals = undefined;
     job.shoppingEvidence = undefined;
+    job.exclusionReasons = undefined;
     job.xRobotsTags = [];
     job.setCookies = [];
     job.statusCode = undefined;
@@ -1751,8 +1797,7 @@ function finishKnownDestination(job, url) {
             matchPersonalCategory(job.url, settings().personalCategories)?.enabled !== true ? source.reasons
             : deterministicExclusionReasons(url);
     if ( reasons.length === 0 ) { return false; }
-    finish(job, exclusionRecord(job, reasons));
-    return true;
+    return observeExclusion(job, reasons);
 }
 
 function requestFromDestination(job, fctxt, details) {
@@ -1776,7 +1821,7 @@ function requestFromDestination(job, fctxt, details) {
 }
 
 function cancelAdvertisingRequest(job, fctxt, match, url = fctxt.url) {
-    finish(job, exclusionRecord(job, [ advertisingReason(fctxt, match, url) ]));
+    observeExclusion(job, [ advertisingReason(fctxt, match, url) ]);
     return { cancel: true };
 }
 
@@ -1871,9 +1916,7 @@ function releaseIdleProfile() {
     }
     if ( settings().enabled === false ) {
         pendingProfileUpdate = undefined;
-        resetMalwareEngine();
-        resetTrackingEngine();
-        resetProfile('filtering_disabled');
+        // The settings handler already canceled loads and released the engines.
         return;
     }
     if ( profileRefresh !== undefined || pendingProfileUpdate === undefined ) { return; }

@@ -326,11 +326,12 @@
             if ( url === undefined ) { continue; }
             const decision = recorded.get(url.href);
             if ( decision === undefined ||
-                (needsSingleDomainMeasurement(decision) && decision.cached === true) ) {
+                (needsCharacteristicMeasurement(decision) && decision.cached === true) ) {
                 pending.add(url.href);
                 continue;
             }
-            if ( decision.verdict === 'unresolved' || hiddenBySettings(decision) ) { continue; }
+            if ( decision.verdict === 'unresolved' ||
+                needsCharacteristicMeasurement(decision) || hiddenBySettings(decision) ) { continue; }
             retained.add(url.href);
         }
         return { retained: retained.size, pending: pending.size };
@@ -1045,7 +1046,8 @@
         }
         // Keep status in the title's orientation when result wrappers are transformed.
         const existing = item.heading.querySelector('.queree-unresolved, .queree-characteristic');
-        const incomplete = verdict === 'unresolved';
+        const missingChecks = verdict === 'exclude' && needsCharacteristicMeasurement(decision);
+        const incomplete = verdict === 'unresolved' || missingChecks;
         const observedExclusion = excluded === false && verdict === 'exclude';
         if ( incomplete === false && characteristicMismatch === false && observedExclusion === false ) {
             existing?.remove();
@@ -1056,13 +1058,15 @@
             ? 'queree-unresolved' : 'queree-characteristic';
         const reason = decision?.reasons?.[0];
         label.dataset.reason = reason?.kind || 'unresolved';
-        label.title = reason?.detail || '';
-        const text = observedExclusion ? exclusionLabel(decision, false, item, true)
-            : reason?.kind === 'private_tab_needed' ? 'Private inspection tab needed'
-                : reason?.kind === 'firefox_restricted' ? 'Firefox does not allow inspection'
-                    : characteristicMismatch
-                        ? exclusionLabel(decision, true, item)
-                        : 'Quer.ee could not inspect this result';
+        label.title = decision?.inspection_error?.detail || reason?.detail || '';
+        const text = missingChecks
+            ? `${exclusionLabel(decision, false, item, true)}; remaining checks ${decision.cached ? 'pending' : 'incomplete'}`
+            : observedExclusion ? exclusionLabel(decision, false, item, true)
+                : reason?.kind === 'private_tab_needed' ? 'Private inspection tab needed'
+                    : reason?.kind === 'firefox_restricted' ? 'Firefox does not allow inspection'
+                        : characteristicMismatch
+                            ? exclusionLabel(decision, true, item)
+                            : 'Quer.ee could not inspect this result';
         if ( label.textContent !== text ) { label.textContent = text; }
         if ( existing === null ) { item.heading.append(label); }
     }
@@ -1073,6 +1077,13 @@
             processed.delete(item.anchor);
             rescan = true;
             return false;
+        }
+        if ( needsCharacteristicMeasurement(decision) && (decision.cached === true ||
+            (item.inspectionSettingsGeneration !== undefined &&
+                item.inspectionSettingsGeneration !== settingsGeneration)) ) {
+            decision = { ...decision, cached: true };
+            processed.delete(item.anchor);
+            rescan = true;
         }
         const previous = recorded.get(item.url);
         recorded.set(item.url, decision);
@@ -1085,9 +1096,16 @@
             ));
     }
 
-    function needsSingleDomainMeasurement(decision) {
-        return requireSingleDomain && decision?.personal_category === undefined &&
-            decision?.verdict === 'candidate' && typeof decision.single_domain !== 'boolean';
+    function needsCharacteristicMeasurement(decision) {
+        if ( decision?.personal_category !== undefined ||
+            (decision?.verdict !== 'candidate' && decision?.verdict !== 'exclude') ||
+            excludedBySettings(decision) ||
+            (excludeShoppingSignals && decision.shopping_signals === true) ||
+            (requireSingleDomain && decision.single_domain === false) ) { return false; }
+        return (decision.verdict === 'exclude' && (
+            (decision.checks_complete !== true && (excludeAdvertisingSignals || excludeCrossSiteTracking)) ||
+            (excludeShoppingSignals && typeof decision.shopping_signals !== 'boolean'))) ||
+            (requireSingleDomain && typeof decision.single_domain !== 'boolean');
     }
 
     async function refreshCharacteristic(remeasure = true) {
@@ -1095,10 +1113,10 @@
         for ( const node of document.querySelectorAll('.queree-unresolved, .queree-characteristic') ) {
             node.remove();
         }
-        if ( requireSingleDomain && remeasure ) {
+        if ( remeasure ) {
             for ( const [ url, decision ] of recorded ) {
-                if ( needsSingleDomainMeasurement(decision) ) {
-                    // Keep the observation hidden while requesting its missing measurement.
+                if ( needsCharacteristicMeasurement(decision) ) {
+                    // Request missing checks without changing the known index exclusion.
                     recorded.set(url, { ...decision, cached: true });
                 }
             }
@@ -1107,7 +1125,7 @@
         const pendingSelectors = [];
         for ( const item of collect() ) {
             const decision = recorded.get(item.url);
-            if ( decision === undefined || (needsSingleDomainMeasurement(decision) && decision.cached === true) ) {
+            if ( decision === undefined || (needsCharacteristicMeasurement(decision) && decision.cached === true) ) {
                 processed.delete(item.anchor);
             }
             apply(item, decision, pendingSelectors);
@@ -1205,7 +1223,7 @@
             const inspecting = new Set(Array.from(activeItems.values(), item => item.url));
             for ( const item of items ) {
                 const decision = recorded.get(item.url);
-                if ( decision === undefined || (needsSingleDomainMeasurement(decision) && decision.cached === true) ) {
+                if ( decision === undefined || (needsCharacteristicMeasurement(decision) && decision.cached === true) ) {
                     if ( inspecting.has(item.url) ) {
                         processed.delete(item.anchor);
                         rescan = true;
@@ -1215,7 +1233,10 @@
                 }
                 apply(item, decision, pendingSelectors);
             }
-            for ( const item of freshItems ) { activeItems.set(item.id, item); }
+            for ( const item of freshItems ) {
+                item.inspectionSettingsGeneration = settingsGeneration;
+                activeItems.set(item.id, item);
+            }
             await addExclusionSelectors(pendingSelectors);
             if ( enabled === false || generation !== scanGeneration ) { return; }
             if ( freshItems.length === 0 ) { return; }
