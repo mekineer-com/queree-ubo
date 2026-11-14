@@ -1050,15 +1050,17 @@ console.log('Passed: background startup/pump storage failures are bounded, logge
 }
 console.log('Passed: invalid batch acknowledgments increment persisted/pane discard counts exactly once per rejected entry.');
 
-for ( const status of [ 401, 429, 503 ] ) {
+for ( const [ status, error ] of [
+    [ 401, 'authentication' ], [ 429, 'quota_exhausted' ],
+    [ 503, 'inbox_full' ], [ 503, 'database_busy' ],
+] ) {
     const third = { ...secondExclusion, id: 'partial-waiting', url: 'https://waiting.example/new',
         result: { url: 'https://waiting.example/new' },
         decision: { ...secondExclusion.decision, final_url: 'https://waiting.example/new' },
     };
     const fixture = createRuntime({ outbox: [ firstExclusion, secondExclusion, third ] });
     fixture.status = status;
-    fixture.body = { schema: 2,
-        error: status === 401 ? 'authentication' : status === 429 ? 'quota_exhausted' : 'inbox_full',
+    fixture.body = { schema: 2, error,
         results: [ { index: 0, status: 'acknowledged' }, { index: 1, status: 'invalid' } ],
     };
     await fixture.api.setContributionConsent(true);
