@@ -115,11 +115,14 @@ for ( const [ category, sources ] of Object.entries(data.categories) ) {
         );
     }
 }
-const { promotionSources } = await import(pathToFileURL(
+const { affiliateLinkSources, promotionSources } = await import(pathToFileURL(
     resolve(root, 'src/js/queree/vendor/website-lists.js')
 ).href);
 for ( const source of promotionSources ) {
     console.log(`URL data: ${source.name} | ${source.license} | sha256:${source.sha256} | ${source.source}`);
+}
+for ( const source of affiliateLinkSources ) {
+    console.log(`Link data: ${source.name} | ${source.license} | sha256:${source.sha256} | ${source.source}`);
 }
 console.log('URL matcher: @ublacklist/match-pattern 2.0.0 | MIT | sha256:' +
     createHash('sha256').update(readFileSync(resolve(root,
