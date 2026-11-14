@@ -133,6 +133,8 @@ if ( await extractExited !== 0 || counts === undefined || domains.size === 0 ) {
 }
 const inputSHA256 = counts.input_sha256;
 delete counts.input_sha256;
+const websiteErrata = counts.website_errata;
+delete counts.website_errata;
 
 const statusSources = [];
 for ( let region = 1; region <= 4; region++ ) {
@@ -179,7 +181,8 @@ await withStagedOutputs([ outputPath ], async ([ path ]) => {
         snapshot_year: Number(yearArgument),
         minimum_tax_year: minimumYear,
         profile_address_source: profileAddressSource,
-        rule: 'latest 990-N/990/990-EZ by period and filing time; nonterminated; current BMF subsection=03/status=01; exclusive noncommercial website host',
+        website_errata: websiteErrata,
+        rule: 'latest 990-N/990/990-EZ by period and filing time; nonterminated; current BMF subsection=03/status=01; dated EIN/declaration-specific website errata; exclusive noncommercial website host',
         counts,
         excluded,
         domains: sortedDomains,
@@ -191,4 +194,4 @@ await withStagedOutputs([ outputPath ], async ([ path ]) => {
         '/* Generated from official charity-register website fields. */\n\n' +
         `export default ${JSON.stringify(data)};\n`);
 });
-console.log(`Wrote ${domains.size} IRS public-interest domains to ${outputPath}: ${JSON.stringify(excluded)}`);
+console.log(`Wrote ${domains.size} IRS public-interest domains to ${outputPath}: ${JSON.stringify(excluded)}; ${websiteErrata.applied.length} website errata applied`);

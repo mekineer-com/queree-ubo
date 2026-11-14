@@ -3,6 +3,7 @@
 import csv
 from collections import namedtuple
 from datetime import date, datetime, timezone
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -41,6 +42,10 @@ if not active:
 
 Declaration = namedtuple('Declaration', 'period submitted website final had_website')
 latest = {}
+errata_path = Path(__file__).with_name('queree-irs-website-errata.json')
+errata_bytes = errata_path.read_bytes()
+website_errata = json.loads(errata_bytes)
+applied_errata = []
 
 
 def qualifies(ein, year):
@@ -63,7 +68,16 @@ def emit(ein, record):
     elif not record.website:
         counts['missing_website'] += 1
     else:
-        print(json.dumps([ein, record.website]))
+        website = record.website
+        # Correct only the selected declaration; never revive a blank/final filing.
+        for erratum in website_errata:
+            if (ein == erratum['ein']
+                    and record.period.isoformat() == erratum['tax_period_end']
+                    and record.submitted == datetime.fromisoformat(erratum['submitted_at']).timestamp()
+                    and website == erratum['reported_website']):
+                website = erratum['corrected_website']
+                applied_errata.append(erratum)
+        print(json.dumps([ein, website]))
 
 
 required = {'ORG_EIN', 'TAX_YEAR', 'TAX_PERIOD_END_DATE', 'RETURN_TIME_STAMP',
@@ -136,4 +150,8 @@ del seen, active
 while latest:
     ein, record = latest.popitem()
     emit(ein, record)
-print(json.dumps({**counts, "input_sha256": hashes}))
+print(json.dumps({**counts, "input_sha256": hashes, "website_errata": {
+    "source": f"tools/{errata_path.name}",
+    "sha256": hashlib.sha256(errata_bytes).hexdigest(),
+    "applied": applied_errata,
+}}))

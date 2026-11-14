@@ -139,6 +139,57 @@ try {
     assert.equal(combined.minimum_tax_year, 2023);
     assert.match(combined.license, /ODC-By-1.0/);
 
+    const errataBytes = readFileSync('tools/queree-irs-website-errata.json');
+    const errata = JSON.parse(errataBytes);
+    assert.deepEqual(combined.website_errata, {
+        source: 'tools/queree-irs-website-errata.json', sha256: sha256(errataBytes), applied: [],
+    });
+    const bmfBeforeErratum = readFileSync(join(work, 'eo4.csv'));
+    const returnsBeforeErratum = readFileSync(join(work, 'nccs-header-2024.csv'));
+    appendFileSync(join(work, 'eo4.csv'),
+        '450368330,Foundation fixture,03,01\n450310462,Independent fixture,03,01\n450368331,Unrelated fixture,03,01\n');
+    const declaration = [ '450368330', '2024', '2024-12-31', '2025-11-07T14:23:51-06:00', 'WWW.ALTRU.COM', '' ];
+    const controls = [
+        [ '450310462', '2024', '2024-12-31', '2025-10-29T13:45:13-05:00', 'WWW.ALTRU.ORG', '' ],
+        [ '450368331', ...declaration.slice(1) ],
+    ];
+    const generateErratum = declarations => {
+        writeFileSync(join(work, 'nccs-header-2024.csv'), returnsBeforeErratum +
+            [ ...controls, ...declarations ].map(row => row.join(',')).join('\n') + '\n');
+        generate();
+        return JSON.parse(readFileSync(output, 'utf8').split('export default ')[1].trim().slice(0, -1))
+            .find(source => source.name === 'irs_charities');
+    };
+    const corrected = generateErratum([ declaration ]);
+    assert.deepEqual(corrected.items_by_domain['altru.org'], [ '450310462', '450368330' ]);
+    assert.deepEqual(corrected.items_by_domain['altru.com'], [ '450368331' ],
+        'A declaration erratum must not become a blanket host exception');
+    assert.deepEqual(corrected.website_errata.applied, errata);
+    assert.equal(corrected.website_errata.applied[0].corrected_at, '2026-11-14');
+    assert.equal(corrected.return_sources[1].sha256,
+        sha256(readFileSync(join(work, 'nccs-header-2024.csv'))), 'Hash raw declared bytes, not corrected text');
+    assert.equal(corrected.sha256, combined.sha256);
+    assert.equal(corrected.retrieved_at, combined.retrieved_at, 'Correction date is not source retrieval date');
+    for ( const [ name, declarations ] of [
+        [ 'different EIN', [ [ '450368331', ...declaration.slice(1) ] ] ],
+        [ 'different period', [ declaration.with(2, '2024-11-30') ] ],
+        [ 'different filing time', [ declaration.with(3, '2025-11-07T14:23:52-06:00') ] ],
+        [ 'different reported address', [ declaration.with(4, 'https://different.example.org') ] ],
+        [ 'final filing', [ declaration.with(5, 'X') ] ],
+        [ 'newer blank filing', [ declaration, declaration.with(3, '2025-11-08T14:23:51-06:00').with(4, '') ] ],
+        [ 'newer final filing', [ declaration, declaration.with(3, '2025-11-08T14:23:51-06:00').with(5, 'X') ] ],
+        [ 'contradictory equal-time filing', [ declaration, declaration.with(4, 'https://different.example.org') ] ],
+    ] ) {
+        const unchanged = generateErratum(declarations);
+        assert.deepEqual(unchanged.website_errata.applied, [], name);
+        assert.deepEqual(unchanged.items_by_domain['altru.org'], [ '450310462' ], name);
+    }
+    writeFileSync(join(work, 'eo4.csv'), bmfBeforeErratum);
+    writeFileSync(join(work, 'nccs-header-2024.csv'), returnsBeforeErratum);
+    generate();
+    assert.equal(readFileSync(output, 'utf8'), combinedText, 'Removing the test declaration restores identical output');
+    console.log('Passed: dated EIN/declaration erratum preserves independent claims, raw provenance and latest-filing rules');
+
     for ( const [ name, badRows ] of [
         [ 'eo4.csv', [ '"unterminated', '000000024,Short,03\n', '000000024,Extra,03,01,extra\n' ] ],
         [ 'nccs-header-2024.csv', [ '"unterminated', '000000001,2025\n', fullRows[0].join(',') + ',extra\n' ] ],

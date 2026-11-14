@@ -192,6 +192,13 @@ preserved. The importer requires Python's standard library,
 not a browser or an additional runtime matcher. Regenerate the server taxonomy
 from the committed extension source afterward, following the server README.
 
+`tools/queree-irs-website-errata.json` records dated corrections to exact
+EIN/period/filing-time/reported-website declarations, applied only after the
+latest declaration is selected. Generated `website_errata` metadata retains the
+errata file hash and applied entries, separately from unchanged raw-input hashes
+and the original retrieval day. These are source corrections, not runtime host
+exceptions. The Altru correction preserves the independent `altru.org` claim.
+
 ## Licensing
 
 The extension is GPLv3; see `LICENSE.txt`. Dataset and derived-code attribution
