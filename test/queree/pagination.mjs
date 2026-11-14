@@ -37,8 +37,8 @@ function element(tag, text = '') {
                 return tag === 'h2' && this.closest('li.b_algo') !== null;
             }
             if ( selector === '#b_results > li.b_algo' ) { selector = 'li.b_algo'; }
-            if ( selector === '.newscard a.title' ) {
-                return this.matches('a.title') && this.closest('.newscard') !== null;
+            if ( selector === '.news-card a.title' ) {
+                return this.matches('a.title') && this.closest('.news-card') !== null;
             }
             if ( selector === '.b_caption p' ) {
                 return tag === 'p' && this.closest('.b_caption') !== null;
@@ -96,9 +96,9 @@ function fixture(engine = 'Google', previous) {
     const location = new URL(previous?.state.location.href || `https://www.${bing ? 'bing' : 'google'}.com/${news ? 'news/' : ''}search?q=pond`);
     const body = previous?.body || element('body');
     const panelRoot = previous?.panelRoot || element('div');
-    panelRoot.id = news ? 'coreid' : bing ? 'b_content' : 'search';
+    panelRoot.id = news ? 'contentid' : bing ? 'b_content' : 'search';
     const root = previous?.root || element(bing && !news ? 'ol' : 'div');
-    root.id = news ? 'coreresults' : bing ? 'b_results' : 'rso';
+    root.id = news ? 'algocore' : bing ? 'b_results' : 'rso';
     if ( previous === undefined ) { body.append(panelRoot); panelRoot.append(root); }
     const timers = new Map();
     const frames = [];
@@ -148,15 +148,19 @@ function fixture(engine = 'Google', previous) {
     state.sourceSearchIdentity = api.searchIdentity(location.href, true);
     function result(url, title = 'Search title', description = 'Search description') {
         const row = element(bing && !news ? 'li' : 'div');
-        row.className = news ? 'newscard' : bing ? 'b_algo' : 'MjjYud';
-        const heading = element(news ? 'a' : bing ? 'h2' : 'h3', bing && !news ? '' : title);
+        row.className = news ? 'news-card' : bing ? 'b_algo' : 'MjjYud';
+        const heading = element(news ? 'a' : bing ? 'h2' : 'h3', bing ? '' : title);
         const anchor = news ? heading : element('a', bing ? title : '');
         anchor.href = url;
-        if ( news ) { anchor.className = 'title itemlink'; row.append(anchor); }
+        if ( news ) {
+            anchor.className = 'title itemlink';
+            anchor.append(element('h2', title));
+            row.append(anchor);
+        }
         else if ( bing ) { heading.append(anchor); row.append(heading); }
         else { anchor.append(heading); row.append(anchor); }
-        const caption = element('div', bing ? '' : description);
-        caption.className = news ? 'caption' : bing ? 'b_caption' : 'VwiC3b';
+        const caption = element('div', bing && !news ? '' : description);
+        caption.className = news ? 'snippet' : bing ? 'b_caption' : 'VwiC3b';
         if ( bing && !news ) { caption.append(element('p', description)); }
         row.append(caption);
         root.append(row);
@@ -534,11 +538,11 @@ test('Bing News reuses collection and card copying without matching regular Bing
     const items = f.api.collect();
     assert.deepEqual(Array.from(items, item => item.result_title), [ 'First article', 'Second article' ]);
     assert.equal(items[0].anchor, first.heading, 'The News title is itself the link');
-    assert.equal(items[0].result_description, '', 'Do not substitute publisher metadata for a missing description');
+    assert.equal(items[0].result_description, 'Search description', 'Read the News card snippet');
     const [ selector ] = f.api.adapter.exclusionSelectors([
         f.api.adapter.titlePath('[href="https://news.example/first"]'),
     ]);
-    assert.equal(selector, '.newscard:has(a.title[href="https://news.example/first"])');
+    assert.equal(selector, '.news-card:has(a.title[href="https://news.example/first"])');
     assert.equal(f.api.nextResultPage(), null, 'Do not invent paging when Bing provides no next link');
     f.state.recorded.set(items[0].url, { verdict: 'exclude' });
     f.state.recorded.set(items[1].url, { verdict: 'candidate' });
@@ -1094,7 +1098,7 @@ test('Bing route changes select the matching Web or News adapter', () => {
     const api = lifecycle(f);
     f.state.location.pathname = '/news/search';
     api.onMessage({ what: 'quereeSearchURLChanged' });
-    assert.equal(f.api.adapter.headingSelector, '.newscard a.title');
+    assert.equal(f.api.adapter.headingSelector, '.news-card a.title');
     f.state.location.pathname = '/search';
     api.onMessage({ what: 'quereeSearchURLChanged' });
     assert.equal(f.api.adapter.headingSelector, '#b_results > li.b_algo h2');

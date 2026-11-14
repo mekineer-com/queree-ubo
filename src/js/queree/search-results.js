@@ -95,14 +95,14 @@
             const news = pathname === '/news/search';
             return {
                 name: 'Bing',
-                headingSelector: news ? '.newscard a.title' : '#b_results > li.b_algo h2',
-                panelRoot: news ? '#coreid' : '#b_content',
-                containerSelector: news ? '.newscard' : '#b_results > li.b_algo',
-                resultRoot: news ? '#coreresults' : '#b_results',
+                headingSelector: news ? '.news-card a.title' : '#b_results > li.b_algo h2',
+                panelRoot: news ? '#contentid' : '#b_content',
+                containerSelector: news ? '.news-card' : '#b_results > li.b_algo',
+                resultRoot: news ? '#algocore' : '#b_results',
                 nextSelector: 'a.sb_pagN, a.sb_halfnext, a.sb_fullnpl, a[rel="next"]',
                 offsetParameter: 'first',
                 searchParameters: [ 'q', 'filters', 'qft', 'scope', 'cc', 'setlang', 'mkt', 'adlt' ],
-                descriptionSelector: '.b_caption p',
+                descriptionSelector: news ? '.snippet' : '.b_caption p',
                 stableLinkParameters: [ 'u' ],
                 isRedirectURL: url =>
                     url.hostname === 'www.bing.com' && url.pathname === '/ck/a',
