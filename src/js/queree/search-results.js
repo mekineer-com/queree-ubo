@@ -45,7 +45,6 @@
     let paginationInspected = 0;
     let generation = 0;
     let batchSequence = 0;
-    let restoreGeneration = 0;
     let settingsGeneration = 0;
     let running = false;
     let rescan = false;
@@ -1297,12 +1296,12 @@
                         result_description,
                     })),
                 };
-                let sentAtRestore;
+                let attempts = 0;
                 do {
-                    sentAtRestore = restoreGeneration;
+                    attempts += 1;
                     decisions = await vAPI.messaging.send('queree', request);
                 } while (
-                    decisions === undefined && sentAtRestore !== restoreGeneration &&
+                    decisions === undefined && attempts < 2 &&
                     enabled && generation === scanGeneration
                 );
             } catch (reason) {
@@ -1456,7 +1455,6 @@
 
     async function onPageShow(event) {
         if ( event.persisted !== true ) { return; }
-        restoreGeneration += 1;
         // Cached pages can retain a port whose background reply was lost.
         vAPI.messaging.destroyPort();
         await refreshSettings();

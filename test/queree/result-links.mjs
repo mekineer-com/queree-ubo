@@ -1,4 +1,5 @@
 import { communityDomainFromHostname, communityDomains } from '../../src/js/queree/community-domains.js';
+import { contributionObservation, normalizeShareableURL } from '../../src/js/queree/contribution-core.js';
 import {
     domainIndexData,
     listedDomainReasons,
@@ -11,7 +12,6 @@ import { promotionSources, storefrontSources } from '../../src/js/queree/vendor/
 import { Buffer } from 'node:buffer';
 import assert from 'node:assert/strict';
 import commerceFingerprints from '../../src/js/queree/vendor/commerce-fingerprints.js';
-import { contributionObservation, normalizeShareableURL } from '../../src/js/queree/contribution-core.js';
 import { decisionPolicyRevision } from '../../src/js/queree/policy.js';
 import { detect } from '../../src/js/queree/vendor/opentechalyzer/detect/engine.js';
 import { domainFromHostname } from '../../src/js/uri-utils.js';
@@ -1429,6 +1429,10 @@ for ( const reply of [ undefined, [], new Error('Disconnected') ] ) {
     fixture.onMessage({ what: 'quereeInspectionProgress', batchId: request.batchId,
         completed: 1, total: 2, decision: { id: 'finished', verdict: 'candidate' } });
     resolve(reply instanceof Error ? Promise.reject(reply) : reply);
+    if ( reply === undefined ) {
+        await new Promise(resolve => setImmediate(resolve));
+        fixture.replies[1].resolve(undefined);
+    }
     await scanning;
     assert.equal(fixture.context.recorded.get(fixture.items[0].url).verdict, 'candidate');
     assert.equal(fixture.context.recorded.get(fixture.items[1].url).verdict, 'unresolved');
@@ -2198,16 +2202,18 @@ for ( const restoring of [ false, true ] ) {
     recorded.set(items[0].url, { id: 'done', verdict: 'candidate' });
     if ( restoring ) { scanContext.restoreGeneration += 1; }
     settle(undefined); // uBO resolves pending calls this way when a port is lost.
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(requests.length, 2, 'A lost connection retries once without needing page restoration');
+    assert.equal(requests[1], requests[0], 'Reconnect to the original batch rather than create another');
     if ( restoring ) {
-        await new Promise(resolve => setTimeout(resolve, 0));
-        assert.equal(requests.length, 2);
-        assert.equal(requests[1], requests[0], 'Back reattaches the original batch');
         settle(items.map(item => ({ id: item.id, verdict: 'candidate' })));
         await interrupted;
         assert.equal(recorded.size, 2);
         continue;
     }
+    settle(undefined);
     await interrupted;
+    assert.equal(requests.length, 2, 'A persistent failure must not become a retry loop');
     assert.equal(processed.has(items[0].anchor), true);
     assert.equal(processed.has(items[1].anchor), true);
     assert.equal(recorded.get(items[0].url).verdict, 'candidate');
