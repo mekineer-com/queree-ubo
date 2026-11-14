@@ -133,6 +133,31 @@ provenance; refreshing the lock and generated pair needs no controller pin edit.
 
 ## Domain Index
 
+UT1 Shopping/Bank/Press and Dropship retailer inputs are retained unmodified in
+`tools/vendor/website-domains/`, with pinned upstream revisions, paths, byte sizes
+and hashes in `provenance.json`. These build-only inputs are included in the
+source archive, not the XPI. They reproduce today's list membership and ordering;
+shared-host and public-suffix boundaries remain the existing index builders' job.
+
+Verify the raw inputs and reproduce the committed modules without writing:
+
+```sh
+node tools/make-queree-website-domains.mjs
+```
+
+For an update, replace the selected raw files with unmodified upstream bytes and
+update their manifest revisions/URLs, sizes and hashes. Then generate into a
+scratch directory first:
+
+```sh
+node tools/make-queree-website-domains.mjs tools/vendor/website-domains/provenance.json /tmp/queree-domain-update
+```
+
+Review that diff before copying the two modules into `src/js/queree/vendor/`.
+The generator preserves other sources, including DOAJ. Rebuild the index and
+coordinate the server taxonomy as for any classification-data update; never
+replace a raw file's hash merely to silence a failed verification.
+
 The tracked domain-list modules are corresponding source for the compact
 hostname index. Rebuild the binary and metadata after changing those modules or
 their generators:

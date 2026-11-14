@@ -6,6 +6,7 @@ import { domainToASCII, fileURLToPath, pathToFileURL } from 'node:url';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { parseMatchPattern } from '../src/js/queree/vendor/ublacklist/match-pattern.js';
+import { readVerified } from './queree-source-snapshot.mjs';
 import { resolve } from 'node:path';
 import { withStagedOutputs } from './queree-generated-files.mjs';
 
@@ -17,22 +18,6 @@ const outputURL = outputArgument
     ? pathToFileURL(resolve(outputArgument))
     : new URL('../src/js/queree/vendor/website-lists.js', import.meta.url);
 const manifest = JSON.parse(readFileSync(manifestURL, 'utf8'));
-const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
-
-function readVerified(file) {
-    const bytes = readFileSync(new URL(file.file, manifestURL));
-    if ( bytes.length !== file.bytes || sha256(bytes) !== file.sha256 ) {
-        throw new Error(`Source hash/size mismatch: ${file.file}`);
-    }
-    if ( file.git_blob_sha !== undefined ) {
-        const blob = createHash('sha1')
-            .update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
-        if ( blob !== file.git_blob_sha ) {
-            throw new Error(`Source Git blob mismatch: ${file.file}`);
-        }
-    }
-    return bytes;
-}
 
 function canonicalDomain(value) {
     if ( /[\s/\\:@?#%*]/.test(value) ) {
@@ -51,11 +36,11 @@ function canonicalDomain(value) {
 }
 
 function buildSource(source, kind) {
-    if ( source.license_file ) { readVerified(source.license_file); }
+    if ( source.license_file ) { readVerified(source.license_file, manifestURL); }
     const snapshot = createHash('sha256');
     const entries = [];
     for ( const file of source.files ) {
-        const bytes = readVerified(file);
+        const bytes = readVerified(file, manifestURL);
         snapshot.update(bytes);
         for ( const [ index, rawLine ] of bytes.toString('utf8').split(/\r?\n/).entries() ) {
             const line = rawLine.replace(/#.*$/, '').trim();
@@ -109,8 +94,8 @@ function buildSource(source, kind) {
     };
 }
 
-readVerified(manifest.license_file);
-for ( const file of manifest.matcher.files ) { readVerified(file); }
+readVerified(manifest.license_file, manifestURL);
+for ( const file of manifest.matcher.files ) { readVerified(file, manifestURL); }
 const storefrontSources = manifest.storefrontSources.map(source => buildSource(source, 'domains'));
 const affiliateSources = manifest.affiliateSources.map(source => buildSource(source, 'domains'));
 const affiliateLinkSources = manifest.affiliateLinkSources.map(source => buildSource(source, 'domains'));
