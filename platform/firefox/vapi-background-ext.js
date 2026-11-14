@@ -56,6 +56,7 @@ vAPI.Net = class extends vAPI.Net {
         this.dnsWritePtr = 0;       // next write pointer in ring buffer
         this.dnsMaxCount = 512;     // max size of ring buffer
         this.dnsDict = new Map();   // hn to index in ring buffer
+        this.inspectionDNS = new Map();
         this.dnsCacheTTL = 600;     // TTL in seconds
         this.canUncloakCnames = true;
         this.cnameUncloakEnabled = true;
@@ -100,6 +101,7 @@ vAPI.Net = class extends vAPI.Net {
         }
         this.dnsList.fill(null);
         this.dnsDict.clear();
+        this.inspectionDNS.clear();
     }
 
     normalizeDetails(details) {
@@ -167,7 +169,7 @@ vAPI.Net = class extends vAPI.Net {
 
     onBeforeSuspendableRequest(details) {
         const hn = hostnameFromNetworkURL(details.url);
-        const dnsEntry = this.dnsFromCache(hn);
+        let dnsEntry = this.dnsFromCache(hn);
         if ( isResolvedObject(dnsEntry) && dnsEntry.ip ) {
             details.ip = dnsEntry.ip;
         }
@@ -181,18 +183,21 @@ vAPI.Net = class extends vAPI.Net {
                 return r;
             }
         }
+        if ( details.quereeContext !== undefined ) {
+            dnsEntry = this.dnsFromCache(hn, false, true);
+        }
         if ( isResolvedObject(dnsEntry) ) {
             return this.onAfterDNSResolution(hn, details, dnsEntry);
         }
         if ( skipDNS(details.proxyInfo) ) { return; }
         if ( this.dnsShouldResolve(hn, details) === false ) { return; }
         const promise = dnsEntry || this.dnsResolve(hn, details);
-        return promise.then(( ) => this.onAfterDNSResolution(hn, details));
+        return promise.then(entry => this.onAfterDNSResolution(hn, details, entry));
     }
 
     onAfterDNSResolution(hn, details, dnsEntry) {
         if ( dnsEntry === undefined ) {
-            dnsEntry = this.dnsFromCache(hn);
+            dnsEntry = this.dnsFromCache(hn, false, details.quereeContext !== undefined);
             if ( isResolvedObject(dnsEntry) === false ) { return; }
         }
         let proceed = false;
@@ -223,11 +228,28 @@ vAPI.Net = class extends vAPI.Net {
             const ip = this.ipFromRecord(record);
             if ( ip ) { dnsEntry.ip = ip; }
         }
-        this.dnsSetCache(-1, hn, dnsEntry);
+        if ( details?.quereeContext !== undefined ) {
+            this.inspectionDNS.delete(hn);
+            if ( this.inspectionDNS.size >= 128 ) {
+                this.inspectionDNS.delete(this.inspectionDNS.keys().next().value);
+            }
+            this.inspectionDNS.set(hn, dnsEntry);
+        } else {
+            this.dnsSetCache(-1, hn, dnsEntry);
+        }
         return dnsEntry;
     }
 
-    dnsFromCache(hn, passive = false) {
+    dnsFromCache(hn, passive = false, inspection = false) {
+        if ( inspection ) {
+            const entry = this.inspectionDNS.get(hn);
+            if ( isPromise(entry) || entry?.until > Date.now() ) { return entry; }
+            this.inspectionDNS.delete(hn);
+            const ordinary = this.dnsFromCache(hn, passive);
+            // Ordinary failures must not suppress fresh inspection evidence.
+            if ( isPromise(ordinary) || ordinary?.ip || ordinary?.canonicalName ) { return ordinary; }
+            return;
+        }
         const i = this.dnsDict.get(hn);
         if ( i === undefined ) { return; }
         if ( isPromise(i) ) { return i; }
@@ -273,11 +295,16 @@ vAPI.Net = class extends vAPI.Net {
     }
 
     dnsResolve(hn, details) {
+        const inspection = details.quereeContext !== undefined;
         const promise = dnsAPI.resolve(hn, [ 'canonical_name' ]).then(
             rec => this.dnsToCache(hn, rec, details),
-            ( ) => this.dnsToCache(hn)
+            ( ) => {
+                if ( inspection === false ) { return this.dnsToCache(hn); }
+                this.inspectionDNS.delete(hn);
+                return {};
+            }
         );
-        this.dnsDict.set(hn, promise);
+        (inspection ? this.inspectionDNS : this.dnsDict).set(hn, promise);
         return promise;
     }
 

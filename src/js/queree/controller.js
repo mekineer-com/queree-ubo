@@ -96,10 +96,21 @@ const mobileTabs = createMobileInspectionTabs({
     browser,
     enabled: () => settings().enabled,
     limit: () => settings().simultaneousInspections,
+    wake: () => dispatch(),
+    hasPending: () => sourceJobs.size !== 0,
+    takenOver: tabId => {
+        const job = inspectionTabs.get(tabId);
+        if ( job === undefined ) { return; }
+        inspectionTabs.delete(tabId);
+        job.cancelled = true;
+        finish(job, record(job, 'unresolved', [ { kind: 'inspection_taken_over' } ]));
+    },
     changed: state => {
+        mobileStateRevision = state.revision;
         queueMicrotask(() => {
             dispatch();
             browser.tabs.query({}).then(tabs => {
+                if ( state.revision !== mobileStateRevision ) { return; }
                 for ( const tab of tabs ) {
                     if ( tab.incognito ) { continue; }
                     browser.tabs.sendMessage(tab.id, {
@@ -182,6 +193,9 @@ let queueTimer;
 const sourceJobs = new Map();
 const sourceStates = new Map();
 const sourceAdmissions = new Map();
+const sessionMalware = new Map();
+let settingsRevision = 0;
+let mobileStateRevision;
 
 let activeJobs = 0;
 let dispatchPaused = false;
@@ -221,6 +235,14 @@ function settings() {
                 Math.floor(Number(µb.userSettings.quereeSimultaneousInspections) || 6)
             )
         ),
+    };
+}
+
+export function settingsSnapshot() {
+    return {
+        ...settings(),
+        keepUnresolvedTabs: µb.hiddenSettings.quereeKeepUnresolvedTabs === true,
+        revision: settingsRevision,
     };
 }
 
@@ -553,6 +575,7 @@ function finish(job, result) {
     if ( job.finished ) { return; }
     if ( result.verdict === 'candidate' && job.recovery?.reason !== undefined ) { return; }
     job.finished = true;
+    rememberMalware(result);
     job.kept = result.verdict === 'unresolved' && job.cancelled !== true &&
         inspectionTabs.get(job.tabId) === job && µb.hiddenSettings.quereeKeepUnresolvedTabs === true;
     clearRecovery(job);
@@ -902,6 +925,10 @@ async function start(job) {
 }
 
 function dispatch() {
+    if ( pendingJobs.length !== 0 && mobileTabs.android && mobileTabs.size === 0 && mobileTabs.replenishing !== true ) {
+        cancelJobs(pendingJobs.splice(0), 'private_tab_needed');
+        return;
+    }
     const limit = settings().simultaneousInspections;
     const activeBefore = activeJobs;
     while ( activeJobs < limit && pendingJobs.length !== 0 ) {
@@ -916,8 +943,7 @@ function dispatch() {
         clearTimeout(queueTimer);
         queueTimer = undefined;
     }
-    // A paused private-tab refill is waiting for the user, not a failed page.
-    // FIFO still bounds ordinary waits if the queue stops moving.
+    // Preparation has its own deadline; FIFO bounds other stalled waits.
     if ( pendingJobs.length !== 0 && awaitingPrivateTabs !== true ) {
         queueTimer ??= setTimeout(( ) => {
             queueTimer = undefined;
@@ -1091,7 +1117,7 @@ export async function inspectResults(
     const sameSearch = previous?.pageURL === pageURL &&
         previous.policyGeneration === policyGeneration &&
         previous.malwareGeneration === getMalwareGeneration();
-    if ( typeof batchId === 'string' && sameSearch ) {
+    if ( sameSearch ) {
         if ( previous.batchId === batchId ) { return previous.promise; }
         const pending = previous.batches.get(batchId);
         if ( pending !== undefined ) { return pending; }
@@ -1189,6 +1215,11 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         return result;
     };
     const saved = await Promise.all(allItems.map(async item => {
+        try {
+            if ( /^https?:$/.test(new URL(item.url).protocol) === false ) { throw new Error('Not HTTP'); }
+        } catch {
+            return record(item, 'unresolved', [ { kind: 'invalid_url' } ]);
+        }
         const personal = matchPersonalCategory(item.url, currentSettings.personalCategories);
         if ( personal?.enabled === false ) {
             return record(item, 'exclude', [ { kind: 'personal_category', category: personal.name } ]);
@@ -1202,8 +1233,11 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         }
         // Search ads are specific to this result, not to the saved destination.
         if ( item.sourceReasons?.length ) { return; }
+        let malware = sessionMalware.get(normalizeShareableURL(item.url) || item.url);
+        if ( malware !== undefined ) { return cachedRecord(item, malware); }
         const observation = await decisionCache.getObservation(item.url, cacheFingerprint);
-        // A saved category-only hide is not an inspection of a personally shown page.
+        malware = sessionMalware.get(normalizeShareableURL(item.url) || item.url);
+        if ( malware !== undefined ) { return cachedRecord(item, malware); }
         if ( personal?.enabled && observation?.verdict === 'exclude' &&
             observation.reasons?.every(reason => reason.kind === 'source_category') ) { return; }
         if ( (observation?.verdict === 'exclude' ||
@@ -1341,6 +1375,8 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         const byURL = new Map(hits.map(hit => [ hit.url, hit ]));
         for ( const job of batchJobs ) {
             if ( job.finished ) { continue; }
+            const destination = job.observedURL || job.destinationURL || job.url;
+            if ( normalizeShareableURL(destination) !== normalizeShareableURL(job.url) ) { continue; }
             const hit = byURL.get(normalizeShareableURL(job.url));
             if ( hit === undefined ) { continue; }
             let cached;
@@ -1352,7 +1388,9 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
                 if ( staleBatchReason() !== undefined ) { return; }
                 if ( job.finished ) { break; }
             } while ( generation !== decisionCache.writeGeneration );
-            if ( job.finished ) { continue; }
+            if ( job.finished || sessionMalware.has(normalizeShareableURL(job.url) || job.url) ||
+                normalizeShareableURL(job.observedURL || job.destinationURL || job.url) !==
+                    normalizeShareableURL(job.url) ) { continue; }
             const newer = cached !== undefined &&
                 Date.parse(cached.observed_at) > Date.parse(hit.observed_at);
             const observation = newer ? cached : hit;
@@ -1363,19 +1401,12 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
                 needsCharacteristicChecks({ ...observation,
                     personal_category: matchPersonalCategory(job.url, currentSettings.personalCategories),
                 }, currentSettings) ) { continue; }
-            const wasPaused = dispatchPaused;
-            dispatchPaused = true;
-            try {
-                finish(job, {
-                    ...record(job, observation.verdict, observation.reasons || []),
-                    ...observation,
-                    observed_at: newer ? cached.observed_at : hit.observed_at,
-                    server_sourced: newer === false, cached: true,
-                });
-            } finally {
-                dispatchPaused = wasPaused;
-                if ( wasPaused === false ) { dispatch(); }
-            }
+            finish(job, {
+                ...record(job, observation.verdict, observation.reasons || []),
+                ...observation,
+                observed_at: newer ? cached.observed_at : hit.observed_at,
+                server_sourced: newer === false, cached: true,
+            });
         }
     }).catch(( ) => { }).finally(() => {
         if ( mobileTabs.android !== true || mobileTabs.size !== 0 || mobileTabs.replenishing === true ) { return; }
@@ -1418,6 +1449,9 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         if ( staleReason === undefined && prepared[index].item !== undefined ) {
             result = recheckMalwareResult(result);
         }
+        if ( rememberMalware(result) ) {
+            decisionCache.remove(result.url, cacheFingerprint).catch(() => {});
+        }
         const visible = { ...result };
         delete visible.document;
         delete visible.document_error;
@@ -1446,20 +1480,33 @@ export function isInspectionTab(tabId) {
     return inspectionTabs.has(tabId) || inspectionPopups.has(tabId);
 }
 
-export function filterInspectionPopup(sourceTabId, tabId, url) {
-    inspectionPopups.add(tabId);
+export async function filterInspectionPopup(sourceTabId, tabId, url, sourceFrameId = 0) {
     const job = inspectionTabs.get(sourceTabId);
-    if ( job === undefined || job.finished || /^https?:/.test(url || '') === false ) { return; }
-    const origin = new URL(job.observedURL || job.destinationURL || job.url).origin;
+    if ( job?.kept ) { return false; }
+    inspectionPopups.add(tabId);
+    if ( job === undefined || job.finished || /^https?:/.test(url || '') === false ) { return true; }
+    const navigationId = job.navigationId;
+    let openerURL = job.observedURL || job.destinationURL || job.url;
+    const tabOrigin = new URL(openerURL).origin;
+    if ( sourceFrameId !== 0 ) {
+        const frame = await browser.webNavigation.getFrame({ tabId: sourceTabId, frameId: sourceFrameId })
+            .catch(() => undefined);
+        if ( job.finished || job.navigationId !== navigationId ) { return true; }
+        // A missing opening frame cannot be replaced by the top frame's origin.
+        if ( frame === undefined ) { return true; }
+        openerURL = frame.url;
+    }
+    const origin = new URL(openerURL).origin;
     const details = { url, type: 'popup', method: 'GET', ipaddress: '',
-        originURL: origin, tabOriginURL: origin };
+        originURL: origin, tabOriginURL: tabOrigin };
     try {
         // The target is a new document; advertising uses native popup semantics.
-        const malware = matchMalwareRequest({ ...details, type: 'main_frame',
-            originURL: url, tabOriginURL: url });
+        const malware = job.exclusionReasons?.length ? { result: 0 }
+            : matchMalwareRequest({ ...details, type: 'main_frame',
+                originURL: url, tabOriginURL: url });
         if ( malware.result === 1 ) {
             finish(job, exclusionRecord(job, [ malwareReason(url, malware, 'popup') ]));
-            return;
+            return true;
         }
         const tracking = matchTrackingRequest(details);
         const match = policyCommand({ what: 'matchRequest', details });
@@ -1467,12 +1514,13 @@ export function filterInspectionPopup(sourceTabId, tabId, url) {
             const reasons = [ trackingReason(details, tracking) ];
             if ( match.result === 1 ) { reasons.push(advertisingReason(details, match)); }
             observeExclusion(job, reasons);
-            return;
+            return true;
         }
         if ( match.result === 1 ) { cancelAdvertisingRequest(job, details, match); }
     } catch (reason) {
         finish(job, record(job, 'unresolved', [ { kind: 'policy_engine_error', detail: String(reason) } ]));
     }
+    return true;
 }
 
 export async function getDecisionCacheState() {
@@ -1523,6 +1571,14 @@ function malwareReason(url, match, type = 'main_frame') {
     return { kind: 'malware', rule: match.raw, request_url: url, request_type: type };
 }
 
+function rememberMalware(result) {
+    if ( result.reasons?.some(reason => reason.kind === 'malware') !== true ) { return false; }
+    sessionMalware.set(normalizeShareableURL(result.url) || result.url, {
+        verdict: 'exclude', reasons: result.reasons, observed_at: result.observed_at,
+    });
+    return true;
+}
+
 function rememberExclusion(job, reasons) {
     job.exclusionReasons ??= [];
     for ( const reason of reasons ) {
@@ -1558,7 +1614,7 @@ function malwareDecision(item, url = item.url) {
 
 function recheckMalwareResult(result) {
     if ( result.verdict === 'uninspected' ||
-        result.reasons?.some(reason => reason?.kind === 'malware') ) { return result; }
+        (result.verdict === 'exclude' && result.reasons?.length) ) { return result; }
     let decision;
     try {
         decision = malwareDecision(result);
@@ -1585,9 +1641,12 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
         job.navigationId += 1;
         job.rootRequestId = requestId;
     }
+    if ( replay === false ) { details.quereeRoute = job.routeId || 0; }
     const current = requestFromDestination(job, fctxt, details);
-    // A persistent socket is not an unfinished document request.
-    if ( replay === false && current && fctxt.type !== 'websocket' ) {
+    if ( replay && current && details.aliasURL !== undefined ) {
+        (job.requestAliases ??= new Map()).set(requestId, details.url);
+    }
+    if ( replay === false && current ) {
         job.requests.add(requestId);
     }
     if ( replay === false && current ) {
@@ -1601,6 +1660,9 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
         finish(job, { ...record(job, 'uninspected', [ {
             kind: 'source_category', category: 'community_contribution',
         } ]), url: fctxt.url, final_url: fctxt.url });
+        return { cancel: true };
+    }
+    if ( replay === false && fctxt.isRootDocument() && finishKnownDestination(job, fctxt.url) ) {
         return { cancel: true };
     }
     try {
@@ -1619,9 +1681,6 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
                 kind: 'malware_profile_unavailable', detail: String(reason),
             } ]));
         }
-        return { cancel: true };
-    }
-    if ( replay === false && fctxt.isRootDocument() && finishKnownDestination(job, fctxt.url) ) {
         return { cancel: true };
     }
     let match;
@@ -1672,15 +1731,14 @@ export function filterInspectionHeaders(
     const job = inspectionTabs.get(fctxt.tabId);
     if ( job === undefined ) { return; }
     if ( job.finished ) { return job.kept ? {} : { cancel: true }; }
-    const current = requestFromDestination(job, fctxt, details) && (
-        fctxt.type === 'websocket' || job.requests.has(requestId)
-    );
+    const current = requestFromDestination(job, fctxt, details) && job.requests.has(requestId);
+    const request = { ...contextDetails(fctxt), url: job.requestAliases?.get(requestId) || fctxt.url };
     try {
         const match = job.exclusionReasons?.length ? { result: 0 }
-            : matchMalwareHeaders(contextDetails(fctxt), responseHeaders, requestHeaders);
+            : matchMalwareHeaders(request, responseHeaders, requestHeaders);
         if ( match.result === 1 ) {
             if ( current ) {
-                finish(job, exclusionRecord(job, [ malwareReason(fctxt.url, match, fctxt.type) ]));
+                finish(job, exclusionRecord(job, [ malwareReason(request.url, match, fctxt.type) ]));
             }
             return { cancel: true };
         }
@@ -1692,9 +1750,15 @@ export function filterInspectionHeaders(
         }
         return { cancel: true };
     }
-    let downloadable = current && (statusCode < 300 || statusCode >= 400) &&
-        responseHeaders.some(header => header.name.toLowerCase() === 'content-disposition' &&
-            String(header.value || '').split(';', 1)[0].trim().toLowerCase() === 'attachment');
+    const downloadable = (statusCode < 300 || statusCode >= 400) &&
+        responseHeaders.some(header => {
+            const name = header.name.toLowerCase();
+            const value = String(header.value || '').split(';', 1)[0].trim().toLowerCase();
+            if ( name === 'content-disposition' && value === 'attachment' ) { return true; }
+            // Even stale roots must not reach Firefox's external/download handler.
+            return name === 'content-type' && fctxt.isRootDocument() && value !== '' &&
+                /^(?:(?:text|image|audio|video)\/|application\/(?:[^/]+\+(?:json|xml)|json|xml|pdf|ogg|(?:x-)?javascript)$)/.test(value) === false;
+        });
     if ( current && fctxt.isRootDocument() ) {
         job.statusCode = statusCode;
         job.localConnection = (!proxyInfo || proxyInfo.type === 'direct') && fctxt.getIPAddress().toLowerCase().split(/\s+/).some(address =>
@@ -1704,14 +1768,6 @@ export function filterInspectionHeaders(
         job.setCookies = [];
         for ( const header of responseHeaders ) {
             const name = header.name.toLowerCase();
-            if ( name === 'content-type' && (statusCode < 300 || statusCode >= 400) ) {
-                const type = String(header.value || '').split(';', 1)[0].trim().toLowerCase();
-                // Leave missing types to sniffing; don't hand explicit file types
-                // to Firefox's external/download handler during an inspection.
-                if ( type !== '' && /^(?:(?:text|image|audio|video)\/|application\/(?:[^/]+\+(?:json|xml)|json|xml|pdf|ogg|(?:x-)?javascript)$)/.test(type) === false ) {
-                    downloadable = true;
-                }
-            }
             if ( name === 'x-robots-tag' ) {
                 job.xRobotsTags.push(String(header.value || ''));
             }
@@ -1730,7 +1786,7 @@ export function filterInspectionHeaders(
     try {
         match = policyCommand({
             what: 'matchHeaders',
-            details: contextDetails(fctxt),
+            details: request,
             responseHeaders,
             requestHeaders,
         });
@@ -1744,10 +1800,10 @@ export function filterInspectionHeaders(
     }
     if ( match?.result === 1 ) {
         if ( current === false ) { return { cancel: true }; }
-        return cancelAdvertisingRequest(job, fctxt, match);
+        return cancelAdvertisingRequest(job, fctxt, match, request.url);
     }
     if ( downloadable ) {
-        if ( fctxt.isRootDocument() ) {
+        if ( current && fctxt.isRootDocument() ) {
             finish(job, record(job, 'unresolved', [ { kind: 'download_response' } ]));
         }
         return { cancel: true };
@@ -1756,6 +1812,7 @@ export function filterInspectionHeaders(
 }
 
 function resetDestination(job, url) {
+    job.routeId = (job.routeId || 0) + 1;
     clearRecovery(job);
     job.destinationURL = url.split('#', 1)[0];
     if ( job.observedURL?.split('#', 1)[0] !== job.destinationURL ) {
@@ -1767,6 +1824,7 @@ function resetDestination(job, url) {
     job.contentReadyAt = undefined;
     job.committedNavigationId = undefined;
     job.requests.clear();
+    job.requestAliases?.clear();
     job.requestHosts.clear();
     job.rootHeaders = {};
     job.shoppingSignals = undefined;
@@ -1801,6 +1859,7 @@ function finishKnownDestination(job, url) {
 }
 
 function requestFromDestination(job, fctxt, details) {
+    if ( details.quereeRoute !== undefined && details.quereeRoute !== (job.routeId || 0) ) { return false; }
     if ( fctxt.isRootDocument() ) {
         return details.requestId === job.rootRequestId &&
             job.documentURLs.has(fctxt.url.split('#', 1)[0]);
@@ -1828,6 +1887,7 @@ function cancelAdvertisingRequest(job, fctxt, match, url = fctxt.url) {
 export function inspectionRequestFinished(details) {
     const job = inspectionTabs.get(details.tabId);
     if ( job === undefined || job.requests.delete(details.requestId) === false ) { return; }
+    job.requestAliases?.delete(details.requestId);
     if ( details.type === 'main_frame' && details.redirectUrl ) {
         trackInspectionRedirect(details.tabId, details.redirectUrl);
     }
@@ -1954,20 +2014,15 @@ function resetProfile(kind, detail = '') {
     profile = undefined;
 }
 
-async function notifyEnabledChanged(enabled, sourceControlsChanged = false) {
+async function notifyEnabledChanged(enabled) {
+    settingsRevision += 1;
+    const snapshot = { ...settingsSnapshot(), enabled };
     const tabs = await browser.tabs.query({});
+    if ( snapshot.revision !== settingsRevision ) { return; }
     for ( const tab of tabs ) {
         browser.tabs.sendMessage(tab.id, {
             what: 'quereeSettingsChanged',
-            enabled,
-            sourceControlsChanged,
-            requireSingleDomain: µb.userSettings.quereeRequireSingleDomain === true,
-            excludeAdvertisingSignals: µb.userSettings.quereeExcludeAdvertisingSignals === true,
-            excludeCrossSiteTracking: µb.userSettings.quereeExcludeCrossSiteTracking === true,
-            excludeShoppingSignals: µb.userSettings.quereeExcludeShoppingSignals === true,
-            keepUnresolvedTabs: µb.hiddenSettings.quereeKeepUnresolvedTabs === true,
-            simultaneousInspections: settings().simultaneousInspections,
-            personalCategories: µb.userSettings.quereePersonalCategories,
+            ...snapshot,
         }).catch(( ) => { });
     }
 }
@@ -1994,6 +2049,22 @@ async function refreshProfile(message) {
         'profile_updated',
         JSON.stringify(message.listKeys || [])
     );
+}
+
+function updateInspectionRoute(job, url) {
+    const observedURL = withoutTextDirective(url);
+    if ( job.committedNavigationId !== job.navigationId || job.observedURL === observedURL ) { return; }
+    job.observedURL = observedURL;
+    job.destinationURL = url.split('#', 1)[0];
+    job.documentURLs.add(job.destinationURL);
+    job.routeId = (job.routeId || 0) + 1;
+    job.requests.clear();
+    job.requestAliases?.clear();
+    job.navigationId += 1;
+    job.committedNavigationId = job.navigationId;
+    job.contentReadyAt = undefined;
+    resetScroll(job);
+    if ( finishKnownDestination(job, url) === false ) { scheduleCompletion(job); }
 }
 
 browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
@@ -2025,7 +2096,7 @@ browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     if ( job === undefined || job.finished ) { return; }
     if ( typeof changeInfo.url === 'string' && /^https?:/.test(changeInfo.url) &&
         changeInfo.url.split('#', 1)[0] === job.destinationURL ) {
-        job.observedURL = withoutTextDirective(changeInfo.url);
+        updateInspectionRoute(job, changeInfo.url);
     }
     if ( changeInfo.status === 'loading' ) {
         clearRecovery(job);
@@ -2079,18 +2150,7 @@ browser.webNavigation.onHistoryStateUpdated.addListener(details => {
     updateSourceLocation(details.tabId, details.url);
     const job = inspectionTabs.get(details.tabId);
     if ( job === undefined || job.finished ) { return; }
-    if ( job.committedNavigationId === job.navigationId ) {
-        job.observedURL = withoutTextDirective(details.url);
-        job.destinationURL = details.url.split('#', 1)[0];
-        job.documentURLs.add(job.destinationURL);
-        job.navigationId += 1;
-        job.committedNavigationId = job.navigationId;
-        job.contentReadyAt = undefined;
-        resetScroll(job);
-        if ( finishKnownDestination(job, details.url) === false ) {
-            scheduleCompletion(job);
-        }
-    }
+    updateInspectionRoute(job, details.url);
 });
 
 browser.tabs.onRemoved.addListener(tabId => {
@@ -2111,25 +2171,25 @@ browser.tabs.onRemoved.addListener(tabId => {
 
 browser.storage.onChanged.addListener((changes, area) => {
     if ( area !== 'local' ) { return; }
-    if ( changes.quereePersonalCategories !== undefined ) {
-        for ( const tabId of new Set([ ...sourceStates.keys(), ...sourceAdmissions.keys() ]) ) {
-            cancelSource(tabId, 'source_changed');
-        }
-        notifyEnabledChanged(settings().enabled);
-    }
     const sourceControlsChanged = changes.quereeIncludeCommercialCorporate !== undefined ||
         changes.quereeIncludeGovernmentEducation !== undefined ||
         changes.quereeIncludeProfessionalPublications !== undefined ||
         changes.quereeIncludePublicInterestOrganizations !== undefined;
+    if ( changes.quereePersonalCategories !== undefined || sourceControlsChanged ) {
+        for ( const tabId of new Set([ ...sourceStates.keys(), ...sourceAdmissions.keys() ]) ) {
+            cancelSource(tabId, 'source_changed');
+        }
+    }
     if ( changes.quereeEnabled !== undefined || changes.quereeRequireSingleDomain !== undefined ||
         changes.quereeExcludeAdvertisingSignals !== undefined ||
         changes.quereeExcludeCrossSiteTracking !== undefined ||
         changes.quereeExcludeShoppingSignals !== undefined ||
-        changes.quereeSimultaneousInspections !== undefined || sourceControlsChanged ) {
+        changes.quereeSimultaneousInspections !== undefined || sourceControlsChanged ||
+        changes.quereePersonalCategories !== undefined ) {
         const enabled = changes.quereeEnabled !== undefined
             ? changes.quereeEnabled.newValue !== false
             : µb.userSettings.quereeEnabled === true;
-        notifyEnabledChanged(enabled, sourceControlsChanged);
+        notifyEnabledChanged(enabled);
         if ( enabled === false ) {
             for ( const job of inspectionTabs.values() ) {
                 if ( job.kept ) { releaseKeptInspection(job); }

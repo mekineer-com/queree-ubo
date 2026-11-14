@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { normalizeShareableURL } from '../../src/js/queree/contribution-core.js';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
@@ -118,6 +119,7 @@ const lifecycle = vm.createContext({
     mobileTabs: { android: false },
     inspectionTabs: ownedTabs, inspectionPopups: new Set(),
     sourceLocations,
+    sessionMalware: new Map(), normalizeShareableURL,
     browser: { tabs: {
         remove: async id => {
             if ( closeFails ) { throw new Error('close failed'); }
@@ -140,6 +142,7 @@ vm.runInContext(`
     let dispatchPaused = false;
     let dispatched = 0;
     function dispatch() { dispatched += 1; }
+    ${section('function rememberMalware(', 'function rememberExclusion(')}
     ${section('function releaseSlot(', 'function scheduleCompletion(')}
     ${section('browser.tabs.onRemoved.addListener(', 'browser.storage.onChanged.addListener(')}
 `, lifecycle);

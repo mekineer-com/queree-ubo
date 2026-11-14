@@ -57,10 +57,10 @@ assert.equal(vm.runInContext(source, context).sponsoredLinks.length, 0,
 console.log('Passed: commerce collection ignores hidden sponsored links and reads page globals safely');
 
 const purchaseSelectors = [
-    '[name="add-to-cart"]', '[data-product_id]',
+    '[name="add-to-cart"]',
     '.add_to_cart_button', '[class*="add-to-cart" i]',
 ];
-for ( const selector of [ ...purchaseSelectors, 'a[href="/cart"]', 'a[href="/checkout"]' ] ) {
+for ( const selector of [ ...purchaseSelectors, '[data-product_id]', 'a[href="/cart"]', 'a[href="/checkout"]' ] ) {
     context.document.querySelectorAll = query => query.split(',').includes(selector)
         ? [ { ownerDocument: document, checkVisibility: () => true } ]
         : query === 'script[type="application/ld+json"]'

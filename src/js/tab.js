@@ -559,7 +559,7 @@ housekeep itself.
     const onTabCreated = async function(createDetails) {
         const { sourceTabId, sourceFrameId, tabId } = createDetails;
         if ( isInspectionTab(sourceTabId) ) {
-            filterInspectionPopup(sourceTabId, tabId, createDetails.url);
+            if ( await filterInspectionPopup(sourceTabId, tabId, createDetails.url, sourceFrameId) === false ) { return; }
             try {
                 await markInspectionTab(tabId);
             } catch {

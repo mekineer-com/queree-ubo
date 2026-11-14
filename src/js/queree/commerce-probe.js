@@ -85,7 +85,7 @@
     }
 
     const purchaseSelector = [
-        '[name="add-to-cart"]', '[data-product_id]',
+        '[name="add-to-cart"]',
         '.add_to_cart_button', '[class*="add-to-cart" i]',
     ].join(',');
     for ( const control of queryAll(purchaseSelector, itemLimit, commerceRoots) ) {

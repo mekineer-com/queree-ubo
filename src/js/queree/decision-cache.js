@@ -351,6 +351,19 @@ class DecisionCache {
         }
     }
 
+    async remove(rawURL, policyFingerprint) {
+        this.writeGeneration += 1;
+        const run = this.serial.then(async () => {
+            const key = await decisionKey(rawURL, policyFingerprint);
+            if ( key === undefined ) { return; }
+            const entries = await this.load();
+            entries.delete(key);
+            await this.storage.remove(key);
+        });
+        this.serial = run.catch(reason => report(this.onError, reason));
+        return run;
+    }
+
     async clear() {
         this.writeGeneration += 1;
         const run = this.serial.then(async ( ) => {

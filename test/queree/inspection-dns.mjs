@@ -387,4 +387,44 @@ assert.deepEqual(ordinaryAlias.state.ordinary.map(([ kind ]) => kind), [
 assert.equal(ordinaryAlias.state.ordinary.at(-1)[1], `https://${aliasHost}/`);
 assert.equal(frame.quereeContext, undefined, 'Ordinary DNS replay keeps native frame bookkeeping');
 
-console.log('Passed: native DNS inspection replay preserves isolation, identity, accounting and ordinary traffic');
+{
+    const h = harness({ record: dnsRecord(true) });
+    h.net.dnsResolveEnabled = false;
+    h.net.cnameUncloakEnabled = false;
+    await h.dispatch(request());
+    assert.equal(h.net.dnsDict.size, 0, 'Inspection DNS never fills the ordinary ring');
+    assert.equal(h.net.inspectionDNS.size, 1);
+    h.inspectionTabs.clear();
+    const ordinary = request('script');
+    await h.dispatch(ordinary);
+    assert.equal(ordinary.ip, undefined, 'Inspection IP evidence cannot enable ordinary IP rules');
+    assert.equal(ordinary.aliasURL, undefined, 'Inspection aliases cannot enable ordinary CNAME rules');
+    assert.equal(h.state.resolutions.length, 1, 'Disabled ordinary DNS remains disabled after inspection');
+    for ( let i = 0; i < 140; i++ ) {
+        h.net.dnsToCache(`host-${i}.example`, dnsRecord(true), { quereeContext: {} });
+    }
+    assert.equal(h.net.inspectionDNS.size, 128, 'Inspection DNS has its own bounded cache');
+    assert.equal(h.net.dnsWritePtr, 0, 'Inspection churn cannot evict ordinary entries');
+}
+{
+    let attempts = 0;
+    const h = harness({ resolveDNS: () => ++attempts === 1
+        ? Promise.reject(new Error('Resolver blip')) : Promise.resolve(dnsRecord(true)) });
+    await h.dispatch(request());
+    assert.equal(h.net.inspectionDNS.size, 0, 'Failed inspection DNS is not negatively cached');
+    await h.dispatch(request('script', { requestId: 'retry' }));
+    assert.equal(attempts, 2);
+    assert.equal(h.state.matches.at(-1).url, `https://${aliasHost}/asset?q=1`);
+}
+{
+    let resolveDNS;
+    const h = harness({ resolveDNS: () => new Promise(resolve => { resolveDNS = resolve; }),
+        match: details => ({ result: Number(details.url.includes(aliasHost)), raw: 'old-route' }) });
+    const pending = h.dispatch(request('script'));
+    await h.dispatch(request('main_frame', { proxyInfo: { proxyDNS: true } }));
+    resolveDNS(dnsRecord(true));
+    await pending;
+    assert.equal(h.state.finishes.length, 0, 'A same-URL reload rejects the prior document DNS replay without UUIDs');
+}
+
+console.log('Passed: native DNS replay isolates caches, retries failures and rejects same-URL stale evidence');

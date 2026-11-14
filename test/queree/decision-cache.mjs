@@ -14,6 +14,7 @@ import { communityDomainFromHostname } from '../../src/js/queree/community-domai
 import { createHash } from 'node:crypto';
 import { decisionPolicyRevision } from '../../src/js/queree/policy.js';
 import { loadAdultSources } from '../../tools/queree-adult-sources.mjs';
+import { normalizeShareableURL } from '../../src/js/queree/contribution-core.js';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
@@ -761,6 +762,7 @@ for ( const requireSingleDomain of [ false, true ] ) {
         const observation = { verdict: 'candidate', single_domain, shopping_signals: false, observed_at: new Date(freshnessTime).toISOString() };
         const context = {
             URL, communityDomainFromHostname, matchPersonalCategory, needsCharacteristicChecks, mobileTabs: { android: false },
+            sessionMalware: new Map(), normalizeShareableURL,
             loadDomainIndex: async () => {}, sourceDecision: () => undefined,
             currentSettings: { requireSingleDomain, personalCategories: [] },
             cacheFingerprint: fingerprint,
@@ -828,6 +830,7 @@ const finalize = vm.runInNewContext(
         return (${completedResultSource})(result);
     }\nfinalize`, {
     decisionCache: redirectCache, cacheFingerprint: adultFingerprint,
+    sessionMalware: new Map(), normalizeShareableURL,
     staleBatchReason: () => undefined, report: result => result,
     enqueueObservations: async () => {},
     record: (item, verdict, reasons) => ({ ...item, verdict, reasons }),
@@ -894,6 +897,7 @@ for ( const scenario of [ 'completed', 'local-excluded', 'pending-write', 'no-ca
     let reads = 0;
     const context = {
         batchJobs: new Set([ searchB ]),
+        sessionMalware: new Map(),
         currentSettings: { requireSingleDomain: [ 'measured', 'measurement-needed' ].includes(scenario), personalCategories: [] },
         matchPersonalCategory, needsCharacteristicChecks,
         cacheFingerprint: fingerprint,
@@ -927,7 +931,7 @@ for ( const scenario of [ 'completed', 'local-excluded', 'pending-write', 'no-ca
         },
         record: (job, verdict, reasons) => ({ id: job.id, url: job.url, verdict, reasons }),
         finish: (job, result) => {
-            assert.equal(context.dispatchPaused, true);
+            assert.equal(context.dispatchPaused, false);
             assert.equal(job.finished, false, 'A completed local job must not be finished again');
             job.finished = true;
             finished.push(result);
@@ -959,7 +963,7 @@ for ( const scenario of [ 'completed', 'local-excluded', 'pending-write', 'no-ca
                 'A fresher local exclusion keeps its reason instead of the shared reason');
         }
         assert.equal(result.single_domain, local.single_domain);
-        assert.equal(dispatches, 1);
+        assert.equal(dispatches, 0, 'Shared reuse leaves dispatching to finish/resource cleanup');
     }
     assert.equal(reads, [ 'write-during-lookup', 'write-after-read', 'clear-after-read' ].includes(scenario) ? 2 : 1,
         'Only a queued write, not the metadata read itself, requires another read');
@@ -1001,6 +1005,7 @@ for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled
     let dispatches = 0;
     const context = {
         batchJobs: new Set([ searchB ]), cacheFingerprint: fingerprint,
+        sessionMalware: new Map(), rememberMalware: () => false,
         prepared: [ { item: searchB } ], index: 0,
         recheckMalwareResult: result => result,
         currentSettings: { requireSingleDomain: false, personalCategories: [] },
@@ -1024,7 +1029,7 @@ for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled
         },
         record: (job, verdict, reasons) => ({ id: job.id, url: job.url, verdict, reasons }),
         finish: (job, result) => {
-            assert.equal(context.dispatchPaused, true);
+            assert.equal(context.dispatchPaused, false);
             assert.equal(job.finished, false);
             job.finished = true;
             finished.push(result);
@@ -1049,6 +1054,7 @@ for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled
             prepared: [ { item: { url } } ], index: 0,
             staleBatchReason: () => undefined, recheckMalwareResult: result => result,
             report: result => result, enqueueObservations: async () => {},
+            rememberMalware: () => false,
         }
     );
     const local = { url, verdict: scenario === 'exclude' ? 'exclude' : 'candidate',
@@ -1085,10 +1091,26 @@ for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled
         await completeResult(result);
         assert.equal(progress.length, 1);
         assert.equal(progress[0].decision.verdict, local.verdict);
-        assert.equal(dispatches, 1);
+        assert.equal(dispatches, 0, 'Shared reuse leaves dispatching to finish/resource cleanup');
     }
     assert.equal(reads, 2, 'Arbitration must retry a read queued before the local completion');
     assert.equal(uploads.length, 0, 'The actual completion callback must not re-upload a reused decision');
     assert.equal(context.dispatchPaused, false);
 }
 console.log('Passed: queued local completions win shared arbitration; retries preserve cancellation and skip uploads');
+
+{
+    const storage = new MemoryStorage();
+    const cache = createDecisionCache(storage, { now: () => freshnessTime });
+    const url = 'https://evict.example/page';
+    const other = 'https://evict.example/other';
+    const writing = cache.put([ { url, verdict: 'candidate' }, { url: other, verdict: 'candidate' } ], fingerprint);
+    const generation = cache.writeGeneration;
+    const removing = cache.remove(url, fingerprint);
+    assert.equal(cache.writeGeneration, generation + 1, 'Eviction invalidates an already queued shared read');
+    await Promise.all([ writing, removing ]);
+    const restored = createDecisionCache(storage, { now: () => freshnessTime });
+    assert.equal(await restored.getObservation(url, fingerprint), undefined, 'Eviction survives a fresh cache instance');
+    assert.equal((await restored.getObservation(other, fingerprint)).verdict, 'candidate', 'Eviction is page-specific');
+}
+console.log('Passed: page eviction is serialized, generation-visible and persistent without retaining malware');

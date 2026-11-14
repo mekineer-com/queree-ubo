@@ -16,6 +16,8 @@ const tabs = new Set([ 10, 11, 12, 13, 14 ]);
 const calls = [];
 let tagFails = false;
 let closeFails = false;
+let retained = false;
+const openingFrames = [];
 globalThis.browser = {
     sessions: { setTabValue: async (id, key, value) => {
         calls.push([ 'tag', id ]);
@@ -29,7 +31,11 @@ globalThis.browser = {
 // Execute the native production hook without loading the filtering engines.
 const onTabCreated = runInNewContext(`${source.slice(start, end)}\nonTabCreated;`, {
     isInspectionTab: id => active.has(id),
-    filterInspectionPopup: (source, target) => { calls.push([ 'inspect', source, target ]); },
+    filterInspectionPopup: (source, target, _url, frameId) => {
+        calls.push([ 'inspect', source, target ]);
+        openingFrames.push(frameId);
+        return retained === false;
+    },
     markInspectionTab,
     vAPI: { tabs: { remove: async id => {
         calls.push([ 'close', id ]);
@@ -67,6 +73,13 @@ await onTabCreated({ sourceTabId: 1, sourceFrameId: 2, tabId: 12 });
 assert.deepEqual(calls, [ [ 'inspect', 1, 12 ], [ 'tag', 12 ], [ 'close', 12 ] ]);
 assert.equal(tabs.has(12), true);
 assert.equal(markers.get(12), true, 'Failed native removal retains the recovery marker');
+assert.deepEqual(openingFrames, [ 0, 0, 2 ], 'The native hook preserves the opening frame');
+calls.length = 0;
+retained = true;
+active.add(1);
+await onTabCreated({ sourceTabId: 1, sourceFrameId: 0, tabId: 15 });
+assert.deepEqual(calls, [ [ 'inspect', 1, 15 ] ], 'Retained debug pages can open links without tagging or closing them');
+retained = false;
 
 for ( const sourceTabId of [ 2, undefined ] ) {
     calls.length = 0;
@@ -116,7 +129,7 @@ for ( const mode of [ 'allow', 'advertising', 'malware', 'tracking' ] ) {
                 kind: 'advertising', request_url: details.url, request_type: details.type, rule: match.raw,
             } ] }),
         });
-    hooks.filterInspectionPopup(1, 10, target);
+    await hooks.filterInspectionPopup(1, 10, target);
     assert.equal(hooks.isInspectionTab(10), true, 'Ownership is registered before asynchronous marker/close work');
     assert.equal(hooks.filterInspectionRequest({ tabId: 10 }, {}).cancel, true);
     assert.equal(hooks.filterInspectionHeaders({ tabId: 10 }, [], [], 200, undefined, {}).cancel, true);
@@ -127,6 +140,42 @@ for ( const mode of [ 'allow', 'advertising', 'malware', 'tracking' ] ) {
         assert.equal(results[0].reasons[0].request_type, 'popup');
     }
     job.finished = true;
-    hooks.filterInspectionPopup(1, 11, target);
+    await hooks.filterInspectionPopup(1, 11, target);
     assert.equal(results.length, mode === 'allow' ? 0 : 1, 'Retained debug pages do not restart classification');
 }
+
+for ( const mode of [ 'iframe', 'stale', 'missing', 'kept', 'blank' ] ) {
+    const popups = new Set();
+    const job = { url: 'https://publisher.example/article', navigationId: 1, kept: mode === 'kept' };
+    const calls = [];
+    let release;
+    const filter = runInNewContext(
+        section('export async function filterInspectionPopup(', 'export async function getDecisionCacheState(') +
+        ';filterInspectionPopup', {
+            URL, inspectionTabs: new Map([[ 1, job ]]), inspectionPopups: popups,
+            browser: { webNavigation: { getFrame: async details => {
+                assert.equal(details.tabId, 1);
+                assert.equal(details.frameId, 3);
+                if ( mode === 'missing' ) { throw new Error('frame disappeared'); }
+                await new Promise(resolve => { release = resolve; });
+                return { url: 'https://embedded.example/frame' };
+            } } },
+            matchMalwareRequest: () => ({ result: 0 }),
+            matchTrackingRequest: () => ({ result: 0 }),
+            policyCommand: command => { calls.push(command.details); return { result: 0 }; },
+            finish: () => assert.fail('No synthetic popup is excluded'),
+        });
+    const pending = filter(1, 10, mode === 'blank' ? 'about:blank' : 'https://popup.example/', 3);
+    if ( mode === 'iframe' || mode === 'stale' ) {
+        if ( mode === 'stale' ) { job.navigationId += 1; }
+        release();
+    }
+    assert.equal(await pending, mode !== 'kept');
+    assert.equal(popups.has(10), mode !== 'kept');
+    assert.equal(calls.length, mode === 'iframe' ? 1 : 0);
+    if ( mode === 'iframe' ) {
+        assert.equal(calls[0].originURL, 'https://embedded.example');
+        assert.equal(calls[0].tabOriginURL, 'https://publisher.example');
+    }
+}
+console.log('Passed: iframe popup origins, stale opening frames and retained-tab exploration keep distinct ownership');

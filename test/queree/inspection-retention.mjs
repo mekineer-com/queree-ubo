@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { normalizeShareableURL } from '../../src/js/queree/contribution-core.js';
 import { readFileSync } from 'node:fs';
 import { setImmediate } from 'node:timers';
 import vm from 'node:vm';
@@ -22,6 +23,7 @@ function fixture({ mobile = false, debug = true, cancelled = false } = {}) {
         activeJobs: 1, inspectionTabs: new Map([[ 10, job ]]), inspectionPopups: new Set(),
         sourceLocations: new Map(), cancelSource() {},
         pendingJobs: [], dispatchPaused: false, queueTimer: undefined,
+        sessionMalware: new Map(), normalizeShareableURL,
         queueStallTimeout: 100000, resourceCleanupTimeout: 5000,
         settings: () => ({ simultaneousInspections: 1 }),
         setTimeout: callback => { timers.set(++nextTimer, callback); return nextTimer; },
@@ -57,6 +59,7 @@ function fixture({ mobile = false, debug = true, cancelled = false } = {}) {
         },
     };
     const api = vm.runInNewContext(
+        section('function rememberMalware(', 'function rememberExclusion(') +
         section('function releaseSlot(', 'function clearRecovery(') +
         section('function finish(', 'function scheduleCompletion(') +
         section('function dispatch(', 'function enqueue(') +
