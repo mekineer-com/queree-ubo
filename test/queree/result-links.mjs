@@ -110,25 +110,36 @@ for ( const url of [
     assert.equal(listedDomainReasons(url, domainIndexData.categories.scam_domain, 'scam').length, 0, url);
 }
 console.log('Passed: upstream website lists preserve host/path scope and known allowed controls');
-assert.equal(affiliateLinkSources.length, 1);
+assert.equal(affiliateLinkSources.length, 2);
 assert.equal(affiliateLinkSources[0].name, 'soteria_affiliate_endpoints');
 assert.equal(affiliateLinkSources[0].domains.length, 136);
-for ( const domain of affiliateLinkSources[0].domains ) {
-    for ( const host of [ domain, `sub.${domain}` ] ) {
-        const reasons = listedAffiliateLinkReasons([ `https://${host}/one` ]);
-        assert.equal(reasons[0].kind, 'affiliate_tracked_link');
-        assert.equal(reasons[0].list, 'soteria_affiliate_endpoints');
-        assert.equal(reasons[0].matched_hostname, host);
-        assert.equal(Object.hasOwn(reasons[0], 'request_url'), false);
+assert.equal(affiliateLinkSources[1].name, 'dropship_affiliate_redirects');
+assert.equal(affiliateLinkSources[1].domains.length, 23);
+for ( const source of affiliateLinkSources ) {
+    for ( const domain of source.domains ) {
+        for ( const host of [ domain, `sub.${domain}` ] ) {
+            const reasons = listedAffiliateLinkReasons([ `https://${host}/one` ]);
+            assert.equal(reasons[0].kind, 'affiliate_tracked_link');
+            assert.equal(reasons[0].list, source.name);
+            assert.equal(reasons[0].matched_hostname, host);
+            assert.equal(Object.hasOwn(reasons[0], 'request_url'), false);
+        }
+        assert.deepEqual(listedAffiliateLinkReasons([ `https://${domain}.evil.test/` ]), []);
+        assert.deepEqual(listedPromotionalURLReasons(`https://${domain}/`), [],
+            'Link-list membership must not become publisher-wide exclusion');
     }
-    assert.deepEqual(listedAffiliateLinkReasons([ `https://${domain}.evil.test/` ]), []);
-    assert.deepEqual(listedPromotionalURLReasons(`https://${domain}/`), [],
-        'Link-list membership must not become publisher-wide exclusion');
 }
+assert.deepEqual(listedAffiliateLinkReasons([
+    'https://affiliate.godaddy.com/one', 'https://go.banggood.com/two',
+    'https://go.banggood.com/three',
+]).map(reason => reason.list), [ 'soteria_affiliate_endpoints', 'dropship_affiliate_redirects' ],
+    'The same link check preserves both sources and deduplicates repeated matches per source');
 for ( const target of [
     'https://open.spotify.com/track/fictional', 'https://newsletter.example/subscribe',
     'https://amzn.to/ordinary', 'https://aka.ms/help', 'https://go.microsoft.com/help',
     'https://go.bsky.app/profile', 'https://personal.example/?next=https://affiliate.godaddy.com/',
+    'https://banggood.com/product', 'https://aliexpress.com/item/one',
+    'https://temu.com/product', 'https://wish.com/product',
     'file://affiliate.godaddy.com/article', 'not a URL',
 ] ) {
     assert.deepEqual(listedAffiliateLinkReasons([ target ]), [], target);
@@ -136,7 +147,7 @@ for ( const target of [
 assert.equal(listedAffiliateLinkReasons([
     'http://affiliate.godaddy.com/one', 'https://affiliate.flipkart.com/two',
 ]).length, 1, 'Several matches retain one reason per source, not an outgoing-link inventory');
-console.log('Passed: all 136 Soteria entries match links without classifying their publishers');
+console.log('Passed: all 136 Soteria and 23 Dropship entries share one page-link check, not publisher classification');
 const source=readFileSync(root + '/src/js/queree/search-results.js','utf8');
 const controller=readFileSync(root + '/src/js/queree/controller.js','utf8');
 const commerceProbe=readFileSync(root + '/src/js/queree/commerce-probe.js','utf8');
@@ -5040,6 +5051,15 @@ console.log('Passed: shopping software observation ignores generic cart evidence
     assert.equal(contribution.decision.reasons[0].list, 'soteria_affiliate_endpoints');
     assert.equal(contribution.decision.reasons[0].host, 'affiliate.godaddy.com');
     assert.equal(JSON.stringify(contribution).includes('outboundURLs'), false);
+    for ( const target of [ 'https://go.banggood.com/one', 'https://s.click.aliexpress.com/two' ] ) {
+        probe.outboundURLs = [ target ];
+        const observed = await observe({
+            url, loaded: true, navigationId: 1, rootHeaders: {}, setCookies: [],
+            requestHosts: new Set(),
+        }, 1, url);
+        assert.equal(observed.reasons[0].kind, 'affiliate_tracked_link');
+        assert.equal(observed.reasons[0].list, 'dropship_affiliate_redirects');
+    }
 }
 console.log('Passed: sponsored links exclude while ordinary Spotify and newsletter links remain candidates');
 

@@ -39,7 +39,10 @@ signals and site-wide index exclusions. Their pinned files, hashes and snapshot 
 in the same manifest. Soteria's complete `affiliate.txt` is separately pinned
 there with its own README/terms. Its 136 domains check visible outgoing links,
 not publisher identity; it uses the same URL matcher, not the hostname taxonomy.
-No domain-index rebuild is needed when only this link file changes.
+Dropship's complete Redirects & Affiliates file adds 23 `||domain^` rules to the
+same link check, under its own CC BY-SA 4.0 terms. The importer accepts only this
+anchored-domain form; paths/modifiers fail visibly rather than lose conditions.
+No domain-index rebuild is needed when only these link files change.
 
 ## Tracking Rule Checks
 

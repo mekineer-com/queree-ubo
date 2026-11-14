@@ -60,9 +60,15 @@ function buildSource(source, kind) {
         for ( const [ index, rawLine ] of bytes.toString('utf8').split(/\r?\n/).entries() ) {
             const line = rawLine.replace(/#.*$/, '').trim();
             if ( line === '' || line.startsWith('#') ) { continue; }
+            if ( source.format === 'adblock-domain-anchors' && line.startsWith('!') ) { continue; }
             try {
                 if ( kind === 'domains' ) {
-                    entries.push(canonicalDomain(line));
+                    const domain = source.format === 'adblock-domain-anchors'
+                        ? /^\|\|([^|^]+)\^$/.exec(line)?.[1] : line;
+                    if ( domain === undefined ) {
+                        throw new Error('Expected an unmodified ||domain^ rule without paths or modifiers');
+                    }
+                    entries.push(canonicalDomain(domain));
                     continue;
                 }
                 const slash = line.indexOf('/');
@@ -93,6 +99,7 @@ function buildSource(source, kind) {
         name: source.name,
         source: source.source,
         license: source.license || manifest.license,
+        ...(source.format ? { format: source.format } : {}),
         ...(source.license_file ? { license_file: source.license_file } : {}),
         ...(source.retrieved_at ? { retrieved_at: source.retrieved_at } : {}),
         ...(source.rule ? { rule: source.rule } : {}),

@@ -221,6 +221,28 @@ try {
         readFileSync('src/js/queree/vendor/website-lists.js', 'utf8'),
         'Selected website lists must regenerate from the pinned source files');
     console.log('Passed: website-list data reproduce exactly from attributed upstream inputs');
+    for ( const rule of [ '||example.test^', '||example.test^$third-party', '||example.test/path^' ] ) {
+        const file = join(work, 'redirects.txt');
+        const bytes = Buffer.from(`! Upstream comment\n${rule}\n`);
+        writeFileSync(file, bytes);
+        const descriptor = { file, bytes: bytes.length,
+            sha256: createHash('sha256').update(bytes).digest('hex') };
+        writeFileSync(input, JSON.stringify({
+            license: 'test', license_file: descriptor, matcher: { files: [] },
+            storefrontSources: [], affiliateSources: [], promotionSources: [],
+            affiliateLinkSources: [ { name: 'test', format: 'adblock-domain-anchors', files: [ descriptor ] } ],
+        }));
+        const run = () => execFileSync(process.execPath, [
+            'tools/make-queree-website-lists.mjs', input, output,
+        ], { stdio: 'pipe' });
+        if ( rule === '||example.test^' ) {
+            run();
+            assert.match(readFileSync(output, 'utf8'), /"example\.test"/);
+        } else {
+            assert.throws(run, error => /Expected an unmodified|Unsupported domain format/.test(error.stderr.toString()),
+                'Do not silently strip future upstream path or request-type conditions');
+        }
+    }
 } finally {
     rmSync(work, { recursive: true, force: true });
 }

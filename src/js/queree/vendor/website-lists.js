@@ -552,5 +552,50 @@ export const affiliateLinkSources = [
       "xml.affiliate.rakuten.co.jp",
       "zanox-affiliate.de"
     ]
+  },
+  {
+    "name": "dropship_affiliate_redirects",
+    "source": "https://gitlab.com/Lalaggi/dropship-filters/-/blob/ee5bab1e0783ea9750710e0cf6c71b93433e5852/dropship_filters-redirects.txt",
+    "license": "CC-BY-SA-4.0",
+    "format": "adblock-domain-anchors",
+    "retrieved_at": "2026-11-14",
+    "rule": "Complete upstream Redirects & Affiliates source; preserve anchored domains and their subdomains for the shared visible-link check.",
+    "sha256": "d38357b52fefb8c87aada47715ca4e4452e7be08318b0b497cf5b9b0619e5b6e",
+    "source_files": [
+      {
+        "file": "affiliate-links/dropship-redirects.txt",
+        "path": "dropship_filters-redirects.txt",
+        "commit": "ee5bab1e0783ea9750710e0cf6c71b93433e5852",
+        "source": "https://gitlab.com/Lalaggi/dropship-filters/-/raw/ee5bab1e0783ea9750710e0cf6c71b93433e5852/dropship_filters-redirects.txt",
+        "bytes": 1036,
+        "git_blob_sha": "4f638aec0031707080922ae32671faac49fe7bfb",
+        "sha256": "d38357b52fefb8c87aada47715ca4e4452e7be08318b0b497cf5b9b0619e5b6e"
+      }
+    ],
+    "domains": [
+      "af.temu.com",
+      "click.aliexpress.com",
+      "click.banggood.com",
+      "click.lightinthebox.com",
+      "click.shein.com",
+      "click.taobao.com",
+      "click.temu.com",
+      "click.wish.com",
+      "go.banggood.com",
+      "go.dhgate.com",
+      "go.dresslily.com",
+      "go.lightinthebox.com",
+      "go.noracora.com",
+      "go.rosegal.com",
+      "go.shein.com",
+      "go.temu.com",
+      "go.wish.com",
+      "go.zaful.com",
+      "redirect.aliexpress.com",
+      "s.click.aliexpress.com",
+      "s.click.taobao.com",
+      "tracking.shein.com",
+      "tracking.temu.com"
+    ]
   }
 ];

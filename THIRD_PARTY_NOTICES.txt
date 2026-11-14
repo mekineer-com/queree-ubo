@@ -52,6 +52,12 @@ https://creativecommons.org/licenses/by-sa/4.0/
 Quer.ee selects and normalizes domains and compiles them into a hostname trie.
 The adapted Dropship Filters-derived portion remains available under
 CC BY-SA 4.0.
+The complete Redirects & Affiliates file is also used for visible outgoing-link
+checks under Advertising signals, alongside Soteria. Its 23 anchored domain rules
+retain their hostname/subdomain scope; no entries are hand-pruned. The raw file
+and its CC BY-SA 4.0 declaration are included under
+assets/queree/website-lists/affiliate-links/dropship-redirects.txt, with pinned
+revision and byte hashes in the source archive's website-list provenance.
 
 Charity Commission for England and Wales
 ----------------------------------------
