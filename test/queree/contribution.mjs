@@ -142,6 +142,27 @@ state = enqueue(state, Array.from({ length: maxEntries + 5 }, (_, index) =>
 assert.equal(state.outbox.length, maxEntries);
 assert.equal(state.discarded, 5);
 
+state = enqueue(emptyState(), Array.from({ length: maxEntries }, (_, index) =>
+    exclusionEntry(String(index), `https://${index}.example/`, 'a', 1000)
+), 3000);
+state.outbox.forEach((entry, index) => { entry.addedAt += index; });
+state = enqueue(state, [
+    exclusionEntry('withdrawal', 'https://0.example/', 'a', 4000),
+    exclusionEntry('replacement', 'https://1.example/', 'a', 4000),
+    exclusionEntry('older', 'https://0.example/', 'a', 2000),
+    exclusionEntry('overflow', 'https://overflow.example/', 'a', 4000),
+], 4000);
+assert.deepEqual(state.outbox.slice(-3).map(entry => entry.id), [ 'withdrawal', 'replacement', 'overflow' ],
+    'Fresh replacements move to the tail, including multiple replacements in one enqueue');
+assert.equal(state.outbox.some(entry => entry.id === '2'), false, 'Evict the oldest remaining observation');
+assert.equal(state.discarded, 1);
+// Retry rotation must not make an old blocked entry younger than a withdrawal.
+state.outbox.push(state.outbox.shift());
+state = enqueue(state, [ exclusionEntry('overflow-again', 'https://another.example/', 'a', 5000) ], 5000);
+assert(state.outbox.some(entry => entry.id === 'withdrawal'));
+assert.equal(state.outbox.some(entry => entry.id === '3'), false);
+assert.equal(state.discarded, 2);
+
 state = emptyState();
 state = enqueue(state, Array.from({ length: 25 }, (_, index) =>
     exclusionEntry(String(index), `https://${index}.example/`, index === 1 ? 'b' : 'a')
@@ -241,6 +262,37 @@ const redirectedCapture = contributionObservation({ ...capture,
 assert.equal(redirectedCapture.result.url, 'http://example.com/article');
 assert.equal(redirectedCapture.url, capture.document.url);
 assert.equal(redirectedCapture.document.url, capture.document.url);
+for ( const verdict of [ 'candidate', 'exclude' ] ) {
+    const redirects = [ 'first', 'second' ].map(id => ({
+        id,
+        ...contributionObservation({ ...capture, verdict,
+            original_url: `https://${id}.example/link`,
+            final_url: capture.document.url,
+            reasons: verdict === 'exclude' ? [ { kind: 'advertising' } ] : [],
+        }, producer('a')),
+    }));
+    let queue = enqueue(emptyState(), redirects, 5000);
+    queue = sanitizeState(JSON.parse(JSON.stringify(queue)), 5000);
+    assert.deepEqual(queue.outbox.map(entry => entry.result.url), redirects.map(entry => entry.result.url),
+        'Distinct redirect sources survive enqueue and restart even with a shared destination');
+    assert(queue.outbox.every(entry => entry.url === capture.document.url));
+    const newer = { id: 'updated-source', ...contributionObservation({ ...capture, verdict,
+        original_url: redirects[0].result.url,
+        final_url: 'https://changed.example/page',
+        document: { ...capture.document, url: 'https://changed.example/page' },
+        reasons: verdict === 'exclude' ? [ { kind: 'advertising' } ] : [],
+    }, producer('a')) };
+    queue = enqueue(queue, [ newer ], 6000);
+    assert.deepEqual(queue.outbox.map(entry => entry.id), [ 'second', 'updated-source' ],
+        'A changed destination replaces only the observation from the same source');
+    assert.equal(queue.outbox.at(-1).url, 'https://changed.example/page');
+    assert.equal(queue.discarded, 0);
+    if ( verdict === 'exclude' ) {
+        const sent = nextBatch(queue).payload.exclusions;
+        assert.deepEqual(sent.map(entry => entry.result.url), queue.outbox.map(entry => entry.result.url));
+        assert.equal(sent.at(-1).decision.final_url, newer.url);
+    }
+}
 const captureWithoutOriginal = contributionObservation({ ...capture,
     original_url: undefined,
 }, producer('a'));

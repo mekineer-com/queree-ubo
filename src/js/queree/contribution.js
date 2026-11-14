@@ -31,15 +31,22 @@ let pumpRequested = false;
 let activeRequest;
 let contributionAllowed = false;
 let permissionGeneration = 0;
+// Keep failed enqueues visible until a successful write can persist the count.
+let pendingDiscards = 0;
+let producerManifest;
+let producerDigest;
 
 function mutate(task, write = true) {
     const run = serial.then(async ( ) => {
         const bin = await browser.storage.local.get(storageKey);
         const raw = bin[storageKey];
         const state = sanitizeState(raw);
+        const discarded = pendingDiscards;
+        state.discarded += discarded;
         const result = await task(state);
         if ( write || state.outbox.length !== (raw?.outbox?.length || 0) ) {
             await browser.storage.local.set({ [storageKey]: state });
+            pendingDiscards -= discarded;
         }
         return result;
     });
@@ -78,14 +85,25 @@ async function producer(decision) {
     if ( version === undefined && decision.verdict !== 'exclude' ) { return; }
     if ( version !== undefined && /^[0-9a-f]{64}$/.test(version) === false ) { return; }
     const deterministic = JSON.stringify(decision.deterministic_profile || {});
-    const digest = await crypto.subtle.digest(
-        'SHA-256', new TextEncoder().encode(deterministic)
-    );
+    if ( deterministic !== producerManifest ) {
+        producerManifest = deterministic;
+        producerDigest = crypto.subtle.digest(
+            'SHA-256', new TextEncoder().encode(deterministic)
+        ).then(hex);
+    }
+    const pending = producerDigest;
+    let digest;
+    try {
+        digest = await pending;
+    } catch (reason) {
+        if ( pending === producerDigest ) { producerManifest = undefined; }
+        throw reason;
+    }
     return {
         extension_release: `${vAPI.app.version}+queree.1`,
         policy_revision: decisionPolicyRevision,
         ad_profile_digest: version === undefined ? null : `sha256:${version}`,
-        deterministic_manifest_digest: `sha256:${hex(digest)}`,
+        deterministic_manifest_digest: `sha256:${digest}`,
     };
 }
 
@@ -112,13 +130,19 @@ export async function enqueueObservations(decisions) {
         entries.push({ id: crypto.randomUUID(), ...observation });
     }
     if ( entries.length === 0 ) { return; }
-    await mutate(state => {
-        if (
-            generation !== permissionGeneration ||
-            contributionAllowed === false || canContribute(state) === false
-        ) { return; }
-        Object.assign(state, enqueue(state, entries));
-    });
+    try {
+        await mutate(state => {
+            if (
+                generation !== permissionGeneration ||
+                contributionAllowed === false || canContribute(state) === false
+            ) { return; }
+            Object.assign(state, enqueue(state, entries));
+        });
+    } catch (reason) {
+        pendingDiscards += entries.length;
+        console.error('Quer.ee could not queue contributions', reason);
+        throw reason;
+    }
     if ( contributionAllowed ) { pump(); }
 }
 
@@ -198,9 +222,16 @@ export async function lookupSharedObservations(rawURLs, compatibility) {
     return contributionAllowed && generation === permissionGeneration ? results : [];
 }
 
-async function retry(reason, retryAfter = 0) {
+async function retry(reason, retryAfter = 0, blocked = []) {
     await mutate(state => {
         if ( contributionAllowed === false || state.consent === false ) { return; }
+        if ( blocked.length !== 0 ) {
+            const ids = new Set(blocked.map(entry => entry.id));
+            state.outbox = [
+                ...state.outbox.filter(entry => ids.has(entry.id) === false),
+                ...state.outbox.filter(entry => ids.has(entry.id)),
+            ];
+        }
         state.attempts += 1;
         const delay = retryAfter || backoff[Math.min(
             state.attempts - 1, backoff.length - 1
@@ -260,7 +291,8 @@ async function send(snapshot) {
             : 0;
         const inboxFull = response.status === 503 && body?.schema === 2 &&
             body.error === 'inbox_full' && snapshot.batch.payload.exclusions !== undefined;
-        await retry(inboxFull ? 'inbox_full' : 'temporary', retryAfter);
+        await retry(inboxFull ? 'inbox_full' : 'temporary', retryAfter,
+            inboxFull ? snapshot.batch.entries : []);
         return inboxFull;
     }
     if ( response.ok === false ) {

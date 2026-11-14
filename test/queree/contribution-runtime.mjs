@@ -377,7 +377,7 @@ function createRuntime(initialState = {}) {
         status: 202, body: undefined, retryAfter: null, invalidJSON: false,
         lookupStatus: 200, holdLookups: false, holdUploads: false,
         lookupReply: undefined, replies: [],
-        readError: undefined, writeError: undefined,
+        readError: undefined, writeError: undefined, digestError: undefined,
         get state() { return JSON.parse(saved); },
     };
     const context = {
@@ -387,7 +387,11 @@ function createRuntime(initialState = {}) {
         console: { error: (...args) => fixture.errors.push(args) },
         crypto: {
             randomUUID: () => `fixture-id-${++nextId}`,
-            subtle: { digest: async () => { fixture.digests += 1; return new ArrayBuffer(32); } },
+            subtle: { digest: async () => {
+                fixture.digests += 1;
+                if ( fixture.digestError ) { throw fixture.digestError; }
+                return new ArrayBuffer(32);
+            } },
         },
         browser: {
             storage: { local: {
@@ -498,6 +502,26 @@ function createRuntime(initialState = {}) {
     assert.equal(fixture.requests.length, 2);
 }
 console.log('Passed: full-size Unicode captures survive serialization and the actual upload pump.');
+
+{
+    const fixture = createRuntime();
+    await fixture.start();
+    const fresh = { ...decision, contribution_epoch: fixture.api.getContributionEpoch() };
+    await fixture.enqueue(fresh);
+    await fixture.enqueue({ ...fresh, profile: { version: 'b'.repeat(64) }, deterministic_profile: {} });
+    assert.equal(fixture.digests, 1, 'Reuse the constant manifest digest across decisions and ad profiles');
+    assert.equal(fixture.requests.at(-1).payload.producer.ad_profile_digest, `sha256:${'b'.repeat(64)}`);
+    const changed = { ...fresh, deterministic_profile: { schema: 2 } };
+    fixture.digestError = new Error('digest unavailable');
+    await assert.rejects(fixture.enqueue(changed), error => error === fixture.digestError);
+    assert.equal(fixture.digests, 2, 'A changed manifest must be hashed again');
+    fixture.digestError = undefined;
+    await fixture.enqueue(changed);
+    assert.equal(fixture.digests, 3, 'A failed digest must not poison later contributions');
+    await fixture.enqueue({ ...changed, deterministic_profile: { schema: 2 } });
+    assert.equal(fixture.digests, 3, 'Equivalent manifests also reuse the digest');
+}
+console.log('Passed: producer hashing reuses unchanged manifests, refreshes changed data and recovers after failure.');
 
 for ( const key of [ '', 'invalid-key' ] ) {
     const fixture = createRuntime({ key, consent: false });
@@ -799,6 +823,44 @@ console.log('Passed: rate limits/HTML, Retry-After bounds and unknown HTTP error
 }
 console.log('Passed: a full exclusions inbox delays only exclusions; documents continue across restarts without losing the retry.');
 
+{
+    const outbox = Array.from({ length: 41 }, (_, index) => {
+        const url = `https://excluded.example/${index}`;
+        return { ...firstExclusion, id: `excluded-${index}`, url,
+            result: { url }, decision: { ...firstExclusion.decision, final_url: url },
+            producer: index === 20 ? { ...firstExclusion.producer, extension_release: 'other-release' } : firstExclusion.producer,
+        };
+    });
+    const blocked = { status: 503, body: { schema: 2, error: 'inbox_full' } };
+    let fixture = createRuntime({ outbox });
+    Object.assign(fixture, blocked);
+    await fixture.start();
+    assert.equal(fixture.requests.length, 1);
+    assert.equal(fixture.requests[0].payload.exclusions.length, 20);
+    assert.deepEqual(fixture.state.outbox.map(entry => entry.addedAt), outbox.map(entry => entry.addedAt),
+        'Rotating a full batch does not renew any observation');
+    const sentURLs = new Set(fixture.requests[0].payload.exclusions.map(entry => entry.result.url));
+    fixture = createRuntime(fixture.state);
+    Object.assign(fixture, blocked);
+    await fixture.start();
+    assert.equal(fixture.requests.length, 0, 'Restart retains the full-inbox backoff');
+    for ( let attempt = 0; attempt < 2; attempt++ ) {
+        fixture.now = fixture.state.retryAt;
+        await fixture.fireAlarm();
+        for ( const entry of fixture.requests.at(-1).payload.exclusions ) { sentURLs.add(entry.result.url); }
+    }
+    assert.equal(sentURLs.size, outbox.length,
+        'Later withdrawals and other producers reach the server even while earlier exclusions stay blocked');
+    assert.equal(fixture.state.outbox.length, outbox.length);
+    assert.equal(fixture.state.discarded, 0);
+    fixture.now = fixture.state.retryAt;
+    Object.assign(fixture, { status: 202, body: undefined });
+    await fixture.fireAlarm();
+    assert.equal(fixture.state.outbox.length, 0, 'All rotated entries drain when capacity returns');
+    assert.equal(fixture.state.lastError, '');
+}
+console.log('Passed: full-inbox retries rotate batches across producers and restarts without dropping or refreshing withdrawals.');
+
 for ( const [ status, body, invalidJSON = false ] of [
     ...[ 'document', 'credentials', 'hostname', 'ip_literal', 'local_host', 'malformed',
         'not_string', 'scheme', 'too_long', 'producer', 'envelope', 'schema', 'invalid_json',
@@ -809,6 +871,7 @@ for ( const [ status, body, invalidJSON = false ] of [
     for ( const rejected of [ [ restartState.outbox[0] ], [ firstExclusion, secondExclusion ] ] ) {
         const following = { ...restartState.outbox[0], id: 'following',
             url: 'https://following.example/',
+            result: { url: 'https://following.example/' },
             document: { ...restartState.outbox[0].document, url: 'https://following.example/' } };
         const fixture = createRuntime({ outbox: [ ...rejected, following ], discarded: 2 });
         fixture.replies.push({ status, body, invalidJSON });
@@ -905,6 +968,39 @@ console.log('Passed: read-only expiry cleanup removes persisted text and counts 
     assert.equal(fixture.requests.length, 0);
 }
 console.log('Passed: native storage read/write rejections propagate without losing key, consent or queued text.');
+
+for ( const failure of [ 'readError', 'writeError' ] ) {
+    const fixture = createRuntime({
+        outbox: [ firstExclusion ], discarded: 2,
+        retryAt: Date.now() + 60e3, lastError: 'temporary',
+    });
+    await fixture.start();
+    const saved = fixture.state;
+    const reason = new Error(`outbox ${failure}`);
+    fixture[failure] = reason;
+    for ( let attempt = 0; attempt < 2; attempt++ ) {
+        await assert.rejects(fixture.enqueue({ ...decision,
+            contribution_epoch: fixture.api.getContributionEpoch(),
+        }), error => error === reason);
+    }
+    assert.deepEqual(fixture.state, saved, 'A failed enqueue must not replace persisted state');
+    assert.equal(fixture.errors.length, 2, 'Contribution loss stays visible even if the caller ignores rejection');
+    if ( failure === 'writeError' ) {
+        assert.equal((await fixture.api.getContributionState()).discarded, 4,
+            'The pane can show the loss count even while storage remains unwritable');
+    }
+    fixture[failure] = undefined;
+    for ( let poll = 0; poll < 2; poll++ ) {
+        assert.equal((await fixture.api.getContributionState()).discarded, 4,
+            'Failed observations remain counted without double-counting on polls');
+    }
+    await fixture.enqueue({ ...decision, contribution_epoch: fixture.api.getContributionEpoch() });
+    assert.equal(fixture.state.discarded, 4, 'The next successful write persists the lost-contribution count');
+    assert.equal((await fixture.api.getContributionState()).discarded, 4);
+    const restarted = createRuntime(fixture.state);
+    assert.equal((await restarted.api.getContributionState()).discarded, 4);
+}
+console.log('Passed: failed outbox writes/reads reject, log and count lost observations once, persisting the count on recovery.');
 
 {
     const fixture = createRuntime();

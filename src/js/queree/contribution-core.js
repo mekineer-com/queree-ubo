@@ -1,3 +1,5 @@
+import { adultSourceProfile, canonicalPageURL, sharedReasonKinds } from './decision-cache.js';
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -256,34 +258,34 @@ export function sanitizeState(raw, now = Date.now()) {
     }
     const seen = new Set();
     state.outbox = state.outbox.filter(entry => {
-        if ( seen.has(entry.url) ) { return false; }
-        seen.add(entry.url);
+        if ( seen.has(entry.result.url) ) { return false; }
+        seen.add(entry.result.url);
         return true;
     });
     while (
         state.outbox.length > maxEntries ||
         bytes(state.outbox) > maxOutboxBytes
     ) {
-        state.outbox.shift();
+        // Full-inbox retries rotate entries without renewing their age.
+        const oldest = state.outbox.reduce((index, entry, current) =>
+            entry.addedAt < state.outbox[index].addedAt ? current : index, 0);
+        state.outbox.splice(oldest, 1);
         state.discarded += 1;
     }
     return state;
 }
 
 export function enqueue(state, entries, now = Date.now()) {
-    const existing = new Map(state.outbox.map((entry, index) => [ entry.url, index ]));
+    const existing = new Map(state.outbox.map(entry => [ entry.result.url, entry ]));
     for ( const entry of entries ) {
-        const index = existing.get(entry.url);
-        if ( index !== undefined ) {
-            if (
-                Date.parse(entry.decision.observed_at) >= Date.parse(state.outbox[index].decision.observed_at)
-            ) {
-                state.outbox[index] = { ...entry, addedAt: now };
-            }
-            continue;
+        const previous = existing.get(entry.result.url);
+        if ( previous !== undefined ) {
+            if ( Date.parse(entry.decision.observed_at) < Date.parse(previous.decision.observed_at) ) { continue; }
+            state.outbox.splice(state.outbox.indexOf(previous), 1);
         }
-        existing.set(entry.url, state.outbox.length);
-        state.outbox.push({ ...entry, addedAt: now });
+        const fresh = { ...entry, addedAt: now };
+        existing.set(entry.result.url, fresh);
+        state.outbox.push(fresh);
     }
     return sanitizeState(state, now);
 }
@@ -315,4 +317,3 @@ export function nextBatch(state, documentsOnly = false) {
     }
     return { entries, payload };
 }
-import { adultSourceProfile, canonicalPageURL, sharedReasonKinds } from './decision-cache.js';
