@@ -1,8 +1,8 @@
+import { contributionObservation, maxDocumentBodyBytes } from '../../src/js/queree/contribution-core.js';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-import { maxDocumentBodyBytes } from '../../src/js/queree/contribution-core.js';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const source = readFileSync(
@@ -68,11 +68,27 @@ assert.equal(splitPair.body, 'x'.repeat(maxDocumentBodyBytes - 1));
 assert.equal(splitPair.truncated, true);
 assert.equal(capture({ title: '\u{1f331}'.repeat(513) }).title, '\u{1f331}'.repeat(512));
 assert.ok(capture({ title: 't'.repeat(600) }).title.length === 512);
-assert.equal(capture({
-    robots: Array(8).fill('index, follow').concat('noindex'),
-}).indexing_directives.complete, false);
-assert.equal(capture({
-    robots: [ `${'index,'.repeat(100)}noindex` ],
-}).indexing_directives.complete, false);
+for ( const [ robots, withdraw ] of [
+    [ [ 'noindex', ...Array(8).fill('index, follow') ], true ],
+    [ [ 'none', 'follow,'.repeat(100) ], true ],
+    [ [ `noindex,${'follow,'.repeat(100)}` ], true ],
+    [ Array(8).fill('index, follow').concat('noindex'), false ],
+    [ [ `${'index,'.repeat(100)}noindex` ], false ],
+] ) {
+    const document = capture({ title: 'Private title', body: 'Private text', robots });
+    assert.equal(document.indexing_directives.complete, false);
+    const observation = contributionObservation({
+        verdict: 'candidate', observed_at: new Date(5000).toISOString(), document,
+    }, {});
+    if ( withdraw ) {
+        assert.equal(observation.document.title, '');
+        assert.equal(observation.document.body, '');
+        assert.deepEqual(observation.document.indexing_directives,
+            { complete: true, meta_robots: [ 'noindex' ], x_robots_tag: [] });
+    } else {
+        assert.equal(observation, undefined,
+            'Incomplete captures cannot be admitted or infer noindex from discarded text');
+    }
+}
 
 console.log('Passed: document capture is normalized and bounded');

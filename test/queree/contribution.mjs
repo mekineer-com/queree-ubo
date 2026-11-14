@@ -310,6 +310,12 @@ for ( const directives of [
     { complete: true, meta_robots: [], x_robots_tag: null },
     { complete: true, meta_robots: [ null ], x_robots_tag: [] },
     { complete: true, meta_robots: [], x_robots_tag: [ 1 ] },
+    { meta_robots: [ 'noindex' ], x_robots_tag: [] },
+    { complete: 'false', meta_robots: [ 'noindex' ], x_robots_tag: [] },
+    { complete: false, meta_robots: [ 'noindex' ], x_robots_tag: null },
+    { complete: false, meta_robots: [ 'noindex' ], x_robots_tag: [ 1 ] },
+    { complete: false, meta_robots: [ 'index, follow' ], x_robots_tag: [] },
+    { complete: false, meta_robots: [], x_robots_tag: [ 'googlebot: noindex, none' ] },
 ] ) {
     assert.equal(contributionDocument({ ...capture, document: {
         ...capture.document, indexing_directives: directives,
@@ -325,6 +331,27 @@ for ( const directives of [
     } }, producer('a'));
     assert.equal(noindex.body, '');
     assert.equal(noindex.title, '');
+}
+for ( const directives of [
+    { complete: false, meta_robots: [ 'noindex, follow' ], x_robots_tag: [] },
+    { complete: false, meta_robots: [ 'NONE' ], x_robots_tag: [] },
+    { complete: false, meta_robots: [], x_robots_tag: [ 'noindex' ] },
+    { complete: false, meta_robots: [], x_robots_tag: [ 'googlebot: index, queree: none' ] },
+    { complete: false, meta_robots: [], x_robots_tag: [ 'max-snippet: 50, noindex' ] },
+] ) {
+    const source = { ...capture.document, indexing_directives: directives };
+    const observation = contributionObservation({ ...capture, document: source }, producer('a'));
+    assert.equal(observation.document.title, '');
+    assert.equal(observation.document.body, '');
+    assert.deepEqual(observation.document.indexing_directives,
+        { complete: true, meta_robots: [ 'noindex' ], x_robots_tag: [] },
+        'Incomplete captures carry only conclusive withdrawal evidence');
+    assert.equal(source.indexing_directives.complete, false, 'The capture is not relabeled complete');
+    assert.equal(source.body, capture.document.body, 'The original capture is not mutated');
+    const queued = enqueue(emptyState(), [{ id: 'noindex', ...observation }], 5000);
+    const payload = nextBatch(sanitizeState(queued, 5000)).payload;
+    assert.deepEqual(payload.document, observation.document,
+        'The text-free withdrawal survives queue persistence and upload serialization');
 }
 for ( const separator of [ '\uFEFF', '\x1c', '\x1d', '\x1e', '\x1f' ] ) {
     const document = contributionDocument({ ...capture, document: {

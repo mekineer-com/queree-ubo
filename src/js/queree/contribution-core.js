@@ -113,13 +113,19 @@ export function contributionDocument(decision, producer, metadata = {}) {
         typeof source.body !== 'string' ||
         typeof source.extraction_version !== 'string' ||
         typeof source.truncated !== 'boolean' ||
-        source.indexing_directives?.complete !== true ||
+        typeof source.indexing_directives?.complete !== 'boolean' ||
         Array.isArray(source.indexing_directives.meta_robots) === false ||
         Array.isArray(source.indexing_directives.x_robots_tag) === false ||
         source.indexing_directives.meta_robots.some(value => typeof value !== 'string') ||
         source.indexing_directives.x_robots_tag.some(value => typeof value !== 'string')
     ) { return; }
-    const indexable = mayIndex(source.indexing_directives);
+    let directives = source.indexing_directives;
+    const indexable = mayIndex(directives);
+    if ( directives.complete === false ) {
+        if ( indexable ) { return; }
+        // Omitted directives cannot undo a retained noindex; send only that evidence.
+        directives = { complete: true, meta_robots: [ 'noindex' ], x_robots_tag: [] };
+    }
     const document = {
         schema: 1,
         url,
@@ -127,7 +133,7 @@ export function contributionDocument(decision, producer, metadata = {}) {
         body: indexable ? decoder.decode(encoder.encode(source.body.replace(/\0/g, ''))) : '',
         extraction_version: source.extraction_version,
         truncated: source.truncated,
-        indexing_directives: source.indexing_directives,
+        indexing_directives: directives,
     };
     if ( indexable && document.body === '' ) { return; }
     const { read } = encoder.encodeInto(
