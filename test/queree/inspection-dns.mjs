@@ -2,9 +2,9 @@ import { domainFromHostname, hostnameFromNetworkURL, hostnameFromURI, originFrom
 import { FilteringContext } from '../../src/js/filtering-context.js';
 import assert from 'node:assert/strict';
 import { communityDomainFromHostname } from '../../src/js/queree/community-domains.js';
+import { domainToASCII } from 'node:url';
 import { needsCharacteristicChecks } from '../../src/js/queree/decision-cache.js';
 import { personalDisplayRecord } from '../../src/js/queree/personal-categories.js';
-import { domainToASCII } from 'node:url';
 import publicSuffixList from '../../src/lib/publicsuffixlist/publicsuffixlist.js';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';

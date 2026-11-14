@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
+import { setImmediate } from 'node:timers';
 import { domainToASCII } from 'node:url';
 import process from 'node:process';
 import { trackingAssetKey, trackingRules, trackingSource } from '../../src/js/queree/tracking-sources.js';
