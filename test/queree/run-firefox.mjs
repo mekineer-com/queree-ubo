@@ -638,6 +638,7 @@ const server = createServer((request, response) => {
     if ( request.url === '/store-global' ) {
         response.end(page(`
             <p>$10.00</p><button class="add-to-cart">Add to cart</button>
+            <script type="application/ld+json">{"@type":"Product","name":"Fictional bowl","offers":{"@type":"Offer","price":"10.00"}}</script>
             <script>window.Shopify = { shop: 'fixture' }; window.ShopifyAnalytics = {};</script>
         `));
         return;
@@ -749,6 +750,14 @@ async function configure(endpoint, session, extensionURL, changes) {
                 const done = arguments[arguments.length - 1];
                 (async () => {
                     const changes = ${JSON.stringify(changes)};
+                    const initiallyReady = await vAPI.messaging.send('default', { what: 'readyToFilter' });
+                    let ready = initiallyReady;
+                    const deadline = Date.now() + 90000;
+                    while ( ready !== true && Date.now() < deadline ) {
+                        await new Promise(resolve => setTimeout(resolve, 100));
+                        ready = await vAPI.messaging.send('default', { what: 'readyToFilter' });
+                    }
+                    if ( ready !== true ) { throw new Error('uBO did not finish native startup'); }
                     if ( changes.contributionKey !== undefined ) {
                         await vAPI.messaging.send('queree', {
                             what: 'setContributionKey',
@@ -774,13 +783,14 @@ async function configure(endpoint, session, extensionURL, changes) {
                             what: 'userSettings', name, value,
                         });
                     }
-                    done({ ok: true });
+                    done({ ok: true, waitedForNativeStartup: initiallyReady !== true });
                 })().catch(reason => done({ error: reason.message }));
             `,
             args: [],
         }
     );
     if ( result?.error ) { throw new Error(result.error); }
+    if ( result?.waitedForNativeStartup ) { console.error('Firefox fixture: waited for native startup before configuration'); }
     if ( changes.requireSingleDomain !== undefined ) {
         const selector = '[data-setting-name="quereeRequireSingleDomain"]';
         const element = await webdriverRequest(endpoint, `/session/${session}/element`, {
@@ -2280,7 +2290,8 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         typeof contribution.body.document?.body !== 'string' ||
         contribution.body.document.body === '' ||
         contribution.body.result?.description !== 'Clean page description' ||
-        Object.keys(contribution.body).sort().join(',') !== 'decision,document,producer,result,schema'
+        typeof contribution.body.submission_id !== 'string' || contribution.body.submission_id === '' ||
+        Object.keys(contribution.body).sort().join(',') !== 'decision,document,producer,result,schema,submission_id'
     ) {
         throw new Error(`Contribution boundary failed: ${JSON.stringify(contributionRequests)}`);
     }
