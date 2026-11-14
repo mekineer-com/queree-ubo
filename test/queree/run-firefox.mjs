@@ -44,12 +44,13 @@ const sharedOnly = process.argv.includes('--shared-only');
 const retentionOnly = process.argv.includes('--retention-only');
 const personalOnly = process.argv.includes('--personal-only');
 const paginationOnly = process.argv.includes('--pagination-only');
+const routesOnly = process.argv.includes('--routes-only');
 const startupSettings = {
     ...(startupOnly ? { quereeEnabled: false } : {}),
     ...JSON.parse(process.env.QUEREE_TEST_STARTUP_SETTINGS || '{}'),
     ...(malwareOnly || sharedOnly ? { selectedFilterLists: [], autoUpdate: false } : {}),
     ...(retentionOnly || personalOnly ? { selectedFilterLists: [ 'adguard-generic', 'ublock-badware', 'urlhaus-1' ], autoUpdate: false } : {}),
-    ...(paginationOnly ? { selectedFilterLists: [], autoUpdate: false } : {}),
+    ...(paginationOnly || routesOnly ? { selectedFilterLists: [], autoUpdate: false } : {}),
 };
 const inspectionCleanupAllowance = 10000;
 
@@ -464,6 +465,25 @@ const server = createServer((request, response) => {
         `, 'Navigation fixture'));
         return;
     }
+    if ( request.url?.startsWith('/search-route-events') ) {
+        const origin = `http://localhost:${server.address().port}`;
+        const paths = [ 'encoded%20name?value=a%2Fb#chapter', '%C3%B1?value=%2520#part',
+            'plain#section:~:text=Hello%20world' ];
+        response.end(page(`<main id="search">${paths.map((path, i) =>
+            `<div class="MjjYud"><a href="${origin}/route-events/${path}"><h3>Route ${i}</h3></a></div>`
+        ).join('')}</main>`, 'Route events fixture'));
+        return;
+    }
+    if ( request.url?.startsWith('/route-events/') ) {
+        response.setHeader('content-type', 'text/html');
+        if ( request.url === '/route-events/late.js' ) {
+            response.setHeader('content-type', 'application/javascript');
+            setTimeout(() => response.end('window.routeResourceLoaded = true;'), 750);
+        } else {
+            response.end(page('<p>Hello world. Ordinary personal page.</p><script defer src="/route-events/late.js"></script>'));
+        }
+        return;
+    }
     if ( request.url?.startsWith('/search-bing') ) {
         const origin = `http://localhost:${server.address().port}`;
         let excludedTarget = `${origin}/bing-prefix`;
@@ -517,11 +537,11 @@ const server = createServer((request, response) => {
         if ( index === 1 ) { urls.push(`http://community.localhost:${server.address().port}/entry/0`); }
         const icon = '<img class="native-icon" width="16" height="16" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">';
         const rows = urls.map((href,i) => {
-            const address = `<div class="native-address">${icon}<cite>${new URL(href).host}</cite></div>`;
+            const address = `<div class="native-address native-page-${index}">${icon}<cite>${new URL(href).host}</cite></div>`;
             const widget = '<button onclick="window.remoteWidget = true">About this result</button>';
             return bing
-                ? `<li class="b_algo">${address}<h2><a href="${href}">Result ${i}</a></h2><div class="b_caption"><p>Notebook</p></div>${widget}</li>`
-                : `<div class="MjjYud"><a href="${href}">${address}<h3>Result ${i}</h3></a><div class="VwiC3b">Notebook</div>${widget}</div>`;
+                ? `<li class="b_algo" data-native-page="${index}">${address}<h2><a href="${href}">Result ${i}</a></h2><div class="b_caption"><p>Notebook</p></div>${widget}</li>`
+                : `<div class="MjjYud" data-native-page="${index}"><a href="${href}">${address}<h3>Result ${i}</h3></a><div class="VwiC3b">Notebook</div>${widget}</div>`;
         }).join('');
         const next = new URL(url);
         next.searchParams.set(bing ? 'first' : 'start', String((index + 1) * 10 + (bing ? 1 : 0)));
@@ -530,6 +550,8 @@ const server = createServer((request, response) => {
             #rso > .MjjYud, #b_results > .b_algo { margin-block: 0 24px; padding: 0 8px; }
             #rso .VwiC3b, #b_results .b_caption p { font: 14px/22px serif; }
             .native-address { display: flex; gap: 6px; font: 12px/18px sans-serif; }
+            .native-page-${index} { --queree-native-page: ${index}; }
+            body { --queree-native-body: ${index}; }
         </style>`;
         const html = page(nativeStyle + (bing ? `<main id="b_content"><ol id="b_results">${rows}</ol>${link}</main>`
             : `<main id="search"><div id="rso">${rows}</div>${link}</main>`), 'Pagination fixture');
@@ -1427,6 +1449,8 @@ async function runPersonalMode(endpoint, session, extensionURL, origin) {
 async function runPaginationMode(endpoint, session, extensionURL, origin) {
     // Source-only decisions isolate paging from already-tested filter compilation.
     await configure(endpoint, session, extensionURL, { settings: {
+        // Serialize source-only decisions so prefetch cannot race the exact page-count check.
+        quereeSimultaneousInspections: 1,
         quereePersonalCategories: [ ...socialFixtureCategories,
             { name: 'Skip', enabled: false, entries: ['blocked.localhost/*'] } ],
     } });
@@ -1449,7 +1473,6 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
         const first = await waitForValue(endpoint, session, stateScript,
             state => state.good === 10 && state.status === '3 excluded, 1 unresolved' && state.frames === 0 && state.button === 'More results', 30000);
         const visited = paginationVisits.filter(page => page.engine.toLowerCase() === engine).map(page => page.index);
-        if ( JSON.stringify(visited) !== '[0,1,2]' ) { throw Error(`Wrong automatic paging: ${JSON.stringify(visited)}`); }
         const appearance = await execute(endpoint, session, `
             const original = document.querySelector('#rso > .MjjYud, #b_results > .b_algo');
             const appended = document.querySelector('.queree-appended-result');
@@ -1459,15 +1482,20 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
                 return [style.margin, style.padding, caption.font].join('|');
             };
             return {sameStyle:metrics(original) === metrics(appended),
+                laterPageStyle:getComputedStyle(appended.querySelector('.native-address')).getPropertyValue('--queree-native-page').trim() === appended.dataset.nativePage,
+                originalPageUnchanged:getComputedStyle(document.body).getPropertyValue('--queree-native-body').trim() === '0',
+                scopeSupported:typeof CSSScopeRule !== 'undefined',
+                copiedStyleCount:document.querySelectorAll('.queree-appended-style').length,
                 icon:appended.querySelector('img.native-icon')?.complete,
                 address:appended.querySelector('cite')?.textContent,
                 nativeLinks:Array.from(appended.querySelectorAll('a[href]')).every(a => a instanceof HTMLAnchorElement),
                 widgets:appended.querySelectorAll('button, [onclick], script').length};
         `);
-        if ( appearance.sameStyle !== true || appearance.icon !== true ||
+        if ( appearance.sameStyle !== true || appearance.laterPageStyle !== true || appearance.originalPageUnchanged !== true || appearance.icon !== true ||
             !appearance.address || appearance.nativeLinks !== true || appearance.widgets !== 0 ) {
             throw Error(`Result appearance changed: ${JSON.stringify(appearance)}`);
         }
+        if ( JSON.stringify(visited) !== '[0,1,2]' ) { throw Error(`Wrong automatic paging: ${JSON.stringify(visited)}`); }
         const title = `return document.querySelector('#queree-results-control strong').textContent;`;
         const point = await execute(endpoint, session, `
             const rect = document.querySelector('#queree-results-control strong').getBoundingClientRect();
@@ -1510,7 +1538,7 @@ console.error('Firefox fixture: work directory', work);
 try {
     execFileSync('unzip', [ '-q', sourceXPI, '-d', extension ]);
     await verifyFixtureSources(root, extension);
-    if ( startupOnly || malwareOnly || sharedOnly || retentionOnly || personalOnly || paginationOnly || process.env.QUEREE_TEST_STARTUP_SETTINGS !== undefined ) {
+    if ( startupOnly || malwareOnly || sharedOnly || retentionOnly || personalOnly || paginationOnly || routesOnly || process.env.QUEREE_TEST_STARTUP_SETTINGS !== undefined ) {
         const startupPath = resolve(extension, 'js/start.js');
         const startup = await readFile(startupPath, 'utf8');
         await writeFile(startupPath,
@@ -1595,7 +1623,28 @@ try {
         'isLANAddress(address) ||',
         "(isLANAddress(address) && address !== '127.0.0.1' && address !== '::1') ||"
     );
-    if ( historyNavigationOnly || retentionOnly ) {
+    if ( routesOnly ) {
+        fixtureController = `const routeFixtureEvents = globalThis.quereeFixtureRouteEvents = [];\n` + fixtureController;
+        for ( const [ anchor, injected ] of [
+            [ 'browser.webNavigation.onCommitted.addListener(details => {',
+                `const fixtureJob = inspectionTabs.get(details.tabId);
+                if (details.frameId === 0 && /^https?:/.test(details.url) && fixtureJob?.url.includes('/route-events/')) {
+                    routeFixtureEvents.push({kind:'commit',url:fixtureJob.url,eventURL:details.url});
+                }` ],
+            [ 'browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {',
+                `const fixtureJob = inspectionTabs.get(tabId);
+                if (changeInfo.url && fixtureJob?.url.includes('/route-events/')) {
+                    routeFixtureEvents.push({kind:'updated',url:fixtureJob.url,eventURL:changeInfo.url});
+                }` ],
+            [ '    job.documentURLs.add(job.destinationURL);\n    job.routeId = (job.routeId || 0) + 1;',
+                `if (job.url.includes('/route-events/')) {
+                    routeFixtureEvents.push({kind:'reset',url:job.url,eventURL:url,requests:job.requests.size});
+                }` ],
+        ] ) {
+            fixtureController = replaceOnce(fixtureController, anchor, anchor + '\n' + injected);
+        }
+    }
+    if ( historyNavigationOnly || retentionOnly || routesOnly ) {
         // Exercise real cleanup and navigation with short local-fixture deadlines.
         // Keep the production cold-start budget while shortening page checks.
         fixtureController = replaceOnce(fixtureController,
@@ -1603,7 +1652,7 @@ try {
             'const profileDeadline = Date.now() + 90000;');
         for ( const [ from, to ] of [
             [ 'const observationPeriod = 20000;', 'const observationPeriod = 2000;' ],
-            [ 'const inspectionTimeout = 90000;', `const inspectionTimeout = ${retentionOnly ? 15000 : 6000};` ],
+            [ 'const inspectionTimeout = 90000;', `const inspectionTimeout = ${retentionOnly || routesOnly ? 15000 : 6000};` ],
             [ 'const inspectionPollInterval = 3000;', 'const inspectionPollInterval = 250;' ],
             [ 'const scrollInterval = 750;', 'const scrollInterval = 100;' ],
             [ 'const scrollLimit = 20;', 'const scrollLimit = 3;' ],
@@ -1830,6 +1879,22 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         console.log(JSON.stringify({ passed: true, startup: { initial, final, observedSeconds: 60 } }));
     } else if ( paginationOnly ) {
         await runPaginationMode(endpoint, session, extensionURL, `http://localhost:${server.address().port}`);
+    } else if ( routesOnly ) {
+        await configure(endpoint, session, extensionURL, { settings: {
+            quereeRequireSingleDomain: false, quereeExcludeCrossSiteTracking: false,
+        } });
+        await navigate(endpoint, session, `http://localhost:${server.address().port}/search-route-events`);
+        const result = await waitForResults(endpoint, session);
+        if ( result.unresolved !== 0 ) { throw new Error(`Route inspection failed: ${JSON.stringify(result)}`); }
+        await navigate(endpoint, session, `${extensionURL}/queree.html`);
+        const events = await execute(endpoint, session, `return browser.runtime.getBackgroundPage().then(page => page.quereeFixtureRouteEvents);`);
+        const commits = events.filter(event => event.kind === 'commit');
+        const updated = events.filter(event => event.kind === 'updated');
+        if ( commits.length !== 3 || new Set(updated.map(event => event.url)).size !== 3 ||
+            events.some(event => event.kind === 'reset') ) {
+            throw new Error(`Ordinary navigation reset route evidence: ${JSON.stringify(events)}`);
+        }
+        console.log(JSON.stringify({ passed: true, routes: { result, events } }));
     } else if ( personalOnly ) {
         await runPersonalMode(endpoint, session, extensionURL, `http://localhost:${server.address().port}`);
     } else if ( retentionOnly ) {

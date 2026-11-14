@@ -451,7 +451,8 @@
                 // Use the browser's parsed rules; raw text can close the scope early.
                 const rules = Array.from(original.sheet?.cssRules || [], rule => rule.cssText).join('\n');
                 if ( rules === '' ) { continue; }
-                const css = `@scope (.queree-appended-result) {\n${rules}\n}`;
+                // Native nesting works on our Firefox 140 minimum; @scope does not.
+                const css = `:where(.queree-appended-result) {\n${rules}\n}`;
                 if ( styles.has(original.textContent) || styles.has(css) ) { continue; }
                 const style = document.createElement('style');
                 style.className = 'queree-appended-style';

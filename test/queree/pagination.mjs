@@ -658,7 +658,7 @@ test('Copied results retain missing native styles without restyling the original
     }
     const styles = f.root.querySelectorAll('style');
     assert.equal(styles.length, 1, 'Reuse card styles across additional pages; shared first-page CSS is not copied');
-    assert.equal(styles[0].textContent, `@scope (.queree-appended-result) {\n${css}\n}`);
+    assert.equal(styles[0].textContent, `:where(.queree-appended-result) {\n${css}\n}`);
     const duplicate = fixture();
     duplicate.result('https://video.example/first');
     duplicate.body.append(element('style', '.unused { color:red; }'));
