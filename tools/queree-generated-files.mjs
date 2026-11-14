@@ -11,7 +11,7 @@ export async function withStagedOutputs(outputs, generate) {
     // Keep read-modify-write callbacks and pair publication under one OS lock.
     // The pipe closes even on SIGKILL, releasing flock without stale lock state.
     const lock = spawn('flock', [ '-x', join(tmpdir(), `queree-generators-${process.getuid()}.lock`),
-        'sh', '-c', 'echo locked; cat >/dev/null' ], { stdio: [ 'pipe', 'pipe', 'inherit' ] });
+        'sh', '-c', 'echo locked; cat' ], { stdio: [ 'pipe', 'pipe', 'inherit' ] });
     const exited = once(lock, 'close');
     const ready = once(lock.stdout, 'data');
     await Promise.race([ ready, exited.then(() => { throw new Error('Generator lock failed'); }) ]);
