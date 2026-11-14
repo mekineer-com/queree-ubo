@@ -114,6 +114,75 @@ try {
             ...mode, server: { address: () => ({ port: 1234 }) },
         });
         assert.ok((await readFile(resolve(extension, 'js/background.js'), 'utf8')).includes('autoUpdate: false'));
+        const results = await readFile(resolve(extension, 'js/queree/search-results.js'), 'utf8');
+        const hookStart = results.indexOf('    function captureDuplicateCountDiagnostics()');
+        const hookEnd = results.indexOf("    window.addEventListener('pageshow', onPageShow);", hookStart);
+        assert(hookStart !== -1 && hookEnd > hookStart, 'The diagnostic hook must exist only in the fixture rewrite');
+        const listeners = new Map(), shutdown = [], attributes = new Map();
+        const rows = new Map([ 'ad-result', 'method-result', 'store-result', 'extra-ad-result' ].map(id => {
+            const path = id === 'method-result' ? '/method' : id === 'store-result' ? '/store-global' : '/ad';
+            const anchor = { href: `http://localhost:1234${path}` };
+            return [ id, { id, className: 'MjjYud', parentElement: { id: 'search' },
+                outerHTML: `<div id="${id}"></div>`, querySelector: () => ({ anchor }),
+                matches: selector => selector === `#${id}` } ];
+        }));
+        const recorded = new Map([
+            [ 'http://localhost:1234/ad', { verdict: 'exclude', reasons: [ { kind: 'advertising' } ], cached: true } ],
+            [ 'http://localhost:1234/store-global', { verdict: 'candidate', shopping_signals: true } ],
+        ]);
+        const before = JSON.stringify(Array.from(recorded));
+        const probe = vm.createContext({ URL, location: new URL('http://localhost:1234/search'),
+            Event: class { constructor(type) { this.type = type; } },
+            document: {
+                addEventListener: (name, listener) => listeners.set(name, listener),
+                removeEventListener: (name, listener) => { if ( listeners.get(name) === listener ) { listeners.delete(name); } },
+                dispatchEvent: event => listeners.get(event.type)?.(),
+                getElementById: id => rows.get(id) || null,
+                querySelectorAll: () => [ rows.get('ad-result'), rows.get('store-result') ],
+                documentElement: {
+                    setAttribute: (name, value) => attributes.set(name, value),
+                    getAttribute: name => attributes.get(name) ?? null,
+                    removeAttribute: name => attributes.delete(name),
+                },
+            },
+            adapter: { headingSelector: 'h3' }, resultAnchor: heading => heading.anchor,
+            resultURL: anchor => new URL(anchor.href), recorded,
+            selectorReasons: new Map([ [ '#ad-result', 'Advertising' ], [ '#store-result', 'Shopping' ] ]),
+            getComputedStyle: () => ({ display: 'none' }), status: { textContent: '3 excluded, 1 unresolved' },
+            running: false, activeBatches: new Set(), stylesheetOperationsPending: 0,
+            excludedVisible: false, hidingUnavailable: false,
+            vAPI: { shutdown: { add: callback => shutdown.push(callback) } },
+        });
+        vm.runInContext(results.slice(hookStart, hookEnd), probe);
+        assert.equal(attributes.size, 0, 'Registering diagnostics must not read or publish inspection state');
+        const captureDiagnostics = () => {
+            listeners.get('quereeFixtureDuplicateDiagnostics')();
+            return JSON.parse(attributes.get('data-queree-fixture-duplicate-diagnostics'));
+        };
+        const snapshot = captureDiagnostics();
+        assert.deepEqual(snapshot.rows.map(row => row.id), Array.from(rows.keys()));
+        assert.equal(snapshot.rows[0].savedDecision.verdict, 'exclude');
+        assert.equal(snapshot.rows[1].savedDecision, null, 'A lost saved verdict must remain visible as missing');
+        assert.equal(snapshot.rows[2].savedDecision.shopping_signals, true);
+        assert.deepEqual(snapshot.rows[0].exclusionSelectorMatches, [ { selector: '#ad-result', reason: 'Advertising' } ]);
+        assert.deepEqual(snapshot.rows[1].exclusionSelectorMatches, []);
+        assert.deepEqual(snapshot.matchedContainers.map(row => row.id), [ 'ad-result', 'store-result' ]);
+        rows.delete('extra-ad-result');
+        const removed = captureDiagnostics().rows[3];
+        assert.equal(removed.present, false);
+        assert.equal(removed.savedDecision.verdict, 'exclude', 'Removed duplicates still identify the saved URL decision');
+        assert.deepEqual(removed.exclusionSelectorMatches, []);
+        assert.equal(JSON.stringify(Array.from(recorded)), before, 'Diagnostics must not mutate saved verdicts');
+        probe.waitForValue = async () => { throw Error('Count timeout'); };
+        probe.execute = async (endpoint, session, script) => vm.runInContext(`(() => { ${script} })()`, probe);
+        vm.runInContext(section('async function waitForDuplicateCount(', 'async function runMalwareMode('), probe);
+        await assert.rejects(probe.waitForDuplicateCount('fixture', 'session', 'after duplicate removal', '', () => false),
+            /Count timeout[\s\S]*after duplicate removal[\s\S]*"id":"extra-ad-result","present":false[\s\S]*"verdict":"exclude"/);
+        assert.equal(attributes.size, 0, 'Reading diagnostics must clear the temporary DOM attribute');
+        shutdown.forEach(callback => callback());
+        assert.equal(listeners.size, 0, 'A reinjected content script must not inherit a stale diagnostic listener');
+        await assert.rejects(probe.waitForDuplicateCount('fixture', 'session', 'after duplicate removal', '', () => false),
+            /Count timeout[\s\S]*hook unavailable/);
         const core = await readFile(resolve(extension, 'js/queree/contribution-core.js'), 'utf8');
         const normalization = vm.createContext({ URL, TextEncoder, TextDecoder,
             canonicalPageURL, sharedReasonKinds: new Set() });
@@ -210,6 +279,43 @@ try {
     vm.runInContext(section('async function waitForResults(', 'async function waitForValue('), waiting);
     assert.equal((await waiting.waitForResults('fixture', 'session')).status, '2 excluded, 0 unresolved');
     assert.equal(statuses.length, 0, 'Intermediate summaries cannot masquerade as completed inspections');
+
+    const duplicateWait = section('async function waitForDuplicateCount(', 'async function runMalwareMode(');
+    for ( const failure of [ false, true, 'diagnostic-error' ] ) {
+        const timeout = new Error('Timed out waiting for browser value: "3 excluded, 1 unresolved"');
+        let diagnosticReads = 0;
+        const context = vm.createContext({
+            waitForValue: async (endpoint, session, script, accept) => {
+                assert.equal(script, 'return summary;');
+                assert.equal(accept('4 excluded, 1 unresolved'), true);
+                assert.equal(accept('3 excluded, 1 unresolved'), false);
+                if ( failure ) { throw timeout; }
+                return '4 excluded, 1 unresolved';
+            },
+            execute: async () => {
+                diagnosticReads += 1;
+                if ( failure === 'diagnostic-error' ) { throw Error('Diagnostic read failed'); }
+                return { rows: [ { id: 'ad-result', savedDecision: { verdict: 'exclude' },
+                    exclusionSelectorMatches: [ { selector: '#ad-result' } ] } ] };
+            },
+        });
+        vm.runInContext(duplicateWait, context);
+        const pending = context.waitForDuplicateCount('fixture', 'session', 'after duplicate insertion',
+            'return summary;', value => value.startsWith('4 excluded'));
+        if ( failure ) {
+            await assert.rejects(pending, error => {
+                assert.equal(error.cause, timeout, 'Diagnostics must preserve the assertion failure');
+                assert.match(error.message, /3 excluded, 1 unresolved/);
+                assert.match(error.message, /after duplicate insertion/);
+                assert.match(error.message, failure === 'diagnostic-error' ? /Diagnostic read failed/ : /savedDecision.*exclude.*exclusionSelectorMatches/);
+                return true;
+            });
+        } else {
+            assert.equal(await pending, '4 excluded, 1 unresolved');
+        }
+        assert.equal(diagnosticReads, failure ? 1 : 0, 'Passing assertions must not collect diagnostic state');
+    }
+    console.log('Passed: duplicate-count failures report row/verdict/selector context without changing passing checks');
 
     const handlers = new Map();
     const context = vm.createContext({

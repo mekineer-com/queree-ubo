@@ -1124,6 +1124,29 @@ async function waitForValue(endpoint, session, script, accept, timeout = 5000) {
     throw new Error(`Timed out waiting for browser value: ${JSON.stringify(value)}`);
 }
 
+async function waitForDuplicateCount(endpoint, session, stage, script, accept) {
+    try {
+        return await waitForValue(endpoint, session, script, accept);
+    } catch (reason) {
+        let diagnostics;
+        try {
+            diagnostics = await execute(endpoint, session, `
+                document.dispatchEvent(new Event('quereeFixtureDuplicateDiagnostics'));
+                const attribute = 'data-queree-fixture-duplicate-diagnostics';
+                const snapshot = document.documentElement.getAttribute(attribute);
+                document.documentElement.removeAttribute(attribute);
+                return snapshot === null
+                    ? { error: 'Test-only duplicate diagnostics hook unavailable' }
+                    : JSON.parse(snapshot);
+            `);
+        } catch (error) {
+            diagnostics = { error: String(error) };
+        }
+        throw new Error(`${reason.message}\nDuplicate-count diagnostics (${stage}): ${JSON.stringify(diagnostics)}`,
+            { cause: reason });
+    }
+}
+
 async function runMalwareMode(endpoint, session, extensionURL, origin) {
     await navigate(endpoint, session, `${extensionURL}/queree.html`);
     const message = (channel, request) => webdriverRequest(endpoint, `/session/${session}/execute/async`, {
@@ -1498,9 +1521,55 @@ try {
         'function isSearchPage() {',
         "function isSearchPage() {\n        if (['localhost', '127.0.0.1'].includes(location.hostname)) { return location.protocol === 'http:' && location.pathname.startsWith('/search'); }"
     );
-    const fixtureResults = replaceOnce(fixtureScope,
+    let fixtureResults = replaceOnce(fixtureScope,
         'function searchEngineAdapter(hostname, pathname) {',
         "function searchEngineAdapter(hostname, pathname) {\n        if (['localhost', '127.0.0.1'].includes(hostname)) { hostname = new URL(location.href).searchParams.get('engine') === 'bing' ? 'www.bing.com' : 'www.google.com'; }"
+    );
+    fixtureResults = replaceOnce(fixtureResults,
+        "    window.addEventListener('pageshow', onPageShow);",
+        `    function captureDuplicateCountDiagnostics() {
+        const selectors = Array.from(selectorReasons, ([ selector, reason ]) => ({ selector, reason }));
+        let matchedContainers = [], selectorError;
+        try {
+            if ( selectors.length !== 0 ) {
+                matchedContainers = Array.from(document.querySelectorAll(
+                    selectors.map(item => item.selector).join(',')
+                ), node => ({ id: node.id, className: node.className }));
+            }
+        } catch (error) { selectorError = String(error); }
+        const rows = [
+            [ 'ad-result', '/ad' ], [ 'method-result', '/method' ],
+            [ 'store-result', '/store-global' ], [ 'extra-ad-result', '/ad' ],
+        ].map(([ id, path ]) => {
+            const row = document.getElementById(id);
+            const heading = row?.querySelector(adapter.headingSelector);
+            const anchor = heading ? resultAnchor(heading) : undefined;
+            const url = (anchor && resultURL(anchor))?.href || new URL(path, location.href).href;
+            const decision = recorded.get(url);
+            return {
+                id, present: row !== null, href: anchor?.href, decisionURL: url,
+                display: row ? getComputedStyle(row).display : null,
+                parentId: row?.parentElement?.id, html: row?.outerHTML,
+                savedDecision: decision === undefined ? null : {
+                    verdict: decision.verdict, reasons: decision.reasons,
+                    single_domain: decision.single_domain, shopping_signals: decision.shopping_signals,
+                    cached: decision.cached, checks_complete: decision.checks_complete,
+                    inspection_error: decision.inspection_error, personal_category: decision.personal_category,
+                },
+                exclusionSelectorMatches: row === null ? [] : selectors.filter(item => {
+                    try { return row.matches(item.selector); } catch { return false; }
+                }),
+            };
+        });
+        document.documentElement.setAttribute('data-queree-fixture-duplicate-diagnostics', JSON.stringify({
+            summary: status?.textContent, rows, selectors, matchedContainers, selectorError,
+            running, activeBatches: Array.from(activeBatches), stylesheetOperationsPending,
+            excludedVisible, hidingUnavailable,
+        }));
+    }
+    document.addEventListener('quereeFixtureDuplicateDiagnostics', captureDuplicateCountDiagnostics);
+    vAPI.shutdown.add(() => document.removeEventListener('quereeFixtureDuplicateDiagnostics', captureDuplicateCountDiagnostics));
+    window.addEventListener('pageshow', onPageShow);`
     );
     await writeFile(resultsPath, fixtureResults);
     const contributionPath = resolve(extension, 'js/queree/contribution.js');
@@ -2060,18 +2129,20 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         extra.innerHTML = '<a href="${origin}/ad"><h3>Repeated ad result</h3></a>';
         document.querySelector('#search').append(extra);
     `);
-    cosmetic.insertedCount = await waitForValue(
+    cosmetic.insertedCount = await waitForDuplicateCount(
         endpoint,
         session,
+        'after duplicate insertion',
         `return document.querySelector('#queree-results-control span').textContent;`,
         value => value.startsWith('4 excluded')
     );
     await execute(endpoint, session,
         `document.querySelector('#extra-ad-result').remove();`
     );
-    cosmetic.removedCount = await waitForValue(
+    cosmetic.removedCount = await waitForDuplicateCount(
         endpoint,
         session,
+        'after duplicate removal',
         `return document.querySelector('#queree-results-control span').textContent;`,
         value => value.startsWith('3 excluded')
     );
