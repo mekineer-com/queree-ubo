@@ -40,13 +40,14 @@ const singleDomainOnly = process.argv.includes('--single-domain-only');
 const explanationsOnly = process.argv.includes('--explanations-only');
 const shoppingOnly = process.argv.includes('--shopping-only');
 const malwareOnly = process.argv.includes('--malware-only');
+const sharedOnly = process.argv.includes('--shared-only');
 const retentionOnly = process.argv.includes('--retention-only');
 const personalOnly = process.argv.includes('--personal-only');
 const paginationOnly = process.argv.includes('--pagination-only');
 const startupSettings = {
     ...(startupOnly ? { quereeEnabled: false } : {}),
     ...JSON.parse(process.env.QUEREE_TEST_STARTUP_SETTINGS || '{}'),
-    ...(malwareOnly ? { selectedFilterLists: [], autoUpdate: false } : {}),
+    ...(malwareOnly || sharedOnly ? { selectedFilterLists: [], autoUpdate: false } : {}),
     ...(retentionOnly || personalOnly ? { selectedFilterLists: [ 'adguard-generic', 'ublock-badware', 'urlhaus-1' ], autoUpdate: false } : {}),
     ...(paginationOnly ? { selectedFilterLists: [], autoUpdate: false } : {}),
 };
@@ -88,6 +89,8 @@ const contributionRequests = [];
 const exclusionRequests = [];
 let sharedLoadingVisits = 0;
 let sharedQueuedVisits = 0;
+let sharedLoadingCancelled = 0;
+const sharedLoadingStarted = Promise.withResolvers();
 const upgradedSockets = new Set();
 const navigationVisits = new Map();
 const singleDomainVisits = new Map();
@@ -117,7 +120,12 @@ const server = createServer((request, response) => {
         } else {
             response.end(page('<p>A fictional personal garden notebook.</p>' +
                 (request.url === '/malware/subresource'
-                    ? '<script src="/malware/script.js"></script>' : ''), 'Local malware control'));
+                    ? '<script src="/malware/script.js"></script>' : '') +
+                (request.url === '/malware/good' ? `<script>
+                    window.quereePersonalScriptlet = 0;
+                    setTimeout(() => fetch('/state-probe?frame=malware-inspection&value=' +
+                        window.quereePersonalScriptlet), 100);
+                </script>` : ''), 'Local malware control'));
         }
         return;
     }
@@ -208,10 +216,13 @@ const server = createServer((request, response) => {
                 url, observed_at: new Date(Date.now() - 170 * 864e5).toISOString(),
                 reasons: [{ kind: 'advertising' }],
             }));
-            setTimeout(() => {
+            const reply = () => {
                 response.setHeader('content-type', 'application/json');
                 response.end(JSON.stringify({ schema: 1, exclusions }));
-            }, exclusions.length ? 200 : 0);
+            };
+            // Do not call a cache hit "in-flight cancellation" before a visit exists.
+            if ( exclusions.length ) { sharedLoadingStarted.promise.then(reply); }
+            else { reply(); }
         });
         return;
     }
@@ -250,7 +261,12 @@ const server = createServer((request, response) => {
     }
     if ( request.url === '/shared-loading' ) {
         sharedLoadingVisits++;
-        setTimeout(() => response.end(page('A page which should be cancelled during loading.')), 8000);
+        sharedLoadingStarted.resolve();
+        const timer = setTimeout(() => response.end(page('A page which should be cancelled during loading.')), 8000);
+        response.on('close', () => {
+            clearTimeout(timer);
+            if ( response.writableEnded === false ) { sharedLoadingCancelled++; }
+        });
         return;
     }
     if ( request.url === '/shared-queued' ) {
@@ -1000,7 +1016,7 @@ async function readInspectionState(endpoint, session, extensionURL, urls) {
                         const stored = await browser.storage.local.get([
                             'quereeInspectionCookieStoreIds',
                             'quereeTestScriptletRegistrations',
-                            'quereeTestLastInspectionCookieStoreId',
+                            'quereeTestInspectionCookieStoreIds',
                         ]);
                         const hiddenMarkers = await Promise.all(
                             (await browser.tabs.query({ hidden: true })).map(tab =>
@@ -1008,30 +1024,27 @@ async function readInspectionState(endpoint, session, extensionURL, urls) {
                                     .catch(() => false)
                             )
                         );
-                        const lastId = stored.quereeTestLastInspectionCookieStoreId;
-                        let containerExists = false;
-                        let cookies = [];
-                        if ( lastId ) {
-                            try {
-                                await browser.contextualIdentities.get(lastId);
-                                containerExists = true;
-                            } catch {
-                            }
-                            try {
-                                cookies = await browser.cookies.getAll({ storeId: lastId });
-                            } catch {
-                            }
+                        const identities = await browser.contextualIdentities.query({});
+                        const ids = new Set(stored.quereeTestInspectionCookieStoreIds || []);
+                        for ( const identity of identities ) {
+                            if ( identity.name === 'Quer.ee inspection' ) { ids.add(identity.cookieStoreId); }
                         }
+                        const cookies = (await Promise.all(Array.from(ids, async storeId => {
+                            try { return await browser.cookies.getAll({ storeId }); }
+                            catch (reason) {
+                                if ( identities.some(identity => identity.cookieStoreId === storeId) ) { throw reason; }
+                                return []; // Removed stores are no longer addressable.
+                            }
+                        }))).flat();
                         done({
                             visits: visits.map(items => items.length),
-                            containers: containerExists ? 1 : 0,
+                            containers: identities.filter(identity => ids.has(identity.cookieStoreId)).length,
+                            checkedContainers: ids.size,
                             owned: stored.quereeInspectionCookieStoreIds?.length || 0,
                             inspectionTabs: hiddenMarkers.filter(value => value === true).length,
                             scriptletRegistrations:
                                 stored.quereeTestScriptletRegistrations || 0,
-                            cookies: cookies.filter(cookie =>
-                                cookie.name === 'queree_inspection'
-                            ).length,
+                            cookies: cookies.length,
                         });
                     })
                     .catch(reason => done({ error: reason.message }));
@@ -1090,6 +1103,7 @@ async function waitForResults(endpoint, session, timeout = 180000) {
         `);
         if (
             /^\d+ of \d+ results inspected\.{0,3}$/.test(result.status) === false &&
+            result.status.endsWith('(still checking)') === false &&
             result.status !== ''
         ) {
             return result;
@@ -1124,14 +1138,21 @@ async function runMalwareMode(endpoint, session, extensionURL, origin) {
     const assert = (condition, detail) => { if ( !condition ) { throw new Error(detail); } };
     const profile = await message('quereeMalwareFixture', { what: 'load' });
     assert(profile.realLists.map(list => list.key).sort().join(',') === 'ublock-badware,urlhaus-1' &&
-        profile.realLists.every(list => list.filters > 100) && profile.loadedFilters > 100,
+        profile.realLists.every(list => list.filters > 100) && profile.loadedFilters > 100 &&
+        profile.productionFilters === profile.expectedProductionFilters,
         `Full malware profiles not loaded: ${JSON.stringify(profile)}`);
-    assert(profile.selected.length === 0 && profile.framesReady && profile.framesDistinct,
-        `Independent frames or deselected startup failed: ${JSON.stringify(profile)}`);
+    assert(profile.selected.length === 1 && profile.selected[0] === 'user-filters' &&
+        profile.framesReady && profile.framesDistinct,
+    `Independent frames or deselected startup failed: ${JSON.stringify(profile)}`);
     assert(profile.adException.result === 2 && profile.malwareException.result === 1,
         `Advertising exception leaked into malware frame: ${JSON.stringify(profile)}`);
     assert(profile.adLocal.result !== 1 && profile.malwareLocal.result === 1,
         `Fixture leaked into advertising frame: ${JSON.stringify(profile)}`);
+    // A working ordinary-tab control makes absence in inspections meaningful.
+    await navigate(endpoint, session, `${origin}/source-frame`);
+    const ordinaryScriptlet = await waitForValue(endpoint, session,
+        'return window.quereePersonalScriptlet;', value => value === 1);
+    await navigate(endpoint, session, `${extensionURL}/queree.html`);
     let batch = 0;
     const inspect = async urls => {
         const results = await message('queree', {
@@ -1160,6 +1181,10 @@ async function runMalwareMode(endpoint, session, extensionURL, origin) {
     const allowed = await inspect(allowedURLs);
     assert(allowed.every(result => result.verdict === 'candidate'),
         `Ordinary/path-precision controls failed: ${JSON.stringify(allowed)}`);
+    assert(scriptletStates.some(state => state.frame === 'malware-inspection' && state.value === '0'),
+        `Missing positive inspection scriptlet control: ${JSON.stringify(scriptletStates)}`);
+    assert(scriptletStates.filter(state => state.frame === 'malware-inspection').every(state => state.value === '0'),
+        `Personal scriptlet reached a malware inspection: ${JSON.stringify(scriptletStates)}`);
     const accepted = await inspect([ allowedURLs[2] ]);
     assert(accepted[0].verdict === 'candidate' && accepted[0].cached === true,
         `Positive cache setup failed: ${JSON.stringify(accepted)}`);
@@ -1182,9 +1207,35 @@ async function runMalwareMode(endpoint, session, extensionURL, origin) {
     const historyClean = state.visits.every((count, index) => count === 0 ||
         (historyURLs[index] === `${origin}/malware/redirect` && count === 1));
     assert(state.inspectionTabs === 0 && state.containers === 0 && state.owned === 0 &&
-        state.cookies === 0 && state.scriptletRegistrations === 0 && historyClean,
+        state.checkedContainers > 1 && state.cookies === 0 &&
+        state.scriptletRegistrations > 0 && historyClean,
     `Malware fixture leaked inspection resources: ${JSON.stringify(state)}`);
-    console.log(JSON.stringify({ passed: true, malware: { profile, exclusions, social, allowed, accepted, fresh, cleanup: state } }, null, 2));
+    console.log(JSON.stringify({ passed: true, malware: { profile, ordinaryScriptlet,
+        exclusions, social, allowed, accepted, fresh, cleanup: state } }, null, 2));
+}
+
+async function checkSharedExclusions(endpoint, session, extensionURL, origin) {
+    const reportsBeforeShared = exclusionRequests.length;
+    await configureAside(endpoint, session, extensionURL, {
+        settings: { quereeSimultaneousInspections: 1 },
+    });
+    await navigate(endpoint, session, `${origin}/search-shared`);
+    const result = await waitForResults(endpoint, session);
+    if ( result.status !== '2 excluded, 0 unresolved' ||
+        sharedLoadingVisits !== 1 || sharedLoadingCancelled !== 1 || sharedQueuedVisits !== 0 ||
+        exclusionRequests.length !== reportsBeforeShared ) {
+        throw new Error(`Shared exclusion cancellation failed: ${JSON.stringify({
+            result, sharedLoadingVisits, sharedLoadingCancelled, sharedQueuedVisits,
+            exclusionReports: exclusionRequests.length - reportsBeforeShared,
+        })}`);
+    }
+    const cleanup = await readInspectionState(endpoint, session, extensionURL,
+        [ 'loading', 'clean', 'queued' ].map(kind => `${origin}/shared-${kind}`));
+    if ( cleanup.inspectionTabs !== 0 || cleanup.containers !== 0 || cleanup.owned !== 0 ||
+        cleanup.cookies !== 0 || cleanup.checkedContainers < 2 ) {
+        throw new Error(`Shared exclusion cleanup failed: ${JSON.stringify(cleanup)}`);
+    }
+    return { result, sharedLoadingVisits, sharedLoadingCancelled, sharedQueuedVisits, cleanup };
 }
 
 async function runRetentionMode(endpoint, session, extensionURL, origin) {
@@ -1426,7 +1477,7 @@ console.error('Firefox fixture: work directory', work);
 try {
     execFileSync('unzip', [ '-q', sourceXPI, '-d', extension ]);
     await verifyFixtureSources(root, extension);
-    if ( startupOnly || malwareOnly || retentionOnly || personalOnly || paginationOnly || process.env.QUEREE_TEST_STARTUP_SETTINGS !== undefined ) {
+    if ( startupOnly || malwareOnly || sharedOnly || retentionOnly || personalOnly || paginationOnly || process.env.QUEREE_TEST_STARTUP_SETTINGS !== undefined ) {
         const startupPath = resolve(extension, 'js/start.js');
         const startup = await readFile(startupPath, 'utf8');
         await writeFile(startupPath,
@@ -1503,6 +1554,7 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         }
         const lists = await Promise.all(requiredMalwareLists.map(key => µb.getCompiledFilterList(key)));
         const before = JSON.stringify(µb.selectedFilterLists);
+        const goodFilters = new Set(), badFilters = new Set();
         const realLists = lists.map(list => {
             const block = list.content.match(/#block-start-NETWORK_FILTERS:GOOD\\n([\\s\\S]*?)#block-end-NETWORK_FILTERS:GOOD/);
             if ( !block ) { throw new Error('Missing full malware feed: '+list.assetKey); }
@@ -1510,9 +1562,21 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
             for ( let i = 0; i < block[1].length; i++ ) {
                 if ( block[1].charCodeAt(i) === 10 ) { filters += 1; }
             }
+            for ( const line of block[1].split('\\n').filter(Boolean) ) { goodFilters.add(line); }
+            const bad = list.content.match(/#block-start-NETWORK_FILTERS:BAD\\n([\\s\\S]*?)#block-end-NETWORK_FILTERS:BAD/);
+            for ( const line of (bad?.[1] || '').split('\\n').filter(Boolean) ) { badFilters.add(line); }
             return { key: list.assetKey, filters };
         });
         const malwareFrame = policyFrame('quereeMalwareEngine');
+        const productionFilters = request.what === 'load'
+            ? JSON.parse(malwareFrame.document.documentElement.dataset.quereeLoadResult).filterCount : undefined;
+        const expectedProductionFilters = Array.from(goodFilters).filter(line => badFilters.has(line) === false).length;
+        if ( request.what === 'load' && (productionFilters !== expectedProductionFilters || productionFilters <= 100 ||
+            malwareFrame.document.documentElement.dataset.quereeLoadState !== 'ready') ) {
+            throw new Error('Production malware profile differs from complete feeds: '+JSON.stringify({
+                productionFilters, expectedProductionFilters, realLists,
+            }));
+        }
         const adLists = await Promise.all(requiredLists.map(key => µb.getCompiledFilterList(key)));
         await loadPolicyFrame(policyFrame(), {
             compiledLists: [ ...profileCompiledLists(adLists),
@@ -1534,7 +1598,8 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         const exception = { ...details('https://www.googletagmanager.com/queree-malware-fixture'), type: 'script' };
         const local = details(malwareFixtureOrigin+'/malware/root/payload');
         return {
-            selected: µb.selectedFilterLists.slice(), realLists, loadedFilters: loaded.filterCount,
+            selected: µb.selectedFilterLists.slice(), realLists, productionFilters,
+            expectedProductionFilters, loadedFilters: loaded.filterCount,
             framesDistinct: malwareFrame !== policyFrame(),
             framesReady: [ malwareFrame, policyFrame() ].every(frame =>
                 frame.document.documentElement.dataset.quereeLoadState === 'ready'),
@@ -1555,7 +1620,7 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
     let fixtureContributionCore = contributionCore;
     for ( const [ from, to ] of [
         [ "hostname === 'localhost' ||", "hostname === 'queree-invalid-fixture' ||" ],
-        [ "localSuffixes.some(suffix => hostname === suffix.slice(1) || hostname.endsWith(suffix)) ||", "localSuffixes.some(suffix => (hostname === suffix.slice(1) || hostname.endsWith(suffix)) && hostname !== 'community.localhost') ||" ],
+        [ "localSuffixes.some(suffix => hostname === suffix.slice(1) || hostname.endsWith(suffix)) ||", "localSuffixes.some(suffix => (hostname === suffix.slice(1) || hostname.endsWith(suffix)) && hostname !== 'localhost' && hostname !== 'community.localhost') ||" ],
         [ "hostname.includes('.') === false ||", "hostname === 'queree-single-label-fixture' ||" ],
     ] ) {
         fixtureContributionCore = replaceOnce(fixtureContributionCore, from, to);
@@ -1573,10 +1638,14 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         'js/queree/inspection-context.js'
     );
     const inspectionContext = await readFile(inspectionContextPath, 'utf8');
-    const fixtureInspectionContext = replaceOnce(inspectionContext,
+    let fixtureInspectionContext = replaceOnce(inspectionContext,
+        'const ownedCookieStoreIds = new Set();',
+        'const ownedCookieStoreIds = new Set();\nconst fixtureCreatedCookieStoreIds = new Set();');
+    fixtureInspectionContext = replaceOnce(fixtureInspectionContext,
         'ownedCookieStoreIds.add(identity.cookieStoreId);\n        activeCookieStoreIds.add(identity.cookieStoreId);',
-        `await browser.storage.local.set({
-            quereeTestLastInspectionCookieStoreId: identity.cookieStoreId,
+        `fixtureCreatedCookieStoreIds.add(identity.cookieStoreId);
+        await browser.storage.local.set({
+            quereeTestInspectionCookieStoreIds: Array.from(fixtureCreatedCookieStoreIds),
         });
         ownedCookieStoreIds.add(identity.cookieStoreId);
         activeCookieStoreIds.add(identity.cookieStoreId);`
@@ -1689,7 +1758,7 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         await runRetentionMode(endpoint, session, extensionURL, `http://localhost:${server.address().port}`);
     } else {
     await configure(endpoint, session, extensionURL, {
-        ...(malwareOnly ? {} : { userFilters: 'localhost##+js(set-constant, quereePersonalScriptlet, 1)\n' }),
+        userFilters: 'localhost##+js(set-constant, quereePersonalScriptlet, 1)\n',
         settings: {
             autoUpdate: false,
             quereePersonalCategories: socialFixtureCategories,
@@ -1706,6 +1775,12 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
     const origin = `http://localhost:${server.address().port}`;
     if ( malwareOnly ) {
         await runMalwareMode(endpoint, session, extensionURL, origin);
+    } else if ( sharedOnly ) {
+        // Warm the real profiles before timing the short shared lookup deadline.
+        await navigate(endpoint, session, `${origin}/search-cache?shared-warmup=1`);
+        await waitForResults(endpoint, session);
+        const sharedExclusions = await checkSharedExclusions(endpoint, session, extensionURL, origin);
+        console.log(JSON.stringify({ passed: true, sharedExclusions }, null, 2));
     } else if ( shoppingOnly ) {
         const defaultEnabled = await execute(endpoint, session, `
             return document.querySelector('[data-setting-name="quereeExcludeShoppingSignals"]')?.checked;
@@ -2163,21 +2238,10 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
             cacheHit, cachePageVisits, contributions: contributionRequests.length,
         })}`);
     }
-    const reportsBeforeShared = exclusionRequests.length;
-    await navigate(endpoint, session, `${origin}/search-shared`);
-    const sharedResult = await waitForResults(endpoint, session);
-    if (
-        sharedResult.status !== '2 excluded, 0 unresolved' ||
-        sharedLoadingVisits > 1 || sharedQueuedVisits !== 0 ||
-        exclusionRequests.length !== reportsBeforeShared
-    ) {
-        throw new Error(`Shared exclusion cancellation failed: ${JSON.stringify({
-            sharedResult, sharedLoadingVisits, sharedQueuedVisits,
-            exclusionReports: exclusionRequests.length - reportsBeforeShared,
-        })}`);
-    }
+            const sharedExclusions = await checkSharedExclusions(endpoint, session, extensionURL, origin);
     await configureAside(endpoint, session, extensionURL, {
         contributionConsent: false,
+        settings: { quereeSimultaneousInspections: 6 },
     });
     await clearDecisionCacheAside(endpoint, session, extensionURL);
     await navigate(endpoint, session, `${origin}/search-cache?cleared=1`);
@@ -2238,6 +2302,7 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         inspectionState.visits[1] < 1 ||
         inspectionState.visits[2] < 1 ||
         inspectionState.containers !== 0 ||
+        inspectionState.checkedContainers < 2 ||
         inspectionState.owned !== 0 ||
         inspectionState.scriptletRegistrations < 1 ||
         inspectionState.scriptletRegistrations > 20 ||
@@ -2487,7 +2552,7 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         trustedIsolation: trusted,
         bing,
         affiliate,
-        sharedExclusions: { result: sharedResult, sharedLoadingVisits, sharedQueuedVisits },
+        sharedExclusions,
         concurrency: { maxActive: maxSlowActive, result: concurrency },
         streaming,
         errors,

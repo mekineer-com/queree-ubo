@@ -1,12 +1,18 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { replaceOnce, verifyFixtureSources } from '../../tools/queree-fixture-sources.mjs';
+import { Buffer } from 'node:buffer';
 import assert from 'node:assert/strict';
+import { canonicalPageURL } from '../../src/js/queree/decision-cache.js';
 import { resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import vm from 'node:vm';
 
 const root = resolve(import.meta.dirname, '../..');
 const source = await readFile(resolve(root, 'test/queree/run-firefox.mjs'), 'utf8');
+function section(from, to) {
+    assert(source.includes(from) && source.includes(to), 'Browser fixture section must exist');
+    return source.slice(source.indexOf(from), source.indexOf(to));
+}
 assert.equal(replaceOnce('before needle after', 'needle', '$&'), 'before $& after');
 assert.throws(() => replaceOnce('missing', 'needle', 'replacement'), /Expected one fixture anchor/);
 assert.throws(() => replaceOnce('needle needle', 'needle', 'replacement'), /Expected one fixture anchor/);
@@ -108,8 +114,144 @@ try {
             ...mode, server: { address: () => ({ port: 1234 }) },
         });
         assert.ok((await readFile(resolve(extension, 'js/background.js'), 'utf8')).includes('autoUpdate: false'));
+        const core = await readFile(resolve(extension, 'js/queree/contribution-core.js'), 'utf8');
+        const normalization = vm.createContext({ URL, TextEncoder, TextDecoder,
+            canonicalPageURL, sharedReasonKinds: new Set() });
+        vm.runInContext(core.replace(/^import .*;\n/gm, '').replace(/^export \{.*\};\n/gm, '')
+            .replace(/^export /gm, ''), normalization);
+        for ( const host of [ 'localhost', 'community.localhost' ] ) {
+            const url = `http://${host}:1234/shared-loading`;
+            assert.equal(normalization.normalizeShareableURL(url), url,
+                'Fixture addresses must actually reach contribution and shared lookup');
+        }
+        for ( const host of [ 'router.local', 'localhost.localdomain', '127.0.0.1' ] ) {
+            assert.equal(normalization.normalizeShareableURL(`http://${host}/private`), undefined);
+        }
+        if ( mode.malwareOnly ) {
+            const controller = await readFile(resolve(extension, 'js/queree/controller.js'), 'utf8');
+            const fixture = controller.slice(controller.indexOf('const malwareFixtureOrigin ='));
+            const compiled = (start, bad = '') =>
+                `#block-start-NETWORK_FILTERS:GOOD\n${Array.from({ length: 120 }, (_, i) => `filter-${start + i}`).join('\n')}\n#block-end-NETWORK_FILTERS:GOOD\n` +
+                `#block-start-NETWORK_FILTERS:BAD\n${bad}#block-end-NETWORK_FILTERS:BAD`;
+            const lists = [ { assetKey: 'ublock-badware', content: compiled(0, 'filter-0\n') },
+                { assetKey: 'urlhaus-1', content: compiled(100) } ];
+            for ( const count of [ 219, 120, 0 ] ) {
+                let listener;
+                const reloads = [];
+                const malwareFrame = { document: { documentElement: { dataset: {
+                    quereeLoadState: 'ready', quereeLoadResult: JSON.stringify({ filterCount: count }),
+                } } } };
+                const adFrame = { document: { documentElement: { dataset: { quereeLoadState: 'ready' } } } };
+                vm.runInNewContext(fixture, {
+                    vAPI: { messaging: { listen: options => { listener = options.listener; } } },
+                    loadMalwareEngine: async () => {}, loadEngine: async () => {},
+                    requiredMalwareLists: lists.map(list => list.assetKey), requiredLists: [],
+                    µb: { selectedFilterLists: [],
+                        getCompiledFilterList: async key => lists.find(list => list.assetKey === key),
+                        compileFilters: () => '' },
+                    policyFrame: id => id ? malwareFrame : adFrame,
+                    publicSuffixList: { toSelfie: () => ({}) }, profileCompiledLists: () => [],
+                    loadPolicyFrame: async frame => { reloads.push(frame); return { filterCount: 225 }; },
+                    policyCommand: () => ({ result: 0 }), matchMalwareRequest: () => ({ result: 1 }),
+                });
+                const reply = await new Promise(resolve => listener({ what: 'load' }, { privileged: true }, resolve));
+                if ( count === 219 ) {
+                    assert.equal(reply.error, undefined);
+                    assert.equal(reply.productionFilters, 219);
+                    assert.equal(reply.expectedProductionFilters, 219);
+                    assert.equal(reloads.length, 2);
+                    malwareFrame.document.documentElement.dataset.quereeLoadResult = JSON.stringify({ filterCount: 225 });
+                    const refreshed = await new Promise(resolve => listener({ what: 'block-cache' }, { privileged: true }, resolve));
+                    assert.equal(refreshed.error, undefined, 'Later fixture loads must not be mistaken for the native startup');
+                    assert.equal(reloads.length, 4);
+                } else {
+                    assert.match(reply.error, /Production malware profile differs/);
+                    assert.equal(reloads.length, 0, 'Fixture reloads cannot mask omitted production rules');
+                }
+            }
+        }
     }
     console.log('Passed: stale/missing XPI inputs are rejected and every browser-fixture source rewrite applies exactly once');
+
+    const readState = section('async function readInspectionState(', 'async function waitForResults(');
+    for ( const leaked of [ false, true ] ) {
+        const browser = {
+            history: { getVisits: async () => [] },
+            storage: { local: { get: async () => ({ quereeTestInspectionCookieStoreIds: [ 'earlier', 'last' ] }) } },
+            contextualIdentities: { query: async () => leaked ? [
+                { cookieStoreId: 'earlier', name: 'Quer.ee inspection' },
+                { cookieStoreId: 'unrecorded', name: 'Quer.ee inspection' },
+            ] : [] },
+            tabs: { query: async () => [] },
+            cookies: { getAll: async ({ storeId }) => {
+                if ( leaked && storeId === 'earlier' ) { return [ { name: 'another-cookie' } ]; }
+                if ( leaked && storeId === 'unrecorded' ) { return []; }
+                throw Error('Removed store');
+            } },
+        };
+        const context = vm.createContext({ browser, navigate: async () => {}, fetch: async () => {},
+            webdriverRequest: async (endpoint, path, body) => {
+                if ( path.endsWith('/execute/async') ) {
+                    return new Promise(done => vm.runInNewContext(`(function () { ${body.script} })(done)`, { browser, done }));
+                }
+                return path.endsWith('/window/new') ? { handle: 'state' } : 'source';
+            } });
+        vm.runInContext(readState, context);
+        const state = await context.readInspectionState('fixture', 'session', 'moz-extension://fixture', []);
+        assert.equal(state.containers, leaked ? 2 : 0, 'Earlier and unrecorded containers must be detected');
+        assert.equal(state.checkedContainers, leaked ? 3 : 2);
+        assert.equal(state.cookies, leaked ? 1 : 0, 'Cleanup checks every cookie, not only one named cookie');
+    }
+    console.log('Passed: native malware feeds are validated before fixture reload; cleanup covers every inspection store');
+
+    const statuses = [ '0 of 3 results inspected...', '2 excluded, 0 unresolved (still checking)',
+        '2 excluded, 0 unresolved' ];
+    const waiting = vm.createContext({ sleep: async () => {}, execute: async () => ({ status: statuses.shift() }) });
+    vm.runInContext(section('async function waitForResults(', 'async function waitForValue('), waiting);
+    assert.equal((await waiting.waitForResults('fixture', 'session')).status, '2 excluded, 0 unresolved');
+    assert.equal(statuses.length, 0, 'Intermediate summaries cannot masquerade as completed inspections');
+
+    const handlers = new Map();
+    const context = vm.createContext({
+        createServer: handler => ({ handler }), Buffer, page: body => body,
+        setTimeout: () => 1, clearTimeout: id => handlers.set('cleared', id),
+    });
+    vm.runInContext(`let sharedLoadingVisits = 0, sharedQueuedVisits = 0, sharedLoadingCancelled = 0;
+        const sharedLoadingStarted = Promise.withResolvers();
+        ${section('const server = createServer(', "server.on('upgrade'")}
+        globalThis.fixtureServer = server;
+        globalThis.counts = () => [sharedLoadingVisits, sharedQueuedVisits, sharedLoadingCancelled];`, context);
+    const replies = [];
+    const lookup = { url: '/v1/exclusions', on: (name, handler) => handlers.set(name, handler) };
+    context.fixtureServer.handler(lookup, { setHeader() {}, end: body => replies.push(body), on() {} });
+    handlers.get('data')(Buffer.from(JSON.stringify({ urls: [ 'http://localhost/shared-loading', 'http://localhost/shared-queued' ] })));
+    handlers.get('end')();
+    await Promise.resolve();
+    assert.equal(replies.length, 0, 'Shared hits must wait for a real in-flight request');
+    context.fixtureServer.handler({ url: '/shared-loading' }, {
+        writableEnded: false, on: (name, handler) => handlers.set(name, handler), setHeader() {}, end() {},
+    });
+    await Promise.resolve();
+    assert.equal(replies.length, 1);
+    handlers.get('close')();
+    assert.deepEqual(Array.from(context.counts()), [ 1, 0, 1 ]);
+    assert.equal(handlers.get('cleared'), 1, 'Cancellation clears the delayed response');
+    const sharedCheck = section('async function checkSharedExclusions(', 'async function runRetentionMode(');
+    for ( const [ visits, cancelled, queued ] of [ [ 0, 0, 0 ], [ 1, 0, 0 ], [ 1, 1, 0 ], [ 1, 1, 1 ] ] ) {
+        const check = vm.createContext({
+            exclusionRequests: [], sharedLoadingVisits: visits,
+            sharedLoadingCancelled: cancelled, sharedQueuedVisits: queued,
+            configureAside: async () => {}, navigate: async () => {},
+            waitForResults: async () => ({ status: '2 excluded, 0 unresolved' }),
+            readInspectionState: async () => ({ inspectionTabs: 0, containers: 0, owned: 0,
+                cookies: 0, checkedContainers: 2 }),
+        });
+        vm.runInContext(sharedCheck, check);
+        const pending = check.checkSharedExclusions('fixture', 'session', 'moz-extension://fixture', 'http://localhost');
+        if ( visits === 1 && cancelled === 1 && queued === 0 ) { await pending; }
+        else { await assert.rejects(pending, /Shared exclusion cancellation failed/); }
+    }
+    console.log('Passed: shared cancellation waits for a positive visit and observes its aborted response');
 } finally {
     await rm(work, { recursive: true });
 }
