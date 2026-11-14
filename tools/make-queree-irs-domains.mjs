@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { closeSync, createReadStream, existsSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, createReadStream, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { domainToASCII, fileURLToPath, pathToFileURL } from 'node:url';
 import { isProfileAddress, profileAddressSource } from './queree-profile-addresses.mjs';
 import HNTrieContainer from '../src/js/hntrie.js';
@@ -10,6 +10,7 @@ import corporate from '../src/js/queree/vendor/corporate-domains.js';
 import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { isNonExclusiveHost } from '../src/js/queree/nonexclusive-hosts.js';
+import { openSourceSnapshot } from './queree-source-snapshot.mjs';
 import { ownershipHostnameKind } from './queree-ownership-sources.mjs';
 import process from 'node:process';
 import publicSuffixList from '../src/lib/publicsuffixlist/publicsuffixlist.js';
@@ -79,8 +80,7 @@ for ( const domain of [ ...commercial, ...corporate ].flatMap(source => source.d
 const commercialRoot = knownCommercial.createTrieFromIterable(inheritedCommercial);
 const domains = new Map();
 const excluded = { invalid: 0, platform: 0, nonexclusive_host: 0, known_commercial: 0, profile_address: 0 };
-// Extraction and hashing retain the same inode if the ZIP path is replaced.
-const zipFD = openSync(zipPath, 'r');
+const zipFD = openSourceSnapshot(zipPath);
 const extract = spawn('python3', [ '-B',
     fileURLToPath(new URL('./queree-irs-websites.py', import.meta.url)),
     '/proc/self/fd/3', bmfPath, String(minimumYear),

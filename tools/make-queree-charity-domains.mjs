@@ -2,7 +2,7 @@
 
 /* globals process */
 
-import { closeSync, createReadStream, existsSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, createReadStream, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { isProfileAddress, profileAddressSource } from './queree-profile-addresses.mjs';
 import { communityDomainFromHostname } from '../src/js/queree/community-domains.js';
 import { createHash } from 'node:crypto';
@@ -10,6 +10,7 @@ import { createInterface } from 'node:readline';
 import { domainToASCII } from 'node:url';
 import { finished } from 'node:stream/promises';
 import { isNonExclusiveHost } from '../src/js/queree/nonexclusive-hosts.js';
+import { openSourceSnapshot } from './queree-source-snapshot.mjs';
 import { ownershipHostnameKind } from './queree-ownership-sources.mjs';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
@@ -52,8 +53,7 @@ function normalizeEmailDomain(raw) {
     return hostname;
 }
 
-// Extraction and hashing retain the same inode if the ZIP path is replaced.
-const zipFD = openSync(zipPath, 'r');
+const zipFD = openSourceSnapshot(zipPath);
 const unzip = spawn('unzip', [ '-p', '/proc/self/fd/3', 'publicextract.charity.json' ],
     { stdio: [ 'ignore', 'pipe', 'inherit', zipFD ] });
 const unzipExited = new Promise(resolveStatus => unzip.on('exit', resolveStatus));

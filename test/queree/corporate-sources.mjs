@@ -177,19 +177,24 @@ try {
     const firstCharity = join(work, 'first-charity.mjs');
     execFileSync(process.execPath, [ 'tools/make-queree-charity-domains.mjs', charityZIP, firstCharity ]);
     assert.deepEqual((await import(firstCharity)).default[0].domains, [ 'museum.example.org', 'ruhr-uni-bochum.de' ]);
-    const zipDigest = createHash('sha256').update(readFileSync(charityZIP)).digest('hex');
+    const zipBytes = readFileSync(charityZIP);
+    const charityOutput = readFileSync(output, 'utf8');
     const bin = join(work, 'bin');
     mkdirSync(bin);
     const realUnzip = execFileSync('sh', [ '-c', 'command -v unzip' ], { encoding: 'utf8' }).trim();
     const replacement = join(work, 'replacement.zip');
-    writeFileSync(replacement, 'replacement after parsing');
-    writeFileSync(join(bin, 'unzip'), `#!/bin/sh\n"${realUnzip}" "$@" || exit $?\nmv "$TEST_ZIP_REPLACEMENT" "$TEST_ZIP_INPUT"\n`);
-    chmodSync(join(bin, 'unzip'), 0o755);
-    execFileSync(process.execPath, [ 'tools/make-queree-charity-domains.mjs', charityZIP, output ], {
-        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, TEST_ZIP_REPLACEMENT: replacement, TEST_ZIP_INPUT: charityZIP },
-    });
-    assert.equal(read().find(source => source.name === 'charity_commission_england_wales').sha256, zipDigest,
-        'ZIP replacement after extraction must not change provenance');
+    for ( const change of [ 'mv "$TEST_ZIP_REPLACEMENT" "$TEST_ZIP_INPUT"',
+        'cat "$TEST_ZIP_REPLACEMENT" > "$TEST_ZIP_INPUT"' ] ) {
+        writeFileSync(charityZIP, zipBytes);
+        writeFileSync(replacement, 'replacement after parsing');
+        writeFileSync(join(bin, 'unzip'), `#!/bin/sh\n"${realUnzip}" "$@" || exit $?\n${change}\n`);
+        chmodSync(join(bin, 'unzip'), 0o755);
+        execFileSync(process.execPath, [ 'tools/make-queree-charity-domains.mjs', charityZIP, output ], {
+            env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, TEST_ZIP_REPLACEMENT: replacement, TEST_ZIP_INPUT: charityZIP },
+        });
+        assert.equal(readFileSync(output, 'utf8'), charityOutput,
+            'ZIP replacement or overwrite must preserve source data and the consumed archive hash');
+    }
     console.log('Passed: company imports preserve sources, omit nonprofits and protect shared hosts');
 
     execFileSync(process.execPath, [

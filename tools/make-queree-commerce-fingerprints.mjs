@@ -60,6 +60,8 @@ export async function generateCommerceFingerprints(convertWappalyzerTech, webapp
  * Lossy imported DOM conversions are omitted; see opentechalyzer/README.md. */
 
 export const commerceFingerprintsSHA256 = '${sha256}';
+export const commerceEngineSource = 'opentechalyzer:${pins.OPENTECHALYZER_COMMIT}';
+export const commerceFingerprintsSource = 'webappanalyzer:${pins.WEBAPPANALYZER_COMMIT}';
 
 export default `;
     // Probe inputs are derived only from the hashed payload, in the same order.

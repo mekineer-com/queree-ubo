@@ -10,6 +10,13 @@ contains every input needed for the Firefox XPI, including pinned uAssets under
 - Bash 5+
 - Python 3.12+
 - Info-ZIP 3.0+
+- Node 24+
+- `flock`
+
+Keep the published source ZIP and `SHA256SUMS` beside its extracted directory,
+without renaming that directory. Gitless dependency checks verify the ZIP's
+checksum and compare its contents with the extracted dependencies. The build
+regenerates and checks generated outputs before packaging.
 
 Build the unsigned Firefox package from the archive root:
 
@@ -82,15 +89,18 @@ tag. The private-release script creates the next tag only after verification.
 Bump `decisionPolicyRevision` when saved decisions become incompatible. The gate
 lists changed policy files for review; routine ad snapshot refreshes need no bump.
 
-Private release preparation also needs Git, Node 24 and `flock`. Set
-`QUEREE_SERVER_TAXONOMY_MANIFEST` to the matching server taxonomy's JSON sidecar;
-the gate rejects changed classification inputs since its `source_commit`.
+Private release preparation additionally needs Git and npm. Set
+`QUEREE_SERVER_TAXONOMY_MANIFEST` to the matching server taxonomy's JSON sidecar
+and `QUEREE_SERVER_TAXONOMY_DATABASE` to
+its SQLite database. The gate verifies their hash, metadata and logical content,
+and rejects changed classification inputs since the recorded `source_commit`.
 Coordinate a new export separately when this check fails. The release rebuilds
 the website lists, domain index and commerce pair from archived pinned sources
 and compares every output before testing or packaging. Check these locally with
 `node tools/check-queree-generated.mjs`; it writes only disposable outputs.
 Cached dependencies must match the lock and have no tracked, untracked or ignored
-changes. Source archives use their included `SOURCE-MANIFEST.txt` instead of Git.
+changes. Source archives use their included `SOURCE-MANIFEST.txt` and checksummed
+source ZIP instead of Git metadata.
 
 ## Commerce Fingerprint Provenance
 
@@ -109,6 +119,8 @@ cmp /tmp/commerce-fingerprints.js \
 
 Regeneration uses Node 24 to read the upstream TypeScript directly; no dependency
 installation or OpenTechalyzer build is needed.
+The generated module exports both upstream source identifiers for runtime
+provenance; refreshing the lock and generated pair needs no controller pin edit.
 
 ## Domain Index
 
@@ -172,6 +184,8 @@ Keep matching `eoN.headers` and `nccs-header-YYYY.headers` from
 `curl --dump-header` to record source dates; input hashes are always recorded.
 CSV hashes cover the exact bytes consumed by the parser. IRS also records the
 uncompressed postcard member's `content_sha256`, separately from its ZIP hash.
+Both ZIP importers parse and hash a disposable disk snapshot, so replacing or
+overwriting the original ZIP during import cannot misattribute its provenance.
 The latest tax period wins, then the UTC filing timestamp. A newer blank or
 final return does not revive an older website. Other charity sources are
 preserved. The importer requires Python's standard library,

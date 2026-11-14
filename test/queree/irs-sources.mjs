@@ -149,11 +149,17 @@ try {
     mkdirSync(bin);
     const realPython = execFileSync('sh', [ '-c', 'command -v python3' ], { encoding: 'utf8' }).trim();
     const replacement = join(work, 'replacement.zip');
-    writeFileSync(replacement, 'replacement after parsing');
-    writeFileSync(join(bin, 'python3'), `#!/bin/sh\n"${realPython}" "$@" || exit $?\nmv "$TEST_ZIP_REPLACEMENT" "$TEST_ZIP_INPUT"\n`);
-    chmodSync(join(bin, 'python3'), 0o755);
-    generate({ ...process.env, PATH: `${bin}:${process.env.PATH}`, TEST_ZIP_REPLACEMENT: replacement, TEST_ZIP_INPUT: input });
-    assert.equal(readFileSync(output, 'utf8'), combinedText, 'ZIP replacement must retain the consumed archive hash');
+    const zipBytes = readFileSync(input);
+    for ( const change of [ 'mv "$TEST_ZIP_REPLACEMENT" "$TEST_ZIP_INPUT"',
+        'cat "$TEST_ZIP_REPLACEMENT" > "$TEST_ZIP_INPUT"' ] ) {
+        writeFileSync(input, zipBytes);
+        writeFileSync(replacement, 'replacement after parsing');
+        writeFileSync(join(bin, 'python3'), `#!/bin/sh\n"${realPython}" "$@" || exit $?\n${change}\n`);
+        chmodSync(join(bin, 'python3'), 0o755);
+        generate({ ...process.env, PATH: `${bin}:${process.env.PATH}`, TEST_ZIP_REPLACEMENT: replacement, TEST_ZIP_INPUT: input });
+        assert.equal(readFileSync(output, 'utf8'), combinedText,
+            'ZIP replacement or overwrite must preserve source data and the consumed archive hash');
+    }
     makeZip();
 
     rows.push(rows[0]);

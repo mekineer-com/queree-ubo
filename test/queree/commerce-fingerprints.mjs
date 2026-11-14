@@ -1,16 +1,17 @@
-import commerceFingerprints, { commerceFingerprintsSHA256 } from '../../src/js/queree/vendor/commerce-fingerprints.js';
+import commerceFingerprints, { commerceEngineSource, commerceFingerprintsSHA256, commerceFingerprintsSource } from '../../src/js/queree/vendor/commerce-fingerprints.js';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { decisionPolicyFingerprint, sharedDecisionCompatibility } from '../../src/js/queree/decision-cache.js';
 import { domainIndexData, listedSourceDomainReasons, loadDomainIndexFromBuffer } from '../../src/js/queree/domain-index.js';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { contributionObservation } from '../../src/js/queree/contribution-core.js';
 import { createHash } from 'node:crypto';
 import { detect } from '../../src/js/queree/vendor/opentechalyzer/detect/engine.js';
 import { generateCommerceFingerprints } from '../../tools/make-queree-commerce-fingerprints.mjs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
-import vm from 'node:vm';
 import { trackingSource } from '../../src/js/queree/tracking-sources.js';
+import vm from 'node:vm';
 
 const root = new URL('../../', import.meta.url);
 const read = path => readFileSync(new URL(path, root), 'utf8');
@@ -18,6 +19,9 @@ const binary = readFileSync(new URL('src/assets/queree/domain-index.bin', root))
 loadDomainIndexFromBuffer(binary.buffer.slice(binary.byteOffset, binary.byteOffset + binary.byteLength));
 const digest = payload => createHash('sha256').update(payload).digest('hex');
 assert.equal(commerceFingerprintsSHA256, digest(JSON.stringify(commerceFingerprints)));
+const pins = Object.fromEntries(read('tools/queree-release-sources.lock').trim().split('\n').map(line => line.split('=')));
+assert.equal(commerceEngineSource, `opentechalyzer:${pins.OPENTECHALYZER_COMMIT}`);
+assert.equal(commerceFingerprintsSource, `webappanalyzer:${pins.WEBAPPANALYZER_COMMIT}`);
 const signalsFrom = code => JSON.parse(JSON.stringify(vm.runInNewContext(
     code + '; globalThis.__quereeCommerceSignals'
 )));
@@ -33,7 +37,9 @@ const profileCode = controller.slice(
     controller.indexOf('const deterministicProfile = '),
     controller.indexOf('const decisionCache = ')
 ) + '; deterministicProfile';
-const profileFor = sha256 => vm.runInNewContext(profileCode, {
+const profileFor = (sha256, engine = commerceEngineSource, source = commerceFingerprintsSource) => vm.runInNewContext(profileCode, {
+    commerceEngineSource: engine,
+    commerceFingerprintsSource: source,
     commerceFingerprintsSHA256: sha256,
     domainIndexData: { sha256: 'domain-data', byte_length: 1 },
     shoppingDomainLists: [], scamDomainLists: [], adultDomainLists: [],
@@ -68,7 +74,7 @@ try {
         xhr: [ 'xhr.example' ], dom: { link: { text: 'store' } },
         js: { 'Store.version': '', sharedGlobal: '' }, requires: [ 'Dependency' ],
     };
-    const generate = async (name, space) => {
+    const generate = async (name, space, generator = generateCommerceFingerprints) => {
         writeFileSync(join(technologies, 'a.json'), JSON.stringify({
             Store: technology,
             Dependency: { categories: [ 'cms' ], js: { 'Dependency.ready': '', sharedGlobal: '' } },
@@ -76,12 +82,13 @@ try {
             Zapiet: { categories: [ 'ecommerce' ] },
         }, null, space));
         mkdirSync(join(temporary, name));
-        const output = join(temporary, name, 'commerce-fingerprints.js');
+        const output = join(temporary, name, 'commerce-fingerprints.mjs');
         const { convertWappalyzerTech } = await import(join(upstream, 'src/fingerprints/external.ts'));
-        await generateCommerceFingerprints(convertWappalyzerTech, temporary, output);
+        await generator(convertWappalyzerTech, temporary, output);
+        const generated = await import(pathToFileURL(output).href);
         const module = readFileSync(output, 'utf8');
         const payload = module.split('export default ')[1].slice(0, -2);
-        const sha256 = module.match(/commerceFingerprintsSHA256 = '([a-f0-9]{64})'/)[1];
+        const sha256 = generated.commerceFingerprintsSHA256;
         assert.equal(sha256, digest(payload));
         const fingerprints = JSON.parse(payload);
         const signals = signalsFrom(readFileSync(join(temporary, name, 'commerce-signals.js'), 'utf8'));
@@ -93,9 +100,23 @@ try {
         assert.deepEqual(fingerprints[0].scriptContent, technology.scripts);
         assert.ok(fingerprints.every(item => item.dom === undefined && item.requestHost === undefined));
         assert.deepEqual(fingerprints.map(item => item.name), [ 'Store', 'Kajabi', 'Zapiet', 'Dependency' ]);
-        return { module, payload, signals, profile: profileFor(sha256) };
+        return { module, payload, signals, profile: profileFor(sha256,
+            generated.commerceEngineSource, generated.commerceFingerprintsSource) };
     };
     const original = await generate('original');
+    const tools = join(temporary, 'tools');
+    mkdirSync(tools);
+    for ( const name of [ 'make-queree-commerce-fingerprints.mjs', 'queree-generated-files.mjs' ] ) {
+        copyFileSync(new URL(`tools/${name}`, root), join(tools, name));
+    }
+    const changedPins = { ...pins, OPENTECHALYZER_COMMIT: '1'.repeat(40), WEBAPPANALYZER_COMMIT: '2'.repeat(40) };
+    writeFileSync(join(tools, 'queree-release-sources.lock'), Object.entries(changedPins)
+        .map(([ key, value ]) => `${key}=${value}`).join('\n'));
+    const refreshed = await import(pathToFileURL(join(tools, 'make-queree-commerce-fingerprints.mjs')).href);
+    const changedSources = await generate('changed-sources', undefined, refreshed.generateCommerceFingerprints);
+    assert.equal(changedSources.payload, original.payload, 'Pin refresh alone must not alter fingerprint payload');
+    assert.equal(changedSources.profile.engine, `opentechalyzer:${changedPins.OPENTECHALYZER_COMMIT}`);
+    assert.equal(changedSources.profile.fingerprints.source, `webappanalyzer:${changedPins.WEBAPPANALYZER_COMMIT}`);
     const unchanged = await generate('unchanged', 2);
     assert.equal(unchanged.module, original.module, 'Input formatting/output path must not affect the digest');
     assert.deepEqual(unchanged.signals, original.signals);
