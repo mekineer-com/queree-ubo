@@ -52,7 +52,8 @@ export async function verifyFixtureSources(root, extension) {
             let target;
             if ( directory === 'assets' ) {
                 if ( name.startsWith('queree/adult-lists/') ||
-                    (name.startsWith('queree/website-lists/') && name !== 'queree/website-lists/LICENSE') ||
+                    (name.startsWith('queree/website-lists/') && name !== 'queree/website-lists/LICENSE' &&
+                        name.startsWith('queree/website-lists/affiliate-links/') === false) ||
                     name === (/^\d+\.\d+\.\d+$/.test(version) ? 'assets.dev.json' : 'assets.json') ) { continue; }
                 target = name;
             } else if ( directory.endsWith('/main') ) {

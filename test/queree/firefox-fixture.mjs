@@ -47,6 +47,9 @@ try {
         [ 'dist/version', '2.2.16\n' ],
         [ 'platform/firefox/manifest.json', '{"permissions":["tabs"],"sidebar_action":{}}' ],
         [ 'assets/queree/popupads.txt', 'current fallback' ],
+        [ 'assets/queree/website-lists/affiliate-links/soteria.txt', 'current Soteria input' ],
+        [ 'assets/queree/website-lists/affiliate-links/SOTERIA_README.md', 'current data terms' ],
+        [ 'assets/queree/website-lists/affiliate-links/dropship-redirects.txt', 'current Dropship input' ],
         [ 'dist/build/uAssets/prod/filters/badware.min.txt', 'current badware' ],
         [ 'dist/build/uAssets/main/thirdparties/publicsuffix.org/list/effective_tld_names.dat', 'current suffixes' ],
     ] ) { await put(resolve(tree, path), contents); }
@@ -67,6 +70,9 @@ try {
         [ 'managed_storage.json', '{}' ],
         [ 'js/vapi.js', 'firefox' ], [ 'assets/queree/domain-index.bin', 'current data' ],
         [ 'assets/queree/popupads.txt', 'current fallback' ],
+        [ 'assets/queree/website-lists/affiliate-links/soteria.txt', 'current Soteria input' ],
+        [ 'assets/queree/website-lists/affiliate-links/SOTERIA_README.md', 'current data terms' ],
+        [ 'assets/queree/website-lists/affiliate-links/dropship-redirects.txt', 'current Dropship input' ],
         [ 'assets/ublock/badware.min.txt', 'current badware' ],
         [ 'assets/thirdparties/publicsuffix.org/list/effective_tld_names.dat', 'current suffixes' ],
     ] ) { await put(resolve(extension, path), contents); }
@@ -74,6 +80,9 @@ try {
     for ( const path of [ 'js/queree/decision.js', 'lib/library.js', 'css/panel.css',
         'panel.html', 'js/vapi.js', 'assets/queree/domain-index.bin',
         'assets/queree/popupads.txt', 'assets/ublock/badware.min.txt',
+        'assets/queree/website-lists/affiliate-links/soteria.txt',
+        'assets/queree/website-lists/affiliate-links/SOTERIA_README.md',
+        'assets/queree/website-lists/affiliate-links/dropship-redirects.txt',
         'assets/thirdparties/publicsuffix.org/list/effective_tld_names.dat' ] ) {
         const file = resolve(extension, path);
         const current = await readFile(file);
