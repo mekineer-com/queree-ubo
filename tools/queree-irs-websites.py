@@ -25,10 +25,13 @@ counts = {"bmf_rows": 0, "postcard_rows": 0, "not_current_charity": 0,
 for region in range(1, 5):
     name = f"eo{region}.csv"
     with (Path(directory) / name).open("rb") as source:
-        rows = csv.DictReader(source_lines(source, hashes, name))
-        if not {"EIN", "SUBSECTION", "STATUS"}.issubset(rows.fieldnames or []):
+        rows = csv.DictReader(source_lines(source, hashes, name), strict=True)
+        if any((rows.fieldnames or []).count(field) != 1
+               for field in ("EIN", "SUBSECTION", "STATUS")):
             raise ValueError(f"BMF region {region} lacks required columns")
         for row in rows:
+            if None in row or None in row.values():
+                raise ValueError('Malformed BMF CSV record')
             counts["bmf_rows"] += 1
             if row["SUBSECTION"] == "03" and row["STATUS"] == "01":
                 active.add(row["EIN"])
@@ -67,10 +70,12 @@ required = {'ORG_EIN', 'TAX_YEAR', 'TAX_PERIOD_END_DATE', 'RETURN_TIME_STAMP',
             'F9_00_ORG_WEBSITE', 'F9_00_RETURN_FINAL_X'}
 for path in returns:
     with open(path, "rb") as source:
-        rows = csv.DictReader(source_lines(source, hashes, Path(path).name))
-        if not required.issubset(rows.fieldnames or []):
+        rows = csv.DictReader(source_lines(source, hashes, Path(path).name), strict=True)
+        if any((rows.fieldnames or []).count(field) != 1 for field in required):
             raise ValueError('Full-return table lacks required columns')
         for row in rows:
+            if None in row or None in row.values():
+                raise ValueError('Malformed full-return CSV record')
             counts['full_return_rows'] += 1
             ein, year = row['ORG_EIN'], row['TAX_YEAR']
             if not qualifies(ein, year):

@@ -48,6 +48,9 @@ try {
     for ( const bad of [
         'Website,Record\nhttps://journal.example/,one\n',
         'Journal URL,URL in DOAJ\nhttps://shared.example/journal,one\n',
+        'Journal URL,URL in DOAJ\nhttps://journal.example/,one\n"unterminated',
+        'Journal URL,URL in DOAJ\nhttps://journal.example/,one\nhttps://second.example/\n',
+        'Journal URL,URL in DOAJ\nhttps://journal.example/,one\nhttps://second.example/,two,extra\n',
     ] ) {
         writeFileSync(input, bad);
         assert.throws(() => generate());

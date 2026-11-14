@@ -1,4 +1,4 @@
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -26,9 +26,9 @@ const makeZip = () => execFileSync('python3', [ '-c',
     ' z.writestr("data-download-epostcard.txt", "\\n".join("|".join(r) for r in json.loads(sys.argv[2]))+"\\n\\n")',
     input, JSON.stringify(rows),
 ]);
-const generate = () => execFileSync(process.execPath, [
+const generate = (env = process.env) => execFileSync(process.execPath, [
     'tools/make-queree-irs-domains.mjs', input, work, '2026', '2026-11-12', output,
-], { stdio: 'pipe' });
+], { stdio: 'pipe', env });
 
 try {
     for ( const host of [
@@ -126,10 +126,35 @@ try {
     assert.equal(combined.minimum_tax_year, 2023);
     assert.match(combined.license, /ODC-By-1.0/);
 
+    for ( const [ name, badRows ] of [
+        [ 'eo4.csv', [ '"unterminated', '000000024,Short,03\n', '000000024,Extra,03,01,extra\n' ] ],
+        [ 'nccs-header-2024.csv', [ '"unterminated', '000000001,2025\n', fullRows[0].join(',') + ',extra\n' ] ],
+    ] ) {
+        const path = join(work, name);
+        const good = readFileSync(path);
+        for ( const bad of badRows ) {
+            writeFileSync(path, good.toString('utf8') + bad);
+            assert.throws(generate);
+            assert.equal(readFileSync(output, 'utf8'), combinedText, `Malformed ${name} must preserve sources`);
+        }
+        writeFileSync(path, good);
+    }
+
     unlinkSync(join(work, 'nccs-header-2025.csv'));
     assert.throws(generate, /Missing required return table/);
     assert.equal(readFileSync(output, 'utf8'), combinedText);
     writeFileSync(join(work, 'nccs-header-2025.csv'), returnHeader);
+
+    const bin = join(work, 'bin');
+    mkdirSync(bin);
+    const realPython = execFileSync('sh', [ '-c', 'command -v python3' ], { encoding: 'utf8' }).trim();
+    const replacement = join(work, 'replacement.zip');
+    writeFileSync(replacement, 'replacement after parsing');
+    writeFileSync(join(bin, 'python3'), `#!/bin/sh\n"${realPython}" "$@" || exit $?\nmv "$TEST_ZIP_REPLACEMENT" "$TEST_ZIP_INPUT"\n`);
+    chmodSync(join(bin, 'python3'), 0o755);
+    generate({ ...process.env, PATH: `${bin}:${process.env.PATH}`, TEST_ZIP_REPLACEMENT: replacement, TEST_ZIP_INPUT: input });
+    assert.equal(readFileSync(output, 'utf8'), combinedText, 'ZIP replacement must retain the consumed archive hash');
+    makeZip();
 
     rows.push(rows[0]);
     makeZip();

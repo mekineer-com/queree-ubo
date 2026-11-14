@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { createReadStream, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, createReadStream, existsSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { domainToASCII, fileURLToPath, pathToFileURL } from 'node:url';
 import { isProfileAddress, profileAddressSource } from './queree-profile-addresses.mjs';
 import HNTrieContainer from '../src/js/hntrie.js';
@@ -41,9 +41,10 @@ const pslText = readFileSync(
 );
 publicSuffixList.parse(pslText, domainToASCII);
 
-async function sha256(path) {
+async function sha256(fd) {
     const hash = createHash('sha256');
-    for await ( const chunk of createReadStream(path) ) { hash.update(chunk); }
+    for await ( const chunk of createReadStream(null, { fd, start: 0, autoClose: false }) ) { hash.update(chunk); }
+    closeSync(fd);
     return hash.digest('hex');
 }
 
@@ -78,11 +79,13 @@ for ( const domain of [ ...commercial, ...corporate ].flatMap(source => source.d
 const commercialRoot = knownCommercial.createTrieFromIterable(inheritedCommercial);
 const domains = new Map();
 const excluded = { invalid: 0, platform: 0, nonexclusive_host: 0, known_commercial: 0, profile_address: 0 };
+// Extraction and hashing retain the same inode if the ZIP path is replaced.
+const zipFD = openSync(zipPath, 'r');
 const extract = spawn('python3', [ '-B',
     fileURLToPath(new URL('./queree-irs-websites.py', import.meta.url)),
-    zipPath, bmfPath, String(minimumYear),
+    '/proc/self/fd/3', bmfPath, String(minimumYear),
     ...returnInputs.map(name => resolve(bmfPath, name)),
-], { stdio: [ 'ignore', 'pipe', 'inherit' ] });
+], { stdio: [ 'ignore', 'pipe', 'inherit', zipFD ] });
 const extractExited = new Promise((resolveStatus, reject) => {
     extract.once('error', reject);
     extract.once('close', resolveStatus);
@@ -145,35 +148,37 @@ for ( const name of returnInputs ) {
             : undefined,
     });
 }
-const existing = existsSync(outputPath)
-    ? (await import(pathToFileURL(outputPath).href)).default
-    : [];
-const data = [ ...existing.filter(source =>
-    source.name !== 'irs_charities'
-), {
-    name: 'irs_charities',
-    source: 'https://apps.irs.gov/pub/epostcard/data-download-epostcard.zip',
-    license: 'ODC-By-1.0 (NCCS extract); public domain (IRS source data)',
-    attribution: 'NCCS IRS 990 Efile Data, Jesse Lecy, Urban Institute, 2026, v3.1',
-    license_url: 'https://opendatacommons.org/licenses/by/1-0/',
-    sha256: await sha256(zipPath),
-    content_sha256: inputSHA256['data-download-epostcard.txt'],
-    status_sources: statusSources,
-    return_sources: returnSources,
-    public_suffix_sha256: createHash('sha256').update(pslText).digest('hex'),
-    retrieved_at: retrievedAt,
-    snapshot_year: Number(yearArgument),
-    minimum_tax_year: minimumYear,
-    profile_address_source: profileAddressSource,
-    rule: 'latest 990-N/990/990-EZ by period and filing time; nonterminated; current BMF subsection=03/status=01; exclusive noncommercial website host',
-    counts,
-    excluded,
-    domains: sortedDomains,
-    items_by_domain: Object.fromEntries(sortedDomains.map(domain => [
-        domain, Array.from(domains.get(domain)).sort(),
-    ])),
-} ];
-await withStagedOutputs([ outputPath ], ([ path ]) => writeFileSync(path,
-    '/* Generated from official charity-register website fields. */\n\n' +
-    `export default ${JSON.stringify(data)};\n`));
+await withStagedOutputs([ outputPath ], async ([ path ]) => {
+    const existing = existsSync(outputPath)
+        ? (await import(pathToFileURL(outputPath).href)).default
+        : [];
+    const data = [ ...existing.filter(source =>
+        source.name !== 'irs_charities'
+    ), {
+        name: 'irs_charities',
+        source: 'https://apps.irs.gov/pub/epostcard/data-download-epostcard.zip',
+        license: 'ODC-By-1.0 (NCCS extract); public domain (IRS source data)',
+        attribution: 'NCCS IRS 990 Efile Data, Jesse Lecy, Urban Institute, 2026, v3.1',
+        license_url: 'https://opendatacommons.org/licenses/by/1-0/',
+        sha256: await sha256(zipFD),
+        content_sha256: inputSHA256['data-download-epostcard.txt'],
+        status_sources: statusSources,
+        return_sources: returnSources,
+        public_suffix_sha256: createHash('sha256').update(pslText).digest('hex'),
+        retrieved_at: retrievedAt,
+        snapshot_year: Number(yearArgument),
+        minimum_tax_year: minimumYear,
+        profile_address_source: profileAddressSource,
+        rule: 'latest 990-N/990/990-EZ by period and filing time; nonterminated; current BMF subsection=03/status=01; exclusive noncommercial website host',
+        counts,
+        excluded,
+        domains: sortedDomains,
+        items_by_domain: Object.fromEntries(sortedDomains.map(domain => [
+            domain, Array.from(domains.get(domain)).sort(),
+        ])),
+    } ];
+    writeFileSync(path,
+        '/* Generated from official charity-register website fields. */\n\n' +
+        `export default ${JSON.stringify(data)};\n`);
+});
 console.log(`Wrote ${domains.size} IRS public-interest domains to ${outputPath}: ${JSON.stringify(excluded)}`);

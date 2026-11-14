@@ -1,3 +1,4 @@
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import {
     domainIndexData,
     listedSourceDomainReasons,
@@ -5,7 +6,6 @@ import {
 } from '../../src/js/queree/domain-index.js';
 import { isNonExclusiveHost, nonExclusiveHostSuffixes, nonExclusiveHosts } from '../../src/js/queree/nonexclusive-hosts.js';
 import { isProfileAddress, profileAddressSource } from '../../tools/queree-profile-addresses.mjs';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { ownershipCategories, ownershipHostnameKind, withoutSharedHostDeclarations } from '../../tools/queree-ownership-sources.mjs';
 import HNTrieContainer from '../../src/js/hntrie.js';
 import assert from 'node:assert/strict';
@@ -177,6 +177,19 @@ try {
     const firstCharity = join(work, 'first-charity.mjs');
     execFileSync(process.execPath, [ 'tools/make-queree-charity-domains.mjs', charityZIP, firstCharity ]);
     assert.deepEqual((await import(firstCharity)).default[0].domains, [ 'museum.example.org', 'ruhr-uni-bochum.de' ]);
+    const zipDigest = createHash('sha256').update(readFileSync(charityZIP)).digest('hex');
+    const bin = join(work, 'bin');
+    mkdirSync(bin);
+    const realUnzip = execFileSync('sh', [ '-c', 'command -v unzip' ], { encoding: 'utf8' }).trim();
+    const replacement = join(work, 'replacement.zip');
+    writeFileSync(replacement, 'replacement after parsing');
+    writeFileSync(join(bin, 'unzip'), `#!/bin/sh\n"${realUnzip}" "$@" || exit $?\nmv "$TEST_ZIP_REPLACEMENT" "$TEST_ZIP_INPUT"\n`);
+    chmodSync(join(bin, 'unzip'), 0o755);
+    execFileSync(process.execPath, [ 'tools/make-queree-charity-domains.mjs', charityZIP, output ], {
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, TEST_ZIP_REPLACEMENT: replacement, TEST_ZIP_INPUT: charityZIP },
+    });
+    assert.equal(read().find(source => source.name === 'charity_commission_england_wales').sha256, zipDigest,
+        'ZIP replacement after extraction must not change provenance');
     console.log('Passed: company imports preserve sources, omit nonprofits and protect shared hosts');
 
     execFileSync(process.execPath, [

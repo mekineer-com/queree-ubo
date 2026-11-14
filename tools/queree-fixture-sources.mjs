@@ -21,20 +21,24 @@ export async function verifyFixtureSources(root, extension) {
         throw new Error('Rebuild the test XPI: stale manifest.json');
     }
     const files = new Map();
-    for ( const directory of [ 'js', 'lib', 'css' ] ) {
+    for ( const directory of [ 'js', 'lib', 'css', 'web_accessible_resources', 'img', '_locales' ] ) {
         const base = resolve(root, 'src', directory);
         for ( const entry of await readdir(base, { recursive: true, withFileTypes: true }) ) {
             if ( entry.isFile() === false ) { continue; }
             const path = resolve(entry.parentPath, entry.name);
             const target = `${directory}/${relative(base, path).replaceAll('\\', '/')}`;
+            if ( target === 'img/icon_128.png' ) { continue; }
             if ( /^js\/queree\/vendor\/(adult|commercial|corporate|institutional|public-interest)-domains\.js$/.test(target) ) { continue; }
             files.set(target, path);
+            if ( target.startsWith('_locales/nb/') ) {
+                files.set(target.replace('_locales/nb/', '_locales/no/'), path);
+            }
         }
     }
     for ( const directory of [ 'src', 'platform/common', 'platform/firefox' ] ) {
         for ( const name of await readdir(resolve(root, directory)) ) {
-            if ( directory === 'src' ? name.endsWith('.html') : name.endsWith('.js') ) {
-                files.set(directory === 'src' ? name : `js/${name}`, resolve(root, directory, name));
+            if ( directory === 'src' ? name.endsWith('.html') : /\.(js|json)$/.test(name) && name !== 'manifest.json' ) {
+                files.set(name.endsWith('.js') ? `js/${name}` : name, resolve(root, directory, name));
             }
         }
     }
@@ -65,10 +69,30 @@ export async function verifyFixtureSources(root, extension) {
             files.set('assets/' + target, path);
         }
     }
+    for ( const name of [ 'LICENSE.txt', 'THIRD_PARTY_NOTICES.txt' ] ) {
+        files.set(name, resolve(root, name));
+    }
+    const english = JSON.parse(await readFile(resolve(root, 'src/_locales/en/messages.json'), 'utf8'));
     for ( const [ target, path ] of files ) {
         const actual = await readFile(resolve(extension, target));
-        if ( actual.equals(await readFile(path)) === false ) {
+        let matches;
+        if ( /^_locales\/[^/]+\/messages\.json$/.test(target) ) {
+            const expected = JSON.parse(await readFile(path, 'utf8'));
+            for ( const key of [ 'extName', 'extShortDesc', 'dashboardName' ] ) {
+                expected[key].message = english[key].message;
+            }
+            matches = isDeepStrictEqual(JSON.parse(actual), expected);
+        } else {
+            matches = actual.equals(await readFile(path));
+        }
+        if ( matches === false ) {
             throw new Error(`Rebuild the test XPI: stale ${target}`);
         }
+    }
+    for ( const entry of await readdir(extension, { recursive: true, withFileTypes: true }) ) {
+        if ( entry.isFile() === false ) { continue; }
+        const target = relative(extension, resolve(entry.parentPath, entry.name)).replaceAll('\\', '/');
+        if ( target === 'manifest.json' || target.startsWith('META-INF/') || files.has(target) ) { continue; }
+        throw new Error(`Rebuild the test XPI: extra ${target}`);
     }
 }

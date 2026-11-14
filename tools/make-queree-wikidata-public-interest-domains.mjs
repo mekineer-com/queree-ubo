@@ -2,15 +2,15 @@
 
 /* globals process */
 
-import { domainToASCII, pathToFileURL } from 'node:url';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { isProfileAddress, profileAddressSource } from './queree-profile-addresses.mjs';
 import { communityDomainFromHostname } from '../src/js/queree/community-domains.js';
 import { createHash } from 'node:crypto';
 import { isNonExclusiveHost } from '../src/js/queree/nonexclusive-hosts.js';
-import { ownershipHostnameKind } from './queree-ownership-sources.mjs';
+import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { snapshotDate } from './queree-snapshot-date.mjs';
+import { websiteHost } from './queree-website-host.mjs';
 import { withStagedOutputs } from './queree-generated-files.mjs';
 
 const [ inputArgument, dateArgument, outputArgument ] = process.argv.slice(2);
@@ -34,19 +34,6 @@ const input = readFileSync(inputPath);
 const pslText = readFileSync(pslPath, 'utf8');
 
 const classes = new Set([ 'Q33506', 'Q167346' ]); // Museum, botanical garden.
-function hostname(raw) {
-    let url;
-    try {
-        url = new URL(raw);
-    } catch {
-        return;
-    }
-    if ( url.protocol !== 'http:' && url.protocol !== 'https:' ) { return; }
-    if ( url.username || url.password ) { return; }
-    const value = domainToASCII(url.hostname.toLowerCase().replace(/\.$/, '')).replace(/^www\./, '');
-    if ( ownershipHostnameKind(value) === undefined ) { return; }
-    return value;
-}
 
 const query = [
     'PREFIX wd: <http://www.wikidata.org/entity/>',
@@ -79,7 +66,7 @@ for ( const binding of parsed.results?.bindings || [] ) {
         excluded.out_of_scope += 1;
         continue;
     }
-    const domain = hostname(binding.website?.value || '');
+    const domain = websiteHost(binding.website?.value || '');
     if ( domain === undefined ) {
         excluded.invalid += 1;
         continue;
@@ -116,26 +103,28 @@ const itemsByDomain = Object.fromEntries(sortedDomains.map(domain => [
         Number(a.slice(1)) - Number(b.slice(1))
     ),
 ]));
-const existing = existsSync(outputPath)
-    ? (await import(pathToFileURL(outputPath).href)).default
-        .filter(item => item.name !== 'wikidata_museums_botanical_gardens')
-    : [];
-const data = [ ...existing, {
-    name: 'wikidata_museums_botanical_gardens',
-    source: 'https://query.wikidata.org/sparql',
-    license: 'CC0-1.0',
-    classes: Array.from(classes),
-    website_property: 'P856',
-    profile_address_source: profileAddressSource,
-    sha256: createHash('sha256').update(input).digest('hex'),
-    public_suffix_sha256: createHash('sha256').update(pslText).digest('hex'),
-    retrieved_at: retrievedAt,
-    query,
-    excluded,
-    domains: sortedDomains,
-    items_by_domain: itemsByDomain,
-} ];
-await withStagedOutputs([ outputPath ], ([ path ]) => writeFileSync(path,
-    '/* Generated from official charity and public-interest website fields. */\n\n' +
-    `export default ${JSON.stringify(data)};\n`));
+await withStagedOutputs([ outputPath ], async ([ path ]) => {
+    const existing = existsSync(outputPath)
+        ? (await import(pathToFileURL(outputPath).href)).default
+            .filter(item => item.name !== 'wikidata_museums_botanical_gardens')
+        : [];
+    const data = [ ...existing, {
+        name: 'wikidata_museums_botanical_gardens',
+        source: 'https://query.wikidata.org/sparql',
+        license: 'CC0-1.0',
+        classes: Array.from(classes),
+        website_property: 'P856',
+        profile_address_source: profileAddressSource,
+        sha256: createHash('sha256').update(input).digest('hex'),
+        public_suffix_sha256: createHash('sha256').update(pslText).digest('hex'),
+        retrieved_at: retrievedAt,
+        query,
+        excluded,
+        domains: sortedDomains,
+        items_by_domain: itemsByDomain,
+    } ];
+    writeFileSync(path,
+        '/* Generated from official charity and public-interest website fields. */\n\n' +
+        `export default ${JSON.stringify(data)};\n`);
+});
 console.log(`Wrote ${domains.size} Wikidata public-interest domains to ${outputPath}`);

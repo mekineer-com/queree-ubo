@@ -2,7 +2,7 @@
 
 /* globals process */
 
-import { createReadStream, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, createReadStream, existsSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { isProfileAddress, profileAddressSource } from './queree-profile-addresses.mjs';
 import { communityDomainFromHostname } from '../src/js/queree/community-domains.js';
 import { createHash } from 'node:crypto';
@@ -14,6 +14,7 @@ import { ownershipHostnameKind } from './queree-ownership-sources.mjs';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { spawn } from 'node:child_process';
+import { websiteHost } from './queree-website-host.mjs';
 import { withStagedOutputs } from './queree-generated-files.mjs';
 
 const [ zipArgument, outputArgument ] = process.argv.slice(2);
@@ -33,31 +34,13 @@ const pslPath = resolve(
 );
 const pslText = readFileSync(pslPath, 'utf8');
 
-async function sha256(path) {
+async function sha256(fd) {
     const hash = createHash('sha256');
-    const input = createReadStream(path);
+    const input = createReadStream(null, { fd, start: 0, autoClose: false });
     input.on('data', chunk => hash.update(chunk));
     await finished(input);
+    closeSync(fd);
     return hash.digest('hex');
-}
-
-function normalizeWebsite(raw) {
-    const value = raw.trim();
-    if ( value === '' ) { return; }
-    const candidate = /^[a-z][a-z0-9+.-]*:/i.test(value)
-        ? value
-        : `http://${value}`;
-    let url;
-    try {
-        url = new URL(candidate);
-    } catch {
-        return;
-    }
-    if ( url.protocol !== 'http:' && url.protocol !== 'https:' ) { return; }
-    if ( url.username || url.password ) { return; }
-    const hostname = domainToASCII(url.hostname.toLowerCase().replace(/\.$/, '')).replace(/^www\./, '');
-    if ( ownershipHostnameKind(hostname) === undefined ) { return; }
-    return hostname;
 }
 
 function normalizeEmailDomain(raw) {
@@ -69,7 +52,10 @@ function normalizeEmailDomain(raw) {
     return hostname;
 }
 
-const unzip = spawn('unzip', [ '-p', zipPath, 'publicextract.charity.json' ], { stdio: [ 'ignore', 'pipe', 'inherit' ] });
+// Extraction and hashing retain the same inode if the ZIP path is replaced.
+const zipFD = openSync(zipPath, 'r');
+const unzip = spawn('unzip', [ '-p', '/proc/self/fd/3', 'publicextract.charity.json' ],
+    { stdio: [ 'ignore', 'pipe', 'inherit', zipFD ] });
 const unzipExited = new Promise(resolveStatus => unzip.on('exit', resolveStatus));
 const jq = spawn('jq', [
     '--stream',
@@ -90,7 +76,7 @@ let record;
 
 function finishRecord() {
     if ( record?.status !== 'Registered' ) { return; }
-    const website = normalizeWebsite(record.web);
+    const website = websiteHost(record.web, true);
     if ( website === undefined ) { return; }
     if ( website !== normalizeEmailDomain(record.email) ) { return; }
     if ( communityDomainFromHostname(website) !== undefined ) {
@@ -139,23 +125,25 @@ if ( extractDate === '' || domains.size === 0 ) {
     throw new Error('Charity extract did not contain usable records');
 }
 
-const existing = existsSync(outputPath)
-    ? (await import(pathToFileURL(outputPath).href)).default
-        .filter(item => item.name !== 'charity_commission_england_wales')
-    : [];
-const data = [ ...existing, {
-    name: 'charity_commission_england_wales',
-    source: 'https://ccewuksprdoneregsadata1.blob.core.windows.net/data/json/publicextract.charity.zip',
-    license: 'OGL-3.0',
-    sha256: await sha256(zipPath),
-    public_suffix_sha256: createHash('sha256').update(pslText).digest('hex'),
-    extract_date: extractDate,
-    rule: 'registered_website_email_domain_match',
-    profile_address_source: profileAddressSource,
-    excluded,
-    domains: Array.from(domains).sort(),
-} ];
-await withStagedOutputs([ outputPath ], ([ path ]) => writeFileSync(path,
-    '/* Generated from the Charity Commission daily extract. */\n\n' +
-    `export default ${JSON.stringify(data)};\n`));
+await withStagedOutputs([ outputPath ], async ([ path ]) => {
+    const existing = existsSync(outputPath)
+        ? (await import(pathToFileURL(outputPath).href)).default
+            .filter(item => item.name !== 'charity_commission_england_wales')
+        : [];
+    const data = [ ...existing, {
+        name: 'charity_commission_england_wales',
+        source: 'https://ccewuksprdoneregsadata1.blob.core.windows.net/data/json/publicextract.charity.zip',
+        license: 'OGL-3.0',
+        sha256: await sha256(zipFD),
+        public_suffix_sha256: createHash('sha256').update(pslText).digest('hex'),
+        extract_date: extractDate,
+        rule: 'registered_website_email_domain_match',
+        profile_address_source: profileAddressSource,
+        excluded,
+        domains: Array.from(domains).sort(),
+    } ];
+    writeFileSync(path,
+        '/* Generated from the Charity Commission daily extract. */\n\n' +
+        `export default ${JSON.stringify(data)};\n`);
+});
 console.log(`Wrote ${domains.size} public-interest domains to ${outputPath}`);

@@ -10,6 +10,7 @@ RELEASES="$ROOT/dist/releases"
 
 . "$LOCK"
 
+commit=$(git -C "$ROOT" rev-parse HEAD)
 [ -z "$(git -C "$ROOT" status --porcelain)" ] || {
     echo "Refusing to release a dirty worktree" >&2
     exit 1
@@ -24,23 +25,28 @@ if git -C "$ROOT" rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
 fi
 "$ROOT/tools/check-queree-policy-revision.sh"
 node "$ROOT/tools/check-queree-generated.mjs" --server-taxonomy \
-    "${QUEREE_SERVER_TAXONOMY_MANIFEST:?Set QUEREE_SERVER_TAXONOMY_MANIFEST to the matching server taxonomy JSON manifest}"
+    "${QUEREE_SERVER_TAXONOMY_MANIFEST:?Set QUEREE_SERVER_TAXONOMY_MANIFEST to the matching server taxonomy JSON manifest}" \
+    "${QUEREE_SERVER_TAXONOMY_DATABASE:?Set QUEREE_SERVER_TAXONOMY_DATABASE to the matching server taxonomy SQLite database}"
 
 sh "$ROOT/tools/check-queree-source.sh" "$ASSETS/main" UASSETS_MAIN_COMMIT
 sh "$ROOT/tools/check-queree-source.sh" "$ASSETS/prod" UASSETS_PROD_COMMIT
 sh "$ROOT/tools/check-queree-source.sh" "$SOURCE_DEPS/opentechalyzer" OPENTECHALYZER_COMMIT
 sh "$ROOT/tools/check-queree-source.sh" "$SOURCE_DEPS/webappanalyzer" WEBAPPANALYZER_COMMIT
 
-commit=$(git -C "$ROOT" rev-parse HEAD)
+[ "$(git -C "$ROOT" rev-parse HEAD)" = "$commit" ] &&
+    [ -z "$(git -C "$ROOT" status --porcelain)" ] || {
+    echo 'Checkout changed during release validation' >&2; exit 1;
+}
 upstream_base=$(git -C "$ROOT" merge-base "$commit" upstream/master)
 upstream_label=$(git -C "$ROOT" describe --tags --always "$upstream_base")
-short_commit=$(git -C "$ROOT" rev-parse --short=9 HEAD)
+short_commit=$(git -C "$ROOT" rev-parse --short=9 "$commit")
 release_name="quer-ee-${version}-${short_commit}"
 release="$RELEASES/$release_name"
-[ ! -e "$release" ] || {
-    echo "Release already exists: $release" >&2
-    exit 1
-}
+# The lock and missing completion tag make a SIGKILL orphan safe to retry.
+if [ -d "$release" ]; then
+    chmod -R u+w "$release"
+    rm -rf "$release"
+fi
 
 # Stage on the release filesystem so publication is a directory rename.
 mkdir -p "$RELEASES"
@@ -120,6 +126,12 @@ console.log('URL matcher: @ublacklist/match-pattern 2.0.0 | MIT | sha256:' +
         'src/js/queree/vendor/ublacklist/match-pattern.js'))).digest('hex'));
 EOF
 
+# Freeze corresponding source before any tests/builds. Gitless dependency checks
+# compare against this ZIP just as they do when rebuilding a published release.
+source_zip="$work/quer-ee-${version}-source.zip"
+(cd "$work" && zip -qr "$source_zip" "$(basename "$source_root")")
+(cd "$work" && sha256sum "$(basename "$source_zip")" > SHA256SUMS)
+
 (cd "$source_root" && node tools/check-queree-generated.mjs)
 (cd "$source_root" && npm test)
 (cd "$source_root" && bash tools/make-firefox.sh all)
@@ -158,11 +170,7 @@ Private unsigned build. Do not publish or offer this XPI for normal installation
 Replace it with the AMO-signed XPI and verify that payload against this build.
 EOF
 
-rm -rf "$source_root/dist/build/uBlock0.firefox"
-rm "$source_root/dist/build/uBlock0.firefox.xpi"
-(cd "$work" && zip -qr \
-    "$staged_release/quer-ee-${version}-source.zip" \
-    "$(basename "$source_root")")
+cp "$source_zip" "$staged_release/"
 (cd "$staged_release" && sha256sum \
     "quer-ee-${version}-unsigned.xpi" \
     "quer-ee-${version}-source.zip" \

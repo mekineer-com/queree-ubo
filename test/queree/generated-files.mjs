@@ -1,13 +1,15 @@
 import { buildTaxonomy, writeTaxonomy } from '../../tools/queree-taxonomy.mjs';
 import { checkGenerated, checkServerTaxonomy } from '../../tools/check-queree-generated.mjs';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { join } from 'node:path';
 import { mock } from 'node:test';
+import { once } from 'node:events';
+import process from 'node:process';
 import { tmpdir } from 'node:os';
 import { withStagedOutputs } from '../../tools/queree-generated-files.mjs';
 
@@ -44,16 +46,32 @@ try {
     await withStagedOutputs(outputs, paths => paths.forEach(path => writeFileSync(path, 'complete')));
     assert.deepEqual(outputs.map(path => readFileSync(path, 'utf8')), [ 'complete', 'complete' ]);
 
+    outputs.forEach(path => writeFileSync(path, '0'));
+    const writer = `
+        import { withStagedOutputs } from ${JSON.stringify(new URL('../../tools/queree-generated-files.mjs', import.meta.url).href)};
+        import { readFileSync, writeFileSync } from 'node:fs';
+        await withStagedOutputs(${JSON.stringify(outputs)}, async paths => {
+            const count = Number(readFileSync(${JSON.stringify(outputs[0])}, 'utf8')) + 1;
+            await new Promise(resolve => setTimeout(resolve, 50));
+            for (const path of paths) writeFileSync(path, String(count));
+        });`;
+    const children = [ 1, 2 ].map(() => spawn(process.execPath, [ '--input-type=module', '-e', writer ], { stdio: 'inherit' }));
+    for ( const [ code ] of await Promise.all(children.map(child => once(child, 'close'))) ) {
+        assert.equal(code, 0);
+    }
+    assert.deepEqual(outputs.map(path => readFileSync(path, 'utf8')), [ '2', '2' ], 'Concurrent updates must serialize reads and pair publication');
+
     const output = join(work, 'taxonomy.sqlite3');
     const manifestPath = `${output}.json`;
     const options = {
         nonExclusiveHosts: [], nonExclusiveHostSuffixes: [],
         ownershipCategories: new Set(), ownershipHostnameKind() {},
     };
-    const taxonomy = buildTaxonomy({
+    const groups = {
         public_interest_organization: [ { name: 'test', domains: [ 'museum.example' ] } ],
         adult_domain: [ { name: 'adult', domains: [ 'adult.example' ] } ],
-    }, options);
+    };
+    const taxonomy = buildTaxonomy(groups, options);
     assert.deepEqual(taxonomy.precedence, [
         'community_contribution', 'government_education', 'commercial_corporate',
         'professional_publication', 'public_interest_organization',
@@ -94,18 +112,46 @@ try {
     fs.mkdirSync(join(work, 'src/js/queree'), { recursive: true });
     const community = join(work, 'src/js/queree/community-domains.js');
     writeFileSync(community, 'old social platforms');
+    fs.mkdirSync(join(work, 'tools'));
+    writeFileSync(join(work, 'tools/queree-source-groups.mjs'), `export const taxonomyGroups = ${JSON.stringify(groups)};`);
+    writeFileSync(join(work, 'src/js/queree/nonexclusive-hosts.js'), 'export const nonExclusiveHosts = []; export const nonExclusiveHostSuffixes = [];');
+    writeFileSync(join(work, 'tools/queree-ownership-sources.mjs'), 'export const ownershipCategories = new Set(); export function ownershipHostnameKind() {}');
+    writeFileSync(join(work, 'package.json'), '{"type":"module"}');
+    for ( const name of [ 'make-queree-source-taxonomy.mjs', 'queree-taxonomy.mjs', 'queree-generated-files.mjs' ] ) {
+        fs.copyFileSync(new URL(`../../tools/${name}`, import.meta.url), join(work, 'tools', name));
+    }
     git('add', '.');
     git('commit', '-qm', 'baseline');
     const source_commit = git('rev-parse', 'HEAD');
+    const foreign = mkdtempSync(join(tmpdir(), 'queree-foreign-checkout-'));
+    try {
+        execFileSync('git', [ 'init', '-q', foreign ]);
+        const foreignOutput = join(foreign, 'taxonomy.sqlite3');
+        execFileSync(process.execPath, [ join(work, 'tools/make-queree-source-taxonomy.mjs'), foreignOutput ], { cwd: foreign });
+        assert.equal(JSON.parse(readFileSync(`${foreignOutput}.json`)).source_commit, source_commit,
+            'Export provenance must come from the script checkout, not the caller');
+    } finally {
+        rmSync(foreign, { recursive: true, force: true });
+    }
     writeFileSync(manifestPath, JSON.stringify({ source_commit }));
-    checkServerTaxonomy(work, manifestPath);
+    await assert.rejects(checkServerTaxonomy(work, manifestPath, output), /hash\/length/);
+    await writeTaxonomy(output, taxonomy, source_commit);
+    await checkServerTaxonomy(work, manifestPath, output);
+    const goodManifest = readFileSync(manifestPath);
+    for ( const patch of [ { sha256: '0'.repeat(64) }, { revision: 'wrong' }, { row_count: 1 }, { source_boundaries: {} } ] ) {
+        writeFileSync(manifestPath, JSON.stringify({ ...JSON.parse(goodManifest), ...patch }));
+        await assert.rejects(checkServerTaxonomy(work, manifestPath, output));
+    }
+    writeFileSync(manifestPath, goodManifest);
+    await writeTaxonomy(output, buildTaxonomy({ ...groups, adult_domain: [] }, options), source_commit);
+    await assert.rejects(checkServerTaxonomy(work, manifestPath, output), /logical revision/);
+    await writeTaxonomy(output, taxonomy, source_commit);
     writeFileSync(join(work, 'README'), 'unrelated documentation');
-    checkServerTaxonomy(work, manifestPath);
+    await checkServerTaxonomy(work, manifestPath, output);
     writeFileSync(community, 'Quora and Stack Exchange');
-    assert.throws(() => checkServerTaxonomy(work, manifestPath), /matching export/);
+    await assert.rejects(checkServerTaxonomy(work, manifestPath, output), /matching export/);
 
     // Tiny generator stand-ins exercise the release comparison's full file set.
-    fs.mkdirSync(join(work, 'tools'));
     const generated = [
         'src/js/queree/vendor/website-lists.js', 'src/assets/queree/domain-index.bin',
         'src/js/queree/vendor/domain-index-data.js', 'src/js/queree/vendor/commerce-fingerprints.js',

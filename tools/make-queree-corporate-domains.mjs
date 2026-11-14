@@ -2,15 +2,15 @@
 
 /* globals process */
 
-import { domainToASCII, pathToFileURL } from 'node:url';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { isProfileAddress, profileAddressSource } from './queree-profile-addresses.mjs';
 import { communityDomainFromHostname } from '../src/js/queree/community-domains.js';
 import { createHash } from 'node:crypto';
 import { isNonExclusiveHost } from '../src/js/queree/nonexclusive-hosts.js';
-import { ownershipHostnameKind } from './queree-ownership-sources.mjs';
+import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { snapshotDate } from './queree-snapshot-date.mjs';
+import { websiteHost } from './queree-website-host.mjs';
 import { withStagedOutputs } from './queree-generated-files.mjs';
 
 const args = process.argv.slice(2);
@@ -34,21 +34,6 @@ const pslPath = resolve(
 );
 const input = readFileSync(inputPath);
 const pslText = readFileSync(pslPath, 'utf8');
-
-function hostname(raw) {
-    let url;
-    try {
-        url = new URL(raw);
-    } catch {
-        return;
-    }
-    if ( url.protocol !== 'http:' && url.protocol !== 'https:' ) { return; }
-    if ( url.username || url.password ) { return; }
-    const value = domainToASCII(url.hostname.toLowerCase().replace(/\.$/, ''))
-        .replace(/^www\./, '');
-    if ( ownershipHostnameKind(value) === undefined ) { return; }
-    return value;
-}
 
 const query = [
     'PREFIX wd: <http://www.wikidata.org/entity/>',
@@ -82,7 +67,7 @@ for ( const binding of ycMode ? parsed : parsed.results?.bindings || [] ) {
         ? Number.isSafeInteger(binding.id) && binding.id > 0 ? String(binding.id) : undefined
         : binding.item?.value?.match(/\/entity\/(Q\d+)$/)?.[1];
     const website = ycMode ? binding.website : binding.website?.value || '';
-    const domain = hostname(website);
+    const domain = websiteHost(website);
     if ( item === undefined || domain === undefined ) {
         excluded.invalid += 1;
         continue;
@@ -119,34 +104,36 @@ const itemsByDomain = Object.fromEntries(sortedDomains.map(domain => [
     domain,
     Array.from(domains.get(domain)).sort((a, b) => a.localeCompare(b, 'en', { numeric: true })),
 ]));
-const existing = existsSync(outputPath)
-    ? (await import(pathToFileURL(outputPath).href)).default
-    : [];
-const sources = new Map(existing.map(source => [ source.name, source ]));
 const name = ycMode ? 'yc_companies' : 'wikidata_public_companies';
-sources.set(name, {
-    name,
-    ...(ycMode ? {
-        source: 'https://yc-oss.github.io/api/companies/all.json',
-        upstream: 'https://www.ycombinator.com/companies',
-        license: 'No license declared',
-        rule: 'nonprofit=false; status=Active or Public; shared services require root URL; omit profile addresses',
-    } : {
-        source: 'https://query.wikidata.org/sparql',
-        license: 'CC0-1.0',
-        class: 'Q891723',
-        website_property: 'P856',
-        query,
-    }),
-    sha256: createHash('sha256').update(input).digest('hex'),
-    profile_address_source: profileAddressSource,
-    public_suffix_sha256: createHash('sha256').update(pslText).digest('hex'),
-    retrieved_at: retrievedAt,
-    excluded,
-    domains: sortedDomains,
-    items_by_domain: itemsByDomain,
+await withStagedOutputs([ outputPath ], async ([ path ]) => {
+    const existing = existsSync(outputPath)
+        ? (await import(pathToFileURL(outputPath).href)).default
+        : [];
+    const sources = new Map(existing.map(source => [ source.name, source ]));
+    sources.set(name, {
+        name,
+        ...(ycMode ? {
+            source: 'https://yc-oss.github.io/api/companies/all.json',
+            upstream: 'https://www.ycombinator.com/companies',
+            license: 'No license declared',
+            rule: 'nonprofit=false; status=Active or Public; shared services require root URL; omit profile addresses',
+        } : {
+            source: 'https://query.wikidata.org/sparql',
+            license: 'CC0-1.0',
+            class: 'Q891723',
+            website_property: 'P856',
+            query,
+        }),
+        sha256: createHash('sha256').update(input).digest('hex'),
+        profile_address_source: profileAddressSource,
+        public_suffix_sha256: createHash('sha256').update(pslText).digest('hex'),
+        retrieved_at: retrievedAt,
+        excluded,
+        domains: sortedDomains,
+        items_by_domain: itemsByDomain,
+    });
+    writeFileSync(path,
+        '/* Generated from attributed company-directory website records. */\n\n' +
+        `export default ${JSON.stringify(Array.from(sources.values()))};\n`);
 });
-await withStagedOutputs([ outputPath ], ([ path ]) => writeFileSync(path,
-    '/* Generated from attributed company-directory website records. */\n\n' +
-    `export default ${JSON.stringify(Array.from(sources.values()))};\n`));
 console.log(`Wrote ${domains.size} ${name} domains to ${outputPath}: ${JSON.stringify(excluded)}`);

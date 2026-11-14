@@ -26,6 +26,8 @@ fi
 mkdir -p $DES
 rm -rf $DES/*
 
+node tools/check-queree-generated.mjs
+
 echo "*** uBlock0.firefox: Copying common files"
 bash ./tools/copy-common-files.sh $DES
 rm "$DES"/js/queree/vendor/{adult,commercial,corporate,institutional,public-interest}-domains.js

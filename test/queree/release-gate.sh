@@ -181,9 +181,16 @@ echo "Passed: compatible watched changes, numeric policy revisions, completed ba
 # output, not the extension build or its dependency checkouts.
 cp tools/make-queree-private-release.sh "$work/tools/"
 cp tools/check-queree-source.sh "$work/tools/"
+cp tools/check-queree-source-archive.py "$work/tools/"
 # Lifecycle tests simulate generated inputs as well as tests/build output.
-printf '// Generated inputs are simulated in this lifecycle fixture.\n' >"$work/tools/check-queree-generated.mjs"
+cat >"$work/tools/check-queree-generated.mjs" <<'EOF'
+import { execFileSync } from 'node:child_process';
+if (process.env.TEST_RELEASE_CHANGE_COMMIT) {
+    execFileSync('git', ['-C', process.env.TEST_RELEASE_ROOT, 'commit', '--allow-empty', '-qm', 'checkout changed during validation']);
+}
+EOF
 export QUEREE_SERVER_TAXONOMY_MANIFEST="$work/bin/server-taxonomy.json"
+export QUEREE_SERVER_TAXONOMY_DATABASE="$work/bin/server-taxonomy.sqlite3"
 deps="$work/dist/build"
 mkdir -p "$deps/uAssets/main/src/technologies" "$work/bin" \
     "$work/src/js/queree/vendor" "$work/test/queree/fixtures"
@@ -237,17 +244,50 @@ for kind in tracked untracked ignored; do
     fi
 done
 "$work/tools/pull-queree-release-sources.sh"
+git -C "$cache" update-index --assume-unchanged LICENSE
+printf 'hidden alteration\n' >"$cache/LICENSE"
+if sh "$work/tools/check-queree-source.sh" "$cache" OPENTECHALYZER_COMMIT >/dev/null 2>&1; then
+    echo 'Accepted assume-unchanged source alteration' >&2; exit 1
+fi
+git -C "$cache" update-index --no-assume-unchanged LICENSE
+cp "$deps/uAssets/main/LICENSE" "$cache/LICENSE"
 echo "Passed: pinned source caches reject altered, untracked and ignored files"
-archive="$work/archive-check"
+pull="$work/pull-check"
+mkdir -p "$pull/tools"
+cp tools/pull-queree-release-sources.sh tools/check-queree-source.sh "$pull/tools/"
+cp "$work/tools/queree-release-sources.lock" "$pull/tools/"
+sed -i "s|^OPENTECHALYZER_REPOSITORY=.*|OPENTECHALYZER_REPOSITORY=$pull/missing|" "$pull/tools/queree-release-sources.lock"
+if "$pull/tools/pull-queree-release-sources.sh" >/dev/null 2>&1; then
+    echo 'Accepted failed dependency fetch' >&2; exit 1
+fi
+[ ! -e "$pull/dist/build/queree-release-sources/opentechalyzer" ]
+[ -z "$(find "$pull/dist/build/queree-release-sources" -name '.checkout.*' -print)" ]
+cp "$work/tools/queree-release-sources.lock" "$pull/tools/"
+"$pull/tools/pull-queree-release-sources.sh"
+find "$pull" -depth -delete
+echo 'Passed: failed dependency fetch is clean and retryable'
+archive="$work/archive-container/archive-check"
 mkdir -p "$archive/tools" "$archive/third_party_sources/opentechalyzer" "$archive/unpinned"
 cp tools/check-queree-source.sh "$archive/tools/"
+cp tools/check-queree-source-archive.py "$archive/tools/"
 cp "$work/tools/queree-release-sources.lock" "$archive/tools/"
 printf 'OpenTechalyzer: %s\n' "$dependency_commit" >"$archive/SOURCE-MANIFEST.txt"
+printf 'pinned\n' >"$archive/third_party_sources/opentechalyzer/input.js"
+(cd "$archive/.." && zip -qr fixture-source.zip archive-check && sha256sum fixture-source.zip >SHA256SUMS)
 sh "$archive/tools/check-queree-source.sh" "$archive/third_party_sources/opentechalyzer" OPENTECHALYZER_COMMIT
+printf 'altered\n' >"$archive/third_party_sources/opentechalyzer/input.js"
+if sh "$archive/tools/check-queree-source.sh" "$archive/third_party_sources/opentechalyzer" OPENTECHALYZER_COMMIT >/dev/null 2>&1; then
+    echo 'Accepted altered extracted source' >&2; exit 1
+fi
+printf 'pinned\n' >"$archive/third_party_sources/opentechalyzer/input.js"
+printf 'altered zip\n' >>"$archive/../fixture-source.zip"
+if sh "$archive/tools/check-queree-source.sh" "$archive/third_party_sources/opentechalyzer" OPENTECHALYZER_COMMIT >/dev/null 2>&1; then
+    echo 'Accepted wrong source ZIP checksum' >&2; exit 1
+fi
 if sh "$archive/tools/check-queree-source.sh" "$archive/unpinned" OPENTECHALYZER_COMMIT >/dev/null 2>&1; then
     echo 'Accepted arbitrary non-Git sources as a release archive' >&2; exit 1
 fi
-find "$archive" -depth -delete
+find "$work/archive-container" -depth -delete
 echo "Passed: archived pinned sources work without Git; arbitrary directories do not"
 printf 'dist/build/\ndist/releases/\nbin/\n' >"$work/.gitignore"
 printf '{"type":"module"}\n' >"$work/package.json"
@@ -312,6 +352,13 @@ printf '%s\n' "$output" | grep -q 'Release tag already exists'
 [ ! -e "$work/dist/releases" ]
 git -C "$work" tag -d queree-v2.2.10 >/dev/null
 
+if output=$(PATH="$work/bin:$PATH" TEST_RELEASE_CHANGE_COMMIT=1 TEST_RELEASE_ROOT="$work" \
+    bash "$work/tools/make-queree-private-release.sh" 2>&1); then
+    echo 'Release accepted a checkout change during validation' >&2; exit 1
+fi
+printf '%s\n' "$output" | grep -q 'Checkout changed during release validation'
+[ ! -e "$work/dist/releases" ]
+
 if output=$(PATH="$work/bin:$PATH" TEST_RELEASE_FAILURE=1 \
     bash "$work/tools/make-queree-private-release.sh" 2>&1); then
     echo "Release ignored failing tests" >&2
@@ -353,8 +400,14 @@ for failure in zip checksum publish tag signal; do
     [ -z "$(git -C "$work" tag -l queree-v2.2.10)" ]
     [ -z "$(find "$work/dist/releases" -mindepth 1 -print)" ]
 done
+# Simulate SIGKILL after publication but before completion tagging.
+orphan_release="$work/dist/releases/quer-ee-$(cat "$work/dist/version")-$(git -C "$work" rev-parse --short=9 HEAD)"
+mkdir -p "$orphan_release"
+printf 'interrupted\n' >"$orphan_release/partial"
+chmod -R a-w "$orphan_release"
 PATH="$work/bin:$PATH" TEST_RELEASE_CONCURRENT=1 TEST_RELEASE_ROOT="$work" \
     bash "$work/tools/make-queree-private-release.sh"
+[ ! -e "$orphan_release/partial" ]
 [ "$(git -C "$work" rev-parse queree-v2.2.10)" = \
     "$(git -C "$work" rev-parse HEAD)" ]
 release=$(find "$work/dist/releases" -name SHA256SUMS)
@@ -530,6 +583,7 @@ mkdir -p "$package/tools" "$package/platform/firefox" \
     "$package/input/assets/queree/adult-lists" \
     "$package/input/assets/queree/website-lists/fake-stores"
 cp tools/make-firefox.sh "$package/tools/"
+printf 'if (process.env.TEST_GENERATED_FAIL) throw new Error("stale generated pair");\n' >"$package/tools/check-queree-generated.mjs"
 cat >"$package/tools/copy-common-files.sh" <<'EOF'
 #!/bin/sh
 set -eu
@@ -603,11 +657,15 @@ mkdir -p "$package/bin"
 printf '#!/bin/sh\nprintf "partial ZIP\\n" >"$1"\nexit 1\n' >"$package/bin/zip"
 chmod +x "$package/bin/zip"
 for branch in all 1.2.3; do
-    for failure in preparation zip; do
+    for failure in preparation zip generated; do
         (cd "$package" && bash tools/make-firefox.sh "$branch") >/dev/null
         if [ "$failure" = preparation ]; then
             if (cd "$package" && TEST_PACKAGE_FAIL_PREP=1 bash tools/make-firefox.sh "$branch") >/dev/null 2>&1; then
                 echo 'Packager ignored preparation failure' >&2; exit 1
+            fi
+        elif [ "$failure" = generated ]; then
+            if (cd "$package" && TEST_GENERATED_FAIL=1 bash tools/make-firefox.sh "$branch") >/dev/null 2>&1; then
+                echo 'Packager ignored generated-pair failure' >&2; exit 1
             fi
         else
             if (cd "$package" && PATH="$package/bin:$PATH" bash tools/make-firefox.sh "$branch") >/dev/null 2>&1; then

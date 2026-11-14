@@ -18,10 +18,15 @@ if [ -e "$directory/.git" ]; then
     [ -z "$(git -C "$directory" status --porcelain --untracked-files=all --ignored)" ] || {
         echo "Modified source cache: $directory" >&2; exit 1;
     }
+    # Git status deliberately hides assume-unchanged/skip-worktree entries.
+    if git -C "$directory" ls-files -v | grep -q '^[a-zS] '; then
+        echo "Hidden source-cache changes cannot be verified: $directory" >&2; exit 1
+    fi
 else
     # Corresponding-source archives intentionally have no Git metadata.
     [ "$directory" = "$root/$archive" ] &&
         grep -Fxq "$label: $expected" "$root/SOURCE-MANIFEST.txt" || {
         echo "Missing pinned source checkout or release archive: $directory" >&2; exit 1;
     }
+    python3 "$root/tools/check-queree-source-archive.py" "$root" "$directory"
 fi

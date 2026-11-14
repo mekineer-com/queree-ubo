@@ -8,6 +8,13 @@ DES="$ROOT/dist/build/queree-release-sources"
 
 . "$LOCK"
 
+mkdir -p "$DES"
+exec 9>"$DES/.pull.lock"
+flock 9
+temporary=
+trap '[ -z "$temporary" ] || rm -rf "$temporary"' EXIT
+trap 'exit 1' HUP INT TERM
+
 checkout_commit() {
     repository=$1
     commit=$2
@@ -20,13 +27,15 @@ checkout_commit() {
         echo "Refusing non-Git source cache: $destination" >&2
         exit 1
     }
-    git init -q "$destination"
-    git -C "$destination" remote add origin "$repository"
-    git -C "$destination" fetch -q --depth 1 origin "$commit"
-    git -C "$destination" checkout -q --detach FETCH_HEAD
+    temporary=$(mktemp -d "$DES/.checkout.XXXXXX")
+    git init -q "$temporary"
+    git -C "$temporary" remote add origin "$repository"
+    git -C "$temporary" fetch -q --depth 1 origin "$commit"
+    git -C "$temporary" checkout -q --detach FETCH_HEAD
+    mv "$temporary" "$destination"
+    temporary=
 }
 
-mkdir -p "$DES"
 checkout_commit \
     "$OPENTECHALYZER_REPOSITORY" "$OPENTECHALYZER_COMMIT" \
     "$DES/opentechalyzer" OPENTECHALYZER_COMMIT
