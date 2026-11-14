@@ -1,1 +1,2 @@
 assets/queree/*.txt -text
+assets/queree/website-lists/affiliate-publishers/*.txt -text -whitespace
