@@ -12,6 +12,7 @@
 
 /* globals browser */
 
+import { affiliateLinkSources, promotionSources } from './vendor/website-lists.js';
 import {
     beginInspectionHistory,
     discardInspectionHistory,
@@ -48,7 +49,7 @@ import {
     refreshMalwareEngine,
     resetMalwareEngine,
 } from './malware-profile.js';
-import { listedPromotionalURLReasons, urlPatternMatcher } from './website-lists.js';
+import { listedAffiliateLinkReasons, listedPromotionalURLReasons, urlPatternMatcher } from './website-lists.js';
 import {
     loadPolicyFrame,
     policyCommand,
@@ -77,7 +78,6 @@ import { domainFromHostname } from '../uri-utils.js';
 import { isLANAddress } from '../static-net-filtering.js';
 import { normalizeShareableURL } from './contribution-core.js';
 import { onBroadcast } from '../broadcast.js';
-import { promotionSources } from './vendor/website-lists.js';
 import publicSuffixList from '../../lib/publicsuffixlist/publicsuffixlist.js';
 import µb from '../background.js';
 
@@ -163,6 +163,7 @@ const deterministicProfile = {
     adult_lists: adultDomainLists.map(({ name, sha256 }) => ({ name, sha256 })),
     url_pattern_matcher: urlPatternMatcher,
     promotion_lists: promotionSources.map(({ name, sha256 }) => ({ name, sha256 })),
+    affiliate_link_lists: affiliateLinkSources.map(({ name, sha256 }) => ({ name, sha256 })),
     corporate_lists: corporateDomainLists.map(item => ({
         name: item.name,
         sha256: item.sha256,
@@ -725,7 +726,7 @@ async function commerceDecision(job, navigationId, url) {
         software: selectCommerceDetection(detections) !== undefined,
         ...state.shoppingEvidence,
     };
-    const reasons = [];
+    const reasons = listedAffiliateLinkReasons(state.outboundURLs);
     if ( state.sponsoredLinks.length !== 0 ) {
         reasons.push({ kind: 'affiliate_link', relation: 'sponsored', links: state.sponsoredLinks });
     }

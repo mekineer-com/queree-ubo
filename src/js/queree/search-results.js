@@ -991,6 +991,7 @@
         case 'search_advertising':
         case 'affiliate_link':
         case 'affiliate_publisher':
+        case 'affiliate_tracked_link':
             return excludeAdvertisingSignals;
         case 'cross_site_tracking':
             return excludeCrossSiteTracking;
@@ -1034,6 +1035,7 @@
             search_advertising: 'Ad result',
             affiliate_link: 'Affiliate links',
             affiliate_publisher: 'Listed affiliate publisher',
+            affiliate_tracked_link: 'Affiliate or tracked link',
             cross_site_tracking: 'Cross-site tracking',
             commercial_store: 'Shopping',
             adult_domain: 'Adult content',

@@ -191,12 +191,37 @@ assert.notEqual(await decisionPolicyFingerprint(trackingProfile), trackingFinger
 assert.notEqual(expandedTrackingCompatibility.cross_site_tracking, trackingCompatibility.cross_site_tracking);
 assert.equal(expandedTrackingCompatibility.advertising, trackingCompatibility.advertising);
 console.log('Passed: tracking selection changes refresh local checks and shared tracking compatibility');
+const affiliateProfile = { affiliate_link_lists: [ { name: 'soteria_affiliate_endpoints', sha256: 'old' } ] };
+const affiliateCompatibility = await sharedDecisionCompatibility(affiliateProfile);
+const affiliateFingerprint = await decisionPolicyFingerprint(affiliateProfile);
+affiliateProfile.affiliate_link_lists[0].sha256 = 'new';
+const revisedAffiliateCompatibility = await sharedDecisionCompatibility(affiliateProfile);
+assert.notEqual(await decisionPolicyFingerprint(affiliateProfile), affiliateFingerprint);
+assert.notEqual(revisedAffiliateCompatibility.affiliate_tracked_link,
+    affiliateCompatibility.affiliate_tracked_link);
+assert.equal(revisedAffiliateCompatibility.affiliate_link, affiliateCompatibility.affiliate_link);
+assert.equal(revisedAffiliateCompatibility.cross_site_tracking, affiliateCompatibility.cross_site_tracking);
+assert.equal(needsCharacteristicChecks({ verdict: 'exclude', reasons: [ { kind: 'affiliate_tracked_link' } ] },
+    { excludeAdvertisingSignals: true }), false);
+assert.equal(needsCharacteristicChecks({ verdict: 'exclude', reasons: [ { kind: 'affiliate_tracked_link' } ] },
+    { excludeAdvertisingSignals: false, excludeCrossSiteTracking: true, excludeShoppingSignals: false }), true);
+console.log('Passed: affiliate-link source changes invalidate their checks without changing sponsored-link evidence');
 const changedFingerprint = await decisionPolicyFingerprint({
     domain_lists: [ { sha256: 'b'.repeat(64) } ],
 });
 assert.notEqual(fingerprint, changedFingerprint);
 
 let time = Date.UTC(2026, 9, 31);
+const affiliateLinkCache = createDecisionCache(new MemoryStorage(), { now: () => time });
+await affiliateLinkCache.put([ {
+    url: 'https://personal.example/article', verdict: 'exclude',
+    reasons: [ { kind: 'affiliate_tracked_link', list: 'soteria_affiliate_endpoints' } ],
+} ], affiliateFingerprint);
+assert.deepEqual((await affiliateLinkCache.getObservation('https://personal.example/article', affiliateFingerprint)).reasons,
+    [ { kind: 'affiliate_tracked_link' } ]);
+assert.equal(await affiliateLinkCache.getObservation('https://personal.example/other', affiliateFingerprint), undefined);
+assert.equal(await affiliateLinkCache.getObservation('https://personal.example/article',
+    await decisionPolicyFingerprint(affiliateProfile)), undefined);
 const rollbackStorage = new MemoryStorage();
 const rollbackCache = createDecisionCache(rollbackStorage, { now: ( ) => time });
 const pdlFingerprint = await decisionPolicyFingerprint({

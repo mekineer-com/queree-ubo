@@ -36,7 +36,10 @@ upstream scopes, not the full Super SEO aggregate. URL-pattern matching uses the
 unchanged vendored uBlacklist library.
 The Affiliate marketing English/French/Multi domain files supply Advertising
 signals and site-wide index exclusions. Their pinned files, hashes and snapshot date are
-in the same manifest; no other affiliate/network files are imported.
+in the same manifest. Soteria's complete `affiliate.txt` is separately pinned
+there with its own README/terms. Its 136 domains check visible outgoing links,
+not publisher identity; it uses the same URL matcher, not the hostname taxonomy.
+No domain-index rebuild is needed when only this link file changes.
 
 ## Tracking Rule Checks
 

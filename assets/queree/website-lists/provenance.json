@@ -124,5 +124,34 @@
         }
       ]
     }
+  ],
+  "affiliateLinkSources": [
+    {
+      "name": "soteria_affiliate_endpoints",
+      "source": "https://github.com/soteria-nou/domain-list/blob/056026aa0cc066230e3540a382a11c483881480b/affiliate.txt",
+      "license": "Non-commercial copying and distribution with original URL attribution; see SOTERIA_README.md",
+      "license_file": {
+        "file": "affiliate-links/SOTERIA_README.md",
+        "path": "README.md",
+        "commit": "056026aa0cc066230e3540a382a11c483881480b",
+        "source": "https://raw.githubusercontent.com/soteria-nou/domain-list/056026aa0cc066230e3540a382a11c483881480b/README.md",
+        "bytes": 1391,
+        "git_blob_sha": "7a05327f76fee32c41788a2d1705e490b69783af",
+        "sha256": "53a04e49369a59b25cd04a6f99ca922edecc0e7202b84ffb03e8ac95a9f738e3"
+      },
+      "retrieved_at": "2026-11-14",
+      "rule": "One visible outbound link matching the complete upstream affiliate.txt domain list; no hand-pruned exceptions.",
+      "files": [
+        {
+          "file": "affiliate-links/soteria.txt",
+          "path": "affiliate.txt",
+          "commit": "056026aa0cc066230e3540a382a11c483881480b",
+          "source": "https://raw.githubusercontent.com/soteria-nou/domain-list/056026aa0cc066230e3540a382a11c483881480b/affiliate.txt",
+          "bytes": 2948,
+          "git_blob_sha": "a29424f9f9b0a396b02d392b4fb256c309926d73",
+          "sha256": "33421376b8d3451b433e7892ec239373021991921d77a5f947aff0bd7ada66db"
+        }
+      ]
+    }
   ]
 }

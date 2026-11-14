@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { detect } from '../../src/js/queree/vendor/opentechalyzer/detect/engine.js';
 import { generateCommerceFingerprints } from '../../tools/make-queree-commerce-fingerprints.mjs';
 import { join } from 'node:path';
+import { listedAffiliateLinkReasons } from '../../src/js/queree/website-lists.js';
 import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import { trackingSource } from '../../src/js/queree/tracking-sources.js';
@@ -43,7 +44,7 @@ const profileFor = (sha256, engine = commerceEngineSource, source = commerceFing
     commerceFingerprintsSHA256: sha256,
     domainIndexData: { sha256: 'domain-data', byte_length: 1 },
     shoppingDomainLists: [], scamDomainLists: [], adultDomainLists: [],
-    urlPatternMatcher: {}, promotionSources: [], corporateDomainLists: [],
+    urlPatternMatcher: {}, promotionSources: [], affiliateLinkSources: [], corporateDomainLists: [],
     institutionalDomainLists: [], restrictedSourceNamespaces: [],
     publicInterestDomainLists: [],
     trackingSource,
@@ -201,6 +202,7 @@ const commerceDecision = vm.runInNewContext(controller.slice(
     browser: { tabs: { executeScript: async () => [ state ] } },
     detect: () => detections, commerceFingerprints, commerceConfidence: 50,
     selectCommerceDetection,
+    listedAffiliateLinkReasons,
     listedSourceDomainReasons, shoppingDomainLists: domainIndexData.categories.shopping_domain,
 });
 const genericCart = { name: 'Cart Functionality', categories: [ 'ecommerce' ] };

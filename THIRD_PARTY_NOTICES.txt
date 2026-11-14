@@ -235,6 +235,20 @@ finding that every destination is fraudulent or every article was paid for.
 Affiliate-publisher domains supply Advertising signals and site-wide index
 exclusions, labeled Listed affiliate publisher, not proof of ads on each page.
 
+Soteria nou affiliate endpoints
+------------------------------
+Quer.ee checks visible outbound page links against the complete affiliate.txt
+file from https://github.com/soteria-nou/domain-list (136 domains in this snapshot).
+The upstream data permits non-commercial copying and distribution with the
+original URL included; it is not licensed as GPL. Its unchanged source and full
+upstream README, including those terms, are included under
+assets/queree/website-lists/affiliate-links/. The common revision, source URLs
+and byte hashes are recorded in the source archive's website-list provenance.
+Generated affiliateLinkSources data retains the same upstream terms.
+Matches supply Advertising signals labeled Affiliate or tracked link, not a
+claim of commission payment or a publisher-wide classification. No entries
+have been hand-pruned, including the upstream file's broader business addresses.
+
 uBlacklist match-pattern
 ------------------------
 The unchanged @ublacklist/match-pattern 2.0.0 code by iorate matches the native

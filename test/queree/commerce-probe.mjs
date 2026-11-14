@@ -145,7 +145,9 @@ context.document = top;
 context.wrappedJSObject = {};
 result = vm.runInContext(source, context);
 assert.equal(result.url, context.location.href, 'Frame evidence retains the top document identity');
-assert.equal(Object.hasOwn(result, 'outboundURLs'), false, 'Ordinary outbound URLs are not collected');
+assert.deepEqual(Array.from(result.outboundURLs), [
+    'https://open.spotify.com/track/fictional', 'https://newsletter.example/subscribe',
+], 'Visible outbound links reach the maintained-list check without being followed');
 assert.deepEqual(Array.from(result.sponsoredLinks), [ 'https://merchant.example/sponsored' ]);
 assert.deepEqual({ ...result.shoppingEvidence }, { product_offer: true, purchase: true });
 assert.equal(Object.hasOwn(result, 'domSelectors'), false, 'Omitted fingerprint rules need no browser-side collection');
@@ -160,6 +162,8 @@ for ( const markup of [ top, shadow, frame, nested ] ) {
 frameElement.checkVisibility = () => false;
 result = vm.runInContext(source, context);
 assert.equal(result.sponsoredLinks.length, 0, 'Links in hidden frames are not visible promotion');
+assert.deepEqual(Array.from(result.outboundURLs), [ 'https://open.spotify.com/track/fictional' ],
+    'A hidden frame cannot supply an affiliate-link exclusion');
 assert.deepEqual({ ...result.shoppingEvidence }, { product_offer: false, purchase: false },
     'Hidden frames supply no purchase or product evidence');
 frameElement.checkVisibility = () => true;
@@ -237,3 +241,25 @@ assert.deepEqual(Array.from(vm.runInContext(source, context).sponsoredLinks), [
     'https://merchant.example/later',
 ], 'Commerce rediscovers later roots just as readiness does');
 console.log('Passed: paired shadow/frame commerce evidence retains aggregate collection limits');
+
+top.elements.set(anchorSelector, [
+    link(top, `${context.location.origin}/local`),
+    link(top, 'mailto:friend@example.test'),
+    link(top, 'javascript:void(0)'),
+    { ...link(top, 'https://affiliate.godaddy.com/hidden'), checkVisibility: () => false },
+    link(top, 'https://affiliate.godaddy.com/one#first'),
+    link(top, 'https://affiliate.godaddy.com/one#duplicate'),
+]);
+shadow.elements.delete(anchorSelector);
+assert.deepEqual(Array.from(vm.runInContext(source, context).outboundURLs), [
+    'https://affiliate.godaddy.com/one',
+], 'Hidden, same-origin and non-web links do not count; fragments do not duplicate evidence');
+top.elements.set(anchorSelector, many(255, i => link(top, `https://merchant.example/${i}`)));
+shadow.elements.set(anchorSelector, many(3, i => link(top, `https://merchant.example/shadow-${i}`)));
+result = vm.runInContext(source, context);
+assert.equal(result.outboundURLs.length, 256);
+assert.equal(result.outboundURLs.at(-1), 'https://merchant.example/shadow-0');
+top.elements.set(anchorSelector, many(2048, () => link(top, `${context.location.origin}/local`)));
+assert.equal(vm.runInContext(source, context).outboundURLs.length, 0,
+    'The anchor inspection bound is shared across roots, even for ignored local links');
+console.log('Passed: restored outbound-link collection stays visible, local and bounded');

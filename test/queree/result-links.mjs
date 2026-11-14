@@ -8,7 +8,7 @@ import {
 } from '../../src/js/queree/domain-index.js';
 import { matchPersonalCategory, personalDisplayRecord, validatePersonalCategories } from '../../src/js/queree/personal-categories.js';
 import { needsCharacteristicChecks, withoutTextDirective } from '../../src/js/queree/decision-cache.js';
-import { promotionSources, storefrontSources } from '../../src/js/queree/vendor/website-lists.js';
+import { affiliateLinkSources, promotionSources, storefrontSources } from '../../src/js/queree/vendor/website-lists.js';
 import { Buffer } from 'node:buffer';
 import assert from 'node:assert/strict';
 import commerceFingerprints from '../../src/js/queree/vendor/commerce-fingerprints.js';
@@ -17,7 +17,7 @@ import { detect } from '../../src/js/queree/vendor/opentechalyzer/detect/engine.
 import { domainFromHostname } from '../../src/js/uri-utils.js';
 import { eligibilityExceptions } from '../../src/js/queree/ad-profile.js';
 import {fileURLToPath} from 'node:url';
-import { listedPromotionalURLReasons } from '../../src/js/queree/website-lists.js';
+import { listedAffiliateLinkReasons, listedPromotionalURLReasons } from '../../src/js/queree/website-lists.js';
 import publicSuffixList from '../../src/lib/publicsuffixlist/publicsuffixlist.js';
 import {readFileSync} from 'node:fs';
 import { restrictedSourceNamespaceFromHostname } from '../../src/js/queree/restricted-namespaces.js';
@@ -110,6 +110,33 @@ for ( const url of [
     assert.equal(listedDomainReasons(url, domainIndexData.categories.scam_domain, 'scam').length, 0, url);
 }
 console.log('Passed: upstream website lists preserve host/path scope and known allowed controls');
+assert.equal(affiliateLinkSources.length, 1);
+assert.equal(affiliateLinkSources[0].name, 'soteria_affiliate_endpoints');
+assert.equal(affiliateLinkSources[0].domains.length, 136);
+for ( const domain of affiliateLinkSources[0].domains ) {
+    for ( const host of [ domain, `sub.${domain}` ] ) {
+        const reasons = listedAffiliateLinkReasons([ `https://${host}/one` ]);
+        assert.equal(reasons[0].kind, 'affiliate_tracked_link');
+        assert.equal(reasons[0].list, 'soteria_affiliate_endpoints');
+        assert.equal(reasons[0].matched_hostname, host);
+        assert.equal(Object.hasOwn(reasons[0], 'request_url'), false);
+    }
+    assert.deepEqual(listedAffiliateLinkReasons([ `https://${domain}.evil.test/` ]), []);
+    assert.deepEqual(listedPromotionalURLReasons(`https://${domain}/`), [],
+        'Link-list membership must not become publisher-wide exclusion');
+}
+for ( const target of [
+    'https://open.spotify.com/track/fictional', 'https://newsletter.example/subscribe',
+    'https://amzn.to/ordinary', 'https://aka.ms/help', 'https://go.microsoft.com/help',
+    'https://go.bsky.app/profile', 'https://personal.example/?next=https://affiliate.godaddy.com/',
+    'file://affiliate.godaddy.com/article', 'not a URL',
+] ) {
+    assert.deepEqual(listedAffiliateLinkReasons([ target ]), [], target);
+}
+assert.equal(listedAffiliateLinkReasons([
+    'http://affiliate.godaddy.com/one', 'https://affiliate.flipkart.com/two',
+]).length, 1, 'Several matches retain one reason per source, not an outgoing-link inventory');
+console.log('Passed: all 136 Soteria entries match links without classifying their publishers');
 const source=readFileSync(root + '/src/js/queree/search-results.js','utf8');
 const controller=readFileSync(root + '/src/js/queree/controller.js','utf8');
 const commerceProbe=readFileSync(root + '/src/js/queree/commerce-probe.js','utf8');
@@ -1019,6 +1046,7 @@ for ( const [ kind, expected ] of [
     [ 'advertising', 'Advertising' ], [ 'search_advertising', 'Ad result' ],
     [ 'affiliate_link', 'Affiliate links' ],
     [ 'affiliate_publisher', 'Listed affiliate publisher' ],
+    [ 'affiliate_tracked_link', 'Affiliate or tracked link' ],
     [ 'cross_site_tracking', 'Cross-site tracking' ],
     [ 'malware', 'Malware' ],
     [ 'commercial_store', 'Shopping' ], [ 'adult_domain', 'Adult content' ],
@@ -4943,7 +4971,8 @@ console.log('Passed: shopping software observation ignores generic cart evidence
         controller.slice(controller.indexOf('async function commerceDecision('),
             controller.indexOf('async function completed(')) + ';commerceDecision', {
             commerceConfidence: 50, commerceFingerprints, detect,
-            listedSourceDomainReasons, shoppingDomainLists: domainIndexData.categories.shopping_domain,
+            listedAffiliateLinkReasons, listedSourceDomainReasons,
+            shoppingDomainLists: domainIndexData.categories.shopping_domain,
             browser: { tabs: { executeScript: async () => [ probe ] } },
         });
     for ( const [ destination, sponsored ] of [
@@ -4991,6 +5020,26 @@ console.log('Passed: shopping software observation ignores generic cart evidence
         [ 'affiliate_link', 'commercial_store' ]);
     assert.equal(job.shoppingSignals, true, 'Sponsored links do not discard shopping evidence');
     assert.equal(job.shoppingEvidence.purchase, true);
+
+    probe.sponsoredLinks = [];
+    probe.url = url;
+    probe.shoppingEvidence = { product_offer: false, purchase: false };
+    probe.outboundURLs = [ 'https://affiliate.godaddy.com/one' ];
+    const single = recoveryFixture();
+    Object.assign(single.job, { url, rootHeaders: {}, setCookies: [] });
+    single.state.commerce = observe;
+    await single.hooks.completed(single.job, 1);
+    await single.clock.advance(0);
+    const linked = single.results[0];
+    assert.equal(linked.verdict, 'exclude');
+    assert.equal(linked.reasons[0].kind, 'affiliate_tracked_link',
+        'One matching link is sufficient without a three-link threshold');
+    const contribution = contributionObservation({
+        url, verdict: 'exclude', observed_at: new Date().toISOString(), reasons: linked.reasons,
+    }, {});
+    assert.equal(contribution.decision.reasons[0].list, 'soteria_affiliate_endpoints');
+    assert.equal(contribution.decision.reasons[0].host, 'affiliate.godaddy.com');
+    assert.equal(JSON.stringify(contribution).includes('outboundURLs'), false);
 }
 console.log('Passed: sponsored links exclude while ordinary Spotify and newsletter links remain candidates');
 
