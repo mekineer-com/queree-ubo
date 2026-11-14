@@ -59,7 +59,7 @@ export function normalizeShareableURL(raw) {
     if (
         validHostname(hostname) === false ||
         hostname === 'localhost' ||
-        localSuffixes.some(suffix => hostname.endsWith(suffix)) ||
+        localSuffixes.some(suffix => hostname === suffix.slice(1) || hostname.endsWith(suffix)) ||
         [ 'routerlogin.net', 'routerlogin.com', 'tplinkwifi.net' ].includes(hostname.replace(/^www\./, '')) ||
         hostname.includes('.') === false ||
         /^\d+(?:\.\d+){3}$/.test(hostname)
@@ -74,7 +74,7 @@ export function normalizeShareableURL(raw) {
 }
 
 function hasNoIndex(value) {
-    return /(?:^|[\s,])(?:noindex|none)(?=$|[\s,])/i.test(value);
+    return /(?:^|[\t\n\f\r ,])(?:noindex|none)(?=$|[\t\n\f\r ,])/i.test(value);
 }
 
 function mayIndex(directives) {
@@ -157,7 +157,9 @@ export function normalizeSharedReason(reason) {
     if ( sharedReasonKinds.has(reason?.kind) === false ) { return; }
     const clean = { kind: reason.kind };
     for ( const name of [ 'rule', 'list' ] ) {
-        if ( typeof reason[name] === 'string' ) { clean[name] = reason[name].slice(0, 256); }
+        if ( typeof reason[name] === 'string' ) {
+            clean[name] = reason[name].toWellFormed().slice(0, 256).replace(/[\uD800-\uDBFF]$/, '');
+        }
     }
     if ( validReasonHost(reason.host) ) { clean.host = reason.host; }
     return clean;

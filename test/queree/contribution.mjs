@@ -12,6 +12,7 @@ import {
     maxOutboxBytes,
     nextBatch,
     normalizeShareableURL,
+    normalizeSharedReason,
     sanitizeState,
 } from '../../src/js/queree/contribution-core.js';
 import assert from 'node:assert/strict';
@@ -52,6 +53,7 @@ for ( const url of [
     'http://intranet/',
     'http://router.local/',
     'http://router.home.arpa/',
+    'http://home.arpa/',
     'http://router.local./',
     'https://www.routerlogin.net/',
     'https://tplinkwifi.net/',
@@ -315,6 +317,7 @@ for ( const directives of [
 }
 for ( const directives of [
     { complete: true, meta_robots: [ 'noindex, follow' ], x_robots_tag: [] },
+    { complete: true, meta_robots: [ '\tnoindex\f' ], x_robots_tag: [] },
     { complete: true, meta_robots: [], x_robots_tag: [ 'queree: noindex' ] },
 ] ) {
     const noindex = contributionDocument({ ...capture, document: {
@@ -323,6 +326,17 @@ for ( const directives of [
     assert.equal(noindex.body, '');
     assert.equal(noindex.title, '');
 }
+for ( const separator of [ '\uFEFF', '\x1c', '\x1d', '\x1e', '\x1f' ] ) {
+    const document = contributionDocument({ ...capture, document: {
+        ...capture.document, indexing_directives: {
+            complete: true, meta_robots: [ `follow${separator}noindex` ], x_robots_tag: [],
+        },
+    } }, producer('a'));
+    assert.notEqual(document.body, '', 'Robots tokens use the same ASCII separators on both sides');
+}
+assert.equal(normalizeSharedReason({ kind: 'advertising', rule: 'a'.repeat(255) + '\u{1F680}' }).rule,
+    'a'.repeat(255), 'A truncated reason must remain valid Unicode');
+assert.equal(normalizeSharedReason({ kind: 'advertising', rule: '\uD800' }).rule, '\uFFFD');
 assert(contributionDocument({ ...capture, document: {
     ...capture.document,
     indexing_directives: {
