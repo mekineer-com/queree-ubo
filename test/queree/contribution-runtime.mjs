@@ -404,6 +404,9 @@ function createRuntime(initialState = {}) {
                 set: async value => {
                     fixture.writes += 1;
                     if ( fixture.writeError ) { throw fixture.writeError; }
+                    if ( fixture.beforeWrite !== undefined ) {
+                        await fixture.beforeWrite(value.quereeContributionState);
+                    }
                     saved = JSON.stringify(value.quereeContributionState);
                 },
             } },
@@ -1082,6 +1085,70 @@ for ( const [ status, error ] of [
     assert.equal(fixture.state.discarded, 1);
 }
 console.log('Passed: partial failure acknowledgments remove committed/invalid entries before retrying or pausing.');
+
+for ( const [ status, error ] of [ [ 401, 'authentication' ], [ 429, 'quota_exhausted' ] ] ) {
+    const fixture = createRuntime({ outbox: [ firstExclusion, secondExclusion ] });
+    fixture.status = status;
+    fixture.body = { schema: 2, error, results: [ { index: 0, status: 'acknowledged' } ] };
+    let release;
+    fixture.beforeWrite = async state => {
+        if ( release !== undefined || state.outbox.length !== 1 ) { return; }
+        await new Promise(resolve => { release = resolve; });
+    };
+    const consent = fixture.api.setContributionConsent(true);
+    await waitFor(() => release !== undefined, 'partial acknowledgment persistence is in flight');
+    const oldEpoch = fixture.api.getContributionEpoch();
+    fixture.status = 202;
+    fixture.body = undefined;
+    const replacement = fixture.api.setContributionKey(replacementKey);
+    release();
+    await Promise.all([ consent, replacement ]);
+    await fixture.settle();
+    assert.equal(fixture.state.key, replacementKey);
+    assert.equal(fixture.state.consent, true);
+    assert.notEqual(fixture.api.getContributionEpoch(), undefined);
+    assert.notEqual(fixture.api.getContributionEpoch(), oldEpoch);
+    assert.equal(fixture.state.lastError, '', `Old ${status} must not pause the replacement key`);
+    assert.equal(fixture.state.retryAt, 0);
+    assert.equal(fixture.state.discarded, 0);
+    assert.equal(fixture.requests.length, 2);
+    assert.equal(fixture.requests[1].options.headers.Authorization, `Bearer ${replacementKey}`);
+    assert.deepEqual(fixture.requests[1].payload.exclusions.map(entry => entry.result.url),
+        [ secondExclusion.result.url ], 'Persisted acknowledgments stay removed across key replacement');
+    assert.equal(fixture.state.outbox.length, 0);
+}
+console.log('Passed: key replacement during partial acknowledgment persistence ignores old authentication/quota failures.');
+
+for ( const loss of [ 'response', 'persistence' ] ) {
+    const fixture = createRuntime({ outbox: [ firstExclusion, secondExclusion ] });
+    if ( loss === 'response' ) {
+        fixture.holdUploads = true;
+    } else {
+        let failed = false;
+        fixture.beforeWrite = state => {
+            if ( failed || state.outbox.length !== 0 ) { return; }
+            failed = true;
+            throw new Error('acknowledgment storage failed once');
+        };
+    }
+    await fixture.api.setContributionConsent(true);
+    await fixture.settle();
+    if ( loss === 'response' ) {
+        fixture.pendingErrors.shift()(new TypeError('committed response was lost'));
+        await fixture.settle();
+    }
+    const ids = [ firstExclusion.id, secondExclusion.id ];
+    assert.deepEqual(fixture.requests[0].payload.exclusions.map(entry => entry.submission_id), ids);
+    assert.deepEqual(fixture.state.outbox.map(entry => entry.id), ids);
+    assert.equal(fixture.state.lastError, 'transport');
+    const restarted = createRuntime(fixture.state);
+    restarted.now = fixture.state.retryAt;
+    await restarted.start();
+    assert.deepEqual(restarted.requests[0].payload.exclusions.map(entry => entry.submission_id), ids,
+        `Lost ${loss} must retain receipt identities across restart`);
+    assert.equal(restarted.state.outbox.length, 0);
+}
+console.log('Passed: lost upload responses and acknowledgment writes retain stable submission IDs across restart.');
 
 for ( const [ status, body ] of [
     [ 202, undefined ], [ 401, undefined ],

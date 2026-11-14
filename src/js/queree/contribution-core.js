@@ -12,6 +12,7 @@ export const maxDocumentBytes = 160 * 1024;
 export const maxAge = 24 * 60 * 60 * 1000;
 
 const bytes = value => encoder.encode(JSON.stringify(value)).length;
+const submissionID = /^[A-Za-z0-9._:+-]{1,128}$/;
 const contributionReasonKinds = new Set([ ...sharedReasonKinds, 'malware' ]);
 const localSuffixes = [
     '.localhost', '.local', '.home.arpa', '.internal',
@@ -141,7 +142,8 @@ export function contributionDocument(decision, producer, metadata = {}) {
     );
     document.truncated ||= read < document.body.length;
     document.body = document.body.slice(0, read);
-    const payload = { schema: 2, producer, ...metadata, document };
+    // Reserve the full ID allowance before the outbox assigns its stable ID.
+    const payload = { schema: 2, submission_id: 'x'.repeat(128), producer, ...metadata, document };
     if ( bytes(payload) <= maxDocumentBytes ) { return document; }
     const characters = Array.from(document.body);
     let low = 0;
@@ -240,7 +242,7 @@ export function sanitizeState(raw, now = Date.now()) {
         if ( Array.isArray(raw.outbox) ) {
             state.outbox = raw.outbox.filter(entry =>
                 entry instanceof Object &&
-                typeof entry.id === 'string' && entry.id !== '' &&
+                typeof entry.id === 'string' && submissionID.test(entry.id) &&
                 typeof entry.url === 'string' && entry.url !== '' &&
                 Number.isFinite(entry.addedAt) &&
                 entry.addedAt > now - maxAge &&
@@ -312,7 +314,7 @@ export function nextBatch(state, documentsOnly = false) {
         return {
             entries: [ first ],
             payload: {
-                schema: 2, producer: first.producer, result: first.result,
+                schema: 2, submission_id: first.id, producer: first.producer, result: first.result,
                 decision: first.decision, document: first.document,
             },
         };
@@ -323,7 +325,9 @@ export function nextBatch(state, documentsOnly = false) {
     for ( const entry of state.outbox ) {
         if ( entries.length === maxBatchEntries ) { break; }
         if ( entry.decision.verdict !== 'exclude' || JSON.stringify(entry.producer) !== producerKey ) { continue; }
-        const exclusions = [ ...payload.exclusions, { result: entry.result, decision: entry.decision } ];
+        const exclusions = [ ...payload.exclusions, {
+            submission_id: entry.id, result: entry.result, decision: entry.decision,
+        } ];
         if ( bytes({ ...payload, exclusions }) > maxBatchBytes ) { break; }
         payload.exclusions = exclusions;
         entries.push(entry);

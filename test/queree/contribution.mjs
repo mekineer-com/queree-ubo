@@ -173,6 +173,7 @@ const batch = nextBatch(state);
 assert.equal(batch.entries.length, 20);
 assert(batch.entries.every(entry => entry.producer.extension_release === 'test-a'));
 assert.equal(batch.payload.schema, 2);
+assert.deepEqual(batch.payload.exclusions.map(entry => entry.submission_id), batch.entries.map(entry => entry.id));
 assert.deepEqual(batch.payload.exclusions.map(entry => entry.result.url), batch.entries.map(entry => entry.url));
 state = enqueue(emptyState(), Array.from({ length: maxBatchEntries }, (_, index) =>
     exclusionEntry(String(index), `https://${index}.example/${'x'.repeat(1800)}`)
@@ -238,7 +239,7 @@ const escaped = contributionObservation({ ...capture,
     result_title: '\u{1f331}'.repeat(512), result_description: '\u6c34'.repeat(1024),
     document: { ...capture.document, body: escapedBody },
 }, producer('a'));
-const escapedPayload = nextBatch(enqueue(emptyState(), [{ id: 'escaped', ...escaped }], 5000)).payload;
+const escapedPayload = nextBatch(enqueue(emptyState(), [{ id: 'x'.repeat(128), ...escaped }], 5000)).payload;
 assert.equal(escaped.document.truncated, true, 'JSON escaping must also mark truncation');
 assert(escaped.document.body.isWellFormed());
 assert(escapedBody.startsWith(escaped.document.body));
@@ -400,7 +401,12 @@ state = enqueue(state, [{
     id: 'document', ...captured,
 }], 5000);
 assert.equal(nextBatch(state).payload.schema, 2);
+assert.equal(nextBatch(state).payload.submission_id, 'document');
+assert.equal(nextBatch(sanitizeState(JSON.parse(JSON.stringify(state)), 5000)).payload.submission_id, 'document');
 assert.deepEqual(nextBatch(state).payload.document, captured.document);
+for ( const id of [ '', 'bad id', 'x'.repeat(129), '\u6c34' ] ) {
+    assert.equal(sanitizeState({ ...state, outbox: [ { ...state.outbox[0], id } ] }, 5000).outbox.length, 0);
+}
 state = enqueue(emptyState(), Array.from({ length: 20 }, (_, index) => {
     const url = `https://${index}.example/`;
     return { id: String(index), ...contributionObservation({
