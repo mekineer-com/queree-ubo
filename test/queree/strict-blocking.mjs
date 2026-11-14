@@ -64,6 +64,7 @@ filters.push(
     '||blocked.example^$doc,removeparam=tracking',
     '||blocked.example^$doc,uritransform=/old/new/'
 );
+filters.push('/about:blank.*/$popup,domain=peliculasmega1k.com');
 cases.push(
     [ 'listed tenant', 'https://add-friendso.blogspot.com/', 1 ],
     [ 'listed descendant', 'https://sub.add-friendso.blogspot.com/', 1 ],
@@ -99,10 +100,10 @@ receiveMessage({ source: parent, data: {
 } });
 assert.equal(root.dataset.quereeLoadState, 'ready', root.dataset.quereeLoadResult);
 
-function match(url, type = 'main_frame') {
+function match(url, type = 'main_frame', originURL = url) {
     root.dataset.quereeCommand = JSON.stringify({
         what: 'matchRequest',
-        details: { url, type, originURL: url, tabOriginURL: url, method: 'GET' },
+        details: { url, type, originURL, tabOriginURL: originURL, method: 'GET' },
     });
     root.quereePolicyCommand();
     const response = JSON.parse(root.dataset.quereeResponse);
@@ -149,5 +150,7 @@ assert.equal(match('https://ordinary.example/').redirectURL, undefined,
     'a reused context must not leak a previous redirect into a root');
 assert.equal(match('https://path.example/advertising', 'script').result, 1,
     'subresources retain ordinary matching, not strict-block hostname validation');
+assert.equal(match('about:blank', 'popup', 'https://peliculasmega1k.com/').raw,
+    '/about:blank.*/$popup,from=peliculasmega1k.com', 'Native popup rules support non-HTTP targets');
 
 console.log(`Strict blocking: ${cases.length} root cases with logging on/off, native modifiers and frame command boundary passed`);

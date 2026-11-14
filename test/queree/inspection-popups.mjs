@@ -99,11 +99,11 @@ console.log('Passed: inspection popups are marked then closed, ordinary popups r
 const controller = readFileSync(new URL('../../src/js/queree/controller.js', import.meta.url), 'utf8');
 const section = (start, end) => controller.slice(controller.indexOf(start), controller.indexOf(end))
     .replace(/^export /gm, '');
-for ( const mode of [ 'allow', 'advertising', 'malware', 'tracking' ] ) {
+for ( const mode of [ 'allow', 'advertising', 'malware', 'tracking', 'blank-advertising' ] ) {
     const results = [];
     const popups = new Set();
     const job = { url: 'https://publisher.example/article', finished: false };
-    const target = 'https://popup.example/offer';
+    const target = mode === 'blank-advertising' ? 'about:blank' : 'https://popup.example/offer';
     const hooks = runInNewContext(
         section('export function isInspectionTab(', 'export async function getDecisionCacheState(') +
         section('export function filterInspectionRequest(', 'function resetDestination(') +
@@ -116,7 +116,7 @@ for ( const mode of [ 'allow', 'advertising', 'malware', 'tracking' ] ) {
                 assert.equal(details.originURL, target);
                 return { result: mode === 'malware' ? 1 : 0, raw: 'malware-rule' };
             },
-            policyCommand: () => ({ result: mode === 'advertising' ? 1 : 0, raw: 'ad-rule' }),
+            policyCommand: () => ({ result: mode.endsWith('advertising') ? 1 : 0, raw: 'ad-rule' }),
             matchTrackingRequest: () => ({ result: mode === 'tracking' ? 1 : 0, raw: 'tracking-rule' }),
             trackingReason: (details, match) => ({ kind: 'cross_site_tracking', request_url: details.url,
                 request_type: details.type, rule: match.raw }),
@@ -135,7 +135,8 @@ for ( const mode of [ 'allow', 'advertising', 'malware', 'tracking' ] ) {
     assert.equal(hooks.filterInspectionHeaders({ tabId: 10 }, [], [], 200, undefined, {}).cancel, true);
     assert.equal(results.length, mode === 'allow' ? 0 : 1, 'Closing a popup alone is not advertising evidence');
     if ( results.length ) {
-        assert.equal(results[0].reasons[0].kind, mode === 'tracking' ? 'cross_site_tracking' : mode);
+        assert.equal(results[0].reasons[0].kind, mode === 'tracking' ? 'cross_site_tracking'
+            : mode === 'blank-advertising' ? 'advertising' : mode);
         assert.equal(results[0].reasons[0].request_url, target);
         assert.equal(results[0].reasons[0].request_type, 'popup');
     }
@@ -166,13 +167,13 @@ for ( const mode of [ 'iframe', 'stale', 'missing', 'kept', 'blank' ] ) {
             finish: () => assert.fail('No synthetic popup is excluded'),
         });
     const pending = filter(1, 10, mode === 'blank' ? 'about:blank' : 'https://popup.example/', 3);
-    if ( mode === 'iframe' || mode === 'stale' ) {
+    if ( mode === 'iframe' || mode === 'stale' || mode === 'blank' ) {
         if ( mode === 'stale' ) { job.navigationId += 1; }
         release();
     }
     assert.equal(await pending, mode !== 'kept');
     assert.equal(popups.has(10), mode !== 'kept');
-    assert.equal(calls.length, mode === 'iframe' ? 1 : 0);
+    assert.equal(calls.length, mode === 'iframe' || mode === 'blank' ? 1 : 0);
     if ( mode === 'iframe' ) {
         assert.equal(calls[0].originURL, 'https://embedded.example');
         assert.equal(calls[0].tabOriginURL, 'https://publisher.example');

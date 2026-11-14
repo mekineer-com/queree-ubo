@@ -867,6 +867,9 @@
             processed = new WeakMap();
             scheduleScan();
         }
+        if ( tabsBecameReady && enabled && document.hidden === false && next.background === 'unchecked' ) {
+            retryMobileInspection();
+        }
     }
 
     function updateStatus() {

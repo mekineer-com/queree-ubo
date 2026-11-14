@@ -20,7 +20,7 @@ import {
     setInspectionHistoryEnabled,
     trackInspectionRedirect,
 } from './inspection-history.js';
-import commerceFingerprints, { commerceFingerprintsSHA256 } from './vendor/commerce-fingerprints.js';
+import commerceFingerprints, { commerceEngineSource, commerceFingerprintsSHA256, commerceFingerprintsSource } from './vendor/commerce-fingerprints.js';
 import {
     createDecisionCache,
     decisionPolicyFingerprint,
@@ -97,7 +97,6 @@ const mobileTabs = createMobileInspectionTabs({
     enabled: () => settings().enabled,
     limit: () => settings().simultaneousInspections,
     wake: () => dispatch(),
-    hasPending: () => sourceJobs.size !== 0,
     takenOver: tabId => {
         const job = inspectionTabs.get(tabId);
         if ( job === undefined ) { return; }
@@ -149,9 +148,9 @@ const deterministicProfile = {
         sha256: domainIndexData.sha256,
         byte_length: domainIndexData.byte_length,
     },
-    engine: 'opentechalyzer:a3d30e479c91c06732ef88867d69b7feef8f3f35',
+    engine: commerceEngineSource,
     fingerprints: {
-        source: 'webappanalyzer:d91f7e510e93457041bea874e8a9ffb011e3e4fe',
+        source: commerceFingerprintsSource,
         sha256: commerceFingerprintsSHA256,
     },
     malware_lists: requiredMalwareLists,
@@ -1177,6 +1176,7 @@ let cacheFingerprintPromise;
 let sharedCompatibilityPromise;
 
 async function inspectBatch(sourceTab, allItems, batchId, source, currentSettings) {
+    const batchStartedAt = Date.now();
     const sourceTabId = sourceTab.id;
     const sourceGeneration = source.generation;
     const expectedPolicyGeneration = policyGeneration;
@@ -1354,6 +1354,30 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             return { decision: unavailable(entry.item, 'malware_profile_unavailable', String(reason)) };
         }
     });
+    const shared = lookupSharedObservations(
+        prepared.filter(entry => entry.item).map(entry => entry.item.url), sharedCompatibility
+    ).then(hits => new Map(hits.map(hit => [ hit.url, hit ]))).catch(() => new Map());
+    const sharedObservation = async (url, hit) => {
+        let cached;
+        let generation;
+        do {
+            generation = decisionCache.writeGeneration;
+            cached = await decisionCache.getObservation(url, cacheFingerprint);
+            if ( staleBatchReason() !== undefined ) { return; }
+        } while ( generation !== decisionCache.writeGeneration );
+        // Work completed during this batch wins even if the server clock is ahead.
+        const local = cached !== undefined && (hit === undefined ||
+            Date.parse(cached.observed_at) >= batchStartedAt ||
+            Date.parse(cached.observed_at) > Date.parse(hit.observed_at));
+        const observation = local ? cached : hit;
+        if ( observation === undefined ) { return; }
+        const personal = matchPersonalCategory(url, currentSettings.personalCategories);
+        if ( personal?.enabled && observation.verdict === 'exclude' &&
+            observation.reasons?.every(reason => reason.kind === 'source_category') ) { return; }
+        if ( (observation.verdict === 'candidate' && typeof observation.shopping_signals !== 'boolean') ||
+            needsCharacteristicChecks({ ...observation, personal_category: personal }, currentSettings) ) { return; }
+        return { ...observation, server_sourced: local === false, cached: true };
+    };
     let adFailure;
     if ( prepared.some(entry => entry.item !== undefined) ) {
         try {
@@ -1366,46 +1390,22 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
     if ( profileStaleReason !== undefined ) {
         return merge(items.map(item => unavailable(item, profileStaleReason)));
     }
-    const shared = lookupSharedObservations(
-        adFailure === undefined ? prepared.filter(entry => entry.item).map(entry => entry.item.url) : [],
-        sharedCompatibility
-    );
-    shared.then(async hits => {
+    shared.then(async byURL => {
         if ( staleBatchReason() !== undefined ) { return; }
-        const byURL = new Map(hits.map(hit => [ hit.url, hit ]));
         for ( const job of batchJobs ) {
             if ( job.finished ) { continue; }
             const destination = job.observedURL || job.destinationURL || job.url;
             if ( normalizeShareableURL(destination) !== normalizeShareableURL(job.url) ) { continue; }
             const hit = byURL.get(normalizeShareableURL(job.url));
             if ( hit === undefined ) { continue; }
-            let cached;
-            let generation;
-            do {
-                // Include local completions queued while the read was awaiting.
-                generation = decisionCache.writeGeneration;
-                cached = await decisionCache.getObservation(job.url, cacheFingerprint);
-                if ( staleBatchReason() !== undefined ) { return; }
-                if ( job.finished ) { break; }
-            } while ( generation !== decisionCache.writeGeneration );
-            if ( job.finished || sessionMalware.has(normalizeShareableURL(job.url) || job.url) ||
+            const observation = await sharedObservation(job.url, hit);
+            if ( observation === undefined || job.finished ||
+                sessionMalware.has(normalizeShareableURL(job.url) || job.url) ||
                 normalizeShareableURL(job.observedURL || job.destinationURL || job.url) !==
                     normalizeShareableURL(job.url) ) { continue; }
-            const newer = cached !== undefined &&
-                Date.parse(cached.observed_at) > Date.parse(hit.observed_at);
-            const observation = newer ? cached : hit;
-            if ( matchPersonalCategory(job.url, currentSettings.personalCategories)?.enabled &&
-                observation.verdict === 'exclude' &&
-                observation.reasons?.every(reason => reason.kind === 'source_category') ) { continue; }
-            if ( (observation.verdict === 'candidate' && typeof observation.shopping_signals !== 'boolean') ||
-                needsCharacteristicChecks({ ...observation,
-                    personal_category: matchPersonalCategory(job.url, currentSettings.personalCategories),
-                }, currentSettings) ) { continue; }
             finish(job, {
                 ...record(job, observation.verdict, observation.reasons || []),
                 ...observation,
-                observed_at: newer ? cached.observed_at : hit.observed_at,
-                server_sourced: newer === false, cached: true,
             });
         }
     }).catch(( ) => { }).finally(() => {
@@ -1426,7 +1426,14 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             return entry.decision;
         }
         const item = entry.item;
-        if ( adFailure !== undefined ) { return unavailable(item, 'profile_unavailable', adFailure); }
+        if ( adFailure !== undefined ) {
+            const byURL = await shared;
+            const observation = await sharedObservation(item.url, byURL.get(normalizeShareableURL(item.url)));
+            const malware = sessionMalware.get(normalizeShareableURL(item.url) || item.url);
+            if ( malware !== undefined ) { return cachedRecord(item, malware); }
+            if ( observation !== undefined ) { return cachedRecord(item, observation); }
+            return unavailable(item, 'profile_unavailable', adFailure);
+        }
         let pending = seen.get(item.url);
         if ( pending === undefined ) {
             const epoch = normalizeShareableURL(item.url) === undefined
@@ -1486,7 +1493,7 @@ export async function filterInspectionPopup(sourceTabId, tabId, url, sourceFrame
     const job = inspectionTabs.get(sourceTabId);
     if ( job?.kept ) { return false; }
     inspectionPopups.add(tabId);
-    if ( job === undefined || job.finished || /^https?:/.test(url || '') === false ) { return true; }
+    if ( job === undefined || job.finished || !url ) { return true; }
     const navigationId = job.navigationId;
     let openerURL = job.observedURL || job.destinationURL || job.url;
     const tabOrigin = new URL(openerURL).origin;
@@ -1503,7 +1510,7 @@ export async function filterInspectionPopup(sourceTabId, tabId, url, sourceFrame
         originURL: origin, tabOriginURL: tabOrigin };
     try {
         // The target is a new document; advertising uses native popup semantics.
-        const malware = job.exclusionReasons?.length ? { result: 0 }
+        const malware = job.exclusionReasons?.length || /^https?:/.test(url) === false ? { result: 0 }
             : matchMalwareRequest({ ...details, type: 'main_frame',
                 originURL: url, tabOriginURL: url });
         if ( malware.result === 1 ) {

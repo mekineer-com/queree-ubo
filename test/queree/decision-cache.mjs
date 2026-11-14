@@ -867,11 +867,13 @@ for ( const failure of [ false, true ] ) {
 }
 console.log('Passed: adult preparation and destination-only caching retain reason kinds');
 
-const lookupStart = controller.indexOf('shared.then(async hits =>');
+const lookupStart = controller.indexOf('shared.then(async byURL =>');
 const callbackStart = controller.indexOf('.then(', lookupStart) + '.then('.length;
 const callbackEnd = controller.indexOf(').catch(( ) => { })', callbackStart);
 assert(lookupStart !== -1 && callbackStart > lookupStart && callbackEnd > callbackStart);
 const sharedReplySource = controller.slice(callbackStart, callbackEnd);
+const sharedSelectionSource = controller.slice(controller.indexOf('    const sharedObservation ='),
+    controller.indexOf('    let adFailure;'));
 for ( const scenario of [ 'completed', 'local-excluded', 'pending-write', 'no-cache', 'finished', 'stale', 'disabled', 'write-during-lookup', 'write-after-read', 'clear-after-read', 'measured', 'measurement-needed' ] ) {
     const replyCache = createDecisionCache(new MemoryStorage(), { now: () => freshnessTime });
     const url = 'https://simultaneous.example/page';
@@ -896,6 +898,7 @@ for ( const scenario of [ 'completed', 'local-excluded', 'pending-write', 'no-ca
     let dispatches = 0;
     let reads = 0;
     const context = {
+        batchStartedAt: freshnessTime,
         batchJobs: new Set([ searchB ]),
         sessionMalware: new Map(),
         currentSettings: { requireSingleDomain: [ 'measured', 'measurement-needed' ].includes(scenario), personalCategories: [] },
@@ -939,11 +942,11 @@ for ( const scenario of [ 'completed', 'local-excluded', 'pending-write', 'no-ca
         dispatchPaused: false,
         dispatch: () => { dispatches += 1; },
     };
-    const sharedReply = vm.runInNewContext(`(${sharedReplySource})`, context);
+    const sharedReply = vm.runInNewContext(`${sharedSelectionSource}\n(${sharedReplySource})`, context);
     const hit = { verdict: 'exclude', url, observed_at: new Date(freshnessTime - 1).toISOString(),
         reasons: [ { kind: 'advertising' } ],
     };
-    await sharedReply([ hit ]);
+    await sharedReply(new Map([[ url, hit ]]));
     await localWrite;
     if ( [ 'finished', 'stale', 'disabled', 'measurement-needed' ].includes(scenario) ) {
         assert.equal(finished.length, 0, `Shared reply must recheck ${scenario} after awaiting metadata`);
@@ -1005,6 +1008,7 @@ for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled
     let dispatches = 0;
     const context = {
         batchJobs: new Set([ searchB ]), cacheFingerprint: fingerprint,
+        batchStartedAt: freshnessTime,
         sessionMalware: new Map(), rememberMalware: () => false,
         prepared: [ { item: searchB } ], index: 0,
         recheckMalwareResult: result => result,
@@ -1039,11 +1043,11 @@ for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled
         enqueueObservations: async decisions => { uploads.push(...decisions); },
         browser: { tabs: { sendMessage: async (_tabId, message) => { progress.push(message); } } },
     };
-    const sharedReply = vm.runInNewContext(`(${sharedReplySource})`, context);
+    const sharedReply = vm.runInNewContext(`${sharedSelectionSource}\n(${sharedReplySource})`, context);
     const hit = { verdict: 'exclude', url, observed_at: new Date(freshnessTime - 864e5).toISOString(),
         reasons: [ { kind: 'advertising' } ],
     };
-    const replying = sharedReply([ hit ]);
+    const replying = sharedReply(new Map([[ url, hit ]]));
     for ( let i = 0; i < 100 && replyCache.serial === beforeRead; i++ ) {
         await new Promise(resolve => setTimeout(resolve, 1));
     }

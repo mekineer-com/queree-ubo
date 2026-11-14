@@ -225,6 +225,29 @@ await assert.rejects(api.loadTrackingEngine(), /changed while loading/,
 assert.throws(() => api.matchTrackingRequest({}), /not ready/);
 context.assets.metadata = metadata;
 
+// Native writeTime can advance before the background has parsed the new suffix list.
+api.resetTrackingEngine();
+let suffixes = 'old-suffixes';
+let copiedSuffixes;
+context.assets.metadata = async () => ({ [trackingAssetKey]: { writeTime }, psl: { writeTime: 2 } });
+context.publicSuffixList.toSelfie = () => suffixes;
+context.loadPolicyFrame = async (_frame, details) => {
+    copiedSuffixes = details.pslSelfie;
+    return { filterCount: 1 };
+};
+await api.loadTrackingEngine();
+assert.equal(copiedSuffixes, 'old-suffixes');
+suffixes = 'new-suffixes';
+assetObserver('after-asset-updated', { assetKey: 'psl' });
+await api.refreshTrackingEngine({ key: 'psl' });
+assert.throws(() => api.matchTrackingRequest({}), /not ready/,
+    'Suffix publication invalidates a stale copy even when writeTime was already new');
+await api.loadTrackingEngine();
+assert.equal(copiedSuffixes, 'new-suffixes');
+context.assets.metadata = metadata;
+context.loadPolicyFrame = ordinaryLoad;
+api.resetTrackingEngine();
+
 let gatedReads = 0;
 context.assets.get = async () => { gatedReads += 1; return ordinaryGet(trackingAssetKey); };
 assetObserver('before-asset-cache-write', { assetKey: trackingAssetKey, content: sample });

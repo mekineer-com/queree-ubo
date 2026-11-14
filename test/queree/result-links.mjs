@@ -1390,6 +1390,19 @@ for ( const background of [ 'unchecked', 'checking', 'paused' ] ) {
     assert.equal(automatic,2,'A green Q can be tapped for a genuine manual retest');
 }
 console.log('Passed: amber Q copies setup instructions, tolerates denied clipboard and turns green automatically');
+for ( const hidden of [ false, true ] ) {
+    const f = resultPresentationFixture({ names: [ 'cached' ] });
+    f.context.document.hidden = hidden;
+    let checks = 0;
+    f.context.retryMobileInspection = () => { checks += 1; };
+    f.context.recorded.set(f.items[0].url, { verdict: 'candidate', cached: true });
+    f.onMessage({ what: 'quereeMobileInspectionState', mobile: true, revision: 1,
+        ready: false, tabsReady: true, background: 'unchecked' });
+    assert.equal(checks, hidden ? 0 : 1, 'A visible cached search starts the late-ready background check');
+    f.onMessage({ what: 'quereeMobileInspectionState', mobile: true, revision: 2,
+        ready: false, tabsReady: true, background: 'unchecked' });
+    assert.equal(checks, hidden ? 0 : 1, 'Ordinary pool updates do not repeat the diagnostic');
+}
 for ( const ready of [ false, true ] ) {
     const f = resultPresentationFixture({ names: [ 'phone' ] });
     f.context.mobileInspection = { mobile: true, ready: false, tabsReady: false };

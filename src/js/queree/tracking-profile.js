@@ -33,6 +33,10 @@ function compileTrackingRules(content) {
 
 // Metadata can advance before the downloaded data finishes writing.
 assets.addObserver((topic, details) => {
+    if ( details.assetKey === µb.pslAssetKey ) {
+        if ( topic === 'after-asset-updated' ) { sourceEpoch += 1; }
+        return;
+    }
     if ( details.assetKey !== trackingAssetKey ) { return; }
     if ( topic === 'before-asset-cache-write' ) {
         writes ??= { ...Promise.withResolvers(), count: 0 };
