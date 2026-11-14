@@ -218,7 +218,8 @@ try {
         'cat "$TEST_ZIP_REPLACEMENT" > "$TEST_ZIP_INPUT"' ] ) {
         writeFileSync(input, zipBytes);
         writeFileSync(replacement, 'replacement after parsing');
-        writeFileSync(join(bin, 'python3'), `#!/bin/sh\n"${realPython}" "$@" || exit $?\n${change}\n`);
+        // Gitless releases also run Python while verifying archived dependencies.
+        writeFileSync(join(bin, 'python3'), `#!/bin/sh\n"${realPython}" "$@" || exit $?\ncase "$2" in */queree-irs-websites.py) ${change} ;; esac\n`);
         chmodSync(join(bin, 'python3'), 0o755);
         generate({ ...process.env, PATH: `${bin}:${process.env.PATH}`, TEST_ZIP_REPLACEMENT: replacement, TEST_ZIP_INPUT: input });
         assert.equal(readFileSync(output, 'utf8'), combinedText,
