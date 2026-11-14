@@ -24,9 +24,10 @@ on their pages.
 ## Optional Contribution
 
 Contribution is off by default and requires an invitation key and your
-permission. It shares result addresses, titles, limited page text and reports
-about the checks, including results you did not click. Addresses and text can
-contain identifying information. The extension also asks Quer.ee for earlier
+permission. It shares result addresses (including redirect destinations), titles,
+descriptions, limited page text and reports about the checks, including results
+you did not click. Addresses and text can contain identifying information.
+The extension also asks Quer.ee for earlier
 reports about those addresses.
 
 Accepted pages become publicly searchable. Other invited contributors can look
