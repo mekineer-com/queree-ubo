@@ -37,8 +37,11 @@ function element(tag, text = '') {
                 return tag === 'h2' && this.closest('li.b_algo') !== null;
             }
             if ( selector === '#b_results > li.b_algo' ) { selector = 'li.b_algo'; }
-            if ( selector === '.news-card a.title' ) {
-                return this.matches('a.title') && this.closest('.news-card') !== null;
+            if ( selector === ':is(.news-card, .newscard)' ) {
+                return this.matches('.news-card') || this.matches('.newscard');
+            }
+            if ( selector === '.news-card a.title' || selector === '.newscard a.title' ) {
+                return this.matches('a.title') && this.closest(selector.split(' ')[0]) !== null;
             }
             if ( selector === '.b_caption p' ) {
                 return tag === 'p' && this.closest('.b_caption') !== null;
@@ -542,7 +545,7 @@ test('Bing News reuses collection and card copying without matching regular Bing
     const [ selector ] = f.api.adapter.exclusionSelectors([
         f.api.adapter.titlePath('[href="https://news.example/first"]'),
     ]);
-    assert.equal(selector, '.news-card:has(a.title[href="https://news.example/first"])');
+    assert.equal(selector, ':is(.news-card, .newscard):has(a.title[href="https://news.example/first"])');
     assert.equal(f.api.nextResultPage(), null, 'Do not invent paging when Bing provides no next link');
     f.state.recorded.set(items[0].url, { verdict: 'exclude' });
     f.state.recorded.set(items[1].url, { verdict: 'candidate' });
@@ -551,6 +554,28 @@ test('Bing News reuses collection and card copying without matching regular Bing
     assert.equal(appended.api.appendResultPage(f.state.document), 2);
     assert.equal(appended.api.collect().length, 2);
     assert.equal(appended.api.appendResultPage(f.state.document), 0);
+});
+
+test('Bing mobile News uses coreid/newscard markup and title links without heading tags', () => {
+    const f = fixture('Bing News');
+    f.panelRoot.id = 'coreid';
+    f.root.id = 'coreresults';
+    const first = f.result('https://news.example/mobile-one');
+    const second = f.result('https://news.example/mobile-two');
+    for ( const [ index, item ] of [ first, second ].entries() ) {
+        item.row.className = 'newscard vr';
+        item.anchor.textContent = `Mobile news ${index}`;
+        item.row.querySelector('.snippet').remove();
+    }
+    const items = f.api.collect();
+    assert.deepEqual(Array.from(items, item => item.result_title), [ 'Mobile news 0', 'Mobile news 1' ]);
+    assert.equal(items[0].anchor, first.anchor);
+    f.state.recorded.set(items[0].url, { verdict: 'exclude', reasons: [ { kind: 'advertising' } ] });
+    f.state.recorded.set(items[1].url, { verdict: 'candidate' });
+    assert.equal(f.api.resultCounts().retained, 1);
+    const desktop = fixture('Bing News');
+    assert.equal(desktop.api.appendResultPage(f.state.document), 2);
+    assert.equal(desktop.api.collect().length, 2, 'The shared adapter also recognizes imported mobile cards');
 });
 
 function nativeNewsFixture() {
@@ -661,6 +686,49 @@ test('A marker without Bing\'s loader cannot claim load-more support', () => {
     delete f.state.window.wrappedJSObject.ResponsiveNewsInfiniteScroll.StartAjax;
     f.api.renderPagination();
     assert.equal(f.state.paginationButton, undefined);
+});
+
+test('Mobile Bing scrolls a hidden native page past duplicates without resetting the visible loader', async () => {
+    const f = nativeNewsFixture();
+    delete f.state.window.wrappedJSObject.ResponsiveNewsInfiniteScroll;
+    f.state.window.wrappedJSObject.MobileNewsVerticalInfiniteScrollVNext = {
+        Init() { assert.fail('Never reset the visible mobile loader'); },
+    };
+    f.api.collect();
+    const saved = f.state.recorded.get('https://news.example/first');
+    const pending = f.api.maybeLoadMore();
+    const frame = f.frames[0];
+    assert.equal(frame.src, f.state.location.href, 'Let Bing supply its own page offsets and requests');
+    const page = fixture('Bing News');
+    page.result('https://news.example/first');
+    page.body.scrollHeight = 5000;
+    let scrolls = 0;
+    frame.contentWindow = { scrollTo(x, y) { assert.deepEqual([ x, y ], [ 0, 5000 ]); scrolls++; } };
+    showPage(f, page);
+    f.tick();
+    assert.equal(scrolls, 1, 'Duplicate results keep the hidden scroller going');
+    assert.notEqual(frame.parentElement, null);
+    page.result('https://news.example/new');
+    f.tick();
+    await pending;
+    assert.equal(frame.parentElement, null);
+    assert.equal(f.state.recorded.get('https://news.example/first'), saved);
+    assert.deepEqual(Array.from(f.api.collect(), item => item.url), [ 'https://news.example/new' ],
+        'Existing cards and checks are not submitted for inspection again');
+    assert.equal(f.calls.length, 0);
+});
+
+test('Stop cancels the mobile hidden page without removing visible results', async () => {
+    const f = nativeNewsFixture();
+    delete f.state.window.wrappedJSObject.ResponsiveNewsInfiniteScroll;
+    f.state.window.wrappedJSObject.MobileNewsVerticalInfiniteScrollVNext = { Init() {} };
+    const pending = f.api.maybeLoadMore();
+    f.state.paginationButton.click({ isTrusted: true });
+    await pending;
+    assert.equal(f.frames[0].parentElement, null);
+    assert.equal(f.state.paginationAuto, false);
+    assert.equal(f.api.resultCounts().retained, 1);
+    assert.equal(f.timers.size, 0);
 });
 
 test('Bing News is a search source, while Bing Videos remains outside inspection', () => {
@@ -1255,7 +1323,7 @@ test('Bing route changes select the matching Web or News adapter', () => {
     const api = lifecycle(f);
     f.state.location.pathname = '/news/search';
     api.onMessage({ what: 'quereeSearchURLChanged' });
-    assert.equal(f.api.adapter.headingSelector, '.news-card a.title');
+    assert.equal(f.api.adapter.headingSelector, '.news-card a.title, .newscard a.title');
     f.state.location.pathname = '/search';
     api.onMessage({ what: 'quereeSearchURLChanged' });
     assert.equal(f.api.adapter.headingSelector, '#b_results > li.b_algo h2');

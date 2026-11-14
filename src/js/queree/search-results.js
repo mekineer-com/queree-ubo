@@ -94,12 +94,18 @@
             const news = pathname === '/news/search';
             return {
                 name: 'Bing',
-                headingSelector: news ? '.news-card a.title' : '#b_results > li.b_algo h2',
-                panelRoot: news ? '#contentid' : '#b_content',
-                containerSelector: news ? '.news-card' : '#b_results > li.b_algo',
-                resultRoot: news ? '#algocore' : '#b_results',
+                headingSelector: news ? '.news-card a.title, .newscard a.title' : '#b_results > li.b_algo h2',
+                panelRoot: news ? '#contentid, #coreid' : '#b_content',
+                containerSelector: news ? ':is(.news-card, .newscard)' : '#b_results > li.b_algo',
+                resultRoot: news ? '#algocore, #coreresults' : '#b_results',
+                hasNativePagination() {
+                    if ( news === false || document.querySelector('#infinite-scroll-config') === null ) { return false; }
+                    const page = window.wrappedJSObject;
+                    return typeof page?.ResponsiveNewsInfiniteScroll?.StartAjax === 'function' ||
+                        typeof page?.MobileNewsVerticalInfiniteScrollVNext?.Init === 'function';
+                },
                 getNativeLoadMore() {
-                    if ( news === false || document.querySelector('#infinite-scroll-config') === null ) { return; }
+                    if ( this.hasNativePagination() === false ) { return; }
                     const loader = window.wrappedJSObject?.ResponsiveNewsInfiniteScroll;
                     if ( typeof loader?.StartAjax === 'function' ) {
                         return () => loader.StartAjax(true);
@@ -389,8 +395,10 @@
         });
     }
 
-    function loadNextResultPage(url) {
+    function loadNextResultPage(url, scrollNative = false) {
         return new Promise(resolve => {
+            const known = scrollNative ? new Set(Array.from(document.querySelectorAll(adapter.headingSelector),
+                heading => resultURL(resultAnchor(heading))?.href)) : undefined;
             const frame = document.createElement('iframe');
             frame.setAttribute('aria-hidden', 'true');
             frame.style.cssText = `position:fixed;left:-10000px;top:0;border:0;
@@ -415,8 +423,18 @@
                         if ( searchIdentity(doc.URL, true) !== searchIdentity(url, true) ) {
                             finish(undefined); return;
                         }
+                        const fresh = known === undefined || Array.from(doc.querySelectorAll(adapter.headingSelector))
+                            .some(heading => {
+                                const link = resultURL(resultAnchor(heading));
+                                return link !== undefined && known.has(link.href) === false;
+                            });
                         // Native load completion, not a quiet-network requirement.
-                        if ( doc.readyState === 'complete' || Date.now() >= deadline ) { finish(doc); return; }
+                        if ( fresh && (doc.readyState === 'complete' || Date.now() >= deadline) ) { finish(doc); return; }
+                        // Mobile Bing exposes no load-more method. Scroll its hidden
+                        // page instead, leaving the visible page and old cards intact.
+                        if ( scrollNative && doc.readyState === 'complete' ) {
+                            frame.contentWindow.scrollTo(0, doc.documentElement.scrollHeight);
+                        }
                     }
                 }
                 if ( Date.now() >= deadline ) { finish(undefined); return; }
@@ -513,8 +531,8 @@
             document.documentElement.setAttribute('data-queree-pagination', saved);
         }
         const next = paginationNext === undefined ? nextResultPage() : paginationNext;
-        const nativeMore = next === null ? adapter.getNativeLoadMore?.() : undefined;
-        if ( paginationButton === undefined && next === null && nativeMore === undefined ) { return; }
+        const nativePaging = next === null && adapter.hasNativePagination?.() === true;
+        if ( paginationButton === undefined && next === null && nativePaging === false ) { return; }
         if ( paginationButton === undefined ) {
             paginationButton = document.createElement('button');
             paginationButton.type = 'button';
@@ -534,7 +552,7 @@
                 renderPagination();
             });
         }
-        paginationButton.disabled = next === null && nativeMore === undefined && paginationLoading === false;
+        paginationButton.disabled = next === null && nativePaging === false && paginationLoading === false;
         const text = paginationButton.disabled ? 'No more results'
             : paginationAuto && paginationComplete === false && (running || paginationLoading) ? 'Stop loading'
                 : paginationButton.dataset.problem || 'More results';
@@ -563,8 +581,9 @@
             return;
         }
         const next = paginationNext === undefined ? nextResultPage() : paginationNext;
-        const nativeMore = next === null ? adapter.getNativeLoadMore?.() : undefined;
-        if ( next === null && nativeMore === undefined ) { renderPagination(); return; }
+        const nativePaging = next === null && adapter.hasNativePagination?.() === true;
+        if ( next === null && nativePaging === false ) { renderPagination(); return; }
+        const nativeMore = nativePaging ? adapter.getNativeLoadMore() : undefined;
         paginationLoading = true;
         const currentGeneration = generation;
         const currentSearch = paginationSource;
@@ -572,7 +591,7 @@
         try {
             const doc = nativeMore !== undefined
                 ? await loadNativeResultPage(nativeMore)
-                : await loadNextResultPage(next);
+                : await loadNextResultPage(next || location.href, nativePaging);
             if ( enabled === false || generation !== currentGeneration ||
                 searchIdentity(location.href, true) !== currentSearch ) { return; }
             if ( doc === undefined ) {

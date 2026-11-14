@@ -522,6 +522,52 @@ const server = createServer((request, response) => {
         </main>`, 'Cache fixture'));
         return;
     }
+    if ( request.url?.startsWith('/search-news-pagination') || request.url?.startsWith('/native-news-batch') ) {
+        const url = new URL(request.url, `http://localhost:${server.address().port}`);
+        const mobile = url.searchParams.get('layout') === 'mobile';
+        const batch = Number(url.searchParams.get('batch'));
+        const first = [ 0, 2, 6, 10 ][batch];
+        const count = [ 2, 4, 4, 10 ][batch];
+        const urls = Array.from({ length: count }, (_, i) =>
+            `http://community.localhost:${server.address().port}/news/${first + i}`);
+        if ( batch !== 0 ) { urls.push(`http://blocked.localhost:${server.address().port}/news/${batch}`); }
+        const rows = urls.map((href, i) => mobile
+            ? `<div class="newscard vr"><div class="caption noimg"><div class="bottom"><span class="source">Native source</span></div>
+                <a class="title itemlink" href="${href}">News ${first + i}</a></div></div>`
+            : `<div class="news-card newsitem cardcommon">
+            <div class="news-card-body"><div class="caption"><div class="t_s"><div class="t_t">
+            <a class="title" href="${href}"><h2>News ${first + i}</h2></a></div></div>
+            <div class="snippet">Native news snippet</div></div></div></div>`).join('');
+        response.setHeader('content-type', 'text/html');
+        if ( url.pathname === '/native-news-batch' ) {
+            setTimeout(() => response.end(rows), batch === 3 ? 2000 : 100);
+        } else {
+            response.end(page(`<style>#algocore { display:block; }
+                #coreresults { display:grid; grid-template-columns:1fr 1fr; }
+                .newscard { min-height:500px; }</style>
+                <main id="${mobile ? 'coreid' : 'contentid'}"><div id="${mobile ? 'coreresults' : 'algocore'}">${rows}</div>
+                <span id="infinite-scroll-config"></span></main><script>
+                window.nativeNewsCalls = [];
+                window.nativeNewsActive = 0;
+                function loadBatch(force) {
+                    if (window.nativeNewsActive !== 0 || window.nativeNewsCalls.length === 3) { return; }
+                    if (!${mobile} && force !== true) { throw Error('Unforced native load'); }
+                    window.nativeNewsActive++;
+                    const batch = window.nativeNewsCalls.push(force);
+                    fetch('/native-news-batch?layout=${mobile ? 'mobile' : 'desktop'}&batch='+batch).then(response=>response.text()).then(html=>{
+                        document.querySelector('#algocore, #coreresults').insertAdjacentHTML('beforeend',html);
+                        if (batch === 3) { document.querySelector('#infinite-scroll-config').remove(); }
+                    }).finally(()=>{ window.nativeNewsActive--; });
+                }
+                if (${mobile}) {
+                    window.MobileNewsVerticalInfiniteScrollVNext = { Init() { loadBatch(true); } };
+                    window.addEventListener('scroll',()=>{ if (window !== window.top) { loadBatch(false); } });
+                    window.MobileNewsVerticalInfiniteScrollVNext.Init();
+                } else { window.ResponsiveNewsInfiniteScroll = { StartAjax:loadBatch }; }
+                </script>`, 'Bing News native pagination fixture'));
+        }
+        return;
+    }
     if ( request.url?.startsWith('/search-pagination') ) {
         const url = new URL(request.url, `http://localhost:${server.address().port}`);
         const bing = url.searchParams.get('engine') === 'bing';
@@ -1468,11 +1514,16 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
             h.closest('a')?.href.includes('community.localhost') || h.querySelector('a')?.href.includes('community.localhost')).length,
     };`;
     const results = [];
-    for ( const engine of ['google', 'bing'] ) {
-        await navigate(endpoint, session, `${origin}/search-pagination?q=notebook&engine=${engine}`);
+    for ( const [ engine, layout, width ] of [
+        [ 'google', 'desktop', 1100 ], [ 'google', 'mobile', 420 ],
+        [ 'bing', 'desktop', 1100 ], [ 'bing', 'mobile', 420 ],
+    ] ) {
+        await webdriverRequest(endpoint, `/session/${session}/window/rect`, { width, height: 900 });
+        const visitsStart = paginationVisits.length;
+        await navigate(endpoint, session, `${origin}/search-pagination?q=notebook-${layout}&engine=${engine}`);
         const first = await waitForValue(endpoint, session, stateScript,
             state => state.good === 10 && state.status === '3 excluded, 1 unresolved' && state.frames === 0 && state.button === 'More results', 30000);
-        const visited = paginationVisits.filter(page => page.engine.toLowerCase() === engine).map(page => page.index);
+        const visited = paginationVisits.slice(visitsStart).filter(page => page.engine.toLowerCase() === engine).map(page => page.index);
         const appearance = await execute(endpoint, session, `
             const original = document.querySelector('#rso > .MjjYud, #b_results > .b_algo');
             const appended = document.querySelector('.queree-appended-result');
@@ -1519,12 +1570,45 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
         const more = await waitForValue(endpoint, session, stateScript,
             state => state.good === 20 && state.status === '4 excluded, 1 unresolved' && state.frames === 0 &&
                 state.hidden === false && state.button === 'No more results', 30000);
-        results.push({engine,first,appearance,debugGesture:true,stopped,more});
+        results.push({engine,layout,first,appearance,debugGesture:true,stopped,more});
+    }
+    const news = [];
+    for ( const [ layout, width ] of [ [ 'desktop', 1100 ], [ 'mobile', 420 ] ] ) {
+        await webdriverRequest(endpoint, `/session/${session}/window/rect`, { width, height: 900 });
+        await navigate(endpoint, session, `${origin}/search-news-pagination?engine=bing-news&layout=${layout}&q=notebook-${layout}`);
+        const readNews = `return {
+            good:Array.from(document.querySelectorAll('.news-card a.title, .newscard a.title')).filter(a=>a.href.includes('community.localhost')).length,
+            status:document.querySelector('#queree-results-control span')?.textContent || '',
+            button:document.querySelector('.queree-more-results')?.textContent,
+            frames:document.querySelectorAll('iframe').length,calls:window.nativeNewsCalls?.length,
+            active:window.nativeNewsActive,display:getComputedStyle(document.querySelector('#algocore, #coreresults')).display,
+            scroll:scrollY,auto:JSON.parse(document.documentElement.getAttribute('data-queree-pagination') || '{}').auto
+        };`;
+        const initial = await waitForValue(endpoint, session, readNews, state =>
+            state.good === 10 && state.calls === (layout === 'mobile' ? 1 : 2) &&
+                state.status === '2 excluded, 0 unresolved' && state.button === 'More results', 30000);
+        if ( initial.frames !== 0 || initial.display !== (layout === 'mobile' ? 'grid' : 'block') ) {
+            throw Error(`Native Bing News layout changed: ${JSON.stringify(initial)}`);
+        }
+        // Exercise trusted button presses while Bing's third batch is still pending.
+        await clickElement(endpoint, session, '.queree-more-results');
+        await waitForValue(endpoint, session, readNews, state => state.button === 'Stop loading' &&
+            (layout === 'mobile' ? state.frames === 1 : state.calls === 3));
+        await clickElement(endpoint, session, '.queree-more-results');
+        const stopped = await waitForValue(endpoint, session, readNews, state => state.auto === false && state.button === 'More results');
+        await clickElement(endpoint, session, '.queree-more-results');
+        const complete = await waitForValue(endpoint, session, readNews, state =>
+            state.good === 20 && state.calls === (layout === 'mobile' ? 1 : 3) && state.active === 0 &&
+                state.frames === 0 && state.button === (layout === 'mobile' ? 'More results' : 'No more results'), 30000);
+        if ( complete.scroll !== initial.scroll || complete.frames !== 0 ) {
+            throw Error(`Native Bing News moved the reader or created a frame: ${JSON.stringify(complete)}`);
+        }
+        news.push({ layout, initial, stopped, complete });
     }
     if ( communityVisits !== 0 || contributionRequests.length !== 0 || exclusionRequests.length !== 0 ) {
         throw Error('Paging opened Social pages or uploaded test data');
     }
-    console.log(JSON.stringify({passed:true,pagination:{results,visits:paginationVisits,uploads:0}}));
+    console.log(JSON.stringify({passed:true,pagination:{results,news,visits:paginationVisits,uploads:0}}));
 }
 
 await new Promise((resolve, reject) => {
@@ -1561,7 +1645,7 @@ try {
     );
     let fixtureResults = replaceOnce(fixtureScope,
         'function searchEngineAdapter(hostname, pathname) {',
-        "function searchEngineAdapter(hostname, pathname) {\n        if (['localhost', '127.0.0.1'].includes(hostname)) { hostname = new URL(location.href).searchParams.get('engine') === 'bing' ? 'www.bing.com' : 'www.google.com'; }"
+        "function searchEngineAdapter(hostname, pathname) {\n        if (['localhost', '127.0.0.1'].includes(hostname)) { const engine = new URL(location.href).searchParams.get('engine'); hostname = engine?.startsWith('bing') ? 'www.bing.com' : 'www.google.com'; if (engine === 'bing-news') { pathname = '/news/search'; } }"
     );
     fixtureResults = replaceOnce(fixtureResults,
         "    window.addEventListener('pageshow', onPageShow);",
