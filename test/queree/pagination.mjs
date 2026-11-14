@@ -140,7 +140,7 @@ function fixture(engine = 'Google', previous) {
     const names = [ 'searchEngineAdapter', 'resultAnchor', 'resultContent', 'resultURL', 'resultTitle',
         'reasonApplies', 'excludedBySettings', 'hiddenBySettings', 'searchIdentity', 'nextResultURL', 'nextResultPage',
         'restorePagination', 'resultCounts', 'needsCharacteristicMeasurement',
-        'loadNextResultPage', 'appendResultPage', 'renderPagination', 'maybeLoadMore', 'collect' ];
+        'loadNativeResultPage', 'loadNextResultPage', 'appendResultPage', 'renderPagination', 'maybeLoadMore', 'collect' ];
     const api = vm.runInNewContext(names.map(helper).join('\n') +
         '\nlet adapter = searchEngineAdapter(location.hostname, location.pathname);' +
         `\n;({ ${names.join(', ')}, get adapter() { return adapter; } })`, state);
@@ -551,6 +551,116 @@ test('Bing News reuses collection and card copying without matching regular Bing
     assert.equal(appended.api.appendResultPage(f.state.document), 2);
     assert.equal(appended.api.collect().length, 2);
     assert.equal(appended.api.appendResultPage(f.state.document), 0);
+});
+
+function nativeNewsFixture() {
+    const f = fixture('Bing News');
+    const configuration = element('span');
+    configuration.id = 'infinite-scroll-config';
+    f.body.append(configuration);
+    const calls = [];
+    const loader = { StartAjax(force) { assert.equal(this, loader); calls.push(force); } };
+    f.state.window.wrappedJSObject = { ResponsiveNewsInfiniteScroll: loader };
+    f.result('https://news.example/first');
+    f.state.recorded.set('https://news.example/first', { verdict: 'candidate' });
+    return { ...f, configuration, calls, loader };
+}
+
+test('Bing News exposes More for its native loader without inventing a Next URL', async () => {
+    const f = nativeNewsFixture();
+    assert.equal(f.api.nextResultPage(), null);
+    f.api.renderPagination();
+    assert.equal(f.state.paginationButton.textContent, 'More results');
+    assert.equal(f.state.paginationButton.disabled, false);
+    assert.equal(f.calls.length, 0);
+    const pending = f.api.maybeLoadMore();
+    assert.deepEqual(f.calls, [ true ], 'Force Bing to load without scrolling the reader');
+    assert.equal(f.frames.length, 0);
+    f.result('https://news.example/next');
+    f.tick();
+    await pending;
+    assert.equal(f.state.scans, 1, 'Native cards use the existing inspection scan');
+    assert.equal(f.imports.length, 0, 'Do not copy or rebuild cards Bing already inserted');
+    assert.equal(f.api.collect().length, 2);
+    assert.equal(f.timers.size, 0);
+});
+
+test('Stopping and resuming Bing News shares the existing native request', async () => {
+    const f = nativeNewsFixture();
+    const pending = f.api.maybeLoadMore();
+    assert.equal(f.state.paginationButton.textContent, 'Stop loading');
+    await f.api.maybeLoadMore();
+    f.state.paginationButton.click({ isTrusted: true });
+    assert.equal(f.state.paginationAuto, false);
+    assert.equal(f.state.paginationLoading, true, 'Bing still owns the in-flight request');
+    assert.equal(f.state.paginationButton.textContent, 'More results');
+    f.state.paginationButton.click({ isTrusted: true });
+    assert.equal(f.state.paginationAuto, true);
+    assert.equal(f.state.paginationTarget, 11);
+    assert.equal(f.calls.length, 1, 'Resume must not force a second request while the first is pending');
+    f.result('https://news.example/next');
+    f.tick();
+    await pending;
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.state.paginationLoading, false);
+    assert.equal(f.state.paginationCancel, undefined);
+});
+
+test('Bing News stops at ten retained results and recognizes native loader removal', async () => {
+    const f = nativeNewsFixture();
+    for ( let i = 1; i < 10; i++ ) {
+        const url = `https://news.example/${i}`;
+        f.result(url);
+        f.state.recorded.set(url, { verdict: 'candidate' });
+    }
+    await f.api.maybeLoadMore();
+    assert.equal(f.state.paginationComplete, true);
+    assert.equal(f.calls.length, 0);
+    f.state.paginationButton.click({ isTrusted: true });
+    assert.equal(f.state.paginationTarget, 20);
+    assert.equal(f.calls.length, 1);
+    f.configuration.remove();
+    f.tick();
+    await settle();
+    assert.equal(f.state.paginationButton.textContent, 'No more results');
+    assert.equal(f.api.resultCounts().retained, 10);
+});
+
+for ( const outcome of [ 'stop', 'navigation', 'timeout', 'throw' ] ) {
+    test(`Bing native loading settles safely on ${outcome}`, async () => {
+        const f = nativeNewsFixture();
+        if ( outcome === 'throw' ) { f.loader.StartAjax = () => { throw Error('Native loader failed'); }; }
+        const pending = f.api.maybeLoadMore();
+        if ( outcome === 'stop' ) {
+            f.state.paginationButton.click({ isTrusted: true });
+            f.result('https://news.example/late');
+            f.tick();
+        } else if ( outcome === 'navigation' ) {
+            f.state.enabled = false;
+            f.state.generation++;
+            f.state.paginationCancel();
+        } else if ( outcome === 'timeout' ) { f.tick(30000); }
+        await pending;
+        assert.equal(f.state.paginationLoading, false);
+        assert.equal(f.state.paginationCancel, undefined);
+        assert.equal(f.timers.size, 0);
+        assert.equal(f.api.resultCounts().retained, 1, 'Existing results stay intact');
+        if ( outcome === 'stop' ) {
+            assert.equal(f.state.paginationAuto, false);
+            await f.api.maybeLoadMore();
+            assert.equal(f.calls.length, 1, 'A stopped cycle cannot request another batch');
+        }
+        if ( outcome === 'timeout' || outcome === 'throw' ) {
+            assert.equal(f.state.paginationButton.textContent, 'Next page unavailable. Retry');
+        }
+    });
+}
+
+test('A marker without Bing\'s loader cannot claim load-more support', () => {
+    const f = nativeNewsFixture();
+    delete f.state.window.wrappedJSObject.ResponsiveNewsInfiniteScroll.StartAjax;
+    f.api.renderPagination();
+    assert.equal(f.state.paginationButton, undefined);
 });
 
 test('Bing News is a search source, while Bing Videos remains outside inspection', () => {

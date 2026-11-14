@@ -98,6 +98,13 @@
                 panelRoot: news ? '#contentid' : '#b_content',
                 containerSelector: news ? '.news-card' : '#b_results > li.b_algo',
                 resultRoot: news ? '#algocore' : '#b_results',
+                getNativeLoadMore() {
+                    if ( news === false || document.querySelector('#infinite-scroll-config') === null ) { return; }
+                    const loader = window.wrappedJSObject?.ResponsiveNewsInfiniteScroll;
+                    if ( typeof loader?.StartAjax === 'function' ) {
+                        return () => loader.StartAjax(true);
+                    }
+                },
                 nextSelector: 'a.sb_pagN, a.sb_halfnext, a.sb_fullnpl, a[rel="next"]',
                 offsetParameter: 'first',
                 searchParameters: [ 'q', 'filters', 'qft', 'scope', 'cc', 'setlang', 'mkt', 'adlt' ],
@@ -349,6 +356,39 @@
         return { retained: retained.size, pending: pending.size };
     }
 
+    function loadNativeResultPage(loadMore) {
+        return new Promise(resolve => {
+            const count = document.querySelectorAll(adapter.headingSelector).length;
+            const startedGeneration = generation;
+            const deadline = Date.now() + 30000;
+            let timer;
+            const finish = result => {
+                clearTimeout(timer);
+                if ( paginationCancel === cancel ) { paginationCancel = undefined; }
+                resolve(result);
+            };
+            // Stop pauses our chaining, not Bing's in-flight request. Keep its slot
+            // until it finishes so pressing More again cannot start a duplicate.
+            const cancel = () => {
+                if ( enabled === false || generation !== startedGeneration ) { finish(undefined); }
+            };
+            paginationCancel = cancel;
+            const check = () => {
+                if ( enabled === false || generation !== startedGeneration ) { finish(undefined); return; }
+                if ( document.querySelectorAll(adapter.headingSelector).length > count ||
+                    adapter.getNativeLoadMore() === undefined ) { finish(document); return; }
+                if ( Date.now() >= deadline ) { finish(undefined); return; }
+                timer = setTimeout(check, 250);
+            };
+            try {
+                loadMore();
+                check();
+            } catch {
+                finish(undefined);
+            }
+        });
+    }
+
     function loadNextResultPage(url) {
         return new Promise(resolve => {
             const frame = document.createElement('iframe');
@@ -473,7 +513,8 @@
             document.documentElement.setAttribute('data-queree-pagination', saved);
         }
         const next = paginationNext === undefined ? nextResultPage() : paginationNext;
-        if ( paginationButton === undefined && next === null ) { return; }
+        const nativeMore = next === null ? adapter.getNativeLoadMore?.() : undefined;
+        if ( paginationButton === undefined && next === null && nativeMore === undefined ) { return; }
         if ( paginationButton === undefined ) {
             paginationButton = document.createElement('button');
             paginationButton.type = 'button';
@@ -493,7 +534,7 @@
                 renderPagination();
             });
         }
-        paginationButton.disabled = next === null && paginationLoading === false;
+        paginationButton.disabled = next === null && nativeMore === undefined && paginationLoading === false;
         const text = paginationButton.disabled ? 'No more results'
             : paginationAuto && paginationComplete === false && (running || paginationLoading) ? 'Stop loading'
                 : paginationButton.dataset.problem || 'More results';
@@ -522,13 +563,16 @@
             return;
         }
         const next = paginationNext === undefined ? nextResultPage() : paginationNext;
-        if ( next === null ) { renderPagination(); return; }
+        const nativeMore = next === null ? adapter.getNativeLoadMore?.() : undefined;
+        if ( next === null && nativeMore === undefined ) { renderPagination(); return; }
         paginationLoading = true;
         const currentGeneration = generation;
         const currentSearch = paginationSource;
         renderPagination();
         try {
-            const doc = await loadNextResultPage(next);
+            const doc = nativeMore !== undefined
+                ? await loadNativeResultPage(nativeMore)
+                : await loadNextResultPage(next);
             if ( enabled === false || generation !== currentGeneration ||
                 searchIdentity(location.href, true) !== currentSearch ) { return; }
             if ( doc === undefined ) {
@@ -540,7 +584,7 @@
             }
             delete paginationButton.dataset.problem;
             paginationNext = nextResultPage(doc, doc.URL);
-            appendResultPage(doc);
+            if ( doc !== document ) { appendResultPage(doc); }
             scheduleScan();
         } finally {
             paginationLoading = false;
