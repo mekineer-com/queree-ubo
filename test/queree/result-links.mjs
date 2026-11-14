@@ -1106,7 +1106,7 @@ function resultPresentationFixture({
         keepUnresolvedTabs: false, personalCategories: undefined, sourceControls: undefined,
         settingsRevision: -1, renderInspectionDebugMode() {},
         mobileInspection: { mobile: false, ready: false }, mobileQ: undefined, mobileHelp: undefined,
-        mobileSetupPending: false, renderMobileInspection() {},
+        renderMobileInspection() {},
         generation: 1, restoreGeneration: 0, batchSequence: 0, settingsGeneration: 0, simultaneousInspections: 6, running: false, rescan: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         scanTimer: undefined, summaryTimer: undefined, activeBatches: new Set(),
@@ -1320,7 +1320,7 @@ for ( const background of [ 'unchecked', 'checking', 'paused' ] ) {
     const copied=[];
     const context={
         panel, mobileInspection:{mobile:true,ready:false,tabsReady:true,background},
-        mobileQ:undefined,mobileHelp:undefined,mobileSetupPending:false,backgroundSettingsCopied:false,enabled:false,
+        mobileQ:undefined,mobileHelp:undefined,backgroundSettingsCopied:false,enabled:false,
         recorded:new Map(),processed:new WeakMap(),scheduleScan() {},
         backgroundSettingsURL:'chrome://geckoview/content/config.xhtml?filter=dom.suspend_inactive.enabled',
         navigator:{clipboard:{writeText:async value=>{copied.push(value);}}},

@@ -112,7 +112,7 @@ function fixture(engine = 'Google', previous) {
         activeBatches: new Set(),
         paginationTarget: 10, paginationAuto: true, paginationComplete: false, paginationLoading: false,
         paginationNext: undefined, paginationCancel: undefined, paginationButton: undefined,
-        paginationSource: undefined, mobileInspection: { mobile: false }, mobileSetupPending: false,
+        paginationSource: undefined, mobileInspection: { mobile: false },
         requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
         recorded: new Map(), panel: element('aside'), window: { innerWidth: 1000, innerHeight: 800 },
         setTimeout: callback => { timers.set(++timerId, callback); return timerId; },
@@ -1521,7 +1521,6 @@ test('Mobile Q rejects synthesized setup and waiting help never diagnoses a fail
     const context = {
         panel, mobileQ: undefined, mobileHelp: undefined,
         mobileInspection: { mobile: true, ready: false, tabsReady: true, background: 'waiting' },
-        mobileSetupPending: false,
         backgroundSettingsCopied: false, backgroundSettingsURL: 'chrome://settings-example',
         enabled: false,
         document: { createElement: element },
@@ -1549,12 +1548,12 @@ test('Mobile Q rejects synthesized setup and waiting help never diagnoses a fail
     assert.equal(context.mobileHelp.hidden, true);
 });
 
-test('Only newly prepared tabs queue an automatic Q check; failed checks require Q or a settings return', async () => {
+test('Startup checks recovered tabs once; shared failures and passes do not retry on page changes', async () => {
     const panel = element('aside');
     panel.append(element('strong', 'Quer.ee'));
     let requests = 0;
     const context = {
-        panel, mobileQ: undefined, mobileHelp: undefined, mobileSetupPending: false,
+        panel, mobileQ: undefined, mobileHelp: undefined,
         mobileInspection: { mobile: true, tabsReady: false, ready: false, background: 'unchecked', revision: 1 },
         backgroundSettingsCopied: false, backgroundSettingsURL: 'chrome://settings-example',
         enabled: true, recorded: new Map(), processed: new WeakMap(), scheduleScan() {},
@@ -1562,7 +1561,7 @@ test('Only newly prepared tabs queue an automatic Q check; failed checks require
         navigator: { clipboard: { async writeText() {} } },
         vAPI: { messaging: { async send() {
             requests += 1;
-            return { ...context.mobileInspection, revision: context.mobileInspection.revision + 1,
+            return { ...context.mobileInspection, background: 'unavailable', revision: context.mobileInspection.revision + 1,
                 problem: 'background_check_failed' };
         } } },
     };
@@ -1572,11 +1571,9 @@ test('Only newly prepared tabs queue an automatic Q check; failed checks require
     api.renderMobileInspection();
     api.setMobileInspection({ ...context.mobileInspection, tabsReady: true, revision: 2 });
     assert.equal(requests, 0, 'An initial setup waits while its search is hidden');
-    assert.equal(context.mobileSetupPending, true);
     context.document.hidden = false;
     await api.retryMobileInspection();
     assert.equal(requests, 1, 'Initial setup works even without an inspection batch');
-    assert.equal(context.mobileSetupPending, false);
     assert.match(context.mobileHelp.textContent, /Tap Q to retry/);
     await api.retryMobileInspection();
     await api.retryMobileInspection();
@@ -1593,11 +1590,19 @@ test('Only newly prepared tabs queue an automatic Q check; failed checks require
     await api.retryMobileInspection();
     assert.equal(requests, 2, 'The existing settings-return check can publish its pass without another check');
     assert.equal(context.mobileHelp.hidden, true);
-    context.mobileSetupPending = false;
     context.mobileInspection = { mobile: false, ready: false };
     api.setMobileInspection({ mobile: true, tabsReady: true, ready: false, background: 'unchecked', revision: 7 });
+    await settle();
     await api.retryMobileInspection();
-    assert.equal(requests, 2, 'A new page observing an existing pool is not new setup');
+    assert.equal(requests, 3, 'A restarted extension checks its recovered pool on the first visible search');
+    context.mobileInspection = { mobile: false, ready: false };
+    api.setMobileInspection({ mobile: true, tabsReady: true, ready: false, background: 'unavailable', revision: 9 });
+    await api.retryMobileInspection();
+    assert.equal(requests, 3, 'A later search reuses the shared failed attempt instead of starting another');
+    context.mobileInspection = { mobile: false, ready: false };
+    api.setMobileInspection({ mobile: true, tabsReady: true, ready: true, background: 'running', revision: 10 });
+    await api.retryMobileInspection();
+    assert.equal(requests, 3, 'A later search reuses the shared pass');
 });
 
 test('Long result lists keep every exclusion within bounded stylesheet batches', async () => {

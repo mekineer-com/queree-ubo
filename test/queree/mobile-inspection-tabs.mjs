@@ -50,6 +50,36 @@ try {
         assert.equal(empty.tabsReady, false);
         assert.equal(empty.background, 'running', 'Pool emptying preserves the saved pass');
     }
+    {
+        const h = harness();
+        h.current.get(2).url = idleURL;
+        await h.pool.initialize();
+        const script = h.browser.tabs.executeScript;
+        let visible = false;
+        h.browser.tabs.executeScript = (id, details) => details.code === 'document.hidden === false'
+            ? Promise.resolve([visible]) : script(id, details);
+        const hidden = await run(h.pool.prepare(1));
+        assert.equal(hidden.background, 'unchecked');
+        assert.equal(hidden.problem, 'source_unavailable');
+        assert.equal(h.calls.length, 0, 'An app-hidden source must not switch browsing modes or create a probe');
+        visible = true;
+        const ready = await run(h.pool.prepare(1));
+        assert.equal(ready.background, 'running', 'Recovered tabs can be checked when the search becomes visible');
+        assert.equal(h.pool.size, 1);
+        assert.equal(created(h), 1, 'Startup reuses the pool and creates only its temporary probe');
+        assert.equal(h.current.size, 2, 'The startup probe is removed');
+    }
+    {
+        const h = harness({wrongMode:true});
+        h.current.get(2).url = idleURL;
+        await h.pool.initialize();
+        const result = await run(h.pool.prepare(1));
+        assert.equal(result.background, 'unavailable', 'An attempted check is distinct from one never started');
+        assert.equal(result.problem, 'background_check_failed');
+        assert.equal(h.pool.size, 1, 'Wrong-mode diagnostics preserve the recovered inspection pool');
+        assert.equal(h.current.size, 2, 'A nonprivate probe is removed without loading the test URL');
+        assert.equal(h.calls.some(c => c[0] === 'update' && c[2].url), false);
+    }
     for ( const wrongMode of [true, false] ) {
         const h = harness({wrongMode});
         if (!wrongMode) {
@@ -216,13 +246,14 @@ try {
             return get(id);
         };
         h.browser.tabs.executeScript = async (id, details) => {
+            if (details.code === 'document.hidden === false') { return script(id, details); }
             if (failure === 'script') { throw Error('Injection unavailable'); }
             if (failure === 'foreground') { return [false]; }
             if (failure === 'visibleLater' && !details.code.includes('setTimeout')) { return [{hidden:false, fired:true}]; }
             return script(id, details);
         };
         const result = await run(h.pool.prepare(1));
-        assert.equal(result.background, failure === 'paused' ? 'paused' : 'unchecked', failure);
+        assert.equal(result.background, failure === 'paused' ? 'paused' : 'unavailable', failure);
         assert.equal(result.problem, failure === 'paused' ? undefined : 'background_check_failed', failure);
         assert.equal(h.pool.replenishing, false);
         assert.equal(h.pool.available, 2);

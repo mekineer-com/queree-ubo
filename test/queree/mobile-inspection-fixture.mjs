@@ -37,6 +37,9 @@ export function harness({ slots = 2, firstId = 3, os = 'android', allowed = true
         tabs: {
             onUpdated: event(), onRemoved: event(), onActivated: event(),
             executeScript: async (id, details) => {
+                if ( details.code === 'document.hidden === false' ) {
+                    return [current.get(id)?.active === true];
+                }
                 calls.push(['probe', id, details]);
                 return details.code.includes('setTimeout') ? [true] : [{ hidden: true, fired: backgroundRuns }];
             },

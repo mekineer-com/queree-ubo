@@ -57,7 +57,6 @@
     let mobileInspection = { mobile: false, ready: false };
     let mobileQ;
     let mobileHelp;
-    let mobileSetupPending = false;
     let backgroundSettingsCopied = false;
     let style;
     let toggle;
@@ -803,7 +802,6 @@
 
     async function prepareMobileInspection(copySettings = true) {
         if ( mobileQ === undefined || mobileQ.disabled ) { return; }
-        mobileSetupPending = false;
         const button = mobileQ;
         const help = mobileHelp;
         const copied = copySettings
@@ -847,14 +845,6 @@
         if ( next.revision <= mobileInspection.revision ) { return; }
         const becameReady = mobileInspection.ready !== true && next.ready === true;
         const tabsBecameReady = mobileInspection.tabsReady !== true && next.tabsReady === true;
-        if ( next.background !== 'unchecked' && next.background !== 'waiting' ) {
-            mobileSetupPending = false;
-        }
-        // Attaching to an existing pool is not a new request to test it.
-        if ( mobileInspection.mobile === true && mobileInspection.tabsReady === false &&
-            tabsBecameReady && next.background === 'unchecked' && mobileQ?.disabled !== true ) {
-            mobileSetupPending = true;
-        }
         mobileInspection = next;
         renderMobileInspection();
         if ( becameReady && mobileHelp ) { mobileHelp.hidden = true; }
@@ -1411,7 +1401,7 @@
     }
 
     function retryMobileInspection() {
-        if ( enabled && document.hidden === false && mobileInspection.tabsReady && mobileSetupPending &&
+        if ( enabled && document.hidden === false && mobileInspection.tabsReady &&
             (mobileInspection.background === 'unchecked' || mobileInspection.background === 'waiting') ) {
             return prepareMobileInspection(false);
         }

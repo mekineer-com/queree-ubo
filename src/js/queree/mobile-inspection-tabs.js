@@ -105,9 +105,14 @@ export function createMobileInspectionTabs({
             }
             activeId = source.id;
             if ( checkBackground ) {
+                const visible = await bounded(browser.tabs.executeScript(source.id, {
+                    code: 'document.hidden === false',
+                }), 7000).catch(() => []);
+                if ( visible[0] !== true ) {
+                    problem = 'source_unavailable';
+                    return;
+                }
                 settingsReturn = undefined;
-                background = 'unchecked';
-                publish();
             }
             // A smaller working pool is still usable. Do not refill on ordinary switches.
             if ( size() === 0 || refill ) {
@@ -194,7 +199,7 @@ export function createMobileInspectionTabs({
                     }
                     background = result[0].fired === true ? 'running' : 'paused';
                 } catch {
-                    background = 'unchecked';
+                    background = 'unavailable';
                     problem = 'background_check_failed';
                 } finally {
                     await restoreSource();
