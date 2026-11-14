@@ -371,7 +371,10 @@ export function createMobileInspectionTabs({
         if ( waitingSource === undefined || preparing !== undefined || hasPending() || available() === 0 ) { return; }
         const source = waitingSource;
         browser.tabs.get(source.id).catch(() => undefined).then(tab => {
-            if ( waitingSource !== source || tab?.active !== true || tab.incognito || tab.url !== source.url ) { return; }
+            if ( waitingSource !== source || tab?.active !== true || tab.incognito ) { return; }
+            const current = new URL(tab.url);
+            const previous = new URL(source.url);
+            if ( current.origin !== previous.origin || current.pathname !== previous.pathname ) { return; }
             waitingSource = undefined;
             return prepare(source.id);
         }).catch(reason => { console.error('Quer.ee background check failed', reason); });

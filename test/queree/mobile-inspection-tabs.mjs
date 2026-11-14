@@ -334,6 +334,7 @@ try {
         const first = h.pool.acquire(), second = h.pool.acquire();
         await run(h.pool.release(first));
         assert.equal(probes(h), 0, 'A returned slot must still prefer queued jobs');
+        h.current.get(1).url += '&ved=updated-by-google';
         h.setPending(false);
         await run(h.pool.release(second));
         await run((async () => { while (probes(h) < 2 || h.pool.replenishing) { await settle(); } })());
