@@ -8,20 +8,20 @@
 
 export function createMobileInspectionTabs({
     browser, enabled, limit, changed, wake = () => {},
-    hasPending = () => false, takenOver = () => {},
+    takenOver = () => {},
 }) {
     const idleURL = browser.runtime.getURL('queree-inspection.html');
     const tabs = new Map();
     let android = false;
     let initialized, listenersRegistered = false, discovered = false;
-    let preparing, checkingBackground = false, waitingSource, settingsReturn;
-    let activeTabId, navigationGeneration = 0, revision = 0, published;
+    let preparing, checking, refilling, settingsReturn;
+    let activeTabId, activationGeneration = 0, navigationGeneration = 0, revision = 0, published;
     let background = 'unchecked';
 
     function state() {
-        const tabsReady = tabs.size !== 0;
+        const tabsReady = size() !== 0;
         return { mobile: android, tabsReady, background,
-            replenishing: preparing !== undefined,
+            replenishing: preparing !== undefined || refilling !== undefined,
             ready: tabsReady && background === 'running', revision };
     }
 
@@ -63,26 +63,27 @@ export function createMobileInspectionTabs({
         return current;
     }
 
-    async function prepare(sourceId) {
+    async function prepare(sourceId, refill = false) {
         await initialize();
         if ( android === false || enabled() === false ) { return state(); }
         const checkBackground = sourceId !== undefined;
+        if ( checkBackground && checking !== undefined ) { return checking; }
         if ( preparing !== undefined ) {
-            if ( checkBackground === false || checkingBackground ) { return preparing; }
-            background = 'unchecked';
-            publish();
+            if ( checkBackground === false && refill === false ) { return preparing; }
             await preparing;
-            return prepare(sourceId);
+            return prepare(sourceId, refill);
         }
-        checkingBackground = checkBackground;
         let source, activeId, shownTabId, problem;
         const stillActive = async () => {
+            const generation = activationGeneration;
             const active = await browser.tabs.query({ active: true });
-            return active.some(tab => tab.id === activeId);
+            return generation === activationGeneration && active.some(tab => tab.id === activeId);
         };
         const restoreSource = async () => {
             if ( source === undefined || activeId === source.id ) { return; }
+            const generation = activationGeneration;
             const active = await browser.tabs.query({ active: true });
+            if ( generation !== activationGeneration ) { return; }
             if ( active.length !== 0 ) {
                 if ( active.some(tab => tab.id === activeId) === false ) { return; }
                 if ( shownTabId === activeId && tabs.has(activeId) === false ) { return; }
@@ -90,7 +91,7 @@ export function createMobileInspectionTabs({
             await browser.tabs.update(source.id, { active: true }).catch(() => {});
             activeId = source.id;
         };
-        preparing = (async () => {
+        const operation = (async () => {
             if ( await browser.extension.isAllowedIncognitoAccess() === false ) {
                 problem = 'private_permission_needed';
                 return;
@@ -104,13 +105,12 @@ export function createMobileInspectionTabs({
             }
             activeId = source.id;
             if ( checkBackground ) {
-                waitingSource = undefined;
                 settingsReturn = undefined;
                 background = 'unchecked';
                 publish();
             }
             // A smaller working pool is still usable. Do not refill on ordinary switches.
-            if ( tabs.size === 0 ) {
+            if ( size() === 0 || refill ) {
                 const target = current.find(tab => tab.incognito && tab.active) ||
                     current.find(tab => tab.incognito);
                 if ( target === undefined ) { problem = 'private_tab_needed'; return; }
@@ -122,7 +122,7 @@ export function createMobileInspectionTabs({
                 // Fennec resolves tabs.update before its visible browsing mode changes.
                 await delay(1000);
                 let attempts = limit();
-                while ( enabled() && tabs.size < limit() && attempts-- > 0 && await stillActive() ) {
+                while ( enabled() && size() < limit() && attempts-- > 0 && await stillActive() ) {
                     // Briefly show each new blank tab to initialize Android's viewport.
                     const tab = await browser.tabs.create({ active: true, url: 'about:blank' });
                     activeId = tab.id;
@@ -138,24 +138,33 @@ export function createMobileInspectionTabs({
                 }
             }
             await restoreSource();
-            // Let queued inspections take every free slot before borrowing one for diagnostics.
             wake();
-            if ( checkBackground && enabled() ) {
+            if ( checkBackground && enabled() && size() !== 0 ) {
                 if ( await stillActive() === false || activeId !== source.id ) {
                     problem = 'source_unavailable';
                     return;
                 }
-                const probeId = hasPending() ? undefined : acquire();
-                background = probeId === undefined ? 'waiting' : 'checking';
-                if ( probeId === undefined ) {
-                    waitingSource = { id: source.id, url: source.url };
-                    publish();
-                    return;
-                }
+                // Diagnostics own a temporary tab, never an inspection slot or the refill lock.
+                if ( preparing === operation ) { preparing = undefined; }
+                background = 'checking';
                 publish();
+                let probeId;
                 try {
                     if ( await stillActive() === false ) { throw new Error('Source no longer active'); }
-                    await browser.tabs.update(probeId, { active: true });
+                    const target = current.find(tab => tab.incognito && tab.active) ||
+                        current.find(tab => tab.incognito);
+                    if ( target === undefined ) { throw new Error('No private tab'); }
+                    await browser.tabs.update(target.id, { active: true });
+                    activeId = target.id;
+                    await delay(1000);
+                    if ( await stillActive() === false ) { throw new Error('Source no longer active'); }
+                    const tab = await browser.tabs.create({ active: true, url: 'about:blank' });
+                    if ( tab.incognito !== true || enabled() === false ) {
+                        await browser.tabs.remove(tab.id);
+                        throw new Error('Private probe unavailable');
+                    }
+                    probeId = tab.id;
+                    tabs.set(probeId, { busy: true, disposable: true });
                     activeId = probeId;
                     shownTabId = probeId;
                     await navigate(probeId, 'https://quer.ee/favicon.svg', 15000);
@@ -196,8 +205,8 @@ export function createMobileInspectionTabs({
             try {
                 await restoreSource();
             } finally {
-                preparing = undefined;
-                checkingBackground = false;
+                if ( preparing === operation ) { preparing = undefined; }
+                if ( checking === operation ) { checking = undefined; }
                 if ( checkBackground && source !== undefined ) {
                     settingsReturn = background === 'paused' ? { id: source.id, visited: false } : undefined;
                 }
@@ -206,10 +215,12 @@ export function createMobileInspectionTabs({
             }
         }).then(() => {
             if ( problem !== undefined ) { return { ...state(), problem }; }
-            return tabs.size === 0 ? { ...state(), problem: 'private_tab_needed' } : state();
+            return size() === 0 ? { ...state(), problem: 'private_tab_needed' } : state();
         });
+        preparing = operation;
+        if ( checkBackground ) { checking = operation; }
         publish();
-        return preparing;
+        return operation;
     }
 
     function initialize() {
@@ -223,7 +234,7 @@ export function createMobileInspectionTabs({
                     console.error('Quer.ee inspection tab setup failed', reason);
                 });
                 const check = async (id, activated = false) => {
-                    if ( enabled() === false || preparing !== undefined ) { return; }
+                    if ( enabled() === false || preparing !== undefined || checking !== undefined ) { return; }
                     const tab = await browser.tabs.get(id).catch(() => undefined);
                     if ( tab?.active !== true ) { return; }
                     if ( settingsReturn !== undefined ) {
@@ -235,11 +246,11 @@ export function createMobileInspectionTabs({
                             return setup(id);
                         }
                     }
-                    if ( activated && tabs.size === 0 && tab.incognito ) { return setup(); }
-                    resumeBackgroundCheck();
+                    if ( activated && size() === 0 && tab.incognito ) { return setup(); }
                 };
                 browser.tabs.onActivated.addListener(({ tabId }) => {
                     activeTabId = tabId;
+                    activationGeneration += 1;
                     navigationGeneration += 1;
                     wake();
                     return check(tabId, true);
@@ -258,7 +269,6 @@ export function createMobileInspectionTabs({
                 browser.tabs.onRemoved.addListener(id => {
                     navigationGeneration += 1;
                     if ( settingsReturn?.id === id ) { settingsReturn = undefined; }
-                    if ( waitingSource?.id === id ) { waitingSource = undefined; }
                     if ( tabs.delete(id) ) { publish(); wake(); }
                 });
                 browser.webNavigation.onCommitted.addListener(details => {
@@ -280,7 +290,7 @@ export function createMobileInspectionTabs({
 
     function acquire() {
         for ( const [ id, entry ] of tabs ) {
-            if ( entry.busy || id === activeTabId ) { continue; }
+            if ( entry.busy || entry.disposable || id === activeTabId ) { continue; }
             tabs.set(id, { busy: true });
             return id;
         }
@@ -323,24 +333,37 @@ export function createMobileInspectionTabs({
     }
 
     function keep(id) {
-        if ( tabs.delete(id) === false ) { return; }
+        const entry = tabs.get(id);
+        if ( entry === undefined || entry.disposable ) { return; }
+        tabs.set(id, { busy: true, disposable: true });
+        // Only a live replacement attempt counts as replenishing; failure needs a later Q/activation.
+        const refill = (refilling || Promise.resolve()).then(() => prepare(undefined, true))
+            .catch(reason => { console.error('Quer.ee inspection tab refill failed', reason); })
+            .finally(() => {
+                if ( refilling === refill ) { refilling = undefined; }
+                publish();
+                wake();
+            });
+        refilling = refill;
         publish();
         wake();
+        return refill;
     }
 
     async function release(id) {
         const entry = tabs.get(id);
         if ( entry === undefined ) { return true; }
-        try {
-            await navigate(id, idleURL);
-            if ( tabs.get(id) === entry ) { tabs.set(id, { busy: false }); }
-            wake();
-            resumeBackgroundCheck();
-            publish();
-            return true;
-        } catch {
-            // Never close a tab relinquished during cleanup or a diagnostic.
-            if ( tabs.get(id) !== entry ) { return true; }
+        if ( entry.disposable !== true ) {
+            try {
+                await navigate(id, idleURL);
+                if ( tabs.get(id) === entry ) { tabs.set(id, { busy: false }); }
+                wake();
+                publish();
+                return true;
+            } catch {
+                // Never close a tab relinquished during cleanup or a diagnostic.
+                if ( tabs.get(id) !== entry ) { return true; }
+            }
         }
         for ( let attempt = 0; attempt < 2; attempt++ ) {
             try {
@@ -367,29 +390,21 @@ export function createMobileInspectionTabs({
         return false;
     }
 
-    function resumeBackgroundCheck() {
-        if ( waitingSource === undefined || preparing !== undefined || hasPending() || available() === 0 ) { return; }
-        const source = waitingSource;
-        browser.tabs.get(source.id).catch(() => undefined).then(tab => {
-            if ( waitingSource !== source || tab?.active !== true || tab.incognito ) { return; }
-            const current = new URL(tab.url);
-            const previous = new URL(source.url);
-            if ( current.origin !== previous.origin || current.pathname !== previous.pathname ) { return; }
-            waitingSource = undefined;
-            return prepare(source.id);
-        }).catch(reason => { console.error('Quer.ee background check failed', reason); });
+    function size() {
+        return Array.from(tabs.values()).filter(entry => entry.disposable !== true).length;
     }
 
     function available() {
-        return Array.from(tabs).filter(([ id, entry ]) => entry.busy === false && id !== activeTabId).length;
+        return Array.from(tabs).filter(([ id, entry ]) =>
+            entry.disposable !== true && entry.busy === false && id !== activeTabId).length;
     }
 
     return {
         initialize, prepare, acquire, keep, release,
         async status() { await initialize(); if ( android ) { await refresh(); } return state(); },
         get android() { return android; },
-        get replenishing() { return preparing !== undefined; },
-        get size() { return tabs.size; },
+        get replenishing() { return preparing !== undefined || refilling !== undefined; },
+        get size() { return size(); },
         get available() { return available(); },
     };
 }

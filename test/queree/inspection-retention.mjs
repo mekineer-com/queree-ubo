@@ -1,4 +1,7 @@
+import { harness, run } from './mobile-inspection-fixture.mjs';
 import assert from 'node:assert/strict';
+import { createMobileInspectionTabs } from '../../src/js/queree/mobile-inspection-tabs.js';
+import { mock } from 'node:test';
 import { normalizeShareableURL } from '../../src/js/queree/contribution-core.js';
 import { readFileSync } from 'node:fs';
 import { setImmediate } from 'node:timers';
@@ -350,4 +353,104 @@ for ( const mobile of [ false, true ] ) {
     assert.doesNotMatch(source, /onDebugShortcut|addEventListener\('keydown'/);
 }
 
-console.log('Passed: unresolved tabs accumulate outside working capacity; cleanup and five-tap/click debug gestures stay intact');
+// Connect the real pool to the controller's actual wiring, start, dispatch and cleanup.
+async function integratedMobileFixture() {
+    const f = fixture({ mobile: true });
+    const h = harness({ slots: 1, firstId: 10 });
+    Object.assign(f.state, {
+        browser: h.browser, createMobileInspectionTabs, queueMicrotask,
+        mobileStateRevision: 0, inspectionTimeout: 90000,
+        settings: () => ({ enabled: true, simultaneousInspections: 1 }),
+        record: (_job, verdict, reasons) => ({ verdict, reasons }),
+        cancelJobs: (jobs, kind) => {
+            for (const job of jobs) { f.api.finish(job, {verdict:'unresolved', reasons:[{kind}]}); }
+        },
+    });
+    h.browser.tabs.sendMessage = async () => {};
+    h.browser.tabs.onRemoved.addListener(f.state.onRemoved);
+    h.pool = vm.runInNewContext(
+        section('const mobileTabs = createMobileInspectionTabs(', 'export async function getMobileInspectionState(') +
+        ';mobileTabs', f.state);
+    f.state.mobileTabs = h.pool;
+    vm.runInNewContext(section('async function start(', 'function dispatch('), f.state);
+    await run(h.pool.prepare());
+    assert.equal(h.pool.acquire(), f.job.tabId);
+    const flush = () => run((async () => {
+        while (h.pool.replenishing) { await settle(); }
+        await settle();
+    })());
+    return { f, h, flush };
+}
+
+mock.timers.enable({ apis: ['setTimeout'] });
+try {
+    {
+        const { f, h, flush } = await integratedMobileFixture();
+        await h.browser.tabs.update(10, {url:'https://evidence.example/first'});
+        await h.activate(10);
+        assert.equal(f.job.finished, false, 'Watching an inspection does not cancel or transfer it');
+        const next = {url:'https://evidence.example/second', started:false, finished:false,
+            resolve: result => f.results.push(result)};
+        f.state.pendingJobs.push(next);
+        f.api.finish(f.job, {verdict:'unresolved'});
+        assert.equal(h.pool.replenishing, true);
+        assert.equal(h.pool.size, 0);
+        await flush();
+        assert.equal(next.started, true, 'Queued work starts automatically on a replacement tab');
+        assert.notEqual(next.tabId, 10);
+        assert.equal(f.state.activeJobs, 1);
+        assert.equal(h.pool.size, 1);
+        assert.equal(h.current.get(10).url, 'https://evidence.example/first');
+        assert.equal(h.current.get(10).active, true, 'Replacement restores the retained tab being watched');
+        assert.equal(h.calls.some(call => call[0] === 'probe'), false, 'Replacement does not retest background execution');
+        f.api.finish(next, {verdict:'unresolved'});
+        await flush();
+        assert.equal(f.state.activeJobs, 0);
+        assert.equal(f.state.inspectionTabs.size, 2);
+        assert.equal(h.pool.size, 1, 'Repeated failures retain evidence without draining capacity');
+        f.api.releaseKeptInspection(f.job);
+        f.api.releaseKeptInspection(next);
+        await flush();
+        assert.equal(h.current.has(10) || h.current.has(next.tabId), false, 'Debug-off actually closes both retained tabs');
+        assert.equal(f.state.inspectionTabs.size, 0);
+        assert.equal(h.pool.size, 1, 'Retained cleanup leaves replacement capacity intact');
+        assert.equal(h.current.get(1).url, 'https://www.google.com/search?q=test');
+        assert.equal(h.current.get(2).url, 'https://personal.example/');
+        assert.equal(f.results.length, 2, 'Retention and cleanup do not emit duplicate results');
+    }
+    {
+        const { f, h, flush } = await integratedMobileFixture();
+        // Return the fixture's initial job so the diagnostic starts with one idle slot.
+        f.api.finish(f.job, {verdict:'candidate'});
+        await flush();
+        const script = h.browser.tabs.executeScript;
+        let next, probeId;
+        h.browser.tabs.executeScript = async (id, details) => {
+            if (next === undefined) {
+                probeId = id;
+                assert.equal(h.pool.replenishing, false, 'The diagnostic does not hold the replacement lock');
+                next = {url:'https://inspection.example/new', started:false, finished:false,
+                    resolve: result => f.results.push(result)};
+                f.state.pendingJobs.push(next);
+                f.api.dispatch();
+                assert.equal(next.started, true, 'Work arriving during a probe starts immediately at a one-slot limit');
+                assert.notEqual(next.tabId, probeId);
+                assert.equal(f.state.activeJobs, 1);
+                f.api.finish(next, {verdict:'unresolved'});
+                await flush();
+                assert.equal(h.pool.size, 1, 'Retention replaces a working slot even while the probe is running');
+            }
+            return script(id, details);
+        };
+        assert.equal((await run(h.pool.prepare(1))).ready, true);
+        assert.equal(h.current.has(probeId), false, 'The dedicated diagnostic tab is temporary');
+        assert.equal(h.current.has(next.tabId), true, 'Probe cleanup cannot close retained inspection evidence');
+        f.api.releaseKeptInspection(next);
+        await flush();
+        assert.equal(h.current.has(next.tabId), false);
+    }
+} finally {
+    mock.timers.reset();
+}
+
+console.log('Passed: unresolved tabs accumulate outside working capacity; real mobile pool/controller replacement, diagnostics and cleanup stay intact');

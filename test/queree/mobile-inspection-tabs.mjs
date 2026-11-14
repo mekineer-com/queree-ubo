@@ -1,90 +1,12 @@
+import { harness, run } from './mobile-inspection-fixture.mjs';
 import assert from 'node:assert/strict';
 import { createMobileInspectionTabs } from '../../src/js/queree/mobile-inspection-tabs.js';
 import { mock } from 'node:test';
 import { readFileSync } from 'node:fs';
-import { setImmediate } from 'node:timers';
 import vm from 'node:vm';
 
 // Advance browser delays without a device, real waits, or source-text extraction.
 mock.timers.enable({ apis: [ 'setTimeout' ] });
-const settle = () => new Promise(resolve => setImmediate(resolve));
-async function run(promise) {
-    let done = false, value, failure;
-    Promise.resolve(promise).then(result => { value = result; done = true; }, error => { failure = error; done = true; });
-    for ( let i = 0; done === false && i < 240; i++ ) {
-        await settle();
-        if ( done === false ) { mock.timers.tick(250); }
-    }
-    assert.equal(done, true, 'The operation must settle within its bounded delays');
-    if ( failure ) { throw failure; }
-    return value;
-}
-
-function event() {
-    const listeners = new Set();
-    return {
-        addListener: f => listeners.add(f), removeListener: f => listeners.delete(f),
-        emit: (...args) => Promise.all([...listeners].map(f => f(...args))),
-        get size() { return listeners.size; },
-    };
-}
-
-function harness({ os = 'android', allowed = true, privateTab = true, wrongMode = false, backgroundRuns = true } = {}) {
-    const current = new Map([[1, { id: 1, incognito: false, active: true, url: 'https://www.google.com/search?q=test' }]]);
-    if ( privateTab ) { current.set(2, { id: 2, incognito: true, active: false, url: 'https://personal.example/' }); }
-    const calls = [], states = [], takeovers = [];
-    let nextId = 3, enabled = true, pending = false, wakes = 0;
-    let onWake = () => {};
-    const browser = {
-        runtime: { getURL: path => `moz-extension://fixture/${path}`, getPlatformInfo: async () => ({ os }) },
-        extension: { isAllowedIncognitoAccess: async () => allowed },
-        webNavigation: { onCommitted: event() },
-        tabs: {
-            onUpdated: event(), onRemoved: event(), onActivated: event(),
-            executeScript: async (id, details) => {
-                calls.push(['probe', id, details]);
-                return details.code.includes('setTimeout') ? [true] : [{ hidden: true, fired: backgroundRuns }];
-            },
-            query: async query => [...current.values()].filter(t => !query.active || t.active).map(t => ({ ...t })),
-            get: async id => { if (!current.has(id)) { throw Error('Closed'); } return { ...current.get(id) }; },
-            create: async details => {
-                calls.push(['create', details]);
-                const tab = { ...details, id: nextId++, incognito: !wrongMode, status: 'complete' };
-                if (details.active) { for (const t of current.values()) { t.active = false; } }
-                current.set(tab.id, tab);
-                if (details.active) { void browser.tabs.onActivated.emit({ tabId: tab.id }); }
-                return { ...tab };
-            },
-            update: async (id, details) => {
-                if (!current.has(id)) { throw Error('Closed'); }
-                calls.push(['update', id, details]);
-                if (details.active) { for (const t of current.values()) { t.active = false; } }
-                const tab = current.get(id);
-                Object.assign(tab, details, { status: 'complete' });
-                if (details.active) { void browser.tabs.onActivated.emit({ tabId: id }); }
-                if (details.url) { void browser.tabs.onUpdated.emit(id, {status:'complete',url:details.url}, { ...tab }); }
-                return { ...tab };
-            },
-            remove: async id => {
-                calls.push(['remove', id]);
-                if (!current.delete(id)) { throw Error('Closed'); }
-                void browser.tabs.onRemoved.emit(id);
-            },
-        },
-    };
-    const options = { browser, enabled: () => enabled, limit: () => 2,
-        changed: state => states.push(state), takenOver: id => takeovers.push(id),
-        wake: () => { wakes++; onWake(); }, hasPending: () => pending };
-    const pool = createMobileInspectionTabs(options);
-    const activate = async id => {
-        for (const tab of current.values()) { tab.active = tab.id === id; }
-        await browser.tabs.onActivated.emit({ tabId: id });
-    };
-    return { pool, options, browser, current, calls, states, takeovers, activate,
-        disable: () => { enabled = false; }, setPending: value => { pending = value; },
-        setWake: callback => { onWake = callback; }, get wakes() { return wakes; },
-        setBackgroundRuns: value => { backgroundRuns = value; } };
-}
 const created = h => h.calls.filter(c => c[0] === 'create').length;
 const probes = h => h.calls.filter(c => c[0] === 'probe').length;
 const idleURL = 'moz-extension://fixture/queree-inspection.html';
@@ -103,7 +25,8 @@ try {
         assert.equal(a.ready, true);
         assert.equal(b.ready, true);
         assert.equal(a.replenishing, false, 'Returned setup state is settled');
-        assert.equal(created(h), 2, 'Concurrent Q requests share setup and probe');
+        assert.equal(created(h), 3, 'Concurrent Q requests share the pool and one temporary probe');
+        assert.equal(h.current.size, 4, 'The temporary diagnostic tab closes after the check');
         assert.equal(probes(h), 2, 'One timer start and one result read');
         assert.equal(h.current.get(1).active, true);
         assert.equal(h.current.get(2).url, 'https://personal.example/');
@@ -196,21 +119,21 @@ try {
         await run(h.pool.prepare(1));
         const first = h.pool.acquire(), second = h.pool.acquire();
         // Retention includes failures still displaying the idle URL.
-        h.pool.keep(first); h.pool.keep(second);
-        assert.equal(h.pool.replenishing, false, 'Retention leaves no fictional refill pending');
-        assert.equal((await h.pool.status()).tabsReady, false);
-        const calls = h.calls.length;
-        await h.pool.release(first); await h.pool.release(second);
-        assert.equal(h.calls.length, calls, 'Retained debug cleanup belongs to the controller');
-        await run(h.activate(2));
-        assert.equal(h.pool.size, 2, 'Private activation can prepare an empty pool');
-        assert.equal(h.current.get(2).active, true, 'Automatic preparation restores its actual source');
+        const replacements = [h.pool.keep(first), h.pool.keep(second)];
+        assert.equal(h.pool.size, 0, 'Retained evidence is outside working capacity');
+        assert.equal(h.pool.replenishing, true, 'Queued work waits only for actual replacement attempts');
+        await run(Promise.all(replacements));
+        assert.equal(h.pool.replenishing, false);
+        assert.equal(h.pool.size, 2, 'Retention automatically restores working capacity');
+        assert.equal(h.current.get(1).active, true, 'Replacement restores the search without a manual switch');
         assert.equal(probes(h), 2, 'Refill does not repeat the diagnostic');
         assert.equal(h.current.get(first).url, idleURL);
         assert.equal(h.current.get(second).url, idleURL);
-        assert.equal(created(h), 4);
+        assert.equal(created(h), 5);
         const replacement = h.pool.acquire();
         assert.equal([first,second].includes(replacement), false);
+        await run(Promise.all([h.pool.release(first), h.pool.release(second)]));
+        assert.equal(h.current.has(first) || h.current.has(second), false, 'Debug-off closes retained pages');
         await h.browser.tabs.remove(replacement);
         const before = created(h);
         await run(h.activate(2));
@@ -325,35 +248,16 @@ try {
     }
 
     {
-        const h = harness();
+        const h = harness({slots:1});
         await run(h.pool.prepare());
-        assert.equal(probes(h), 0);
-        h.setPending(true);
-        assert.equal((await run(h.pool.prepare(1))).background, 'waiting');
-        assert.equal(h.pool.available, 2, 'A pending inspection wins even when a slot is free');
-        const first = h.pool.acquire(), second = h.pool.acquire();
-        await run(h.pool.release(first));
-        assert.equal(probes(h), 0, 'A returned slot must still prefer queued jobs');
-        h.current.get(1).url += '&ved=updated-by-google';
-        h.setPending(false);
-        await run(h.pool.release(second));
-        await run((async () => { while (probes(h) < 2 || h.pool.replenishing) { await settle(); } })());
-        assert.equal((await h.pool.status()).background, 'running');
-        assert.equal(h.pool.available, 2);
-    }
-    for ( const departed of ['inactive', 'navigated', 'closed'] ) {
-        const h = harness();
-        await run(h.pool.prepare(1));
-        const first = h.pool.acquire(); h.pool.acquire();
-        assert.equal((await run(h.pool.prepare(1))).background, 'waiting');
-        if (departed === 'inactive') { await h.activate(2); }
-        if (departed === 'navigated') { h.current.get(1).url = 'https://other.example/'; }
-        if (departed === 'closed') { await h.browser.tabs.remove(1); }
+        const id = h.pool.acquire();
+        assert.equal((await run(h.pool.prepare(1))).background, 'running', 'A busy pool does not postpone the diagnostic');
+        assert.equal(h.pool.size, 1);
+        await run(h.pool.release(id));
         const before = probes(h);
-        await run(h.pool.release(first));
-        assert.equal(probes(h), before, 'Delayed diagnostics must not take focus from a departed source');
+        await h.activate(2);
+        assert.equal(probes(h), before, 'Ordinary tab switches do not restart the probe');
     }
-    console.log('Passed: queued inspections precede diagnostics; departed sources do not restart the probe');
 
     for ( const moment of ['permission', 'activation', 'creation'] ) {
         const h = harness();
@@ -394,6 +298,52 @@ try {
         assert.equal(probes(h), before + 2);
     }
     console.log('Passed: interrupted setup respects user focus; Q settings returns retest by active source id');
+
+    for ( const moment of ['seed', 'restore'] ) {
+        const h = harness();
+        h.current.set(90, {id:90, incognito:false, active:false, url:'https://other.example/'});
+        const query = h.browser.tabs.query;
+        let captured = false;
+        h.browser.tabs.query = async options => {
+            const snapshot = await query(options);
+            if (options.active && !captured && (moment === 'seed' || created(h) !== 0)) {
+                captured = true;
+                await h.activate(90);
+            }
+            return snapshot;
+        };
+        await run(h.pool.prepare(1));
+        assert.equal(captured, true);
+        assert.equal(h.current.get(90).active, true, 'Stale focus-query replies cannot undo a newer user activation');
+        assert.equal(probes(h), 0);
+    }
+
+    for ( const failure of ['interrupted', 'no_seed'] ) {
+        const h = harness({slots:1});
+        await run(h.pool.prepare());
+        const id = h.pool.acquire();
+        if (failure === 'no_seed') {
+            const query = h.browser.tabs.query;
+            let removed = false;
+            h.browser.tabs.query = async options => {
+                if (!removed) {
+                    removed = true;
+                    await h.browser.tabs.remove(2);
+                    await h.browser.tabs.remove(id);
+                }
+                return query(options);
+            };
+        } else {
+            const query = h.browser.tabs.query;
+            h.browser.tabs.query = async options => {
+                const snapshot = await query(options);
+                if (options.active) { await h.activate(2); }
+                return snapshot;
+            };
+        }
+        await run(h.pool.keep(id));
+        assert.equal(h.pool.replenishing, false, 'An unsuccessful replacement leaves no phantom wait');
+    }
 
     for ( const phase of ['setup', 'probe'] ) {
         const h = harness();
