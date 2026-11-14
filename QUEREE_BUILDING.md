@@ -34,6 +34,9 @@ under `assets/queree/website-lists/`. Regenerate their data with
 index with `node tools/make-queree-domain-index.mjs`. This preserves the selected
 upstream scopes, not the full Super SEO aggregate. URL-pattern matching uses the
 unchanged vendored uBlacklist library.
+The Affiliate marketing English/French/Multi domain files supply Advertising
+signals and site-wide index exclusions. Their pinned files, hashes and snapshot date are
+in the same manifest; no other affiliate/network files are imported.
 
 ## Tracking Rule Checks
 

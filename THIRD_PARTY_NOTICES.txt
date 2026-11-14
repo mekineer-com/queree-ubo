@@ -219,8 +219,9 @@ corresponding Quer.ee source archive.
 
 Super SEO Spam Suppressor
 -------------------------
-Quer.ee uses the upstream Fake stores domain category and Advertorials URL
-category, not the combined blocklist or its AI-authorship restrictions:
+Quer.ee uses the upstream Fake stores domain category, Advertorials URL category,
+and Affiliate marketing English/French/Multi domain files, not the combined
+blocklist or its AI-authorship restrictions:
 https://github.com/NotaInutilis/Super-SEO-Spam-Suppressor
 
 These selected sources use the upstream custom permissive license, version 1,
@@ -231,6 +232,8 @@ Fake-store domains are compiled
 into the existing hostname index; advertorial paths preserve upstream uBlacklist
 match-pattern scope. Source membership is attributed evidence, not an independent
 finding that every destination is fraudulent or every article was paid for.
+Affiliate-publisher domains supply Advertising signals and site-wide index
+exclusions, labeled Listed affiliate publisher, not proof of ads on each page.
 
 uBlacklist match-pattern
 ------------------------

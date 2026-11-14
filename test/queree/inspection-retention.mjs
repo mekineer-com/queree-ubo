@@ -426,7 +426,7 @@ try {
         const script = h.browser.tabs.executeScript;
         let next, probeId;
         h.browser.tabs.executeScript = async (id, details) => {
-            if (next === undefined) {
+            if (next === undefined && details.code.includes('__quereeBackgroundTimer')) {
                 probeId = id;
                 assert.equal(h.pool.replenishing, false, 'The diagnostic does not hold the replacement lock');
                 next = {url:'https://inspection.example/new', started:false, finished:false,

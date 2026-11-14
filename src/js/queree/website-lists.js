@@ -6,7 +6,7 @@ export const urlPatternMatcher = '@ublacklist/match-pattern@2.0.0';
 const promotionPatterns = new MatchPatternMap();
 for ( const source of promotionSources ) {
     for ( const rule of source.rules ) {
-        promotionPatterns.set(rule, { kind: 'advertising', list: source.name, rule });
+        promotionPatterns.set(rule, { kind: source.kind || 'advertising', list: source.name, rule });
     }
 }
 

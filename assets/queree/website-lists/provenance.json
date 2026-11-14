@@ -87,5 +87,42 @@
         "bytes": 1063
       }
     ]
-  }
+  },
+  "affiliateSources": [
+    {
+      "name": "super_seo_affiliate_publishers",
+      "source": "https://github.com/NotaInutilis/Super-SEO-Spam-Suppressor/tree/daf7ea743c493a66f46ad33342935ed8fcc322fc/sources/domains/Slop/Affiliate%20marketing",
+      "retrieved_at": "2026-11-14",
+      "rule": "English/French/Multi listed affiliate publishers: Advertising signals; site-wide index exclusion, not proof of page ads",
+      "files": [
+        {
+          "file": "affiliate-publishers/English.txt",
+          "path": "sources/domains/Slop/Affiliate marketing/English.txt",
+          "commit": "daf7ea743c493a66f46ad33342935ed8fcc322fc",
+          "source": "https://raw.githubusercontent.com/NotaInutilis/Super-SEO-Spam-Suppressor/daf7ea743c493a66f46ad33342935ed8fcc322fc/sources/domains/Slop/Affiliate%20marketing/English.txt",
+          "bytes": 660,
+          "git_blob_sha": "2d7ee9d8a05fd72331a138633edbda121b5476a2",
+          "sha256": "e6e7fd51bf601db1724d0c7edb410f1392a44e91b47eaf9facdccc792373c6ab"
+        },
+        {
+          "file": "affiliate-publishers/French.txt",
+          "path": "sources/domains/Slop/Affiliate marketing/French.txt",
+          "commit": "daf7ea743c493a66f46ad33342935ed8fcc322fc",
+          "source": "https://raw.githubusercontent.com/NotaInutilis/Super-SEO-Spam-Suppressor/daf7ea743c493a66f46ad33342935ed8fcc322fc/sources/domains/Slop/Affiliate%20marketing/French.txt",
+          "bytes": 1010,
+          "git_blob_sha": "68e7379ba2c565cb127bc09d37cfe4b680625d87",
+          "sha256": "012067dc08d12de4dc4cadfc522b093eb3fcad4ea7f6a25ab48489ac767179b9"
+        },
+        {
+          "file": "affiliate-publishers/Multi.txt",
+          "path": "sources/domains/Slop/Affiliate marketing/Multi.txt",
+          "commit": "daf7ea743c493a66f46ad33342935ed8fcc322fc",
+          "source": "https://raw.githubusercontent.com/NotaInutilis/Super-SEO-Spam-Suppressor/daf7ea743c493a66f46ad33342935ed8fcc322fc/sources/domains/Slop/Affiliate%20marketing/Multi.txt",
+          "bytes": 178,
+          "git_blob_sha": "9b107e37b8a941632ef9fa93a6ed530b5935ea84",
+          "sha256": "0e4563de256e6d584f5989a672045349d4a014bdd2dab2ed81c188362c5fb3d2"
+        }
+      ]
+    }
+  ]
 }

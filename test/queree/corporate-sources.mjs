@@ -1,6 +1,7 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import {
     domainIndexData,
+    listedDomainReasons,
     listedSourceDomainReasons,
     loadDomainIndexFromBuffer,
 } from '../../src/js/queree/domain-index.js';
@@ -16,6 +17,8 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { runInNewContext } from 'node:vm';
 import { tmpdir } from 'node:os';
+import { affiliateSources, promotionSources } from '../../src/js/queree/vendor/website-lists.js';
+import { listedPromotionalURLReasons } from '../../src/js/queree/website-lists.js';
 
 const work = mkdtempSync(join(tmpdir(), 'queree-corporate-sources-'));
 const output = join(work, 'sources.mjs');
@@ -371,6 +374,28 @@ for ( const category of ownership ) {
 const binary = readFileSync(new URL('../../src/assets/queree/domain-index.bin', import.meta.url));
 loadDomainIndexFromBuffer(binary.buffer.slice(binary.byteOffset, binary.byteOffset + binary.byteLength));
 const bundledCorporate = domainIndexData.categories.commercial_corporate;
+const affiliatePublishers = affiliateSources.find(source => source.name === 'super_seo_affiliate_publishers');
+assert.equal(affiliatePublishers.domains.length, 102);
+assert.equal(new Set(affiliatePublishers.domains).size, 102);
+assert.deepEqual(affiliatePublishers.source_files.map(file => file.file), [
+    'affiliate-publishers/English.txt', 'affiliate-publishers/French.txt', 'affiliate-publishers/Multi.txt',
+]);
+assert.ok(affiliatePublishers.domains.includes('otherworldlyoracle.com'), 'Upstream attached comments are not part of hostnames');
+assert.equal(bundledCorporate.some(source => source.name === affiliatePublishers.name), false,
+    'Publisher-list membership must not be corporate ownership');
+for ( const domain of affiliatePublishers.domains ) {
+    for ( const host of [ domain, `www.${domain}` ] ) {
+        const url = `https://${host}/ordinary-article`;
+        assert.ok(listedPromotionalURLReasons(url).some(reason =>
+            reason.kind === 'affiliate_publisher' && reason.list === affiliatePublishers.name), host);
+        assert.ok(listedDomainReasons(url, domainIndexData.categories.affiliate_publisher).length > 0, host);
+    }
+}
+for ( const url of [ 'https://nascompares.com.example.org/', 'https://stackverdict.org/' ] ) {
+    assert.equal(listedPromotionalURLReasons(url).some(reason => reason.kind === 'affiliate_publisher'), false, url);
+}
+assert.equal(promotionSources.find(source => source.name === 'super_seo_advertorials').rules.length, 9);
+console.log('Passed: all 102 affiliate publishers are advertising evidence with native hostname scope, not Corporations');
 for ( const host of [ 'apps.apple.com', 'www.apps.apple.com', 'queree-test.apps.apple.com' ] ) {
     assert.equal(listedSourceDomainReasons(`https://${host}/`, bundledCorporate).length, 0, host);
 }

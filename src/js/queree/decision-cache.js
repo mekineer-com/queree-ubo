@@ -22,7 +22,7 @@ const lifetimeDays = {
     exclude: 180,
 };
 export const sharedReasonKinds = new Set([
-    'advertising', 'affiliate_link', 'cross_site_tracking',
+    'advertising', 'affiliate_link', 'affiliate_publisher', 'cross_site_tracking',
     'commercial_store', 'adult_domain', 'scam',
 ]);
 
@@ -36,7 +36,8 @@ export function needsCharacteristicChecks(decision, settings) {
         const reasons = decision.reasons || [];
         if ( reasons.length === 0 || reasons.some(reason => {
             switch ( reason.kind ) {
-            case 'advertising': case 'search_advertising': case 'affiliate_link': return advertising;
+            case 'advertising': case 'search_advertising': case 'affiliate_link':
+            case 'affiliate_publisher': return advertising;
             case 'cross_site_tracking': return tracking;
             case 'commercial_store': return shopping;
             default: return true;
@@ -167,6 +168,7 @@ export function adultSourceProfile(profile = {}) {
 export async function sharedDecisionCompatibility(profile) {
     const inputs = {
         advertising: [ profile.url_pattern_matcher, profile.promotion_lists ],
+        affiliate_publisher: [ profile.url_pattern_matcher, profile.promotion_lists ],
         cross_site_tracking: [ profile.tracking_lists ],
         affiliate_link: [],
         // Routine ad-list updates use expiry, not platform-specific compilation.

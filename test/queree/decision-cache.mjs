@@ -281,6 +281,19 @@ assert.equal(
 assert.equal(errors.length, 1);
 
 const sharedStorage = new MemoryStorage();
+const affiliateCache = createDecisionCache(new MemoryStorage(), { now: () => time });
+await affiliateCache.put([ {
+    url: 'https://affiliate.example/article', verdict: 'exclude', observed_at: new Date(time).toISOString(),
+    checks_complete: true, shopping_signals: false, reasons: [ { kind: 'affiliate_publisher' } ],
+} ], fingerprint);
+const affiliateObservation = await affiliateCache.getObservation('https://affiliate.example/article', fingerprint);
+assert.deepEqual(affiliateObservation.reasons, [ { kind: 'affiliate_publisher' } ]);
+assert.equal(needsCharacteristicChecks(affiliateObservation, {
+    excludeAdvertisingSignals: false, excludeCrossSiteTracking: false, excludeShoppingSignals: false,
+}), false);
+assert.equal(needsCharacteristicChecks({ ...affiliateObservation, checks_complete: false }, {
+    excludeAdvertisingSignals: false, excludeCrossSiteTracking: true, excludeShoppingSignals: false,
+}), true, 'Turning Advertising off still completes enabled Tracking checks');
 const sharedCache = createDecisionCache(sharedStorage, { now: () => time });
 await sharedCache.put([{
     url:'https://example.net/#/one', verdict:'exclude',

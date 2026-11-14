@@ -1018,6 +1018,7 @@ const exclusionLabel = vm.runInNewContext(source.slice(
 for ( const [ kind, expected ] of [
     [ 'advertising', 'Advertising' ], [ 'search_advertising', 'Ad result' ],
     [ 'affiliate_link', 'Affiliate links' ],
+    [ 'affiliate_publisher', 'Listed affiliate publisher' ],
     [ 'cross_site_tracking', 'Cross-site tracking' ],
     [ 'malware', 'Malware' ],
     [ 'commercial_store', 'Shopping' ], [ 'adult_domain', 'Adult content' ],
