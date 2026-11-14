@@ -1520,7 +1520,26 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
     ] ) {
         await webdriverRequest(endpoint, `/session/${session}/window/rect`, { width, height: 900 });
         const visitsStart = paginationVisits.length;
-        await navigate(endpoint, session, `${origin}/search-pagination?q=notebook-${layout}&engine=${engine}`);
+        const searchURL = `${origin}/search-pagination?q=notebook-${layout}&engine=${engine}`;
+        await navigate(endpoint, session, searchURL);
+        await waitForValue(endpoint, session, stateScript, state => state.frames === 1);
+        const sourceWindow = await webdriverRequest(endpoint, `/session/${session}/window`);
+        const aside = await webdriverRequest(endpoint, `/session/${session}/window/new`, { type: 'tab' });
+        let background;
+        try {
+            await webdriverRequest(endpoint, `/session/${session}/window`, { handle: aside.handle });
+            await navigate(endpoint, session, `${extensionURL}/queree.html`);
+            const readBackground = `return browser.tabs.query({}).then(tabs => {
+                const tab = tabs.find(tab => tab.url === ${JSON.stringify(searchURL)});
+                return browser.tabs.executeScript(tab.id, {code:${JSON.stringify(`(() => { ${stateScript} })()`)}});
+            }).then(([state]) => state);`;
+            background = await waitForValue(endpoint, session, readBackground, state =>
+                state.visible === false && state.good === 10 && state.frames === 0 &&
+                state.status === '3 excluded, 1 unresolved' && state.button === 'More results', 30000);
+        } finally {
+            await fetch(`${endpoint}/session/${session}/window`, { method: 'DELETE' });
+            await webdriverRequest(endpoint, `/session/${session}/window`, { handle: sourceWindow });
+        }
         const first = await waitForValue(endpoint, session, stateScript,
             state => state.good === 10 && state.status === '3 excluded, 1 unresolved' && state.frames === 0 && state.button === 'More results', 30000);
         const visited = paginationVisits.slice(visitsStart).filter(page => page.engine.toLowerCase() === engine).map(page => page.index);
@@ -1547,6 +1566,16 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
             throw Error(`Result appearance changed: ${JSON.stringify(appearance)}`);
         }
         if ( JSON.stringify(visited) !== '[0,1,2]' ) { throw Error(`Wrong automatic paging: ${JSON.stringify(visited)}`); }
+        await execute(endpoint, session, `window.quereeFixtureRestored = false;
+            addEventListener('pageshow', event => { window.quereeFixtureRestored = event.persisted; });`);
+        await navigate(endpoint, session, `${origin}/clean`);
+        await webdriverRequest(endpoint, `/session/${session}/back`, {});
+        const restored = await waitForValue(endpoint, session, stateScript, state =>
+            state.good === 10 && state.frames === 0 && state.status === first.status && state.button === first.button);
+        if ( await execute(endpoint, session, 'return window.quereeFixtureRestored') !== true ||
+            JSON.parse(restored.paging).complete !== true || paginationVisits.length !== visitsStart + visited.length ) {
+            throw Error(`Back restarted a finished search: ${JSON.stringify(restored)}`);
+        }
         const title = `return document.querySelector('#queree-results-control strong').textContent;`;
         const point = await execute(endpoint, session, `
             const rect = document.querySelector('#queree-results-control strong').getBoundingClientRect();
@@ -1570,7 +1599,7 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
         const more = await waitForValue(endpoint, session, stateScript,
             state => state.good === 20 && state.status === '4 excluded, 1 unresolved' && state.frames === 0 &&
                 state.hidden === false && state.button === 'No more results', 30000);
-        results.push({engine,layout,first,appearance,debugGesture:true,stopped,more});
+        results.push({engine,layout,background,first,restored,appearance,debugGesture:true,stopped,more});
     }
     const news = [];
     for ( const [ layout, width ] of [ [ 'desktop', 1100 ], [ 'mobile', 420 ] ] ) {

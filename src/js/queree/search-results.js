@@ -561,7 +561,7 @@
 
     async function maybeLoadMore() {
         restorePagination();
-        if ( enabled === false || document.hidden || paginationAuto === false || paginationComplete ||
+        if ( enabled === false || paginationAuto === false || paginationComplete ||
             recorded.size === 0 ) { renderPagination(); return; }
         const counts = resultCounts();
         if ( counts.retained >= paginationTarget ) {

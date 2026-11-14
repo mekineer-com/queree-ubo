@@ -1632,6 +1632,34 @@ for ( const previouslyEnabled of [ false, true ] ) {
 }
 console.log('Passed: Back applies settings changed while the page was cached, including re-enabling');
 {
+    const f = resultPresentationFixture({ names: Array.from({ length: 37 }, (_, i) => `finished-${i}`) });
+    const settings = { enabled: true, personalCategories: [], sourceControls: {},
+        requireSingleDomain: false, excludeAdvertisingSignals: true,
+        excludeCrossSiteTracking: true, excludeShoppingSignals: true };
+    f.onMessage({ ...settings, what: 'quereeSettingsChanged' });
+    const pending = f.scan();
+    await new Promise(resolve => setImmediate(resolve));
+    const decisions = f.items.map((item, i) => ({ id: item.id,
+        verdict: i < 20 ? 'exclude' : i < 35 ? 'candidate' : 'unresolved',
+        checks_complete: i < 35, shopping_signals: false,
+        reasons: i < 20 ? [ { kind: 'advertising' } ] : [],
+    }));
+    f.replies[0].resolve(decisions);
+    await pending;
+    f.context.paginationComplete = true;
+    f.context.backgroundSettings = { ...settings,
+        mobileInspection: { revision: 1, mobile: true, tabsReady: true, ready: true } };
+    await f.onPageShow({ persisted: true });
+    await f.scan();
+    assert.equal(f.replies.length, 1, 'Back must not request new inspections for finished or unresolved results');
+    assert.equal(f.context.recorded.size, 37);
+    assert.equal(f.context.paginationComplete, true, 'Restoring unchanged settings must not reopen the cycle');
+    for ( const [ i, item ] of f.items.entries() ) {
+        assert.equal(f.context.recorded.get(item.url), decisions[i], 'Back reuses the same observation');
+    }
+}
+console.log('Passed: Back retains twenty excluded, fifteen shown and two unresolved without new inspection requests');
+{
     const f = resultPresentationFixture({ names: [ 'tracked-back' ] });
     const { context } = f;
     const item = f.items[0];

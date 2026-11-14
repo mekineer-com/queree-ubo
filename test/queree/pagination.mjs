@@ -1393,7 +1393,7 @@ test('Restoration rejects a different query, offset, filter or a saved frontier 
     }
 });
 
-test('Visibility pauses future page loads, resumes on return, and removes its listener on shutdown', async () => {
+test('Background searches keep loading; tab returns do not duplicate work and shutdown cleans listeners', async () => {
     const f = readyToPage();
     lifecycle(f);
     const listeners = new Map();
@@ -1417,21 +1417,21 @@ test('Visibility pauses future page loads, resumes on return, and removes its li
     vm.runInNewContext(source.slice(from, to), f.state);
     const emit = () => Promise.all(Array.from(listeners.get('visibilitychange'), listener => listener()));
     f.state.document.hidden = true;
-    await emit();
-    assert.equal(f.frames.length, 0);
+    const loading = emit();
+    assert.equal(f.frames.length, 1, 'A hidden search must keep fetching toward its target');
     assert.equal(f.state.paginationAuto, true, 'Hiding the source is not an explicit Stop');
     f.state.running = true;
     await emit();
     assert.equal(f.state.running, true, 'Visibility does not cancel ongoing website inspections');
     f.state.running = false;
     f.state.document.hidden = false;
-    const resumed = emit();
-    assert.equal(f.frames.length, 1, 'Returning to the source resumes the pending page automatically');
+    await emit();
+    assert.equal(f.frames.length, 1, 'Returning must join the existing load, not start another');
     f.state.document.hidden = true;
     await emit();
-    assert.notEqual(f.frames[0].parentElement, null, 'Hiding pauses future fetches, not the in-flight frame');
+    assert.notEqual(f.frames[0].parentElement, null, 'Switching away does not cancel the in-flight page');
     shutdown();
-    await resumed;
+    await loading;
     assert.equal(f.frames[0].parentElement, null);
     assert.equal(f.timers.size, 0);
     assert.equal(listeners.get('visibilitychange').size, 0, 'Shutdown removes both visibility handlers');
