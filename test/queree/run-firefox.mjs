@@ -2010,6 +2010,9 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         const sharedExclusions = await checkSharedExclusions(endpoint, session, extensionURL, origin);
         console.log(JSON.stringify({ passed: true, sharedExclusions }, null, 2));
     } else if ( shoppingOnly ) {
+        const trackingEnabled = await execute(endpoint, session, `
+            return document.querySelector('[data-setting-name="quereeExcludeCrossSiteTracking"]')?.checked;
+        `);
         const defaultEnabled = await execute(endpoint, session, `
             return document.querySelector('[data-setting-name="quereeExcludeShoppingSignals"]')?.checked;
         `);
@@ -2027,7 +2030,7 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
             state.status.endsWith(', 0 unresolved') && JSON.stringify(state.hidden) === JSON.stringify(hidden);
         const checked = await waitForValue(endpoint, session, stateScript, state =>
             settled(state, ['software', 'offer', 'sponsored', 'ad']), 100000);
-        const expectedVisits = JSON.stringify(Object.fromEntries(shoppingVisits));
+        const expectedVisits = Object.fromEntries(shoppingVisits);
         await configureAside(endpoint, session, extensionURL, {
             settings: { quereeExcludeShoppingSignals: false },
         });
@@ -2037,7 +2040,15 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
             settings: { quereeExcludeAdvertisingSignals: false },
         });
         const bothOff = await waitForValue(endpoint, session, stateScript, state =>
-            settled(state, []));
+            settled(state, []), inspectionTimeout + inspectionCleanupAllowance);
+        // The ad check stopped early while enabled. Turning it off can require
+        // one fresh inspection for tracking, not an instant cache-only redraw.
+        if ( trackingEnabled ) { expectedVisits['/shopping/ad'] += 1; }
+        if ( JSON.stringify(Object.fromEntries(shoppingVisits)) !== JSON.stringify(expectedVisits) ) {
+            throw new Error(`Only the incomplete ad observation may be rechecked: ${JSON.stringify({
+                expected: expectedVisits, actual: Object.fromEntries(shoppingVisits),
+            })}`);
+        }
         await configureAside(endpoint, session, extensionURL, {
             settings: { quereeExcludeShoppingSignals: true, quereeExcludeAdvertisingSignals: true },
         });
@@ -2046,8 +2057,8 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         await navigate(endpoint, session, `${origin}/search-shopping?cached=1`);
         const cached = await waitForValue(endpoint, session, stateScript, state =>
             JSON.stringify(state) === JSON.stringify(checked), 10000);
-        if ( JSON.stringify(Object.fromEntries(shoppingVisits)) !== expectedVisits ) {
-            throw new Error('Setting changes or cache reuse repeated page inspections');
+        if ( JSON.stringify(Object.fromEntries(shoppingVisits)) !== JSON.stringify(expectedVisits) ) {
+            throw new Error('Completed checks must be reused without further page inspections');
         }
         for ( let attempt = 0; contributionRequests.length < 4 && attempt < 50; attempt++ ) {
             await sleep(100);
@@ -2066,7 +2077,7 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
             throw new Error(`Shopping inspection cleanup failed: ${JSON.stringify(cleanup)}`);
         }
         console.log(JSON.stringify({ passed: true, shopping: {
-            checked, unchecked, bothOff, cached, visits: Object.fromEntries(shoppingVisits), cleanup,
+            trackingEnabled, checked, unchecked, bothOff, cached, visits: Object.fromEntries(shoppingVisits), cleanup,
         } }));
     } else if ( historyNavigationOnly ) {
         navigationVisits.clear();
