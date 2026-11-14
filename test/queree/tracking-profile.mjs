@@ -32,8 +32,7 @@ function compile(raw) {
     compiler.start(writer);
     for ( const line of raw.split('\n') ) {
         parser.parse(line);
-        assert.equal(parser.hasError(), false, line);
-        assert.equal(compiler.compile(parser, writer), true, line);
+        if ( parser.isFilter() && parser.hasError() === false ) { compiler.compile(parser, writer); }
     }
     compiler.finish(writer);
     parser.finish();
@@ -134,14 +133,15 @@ const context = {
     µb: { pslAssetKey: 'psl', compileFilters: compile },
     loadPolicyFrame: async (target, details) => {
         assert.equal(target, frame);
-        assert.equal(details.compiledLists.length, 1);
-        assert.equal(details.compiledLists[0].includes('@@'), false, 'No advertising exceptions imported');
+        assert.equal(details.compiledLists.length, trackingSource.patterns.length);
+        assert.equal(details.compiledLists.some(list => list.includes('@@')), false, 'No advertising exceptions imported');
         loads += 1;
+        return { filterCount: details.compiledLists.length };
     },
     policyCommand: (command, id) => { assert.equal(id, 'quereeTrackingEngine'); return command; },
     policyFrame: () => frame,
     waitForPolicyEngine: async () => frame,
-    trackingAssetKey, trackingRules, trackingSource,
+    trackingAssetKey, trackingRules, trackingSource, CompiledListReader,
     location: { origin: 'moz-extension://fixture' },
 };
 const source = read('src/js/queree/tracking-profile.js').replace(/^import[\s\S]*?;\n/gm, '').replace(/^export /gm, '');
@@ -196,4 +196,66 @@ context.assets.get = async key => {
 await api.loadTrackingEngine();
 assert.equal(reads, 2, 'First-download cache writes are reread without rejecting the inspection');
 assert.equal(loads, 6);
+
+const ordinaryGet = get;
+const ordinaryLoad = context.loadPolicyFrame;
+api.resetTrackingEngine();
+const invalid = JSON.parse(sample);
+invalid.patterns.reddit_ads.filters = [ '! Only a comment' ];
+context.assets.get = async () => ({ content: JSON.stringify(invalid) });
+await assert.rejects(api.loadTrackingEngine(), /no usable rules: reddit_ads/,
+    'One empty product cannot hide behind the other valid products');
+assert.throws(() => api.matchTrackingRequest({}), /not ready/);
+context.assets.get = async () => ({ content: '', error: 'network error' });
+await assert.rejects(api.loadTrackingEngine(), /network error/);
+context.assets.get = ordinaryGet;
+context.loadPolicyFrame = async () => ({ filterCount: 0 });
+await assert.rejects(api.loadTrackingEngine(), /profile has no usable rules/);
+context.loadPolicyFrame = ordinaryLoad;
+
+const metadata = context.assets.metadata;
+let metadataReads = 0;
+context.assets.metadata = async () => {
+    if ( ++metadataReads === 2 ) { api.resetTrackingEngine(); }
+    return metadata();
+};
+await assert.rejects(api.loadTrackingEngine(), /changed while loading/,
+    'A reset during the final version read cannot publish a stale ready frame');
+assert.throws(() => api.matchTrackingRequest({}), /not ready/);
+context.assets.metadata = metadata;
+
+let gatedReads = 0;
+context.assets.get = async () => { gatedReads += 1; return ordinaryGet(trackingAssetKey); };
+assetObserver('before-asset-cache-write', { assetKey: trackingAssetKey, content: sample });
+const gated = api.loadTrackingEngine();
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(gatedReads, 0, 'A pending write cannot pair newer metadata with older cached rules');
+writeTime += 1;
+assetObserver('after-asset-updated', { assetKey: trackingAssetKey });
+assetObserver('after-asset-cache-write', { assetKey: trackingAssetKey });
+await gated;
+assert.ok(gatedReads > 0);
+
+const registry = { [trackingAssetKey]: { writeTime: 10 } };
+const cached = new Map([[ `cache/${trackingAssetKey}`, sample ]]);
+const assetsSource = read('src/js/assets.js');
+const start = assetsSource.indexOf('async function assetCacheWrite(');
+const end = assetsSource.indexOf('async function assetCacheRemove(', start);
+const writeCache = runInNewContext(assetsSource.slice(start, end) + ';assetCacheWrite', {
+    getAssetCacheRegistry: async () => registry,
+    cacheStorage: { set: async bin => { for ( const [ key, value ] of Object.entries(bin) ) { cached.set(key, value); } return true; } },
+    saveAssetCacheRegistry() {}, fireNotification: assetObserver,
+});
+await assert.rejects(writeCache(trackingAssetKey, JSON.stringify(invalid), { requirePersistence: true }), /no usable rules/);
+assert.equal(cached.get(`cache/${trackingAssetKey}`), sample, 'A bad update preserves the last-good body');
+assert.equal(registry[trackingAssetKey].writeTime, 10, 'A bad update preserves the last-good metadata');
+await assert.rejects(writeCache(trackingAssetKey, '{', { requirePersistence: true }), SyntaxError);
+api.resetTrackingEngine();
+await api.loadTrackingEngine();
+assert.equal(api.matchTrackingRequest({}).what, 'matchRequest', 'Rejected updates release their write gate');
+if ( process.argv[2] !== undefined ) {
+    context.assets.get = async () => ({ content: readFileSync(process.argv[2], 'utf8') });
+    api.resetTrackingEngine();
+    await api.loadTrackingEngine();
+}
 console.log('Passed: native tracking rules, request controls, selection and isolated profile lifecycle');

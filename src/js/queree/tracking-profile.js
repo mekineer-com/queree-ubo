@@ -2,6 +2,7 @@
 
 import { loadPolicyFrame, policyCommand, policyFrame, waitForPolicyEngine } from './policy-frame.js';
 import { trackingAssetKey, trackingRules, trackingSource } from './tracking-sources.js';
+import { CompiledListReader } from '../static-filtering-io.js';
 import assets from '../assets.js';
 import publicSuffixList from '../../lib/publicsuffixlist/publicsuffixlist.js';
 import µb from '../background.js';
@@ -13,10 +14,38 @@ let readyFrame;
 let generation = 0;
 let version;
 let sourceEpoch = 0;
+let writes;
+
+function compileTrackingRules(content) {
+    const lists = [];
+    trackingRules(content, (key, filters) => {
+        const compiled = µb.compileFilters(filters.join('\n'), {
+            assetKey: trackingAssetKey, trustedSource: false,
+        });
+        const reader = new CompiledListReader(compiled);
+        if ( !reader.blocks.get('NETWORK_FILTERS:GOOD')?.trim() ) {
+            throw new Error(`Quer.ee tracking product has no usable rules: ${key}`);
+        }
+        lists.push(compiled);
+    });
+    return lists;
+}
 
 // Metadata can advance before the downloaded data finishes writing.
 assets.addObserver((topic, details) => {
-    if ( topic === 'after-asset-updated' && details.assetKey === trackingAssetKey ) {
+    if ( details.assetKey !== trackingAssetKey ) { return; }
+    if ( topic === 'before-asset-cache-write' ) {
+        writes ??= { ...Promise.withResolvers(), count: 0 };
+        writes.count += 1;
+        compileTrackingRules(details.content);
+    } else if ( topic === 'after-asset-cache-write' ) {
+        writes.count -= 1;
+        if ( writes.count === 0 ) {
+            writes.resolve();
+            writes = undefined;
+        }
+    }
+    if ( topic === 'after-asset-updated' ) {
         sourceEpoch += 1;
     }
 });
@@ -53,18 +82,25 @@ export function loadTrackingEngine() {
         await initialize();
         const frame = await waitForPolicyEngine(frameId);
         let before;
+        let after;
         do {
+            if ( writes !== undefined ) { await writes.promise; }
             before = await sourceVersion();
             const details = await assets.get(trackingAssetKey);
-            const rules = trackingRules(details.content);
-            const compiled = µb.compileFilters(rules, { assetKey: trackingAssetKey, trustedSource: false });
+            if ( details.content === '' || details.content === undefined ) {
+                throw new Error(details.error || 'Quer.ee tracking data is unavailable');
+            }
+            const compiledLists = compileTrackingRules(details.content);
             if ( current !== generation ) { throw new Error('Quer.ee tracking profile changed while loading'); }
-            await loadPolicyFrame(frame, {
-                compiledLists: [ compiled ], pslSelfie: publicSuffixList.toSelfie(),
+            const result = await loadPolicyFrame(frame, {
+                compiledLists, pslSelfie: publicSuffixList.toSelfie(),
             });
+            if ( !(result.filterCount > 0) ) { throw new Error('Quer.ee tracking profile has no usable rules'); }
             if ( current !== generation ) { throw new Error('Quer.ee tracking profile changed while loading'); }
             // A first download writes the cache too; reread it, rather than fail.
-        } while ( before !== await sourceVersion() );
+            after = await sourceVersion();
+            if ( current !== generation ) { throw new Error('Quer.ee tracking profile changed while loading'); }
+        } while ( writes !== undefined || before !== after );
         readyFrame = frame;
         version = before;
         return frame;

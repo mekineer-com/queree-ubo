@@ -756,10 +756,10 @@ async function assetCacheWrite(assetKey, content, options = {}) {
     const entry = cacheDict[assetKey] || {};
     const previousEntry = cacheDict[assetKey] && { ...entry };
     const updating = options.requirePersistence === true;
-    if ( updating ) {
-        fireNotification('before-asset-cache-write', { assetKey });
-    }
     try {
+        if ( updating ) {
+            await fireNotification('before-asset-cache-write', { assetKey, content });
+        }
         entry.writeTime = entry.readTime = Date.now();
         entry.resourceTime = resourceTime || 0;
         if ( typeof url === 'string' ) {

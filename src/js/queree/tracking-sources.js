@@ -27,7 +27,7 @@ export const trackingSource = {
     ],
 };
 
-export function trackingRules(content) {
+export function trackingRules(content, validate) {
     const data = JSON.parse(content);
     const rules = new Set();
     for ( const key of trackingSource.patterns ) {
@@ -36,6 +36,7 @@ export function trackingRules(content) {
             filters.some(rule => typeof rule !== 'string' || rule.trim() === '' || /[\r\n]/.test(rule)) ) {
             throw new Error(`Quer.ee tracking rules are missing or invalid: ${key}`);
         }
+        if ( validate !== undefined ) { validate(key, filters); }
         for ( const rule of filters ) { rules.add(rule); }
     }
     return Array.from(rules).join('\n');
