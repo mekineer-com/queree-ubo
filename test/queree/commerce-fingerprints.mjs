@@ -170,6 +170,7 @@ for ( const [ name, observations ] of [
     [ 'Shopify', { scriptSrcs: [ 'https://cdn.shopify.com/storefront.js' ] } ],
     [ 'Shopify', { scriptContents: [ 'var shopifyTag = true;' ] } ],
     [ 'Shopify', { headers: { 'x-shopify-stage': 'production' } } ],
+    [ 'Shopify', { jsGlobals: { Shopify: 'defined', ShopifyAnalytics: 'defined' } } ],
     [ 'BigCommerce', { jsGlobals: { bigcommerce_config: 'defined' } } ],
     [ 'WooCommerce', { metas: { generator: 'WordPress 6.8' }, jsGlobals: { woocommerce_params: 'defined' } } ],
     [ '1C-Bitrix', { headers: { 'x-powered-cms': 'Bitrix Site Manager' } } ],
@@ -180,10 +181,12 @@ for ( const [ name, observations ] of [
 }
 assert.deepEqual(namesFor({ scriptSrcs: [ 'https://personal.example/shopifyTag.js' ] }), []);
 assert.deepEqual(namesFor({ requestHosts: [ 'store.myshopify.com' ] }), []);
+assert.equal(namesFor({ jsGlobals: { Shopify: 'defined' } }).includes('Shopify'), false,
+    'The namespace alone is below the maintained confidence threshold');
 // Known weak upstream rules remain data, not per-product exceptions.
 assert.ok(namesFor({ finalUrl: 'https://personal.example/wcs/article' }).includes('HCL Commerce'));
 assert.ok(namesFor({ jsGlobals: { amzn: 'defined' } }).includes('Amazon Webstore'));
-console.log('Passed: 13 brand mentions rejected; 8 genuine software controls recognized; source text, URLs and XHR hosts stay distinct');
+console.log('Passed: 13 brand mentions rejected; 9 genuine software controls recognized; source text, URLs and XHR hosts stay distinct');
 
 let detections = [];
 const state = { url, sponsoredLinks: [], shoppingEvidence: {} };

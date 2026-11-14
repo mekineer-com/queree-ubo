@@ -638,7 +638,7 @@ const server = createServer((request, response) => {
     if ( request.url === '/store-global' ) {
         response.end(page(`
             <p>$10.00</p><button class="add-to-cart">Add to cart</button>
-            <script>window.Shopify = { shop: 'fixture' };</script>
+            <script>window.Shopify = { shop: 'fixture' }; window.ShopifyAnalytics = {};</script>
         `));
         return;
     }

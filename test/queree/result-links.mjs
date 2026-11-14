@@ -4813,7 +4813,7 @@ for ( const hostname of [
     'wordpress.com',
 ] ) {
     assert.deepEqual(
-        listedDomainReasons(
+        listedSourceDomainReasons(
             `https://${hostname}/example`,
             domainIndexData.categories.public_interest_organization,
             'source_category'
@@ -4823,7 +4823,7 @@ for ( const hostname of [
     );
 }
 assert.equal(
-    listedDomainReasons(
+    listedSourceDomainReasons(
         'https://boorowamuseum.wordpress.com/example',
         domainIndexData.categories.public_interest_organization,
         'source_category'
@@ -4877,7 +4877,7 @@ console.log('Passed: upstream commerce fingerprints require concrete artifacts')
 assert.match(commerceProbe, /a\[href\]\[rel~="sponsored"\]/);
 console.log('Passed: declared sponsored links are page-level affiliate evidence');
 
-const commercialDomains = url => listedDomainReasons(
+const commercialDomains = url => listedSourceDomainReasons(
     url,
     domainIndexData.categories.shopping_domain,
     'commercial_store'
