@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createMobileInspectionTabs } from '../../src/js/queree/mobile-inspection-tabs.js';
 import { mock } from 'node:test';
+import { readFileSync } from 'node:fs';
 import { setImmediate } from 'node:timers';
 import vm from 'node:vm';
 
@@ -481,3 +482,21 @@ try {
 } finally {
     mock.timers.reset();
 }
+
+{
+    const script = readFileSync(new URL('../../src/js/queree/inspection-navigation.js', import.meta.url), 'utf8');
+    const html = readFileSync(new URL('../../src/queree-inspection.html', import.meta.url), 'utf8');
+    assert.ok(html.includes('src="js/queree/inspection-navigation.js"'));
+    for ( const target of [null, 'https://fixture.example/post?a=b%26c#part', 'http://fixture.example/',
+        'javascript:alert(1)', 'intent://fixture.example/'] ) {
+        const visited = [];
+        vm.runInNewContext(script, {
+            URLSearchParams,
+            window: { location: { search: target === null ? '' : '?url=' + encodeURIComponent(target),
+                replace: url => visited.push(url) } },
+        });
+        assert.deepEqual(visited, target !== null && /^https?:\/\//.test(target) ? [target] : [],
+            'Waiting-page navigation preserves web addresses and rejects non-web destinations');
+    }
+}
+console.log('Passed: waiting-page navigation preserves web addresses and rejects non-web destinations');
