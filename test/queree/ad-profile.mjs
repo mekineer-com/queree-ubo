@@ -1,5 +1,4 @@
 import * as sfp from '../../src/js/static-filtering-parser.js';
-import { trackingAssetKey } from '../../src/js/queree/tracking-sources.js';
 
 import { CompiledListReader, CompiledListWriter } from '../../src/js/static-filtering-io.js';
 import {
@@ -21,6 +20,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { setImmediate } from 'node:timers';
 import staticNetFilteringEngine from '../../src/js/static-net-filtering.js';
+import { trackingAssetKey } from '../../src/js/queree/tracking-sources.js';
 
 const read = path => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
 const controller = read('src/js/queree/controller.js');
@@ -521,6 +521,139 @@ function deferred() {
     const promise = new Promise(done => { resolve = done; });
     return { promise, resolve };
 }
+
+function subscriptionFixture(enabled = true) {
+    const registry = { [popupAdsAssetKey]: structuredClone(popupAdsAsset) };
+    const contents = new Map();
+    const settingsSaved = [];
+    const fetches = [];
+    const state = {
+        userFiltersPath: 'user-filters',
+        userSettings: { importedLists: [], quereeEnabled: enabled },
+        selectedFilterLists: [], availableFilterLists: {},
+        badLists: new Map([ [ 'initialized', false ] ]),
+        quereeFilterLists: new Set(maintainedLists),
+        compiledFormatChanged: false,
+        readyToFilter: true,
+        systemSettings: productionCompiler.systemSettings,
+        saveUserSettings() { settingsSaved.push(Array.from(this.userSettings.importedLists)); },
+        isTrustedList: () => false,
+        compileFilters: productionCompiler.compileFilters.bind(productionCompiler),
+    };
+    const io = {
+        metadata: async () => structuredClone(registry),
+        isUpdating: () => false,
+        fromCache: async key => contents.get(key) || '',
+        toCache: (key, value) => contents.set(key, value),
+        remove: key => contents.delete(key),
+        extractMetadataFromList: () => ({}),
+        fetchFilterList: async url => {
+            fetches.push(url);
+            return url === assets[popupAdsAssetKey]
+                ? { content: '||popup.example^' }
+                : { content: '', error: 'offline' };
+        },
+    };
+    const nativeAssets = read('src/js/assets.js');
+    runInNewContext(
+        between(nativeAssets, 'function registerAssetSource(', 'const saveAssetSourceRegistry =') +
+        'Object.assign(assets, { registerAssetSource, unregisterAssetSource });' +
+        between(nativeAssets, 'const getContentURLs =', '/******************************************************************************/') +
+        between(nativeAssets, 'assets.get =', '/******************************************************************************/') +
+        between(storage, 'µb.saveSelectedFilterLists =', 'µb.saveUserFilters =') +
+        between(storage, 'µb.loadBadLists =', '/******************************************************************************/') +
+        between(storage, 'µb.getCompiledFilterList =', 'µb.compileFilters ='), {
+            Object, µb: state, io, assets: io,
+            popupAdsAsset, popupAdsAssetKey, preserveAdProfileFallbacks,
+            assetSourceRegistry: registry,
+            reIsExternalPath: /^(?:[a-z-]+):\/\//,
+            getAssetSourceRegistry: async () => registry,
+            assetCacheRead: async key => ({ content: contents.get(key) || '' }),
+            assetCacheRemove: key => contents.delete(key),
+            ubolog() {}, i18n$: () => 'User filters',
+            vAPI: { storage: { get: async () => ({}), set: async () => {} } },
+        }
+    );
+    const getLists = runInNewContext(between(read('src/js/messaging.js'),
+        'const prepListEntries =', '// My filters') + ';getLists', {
+        µb: state, io,
+        cosmeticFilteringEngine: { getFilterCount: () => 0 },
+        staticNetFilteringEngine: { getFilterCount: () => 0 },
+    });
+    return { state, io, registry, contents, settingsSaved, fetches, getLists };
+}
+
+for ( const removal of [ false, true ] ) {
+    const f = subscriptionFixture();
+    const ordinaryURL = 'https://imported.example/ordinary.txt';
+    if ( removal ) {
+        f.state.applyFilterListSelection({ toImport: ordinaryURL });
+        f.state.availableFilterLists = await f.state.getAvailableLists();
+    }
+    const started = deferred();
+    const release = deferred();
+    const metadata = f.io.metadata;
+    let reads = 0;
+    f.io.metadata = async () => {
+        const snapshot = await metadata();
+        if ( reads++ === 0 ) {
+            started.resolve();
+            await release.promise;
+        }
+        return snapshot;
+    };
+    let reply;
+    const pending = f.getLists(value => { reply = value; });
+    await started.promise;
+    f.state.applyFilterListSelection(removal
+        ? { toRemove: [ ordinaryURL ] }
+        : { toImport: ordinaryURL, merge: true });
+    const saves = f.settingsSaved.length;
+    release.resolve();
+    await pending;
+    assert.equal(f.settingsSaved.length, saves, 'A stale dashboard read cannot rewrite the newer subscription choice');
+    assert.deepEqual(Array.from(f.state.userSettings.importedLists), removal ? [] : [ ordinaryURL ]);
+    assert.deepEqual(Array.from(f.state.selectedFilterLists), removal ? [] : [ ordinaryURL ]);
+    assert.equal(reply.available[ordinaryURL] !== undefined, !removal,
+        'The actual dashboard caller returns the current import/removal, not its old metadata snapshot');
+    assert.equal(f.registry[ordinaryURL] !== undefined, !removal);
+}
+console.log('Passed: overlapping native dashboard reads preserve new imports and removals');
+
+for ( const enabled of [ false, true ] ) {
+    const f = subscriptionFixture(enabled);
+    const ordinaryURL = 'https://imported.example/ordinary.txt';
+    f.state.availableFilterLists = await f.state.getAvailableLists();
+    f.state.applyFilterListSelection({ toImport: `${popupAdsAssetKey}\n${ordinaryURL}`, merge: true });
+    f.state.availableFilterLists = await f.state.getAvailableLists();
+    assert.equal(f.registry[popupAdsAssetKey].submitter, 'user');
+    for ( const key of [ popupAdsAssetKey, ordinaryURL ] ) {
+        f.contents.set(key, 'raw');
+        f.contents.set(`compiled/${key}`, `${productionCompiler.systemSettings.compiledMagic}\nOLD`);
+    }
+    f.state.applyFilterListSelection({ toRemove: [ popupAdsAssetKey, ordinaryURL ] });
+    await f.getLists(reply => { f.state.availableFilterLists = reply.available; });
+    assert.deepEqual(Array.from(f.state.userSettings.importedLists), []);
+    assert.deepEqual(Array.from(f.state.selectedFilterLists), []);
+    assert.equal(f.registry[ordinaryURL], undefined, 'An ordinary removed subscription is still unregistered');
+    assert.equal(f.contents.has(ordinaryURL), false);
+    assert.equal(f.contents.has(`compiled/${ordinaryURL}`), false);
+    for ( const key of [ popupAdsAssetKey, `compiled/${popupAdsAssetKey}` ] ) {
+        assert.equal(f.contents.has(key), enabled, 'Removal retains caches only while Quer.ee needs them');
+    }
+    assert.equal(f.registry[popupAdsAssetKey]?.submitter, 'queree',
+        'Removing the custom subscription restores the required Quer.ee source');
+    assert.equal(f.state.availableFilterLists[popupAdsAssetKey].off, true,
+        'Keeping the required source does not select it for ordinary browsing');
+    assert.deepEqual(Array.from(f.registry[popupAdsAssetKey].contentURL), popupAdsAsset.contentURL);
+    await initializeAdProfileAssets(f.state, f.io);
+    // Force a cold read after ordinary removal, with every remote fetch failing.
+    f.contents.clear();
+    const compiled = await f.state.getCompiledFilterList(popupAdsAssetKey, { favorLocal: true });
+    assert.ok(compiled.content.includes('#block-start-NETWORK_FILTERS:GOOD'));
+    assert.deepEqual(f.fetches, [ assets[popupAdsAssetKey] ], 'The packaged fallback works without a restart or network');
+}
+console.log('Passed: actual subscription removal restores the required popup source and preserves ordinary removal');
 
 const registration = deferred();
 const registrationStarted = deferred();

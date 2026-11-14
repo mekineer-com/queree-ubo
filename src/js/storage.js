@@ -32,6 +32,11 @@ import {
     permanentSwitches,
     permanentURLFiltering,
 } from './filtering-engines.js';
+import {
+    popupAdsAsset,
+    popupAdsAssetKey,
+    preserveAdProfileFallbacks,
+} from './queree/ad-profile.js';
 import { ubolog, ubologSet } from './console.js';
 
 import cosmeticFilteringEngine from './cosmetic-filtering.js';
@@ -39,7 +44,6 @@ import { getTrustedTokens } from './trusted-tokens.js';
 import { hostnameFromURI } from './uri-utils.js';
 import io from './assets.js';
 import logger from './logger.js';
-import { preserveAdProfileFallbacks } from './queree/ad-profile.js';
 import publicSuffixList from '../lib/publicsuffixlist/publicsuffixlist.js';
 import punycode from '../lib/punycode.js';
 import { redirectEngine } from './redirect-engine.js';
@@ -512,7 +516,10 @@ onBroadcast(msg => {
             if ( pos !== -1 ) {
                 importedLists.splice(pos, 1);
             }
-            this.removeFilterList(assetKey);
+            if ( this.userSettings.quereeEnabled !== true ||
+                this.quereeFilterLists.has(assetKey) === false ) {
+                this.removeFilterList(assetKey);
+            }
         }
     }
 
@@ -761,6 +768,7 @@ onBroadcast(msg => {
     };
 
     // Custom filter lists
+    const importedLists = this.userSettings.importedLists.join('\n');
     const importedListKeys = new Set(
         this.listKeysFromCustomFilterLists(this.userSettings.importedLists)
     );
@@ -787,6 +795,10 @@ onBroadcast(msg => {
         io.metadata(),
         this.loadBadLists(),
     ]);
+    // A subscription may have been imported or removed while metadata loaded.
+    if ( importedLists !== this.userSettings.importedLists.join('\n') ) {
+        return this.getAvailableLists();
+    }
 
     const oldAvailableLists = bin && bin.availableFilterLists || {};
 
@@ -855,6 +867,11 @@ onBroadcast(msg => {
         if ( asset.submitter !== 'user' ) { continue; }
         if ( importedListKeys.has(assetKey) ) { continue; }
         selectedListset.delete(assetKey);
+        if ( assetKey === popupAdsAssetKey ) {
+            Object.assign(asset, popupAdsAsset);
+            io.registerAssetSource(assetKey, popupAdsAsset);
+            continue;
+        }
         delete newAvailableLists[assetKey];
         this.removeFilterList(assetKey);
         io.unregisterAssetSource(assetKey);
