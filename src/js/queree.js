@@ -23,6 +23,7 @@ const contributionDataPermissions = [
 ];
 
 let unavailable = false;
+let contributionRefresh = 0;
 
 function settingsUnavailable() {
     unavailable = true;
@@ -229,11 +230,13 @@ async function setupPersonalCategories() {
 }
 
 async function refreshContribution(message = { what: 'getContributionState' }) {
+    const refresh = ++contributionRefresh;
     let state;
     try {
         state = await vAPI.messaging.send('queree', message);
     } catch {
     }
+    if ( refresh !== contributionRefresh ) { return state; }
     if (
         typeof state?.hasKey !== 'boolean' ||
         typeof state?.consent !== 'boolean' || unavailable
@@ -269,6 +272,11 @@ async function refreshContribution(message = { what: 'getContributionState' }) {
 }
 
 function setupContribution() {
+    browser.storage.onChanged.addListener((changes, area) => {
+        if ( area === 'local' && changes.quereeContributionState !== undefined ) {
+            refreshContribution();
+        }
+    });
     dom.on('#quereeContribute', 'change', async ev => {
         const checked = ev.target.checked;
         if ( checked ) {

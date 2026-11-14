@@ -42,7 +42,6 @@
     let paginationCancel;
     let paginationButton;
     let paginationSource;
-    let paginationInspected = 0;
     let generation = 0;
     let batchSequence = 0;
     let settingsGeneration = 0;
@@ -58,6 +57,7 @@
     let mobileInspection = { mobile: false, ready: false };
     let mobileQ;
     let mobileHelp;
+    let mobileSetupPending = false;
     let backgroundSettingsCopied = false;
     let style;
     let toggle;
@@ -311,7 +311,6 @@
         paginationTarget = 10;
         paginationAuto = true;
         paginationComplete = false;
-        paginationInspected = 0;
         let saved;
         try { saved = JSON.parse(document.documentElement.getAttribute('data-queree-pagination')); } catch { }
         if ( saved?.source !== source || typeof saved.auto !== 'boolean' ||
@@ -328,8 +327,6 @@
     function resultCounts() {
         const retained = new Set();
         const pending = new Set();
-        const inspected = new Set();
-        const unresolved = new Set();
         for ( const heading of document.querySelectorAll(adapter.headingSelector) ) {
             const anchor = resultAnchor(heading);
             if ( anchor === undefined ) { continue; }
@@ -345,15 +342,12 @@
                 continue;
             }
             if ( decision.verdict === 'unresolved' || needsCharacteristicMeasurement(decision) ) {
-                unresolved.add(url.href);
                 continue;
             }
-            inspected.add(url.href);
             if ( hiddenBySettings(decision) ) { continue; }
             retained.add(url.href);
         }
-        return { retained: retained.size, pending: pending.size,
-            inspected: inspected.size, unresolved: unresolved.size };
+        return { retained: retained.size, pending: pending.size };
     }
 
     function loadNextResultPage(url) {
@@ -492,7 +486,6 @@
                     paginationCancel?.();
                 } else {
                     paginationTarget = resultCounts().retained + 10;
-                    paginationInspected = -1;
                     paginationAuto = true;
                     paginationComplete = false;
                     maybeLoadMore();
@@ -520,19 +513,17 @@
         }
         // Refill before the last slow page finishes, without running pages ahead of the queue.
         if ( paginationLoading || counts.pending >= simultaneousInspections ) { renderPagination(); return; }
-        if ( counts.pending === 0 && counts.unresolved !== 0 && counts.inspected <= paginationInspected ) {
-            paginationAuto = false;
+        // Setup pauses are not page failures or an explicit Stop.
+        if ( (mobileInspection.mobile && mobileInspection.tabsReady === false) ||
+            Array.from(recorded.values()).some(decision => decision.reasons?.some(reason =>
+                reason.kind === 'private_window_unsupported' ||
+                (reason.kind === 'private_tab_needed' && mobileInspection.tabsReady !== true))) ) {
             renderPagination();
-            if ( paginationButton !== undefined ) {
-                paginationButton.dataset.problem = 'Next page unavailable. Retry';
-                renderPagination();
-            }
             return;
         }
         const next = paginationNext === undefined ? nextResultPage() : paginationNext;
         if ( next === null ) { renderPagination(); return; }
         paginationLoading = true;
-        paginationInspected = counts.inspected;
         const currentGeneration = generation;
         const currentSearch = paginationSource;
         renderPagination();
@@ -812,6 +803,7 @@
 
     async function prepareMobileInspection(copySettings = true) {
         if ( mobileQ === undefined || mobileQ.disabled ) { return; }
+        mobileSetupPending = false;
         const button = mobileQ;
         const help = mobileHelp;
         const copied = copySettings
@@ -855,6 +847,14 @@
         if ( next.revision <= mobileInspection.revision ) { return; }
         const becameReady = mobileInspection.ready !== true && next.ready === true;
         const tabsBecameReady = mobileInspection.tabsReady !== true && next.tabsReady === true;
+        if ( next.background !== 'unchecked' && next.background !== 'waiting' ) {
+            mobileSetupPending = false;
+        }
+        // Attaching to an existing pool is not a new request to test it.
+        if ( mobileInspection.mobile === true && mobileInspection.tabsReady === false &&
+            tabsBecameReady && next.background === 'unchecked' && mobileQ?.disabled !== true ) {
+            mobileSetupPending = true;
+        }
         mobileInspection = next;
         renderMobileInspection();
         if ( becameReady && mobileHelp ) { mobileHelp.hidden = true; }
@@ -1411,7 +1411,7 @@
     }
 
     function retryMobileInspection() {
-        if ( enabled && document.hidden === false && mobileInspection.tabsReady &&
+        if ( enabled && document.hidden === false && mobileInspection.tabsReady && mobileSetupPending &&
             (mobileInspection.background === 'unchecked' || mobileInspection.background === 'waiting') ) {
             return prepareMobileInspection(false);
         }

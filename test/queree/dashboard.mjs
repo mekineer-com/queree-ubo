@@ -143,6 +143,7 @@ async function dashboard(saved = {}, options = {}) {
     };
     const messages = [];
     const contribution = { hasKey: false, consent: false, ...options.contribution };
+    const storageListeners = new Set();
     const permissionRequests = [];
     const permissionRemovals = [];
     const controls = [
@@ -175,7 +176,7 @@ async function dashboard(saved = {}, options = {}) {
             attr(node, name, value) { node[name] = value; },
             clear(node) { node.children.length = 0; },
         },
-        browser: { permissions: {
+        browser: { storage: { onChanged: { addListener(listener) { storageListeners.add(listener); } } }, permissions: {
             request: async permissions => {
                 permissionRequests.push(permissions);
                 if (options.permissionError) throw new Error('Permission unavailable');
@@ -223,7 +224,12 @@ async function dashboard(saved = {}, options = {}) {
         return node.events.get(type)({ target: node, preventDefault() {} });
     };
     const category = index => get('#quereePersonalList').children[index].parts;
-    return { get, setting, change, fire, category, self, messages, details, controls, permissionRequests, permissionRemovals };
+    const storageChanged = async (changes, area = 'local') => {
+        for (const listener of storageListeners) listener(changes, area);
+        await setImmediate();
+    };
+    return { get, setting, change, fire, category, self, messages, details, controls, permissionRequests, permissionRemovals,
+        contribution, storageChanged };
 }
 
 test('native settings load existing choices without writes and default single-domain off', async () => {
@@ -619,6 +625,44 @@ test('contribution refresh failures use the same unavailable state', async () =>
         } });
         assertUnavailable(ui);
     }
+});
+
+test('Background contribution changes refresh status and consent without changing a typed key', async () => {
+    const ui = await dashboard({}, { contribution: { hasKey: true, consent: true, queued: 2 } });
+    const reads = () => ui.messages.filter(message => message.what === 'getContributionState').length;
+    ui.get('#quereeInvitationKey').value = 'unfinished key';
+    assert.match(ui.get('#quereeContributionStatus').textContent, /2 waiting to send/);
+    await ui.storageChanged({ anotherKey: {} });
+    await ui.storageChanged({ quereeContributionState: {} }, 'sync');
+    assert.equal(reads(), 1, 'Unrelated changes do not fetch contribution state');
+    Object.assign(ui.contribution, { queued: 0, discarded: 1, lastError: 'authentication' });
+    await ui.storageChanged({ quereeContributionState: {} });
+    assert.match(ui.get('#quereeContributionStatus').textContent, /1 discarded.*key was not accepted/);
+    assert.doesNotMatch(ui.get('#quereeContributionStatus').textContent, /waiting to send/);
+    Object.assign(ui.contribution, { consent: false, lastError: '' });
+    await ui.storageChanged({ quereeContributionState: {} });
+    assert.equal(ui.get('#quereeContribute').checked, false, 'Revoked Firefox consent reaches the open pane');
+    assert.equal(ui.get('#quereeInvitationKey').value, 'unfinished key');
+    ui.contribution.hasKey = false;
+    await ui.storageChanged({ quereeContributionState: {} });
+    assert.equal(ui.get('#quereeContribute').disabled, true);
+    assert.equal(ui.get('#quereeRequestKey').hidden, false);
+});
+
+test('A delayed contribution snapshot cannot overwrite a newer background update', async () => {
+    const options = { contribution: { hasKey: true, consent: true, queued: 2 } };
+    const ui = await dashboard({}, options);
+    let resolveOld;
+    options.reply = (_channel, message, reply) => message.what === 'getContributionState'
+        ? new Promise(resolve => { resolveOld = resolve; }) : reply();
+    await ui.storageChanged({ quereeContributionState: {} });
+    options.reply = undefined;
+    Object.assign(ui.contribution, { consent: false, queued: 0 });
+    await ui.storageChanged({ quereeContributionState: {} });
+    resolveOld({ hasKey: true, consent: true, queued: 2 });
+    await setImmediate();
+    assert.equal(ui.get('#quereeContribute').checked, false);
+    assert.doesNotMatch(ui.get('#quereeContributionStatus').textContent, /waiting to send/);
 });
 
 test('unsuccessful key saves and clears retain typed keys; successful ones clear them', async () => {

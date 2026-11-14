@@ -112,7 +112,7 @@ function fixture(engine = 'Google', previous) {
         activeBatches: new Set(),
         paginationTarget: 10, paginationAuto: true, paginationComplete: false, paginationLoading: false,
         paginationNext: undefined, paginationCancel: undefined, paginationButton: undefined,
-        paginationSource: undefined, paginationInspected: 0,
+        paginationSource: undefined, mobileInspection: { mobile: false }, mobileSetupPending: false,
         requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
         recorded: new Map(), panel: element('aside'), window: { innerWidth: 1000, innerHeight: 800 },
         setTimeout: callback => { timers.set(++timerId, callback); return timerId; },
@@ -964,22 +964,63 @@ test('Idle More requests another ten instead of silently switching automatic pag
     await settle();
 });
 
-test('All unresolved results stop automatic pagination; exclusions still allow refill', async () => {
-    for ( const verdict of [ 'unresolved', 'exclude' ] ) {
-        const f = readyToPage();
-        f.state.recorded.set('https://personal.example/first', {
-            verdict, reasons: [ { kind: verdict === 'exclude' ? 'advertising' : 'private_tab_needed' } ],
-        });
-        const pending = f.api.maybeLoadMore();
-        assert.equal(f.frames.length, verdict === 'exclude' ? 1 : 0);
-        if ( verdict === 'unresolved' ) {
-            assert.equal(f.state.paginationAuto, false);
-            assert.equal(f.state.paginationButton.textContent, 'Next page unavailable. Retry');
-        } else {
-            f.state.paginationCancel();
+test('Page-specific failures and exclusions keep paging toward ten retained results', async () => {
+    for ( const engine of [ 'Google', 'Bing' ] ) {
+        for ( const kind of [ 'firefox_restricted', 'challenge_page', 'inspection_reply_unavailable', 'advertising' ] ) {
+            const f = readyToPage(engine);
+            f.state.recorded.set('https://personal.example/first', {
+                verdict: kind === 'advertising' ? 'exclude' : 'unresolved', reasons: [ { kind } ],
+            });
+            const pending = f.api.maybeLoadMore();
+            assert.equal(f.frames.length, 1, `${engine}: ${kind}`);
+            assert.equal(f.state.paginationAuto, true);
+            assert.equal(f.state.paginationButton.dataset.problem, undefined);
+            const page = fixture(engine);
+            page.result('https://personal.example/second');
+            page.next(`/search?q=pond&${f.api.adapter.offsetParameter}=20`);
+            showPage(f, page);
+            f.tick();
+            await pending;
+            f.state.recorded.set('https://personal.example/second', {
+                verdict: 'unresolved', reasons: [ { kind: 'firefox_restricted' } ],
+            });
+            const following = f.api.maybeLoadMore();
+            assert.equal(f.frames.length, 2, 'An all-unresolved appended page is not exhaustion');
+            assert.equal(f.state.paginationButton.dataset.problem, undefined);
+            f.state.paginationButton.click({ isTrusted: true });
+            await following;
+            assert.equal(f.state.paginationAuto, false, 'Explicit Stop still stops loading');
         }
-        await pending;
     }
+});
+
+test('Private searches and missing inspection tabs pause without stopping or blaming the next page', async () => {
+    for ( const kind of [ 'private_window_unsupported', 'private_tab_needed' ] ) {
+        const f = readyToPage();
+        f.state.recorded.set('https://personal.example/first', { verdict: 'unresolved', reasons: [ { kind } ] });
+        await f.api.maybeLoadMore();
+        assert.equal(f.frames.length, 0);
+        assert.equal(f.state.paginationAuto, true);
+        assert.equal(f.state.paginationComplete, false);
+        assert.equal(f.state.paginationButton.dataset.problem, undefined);
+        if ( kind === 'private_tab_needed' ) {
+            f.state.mobileInspection = { mobile: true, tabsReady: true, ready: false, background: 'paused' };
+            const pending = f.api.maybeLoadMore();
+            assert.equal(f.frames.length, 1, 'An amber diagnostic does not block usable inspection tabs');
+            f.state.paginationCancel();
+            await pending;
+        }
+    }
+    const f = readyToPage();
+    f.state.mobileInspection = { mobile: true, tabsReady: false };
+    await f.api.maybeLoadMore();
+    assert.equal(f.frames.length, 0, 'Missing setup also pauses a cached search');
+    assert.equal(f.state.paginationAuto, true);
+    f.state.mobileInspection.tabsReady = true;
+    const pending = f.api.maybeLoadMore();
+    assert.equal(f.frames.length, 1, 'Finishing setup resumes the same loading cycle');
+    f.state.paginationCancel();
+    await pending;
 });
 
 test('Native hidden results do not satisfy the ten-result target', () => {
@@ -1480,6 +1521,7 @@ test('Mobile Q rejects synthesized setup and waiting help never diagnoses a fail
     const context = {
         panel, mobileQ: undefined, mobileHelp: undefined,
         mobileInspection: { mobile: true, ready: false, tabsReady: true, background: 'waiting' },
+        mobileSetupPending: false,
         backgroundSettingsCopied: false, backgroundSettingsURL: 'chrome://settings-example',
         enabled: false,
         document: { createElement: element },
@@ -1505,6 +1547,57 @@ test('Mobile Q rejects synthesized setup and waiting help never diagnoses a fail
     assert.doesNotMatch(context.mobileHelp.textContent, /dom\.suspend|not running|set.*false/);
     api.setMobileInspection({ mobile: true, ready: true, tabsReady: true, background: 'running' });
     assert.equal(context.mobileHelp.hidden, true);
+});
+
+test('Only newly prepared tabs queue an automatic Q check; failed checks require Q or a settings return', async () => {
+    const panel = element('aside');
+    panel.append(element('strong', 'Quer.ee'));
+    let requests = 0;
+    const context = {
+        panel, mobileQ: undefined, mobileHelp: undefined, mobileSetupPending: false,
+        mobileInspection: { mobile: true, tabsReady: false, ready: false, background: 'unchecked', revision: 1 },
+        backgroundSettingsCopied: false, backgroundSettingsURL: 'chrome://settings-example',
+        enabled: true, recorded: new Map(), processed: new WeakMap(), scheduleScan() {},
+        document: { hidden: true, createElement: element },
+        navigator: { clipboard: { async writeText() {} } },
+        vAPI: { messaging: { async send() {
+            requests += 1;
+            return { ...context.mobileInspection, revision: context.mobileInspection.revision + 1,
+                problem: 'background_check_failed' };
+        } } },
+    };
+    const names = [ 'renderMobileInspection', 'showBackgroundSetup', 'prepareMobileInspection',
+        'setMobileInspection', 'retryMobileInspection' ];
+    const api = vm.runInNewContext(names.map(helper).join('\n') + `;({ ${names.join(', ')} })`, context);
+    api.renderMobileInspection();
+    api.setMobileInspection({ ...context.mobileInspection, tabsReady: true, revision: 2 });
+    assert.equal(requests, 0, 'An initial setup waits while its search is hidden');
+    assert.equal(context.mobileSetupPending, true);
+    context.document.hidden = false;
+    await api.retryMobileInspection();
+    assert.equal(requests, 1, 'Initial setup works even without an inspection batch');
+    assert.equal(context.mobileSetupPending, false);
+    assert.match(context.mobileHelp.textContent, /Tap Q to retry/);
+    await api.retryMobileInspection();
+    await api.retryMobileInspection();
+    assert.equal(requests, 1, 'Ordinary returns cannot repeat a failed diagnostic');
+    api.setMobileInspection({ ...context.mobileInspection, revision: 4 });
+    await api.retryMobileInspection();
+    assert.equal(requests, 1, 'Ordinary state updates do not queue another attempt');
+    context.mobileQ.click({ isTrusted: true });
+    await settle();
+    assert.equal(requests, 2, 'Q remains a manual retry after failure');
+    await api.retryMobileInspection();
+    assert.equal(requests, 2, 'Returning from the manual attempt cannot repeat it');
+    api.setMobileInspection({ ...context.mobileInspection, ready: true, background: 'running', revision: 6 });
+    await api.retryMobileInspection();
+    assert.equal(requests, 2, 'The existing settings-return check can publish its pass without another check');
+    assert.equal(context.mobileHelp.hidden, true);
+    context.mobileSetupPending = false;
+    context.mobileInspection = { mobile: false, ready: false };
+    api.setMobileInspection({ mobile: true, tabsReady: true, ready: false, background: 'unchecked', revision: 7 });
+    await api.retryMobileInspection();
+    assert.equal(requests, 2, 'A new page observing an existing pool is not new setup');
 });
 
 test('Long result lists keep every exclusion within bounded stylesheet batches', async () => {

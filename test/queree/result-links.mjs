@@ -1105,7 +1105,8 @@ function resultPresentationFixture({
         enabled: true, settingEnabled: true, requireSingleDomain, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true, shuttingDown: false,
         keepUnresolvedTabs: false, personalCategories: undefined, sourceControls: undefined,
         settingsRevision: -1, renderInspectionDebugMode() {},
-        mobileInspection: { mobile: false, ready: false }, mobileHelp: undefined, renderMobileInspection() {},
+        mobileInspection: { mobile: false, ready: false }, mobileQ: undefined, mobileHelp: undefined,
+        mobileSetupPending: false, renderMobileInspection() {},
         generation: 1, restoreGeneration: 0, batchSequence: 0, settingsGeneration: 0, simultaneousInspections: 6, running: false, rescan: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         scanTimer: undefined, summaryTimer: undefined, activeBatches: new Set(),
@@ -1319,7 +1320,8 @@ for ( const background of [ 'unchecked', 'checking', 'paused' ] ) {
     const copied=[];
     const context={
         panel, mobileInspection:{mobile:true,ready:false,tabsReady:true,background},
-        mobileQ:undefined,mobileHelp:undefined,backgroundSettingsCopied:false,enabled:false,
+        mobileQ:undefined,mobileHelp:undefined,mobileSetupPending:false,backgroundSettingsCopied:false,enabled:false,
+        recorded:new Map(),processed:new WeakMap(),scheduleScan() {},
         backgroundSettingsURL:'chrome://geckoview/content/config.xhtml?filter=dom.suspend_inactive.enabled',
         navigator:{clipboard:{writeText:async value=>{copied.push(value);}}},
         document:{createElement(tag){
@@ -1379,8 +1381,10 @@ for ( const background of [ 'unchecked', 'checking', 'paused' ] ) {
     context.mobileQ.disabled=false;
     await ui.retryMobileInspection();
     assert.equal(automatic,0,'A plain tab return while paused must not start another test');
+    ui.setMobileInspection({mobile:true,tabsReady:false,background:'unchecked',ready:false});
     ui.setMobileInspection({mobile:true,tabsReady:true,background:'unchecked',ready:false});
     await ui.retryMobileInspection();
+    await new Promise(resolve => setImmediate(resolve));
     assert.equal(automatic,1,'An untested initial setup runs once');
     assert.equal(context.mobileQ.dataset.needed,'false');
     await ui.retryMobileInspection();
@@ -1393,6 +1397,7 @@ console.log('Passed: amber Q copies setup instructions, tolerates denied clipboa
 for ( const hidden of [ false, true ] ) {
     const f = resultPresentationFixture({ names: [ 'cached' ] });
     f.context.document.hidden = hidden;
+    f.context.mobileInspection = { mobile: true, tabsReady: false, ready: false };
     let checks = 0;
     f.context.retryMobileInspection = () => { checks += 1; };
     f.context.recorded.set(f.items[0].url, { verdict: 'candidate', cached: true });
