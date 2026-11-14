@@ -64,28 +64,32 @@ if ( process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.u
     assert.deepEqual(sources.map(({ data }) => data.name).sort(), [
         'dropship_retailers', 'ut1_bank', 'ut1_press', 'ut1_shopping',
     ], 'The manifest must cover each original UT1/Dropship source exactly once');
-    const modules = new Map();
-    for ( const { module, data } of sources ) {
-        if ( !modules.has(module) ) {
-            const url = new URL(`../src/js/queree/vendor/${module}`, import.meta.url);
-            modules.set(module, { text: readFileSync(url, 'utf8'), data: (await import(url)).default });
+    const generate = async paths => {
+        const modules = new Map();
+        for ( const { module, data } of sources ) {
+            if ( !modules.has(module) ) {
+                const url = new URL(`../src/js/queree/vendor/${module}`, import.meta.url);
+                modules.set(module, { text: readFileSync(url, 'utf8'), data: (await import(url)).default });
+            }
+            const target = modules.get(module);
+            assert.ok(target.data.some(source => source.name === data.name), `Unknown source: ${data.name}`);
+            target.data = target.data.map(source => source.name === data.name ? data : source);
         }
-        const target = modules.get(module);
-        assert.ok(target.data.some(source => source.name === data.name), `Unknown source: ${data.name}`);
-        target.data = target.data.map(source => source.name === data.name ? data : source);
-    }
-    const outputs = Array.from(modules, ([ name, { text, data } ]) => {
-        const generated = text.slice(0, text.indexOf('export default ')) +
-            `export default ${JSON.stringify(data)};\n`;
-        if ( !outputDirectory ) {
-            assert.ok(generated === text, `Stale domain source: ${name}; regenerate and review it`);
+        const outputs = Array.from(modules, ([ name, { text, data } ]) => {
+            const generated = text.slice(0, text.indexOf('export default ')) +
+                `export default ${JSON.stringify(data)};\n`;
+            if ( !outputDirectory ) {
+                assert.ok(generated === text, `Stale domain source: ${name}; regenerate and review it`);
+            }
+            return generated;
+        });
+        if ( paths ) {
+            outputs.forEach((generated, index) => writeFileSync(paths[index], generated));
         }
-        return { name, generated };
-    });
+    };
     if ( outputDirectory ) {
         mkdirSync(outputDirectory, { recursive: true });
-        await withStagedOutputs(outputs.map(({ name }) => join(outputDirectory, name)), paths =>
-            outputs.forEach(({ generated }, index) => writeFileSync(paths[index], generated)));
-    }
+        await withStagedOutputs(Array.from(new Set(sources.map(({ module }) => join(outputDirectory, module)))), generate);
+    } else { await generate(); }
     console.log(`Verified ${sources.map(({ data }) => `${data.name}: ${data.domains.length}`).join('; ')}`);
 }

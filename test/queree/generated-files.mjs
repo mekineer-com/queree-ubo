@@ -1,5 +1,6 @@
 import { buildTaxonomy, writeTaxonomy } from '../../tools/queree-taxonomy.mjs';
 import { checkGenerated, checkServerTaxonomy } from '../../tools/check-queree-generated.mjs';
+import childProcess from 'node:child_process';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -12,6 +13,7 @@ import { loadWebsiteDomains } from '../../tools/make-queree-website-domains.mjs'
 import { mock } from 'node:test';
 import { once } from 'node:events';
 import process from 'node:process';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { withStagedOutputs } from '../../tools/queree-generated-files.mjs';
 
@@ -78,6 +80,38 @@ try {
             'Recovered inputs must reproduce complete modules, including untouched DOAJ data');
     }
     const previousDomains = readFileSync(join(domainOutput, 'commercial-domains.js'), 'utf8');
+    const importerURL = new URL('../../tools/make-queree-website-domains.mjs', import.meta.url);
+    const argv = process.argv;
+    const originalRead = fs.readFileSync;
+    const originalSpawn = childProcess.spawn;
+    let locked = false;
+    const sharedReads = new Set();
+    mock.method(childProcess, 'spawn', (...args) => {
+        const child = originalSpawn(...args);
+        if ( args[0] === 'flock' ) {
+            child.stdout.once('data', () => { locked = true; });
+            child.once('close', () => { locked = false; });
+        }
+        return child;
+    });
+    mock.method(fs, 'readFileSync', (path, ...args) => {
+        const module = /\/src\/js\/queree\/vendor\/((?:commercial|institutional)-domains\.js)$/.exec(String(path));
+        if ( module ) {
+            assert.ok(locked, 'Read shared list modules only after acquiring the generator lock');
+            sharedReads.add(module[1]);
+        }
+        return originalRead(path, ...args);
+    });
+    syncBuiltinESMExports();
+    try {
+        process.argv = [ process.execPath, fileURLToPath(importerURL), fileURLToPath(domainManifestURL), join(work, 'locked-domain-output') ];
+        await import(importerURL.href + '?lock-order-test');
+        assert.equal(sharedReads.size, 2);
+    } finally {
+        process.argv = argv;
+        mock.restoreAll();
+        syncBuiltinESMExports();
+    }
     const testManifest = join(work, 'domain-manifest.json');
     const badDomainManifest = JSON.parse(JSON.stringify(domainManifest));
     for ( const source of badDomainManifest.sources ) {
