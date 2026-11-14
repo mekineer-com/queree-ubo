@@ -1246,8 +1246,6 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         const observation = await decisionCache.getObservation(item.url, cacheFingerprint);
         malware = sessionMalware.get(normalizeShareableURL(item.url) || item.url);
         if ( malware !== undefined ) { return cachedRecord(item, malware); }
-        if ( personal?.enabled && observation?.verdict === 'exclude' &&
-            observation.reasons?.every(reason => reason.kind === 'source_category') ) { return; }
         if ( (observation?.verdict === 'exclude' ||
             (observation?.verdict === 'candidate' && typeof observation.shopping_signals === 'boolean')) &&
             needsCharacteristicChecks({ ...observation, personal_category: personal }, currentSettings) === false ) {
@@ -1379,8 +1377,6 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         const observation = local ? cached : hit;
         if ( observation === undefined ) { return; }
         const personal = matchPersonalCategory(url, currentSettings.personalCategories);
-        if ( personal?.enabled && observation.verdict === 'exclude' &&
-            observation.reasons?.every(reason => reason.kind === 'source_category') ) { return; }
         // Reloaded results can join this job after characteristic settings change.
         if ( (observation.verdict === 'candidate' && typeof observation.shopping_signals !== 'boolean') ||
             needsCharacteristicChecks({ ...observation, personal_category: personal }, settings()) ) { return; }

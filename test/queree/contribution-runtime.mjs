@@ -686,6 +686,7 @@ console.log('Passed: truncated lookups recover omitted hits, preserve real misse
                 request_url: 'https://ads.example/private', detail: { unexpected: true } },
             { kind: 'scam', rule: 123, list: {}, host: 'bad_host.example' },
             { kind: 'paid_promotion' }, { kind: 'malware' }, { kind: 'unknown' }, null,
+            { kind: 'source_category', category: 'commercial_corporate' },
         ],
     }] });
     const hits = await fixture.api.lookupSharedObservations([lookupURLs[0]], {});
@@ -693,6 +694,12 @@ console.log('Passed: truncated lookups recover omitted hits, preserve real misse
         { kind: 'advertising', rule: 'r'.repeat(256), list: 'known-list', host: 'ads.example' },
         { kind: 'scam' },
     ]);
+    fixture.lookupReply = () => ({ schema: 1, exclusions: [{
+        url: lookupURLs[0], observed_at: new Date(fixture.now).toISOString(),
+        reasons: [ { kind: 'source_category', category: 'commercial_corporate' } ],
+    }] });
+    assert.equal((await fixture.api.lookupSharedObservations([lookupURLs[0]], {})).length, 0,
+        'Category-only records never reach the controller');
 }
 console.log('Passed: shared reasons use bounded known fields and ignore retired/unknown kinds.');
 
