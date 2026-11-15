@@ -819,7 +819,7 @@ const refreshCode = between(controller, 'async function prepareProfile(', 'async
 function refreshContext() {
     const resets = [];
     const context = {
-        setTimeout, clearTimeout, inspectionTimeout: 90000,
+        setTimeout, clearTimeout, profilePreparationTimeout: 90000,
         engineReady: Promise.resolve('frame'),
         policyGeneration: 0,
         profile: { version: 'old' },
@@ -883,7 +883,7 @@ for ( const stage of [ 'ready', 'compile', 'hash', 'identity' ] ) {
 for ( const stage of [ 'ready', 'compile', 'hash' ] ) {
     const { context, refresh, resets } = refreshContext();
     const never = new Promise(() => {});
-    context.inspectionTimeout = 1;
+    context.profilePreparationTimeout = 1;
     if ( stage === 'ready' ) { context.engineReady = never; }
     if ( stage === 'compile' ) { context.µb.getCompiledFilterList = () => never; }
     if ( stage === 'hash' ) { context.sha256 = () => never; }
@@ -1148,7 +1148,7 @@ function updaterFixture({ differential = true, failWrite = false, keys = [ 'spa-
     };
     const context = {
         Blob,
-        setTimeout, clearTimeout, inspectionTimeout: 90000,
+        setTimeout, clearTimeout, profilePreparationTimeout: 90000,
         Object,
         µb: ublock,
         trackingAssetKey,

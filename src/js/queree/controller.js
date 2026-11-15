@@ -86,8 +86,9 @@ const inspectionPollInterval = 3000;
 const scrollInterval = 750;
 const scrollLimit = 20;
 const observationPeriod = 20000;
-const inspectionTimeout = 90000;
-const failureGrace = 12000;
+const inspectionTimeout = 70000;
+const failureGrace = 20000;
+const profilePreparationTimeout = 90000;
 const queueStallTimeout = inspectionTimeout + 10000;
 const resourceCleanupTimeout = 5000;
 const maxSimultaneousInspections = 8;
@@ -1289,7 +1290,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         return saved.map(decision => decision ?? fresh[i++]);
     };
     if ( items.length === 0 ) { return saved; }
-    const profileDeadline = Date.now() + inspectionTimeout;
+    const profileDeadline = Date.now() + profilePreparationTimeout;
     try {
         await prepareProfile(loadDomainIndex(), profileDeadline);
     } catch (reason) {
@@ -2081,7 +2082,7 @@ async function refreshProfile(message) {
             return sha256([
                 ...profileCompiledLists(lists), JSON.stringify(publicSuffixList.toSelfie()),
             ]);
-        })(), Date.now() + inspectionTimeout);
+        })(), Date.now() + profilePreparationTimeout);
         if ( profile?.version === version ) { return; }
     } catch {
     }

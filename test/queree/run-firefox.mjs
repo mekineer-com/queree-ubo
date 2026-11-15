@@ -1839,13 +1839,10 @@ try {
     }
     if ( historyNavigationOnly || retentionOnly || routesOnly ) {
         // Exercise real cleanup and navigation with short local-fixture deadlines.
-        // Keep the production cold-start budget while shortening page checks.
-        fixtureController = replaceOnce(fixtureController,
-            'const profileDeadline = Date.now() + inspectionTimeout;',
-            'const profileDeadline = Date.now() + 90000;');
+        // Filter preparation has its own unchanged production deadline.
         for ( const [ from, to ] of [
             [ 'const observationPeriod = 20000;', 'const observationPeriod = 2000;' ],
-            [ 'const inspectionTimeout = 90000;', `const inspectionTimeout = ${retentionOnly || routesOnly ? 15000 : 6000};` ],
+            [ 'const inspectionTimeout = 70000;', `const inspectionTimeout = ${retentionOnly || routesOnly ? 15000 : 6000};` ],
             [ 'const inspectionPollInterval = 3000;', 'const inspectionPollInterval = 250;' ],
             [ 'const scrollInterval = 750;', 'const scrollInterval = 100;' ],
             [ 'const scrollLimit = 20;', 'const scrollLimit = 3;' ],
