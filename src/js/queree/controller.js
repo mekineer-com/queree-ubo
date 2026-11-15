@@ -1416,7 +1416,15 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             sourceControls: currentSettings.sourceControls,
         }, batchJobs, shared);
         return pending.then(result => ({ ...result, id: item.id }));
-    }).map((pending, index) => Promise.resolve(pending).then(result => {
+    }).map((pending, index) => Promise.resolve(pending).then(result =>
+        publishResult(result, index)
+    )));
+    const finalStaleReason = staleBatchReason();
+    return merge(finalStaleReason === undefined ? results
+        : results.map(result => result.verdict === 'unresolved'
+            ? result : unavailable(result, finalStaleReason)));
+
+    function publishResult(result, index) {
         const staleReason = staleBatchReason();
         if ( staleReason !== undefined && result.verdict !== 'unresolved' ) {
             result = unavailable(result, staleReason);
@@ -1450,11 +1458,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             enqueueObservations([ result ]).catch(( ) => { });
         }
         return report(visible);
-    })));
-    const finalStaleReason = staleBatchReason();
-    return merge(finalStaleReason === undefined ? results
-        : results.map(result => result.verdict === 'unresolved'
-            ? result : unavailable(result, finalStaleReason)));
+    }
 }
 
 async function savedDecision(item, currentSettings, cacheFingerprint) {

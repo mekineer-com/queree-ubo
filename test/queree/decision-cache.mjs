@@ -854,19 +854,17 @@ assert.deepEqual(cachedRecord({ id: 'one', url: 'https://cached.example/' }, cac
     cachedObservation.reasons, 'Cache hits pass reasons to the presentation layer');
 assert.equal(cachedRecord({ id: 'two', url: 'https://cached.example/' }, { verdict: 'exclude' }).reasons.length, 0,
     'Old cached exclusions keep their generic reason');
-const completionStart = controller.indexOf('result => {', controller.indexOf(
-    '}).map((pending, index) => Promise.resolve(pending).then('
-));
-const completionEnd = controller.indexOf('\n    })));', completionStart) + '\n    }'.length;
+const completionStart = controller.indexOf('    function publishResult(');
+const completionEnd = controller.indexOf('\n    }\n}', completionStart);
 assert(completionStart !== -1 && completionEnd > completionStart);
-const completedResultSource = controller.slice(completionStart, completionEnd);
+const completedResultSource = controller.slice(completionStart, completionEnd + '\n    }'.length);
 let malwareMatch = () => ({ result: 0 });
 const finalize = vm.runInNewContext(
     controller.slice(controller.indexOf('function malwareReason('), controller.indexOf('export function filterInspectionRequest(')) +
     `\nfunction finalize(result, entry) {
         const prepared = [entry];
         const index = 0;
-        return (${completedResultSource})(result);
+        return (${completedResultSource})(result, index);
     }\nfinalize`, {
     decisionCache: redirectCache, cacheFingerprint: adultFingerprint,
     sessionMalware: new Map(), normalizeShareableURL, getMalwareGeneration: () => 0,
@@ -1106,7 +1104,7 @@ for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled
         ...(scenario === 'exclude' ? {} : { shopping_signals: false }),
         observed_at: new Date(freshnessTime).toISOString(),
     };
-    cacheCompletedLocal(local);
+    cacheCompletedLocal(local, 0);
     const localWrite = replyCache.serial;
     assert.equal(replyCache.writeGeneration, 2,
         'Actual completion publication advances generation while storage is still suspended');
@@ -1133,7 +1131,7 @@ for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled
         context.sourceGeneration = 0;
         context.report = vm.runInNewContext(`${reportSource};report`, context);
         const completeResult = vm.runInNewContext(`(${completedResultSource})`, context);
-        await completeResult(result);
+        await completeResult(result, 0);
         assert.equal(progress.length, 1);
         assert.equal(progress[0].decision.verdict, local.verdict);
         assert.equal(dispatches, 0, 'Shared reuse leaves dispatching to finish/resource cleanup');
