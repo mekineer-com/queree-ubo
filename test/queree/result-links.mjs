@@ -254,6 +254,9 @@ await quereeMessageListener({ what: 'openInspectionTab', tabId: 10, sourceTabId:
     { tabId: 1 }, messageCallback);
 assert.deepEqual(messageCalls.splice(0), [ { what: 'openInspectionTab', args: [ 1, 10 ] } ]);
 assert.deepEqual(messageReplies.splice(0), [ true ]);
+// The isolated channel test above does not exercise the native bootstrap call site.
+assert.equal(messaging.match(/registerQuereeMessaging\(\);/g).length, 1);
+assert.ok(sourcePosition(messaging, 'registerQuereeMessaging();') > sourcePosition(messaging, 'vAPI.messaging.setup('));
 assert.match(messaging, /if \( isInspectionTab\(tabId\) \) \{ return \{\}; \}/);
 for ( const [ what, request, expectedArgs ] of privilegedOperations ) {
     for ( const privileged of [ false, undefined, 'true' ] ) {
