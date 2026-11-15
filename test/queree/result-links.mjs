@@ -441,7 +441,7 @@ for ( const [ href, supported ] of [
     const pending = vm.runInNewContext(`(async () => { ${refresh} ${boot} })()`, context);
     shutdown();
     assert.equal(stopped, 1);
-    assert.deepEqual(removed, [ 'pageshow', 'visibilitychange', 'visibilitychange', 'message' ]);
+    assert.deepEqual(removed, [ 'pageshow', 'click', 'visibilitychange', 'visibilitychange', 'message' ]);
     reply({ enabled: true, requireSingleDomain: true });
     await pending;
     assert.equal(synced, 0, 'A settings reply after shutdown cannot restart scanning');

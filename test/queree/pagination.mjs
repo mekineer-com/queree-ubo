@@ -28,6 +28,7 @@ function element(tag, text = '') {
         get lastElementChild() { return this.children.at(-1) || null; },
         setAttribute(name, value) { this.attributeValues[name] = value; this[name] = value; },
         getAttribute(name) { return this.attributeValues[name] ?? this[name] ?? null; },
+        hasAttribute(name) { return this.getAttribute(name) !== null; },
         removeAttribute(name) { delete this.attributeValues[name]; delete this[name]; },
         matches(selector) {
             if ( selector === '*' ) { return true; }
@@ -114,6 +115,7 @@ function fixture(engine = 'Google', previous) {
         settingsRevision: -1, sourceControls: undefined,
         activeBatches: new Set(),
         paginationTarget: 10, paginationAuto: true, paginationComplete: false, paginationLoading: false,
+        paginationNavigating: false,
         paginationNext: undefined, paginationCancel: undefined, paginationButton: undefined,
         paginationSource: undefined, mobileInspection: { mobile: false },
         requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
@@ -143,7 +145,8 @@ function fixture(engine = 'Google', previous) {
     const names = [ 'searchEngineAdapter', 'resultAnchor', 'resultContent', 'resultURL', 'resultTitle',
         'reasonApplies', 'excludedBySettings', 'hiddenBySettings', 'searchIdentity', 'nextResultURL', 'nextResultPage',
         'restorePagination', 'resultCounts', 'needsCharacteristicMeasurement',
-        'loadNativeResultPage', 'loadNextResultPage', 'appendResultPage', 'renderPagination', 'maybeLoadMore', 'collect' ];
+        'loadNativeResultPage', 'loadNextResultPage', 'appendResultPage', 'renderPagination', 'maybeLoadMore',
+        'onResultClick', 'onPageShow', 'collect' ];
     const api = vm.runInNewContext(names.map(helper).join('\n') +
         '\nlet adapter = searchEngineAdapter(location.hostname, location.pathname);' +
         `\n;({ ${names.join(', ')}, get adapter() { return adapter; } })`, state);
@@ -939,7 +942,7 @@ function readyToPage(engine = 'Google') {
     const f = fixture(engine);
     f.result('https://personal.example/first');
     f.state.recorded.set('https://personal.example/first', { verdict: 'candidate' });
-    f.next(`/search?q=pond&${f.api.adapter.offsetParameter}=10`);
+    f.next(`${f.state.location.pathname}?q=pond&${f.api.adapter.offsetParameter}=10`);
     return f;
 }
 
@@ -996,6 +999,64 @@ test('One frame at a time; Stop cancels without losing results, More resumes for
     assert.equal(f.state.paginationButton.disabled, true);
     assert.equal(f.state.paginationButton.textContent, 'No more results');
     assert.equal(f.frames[1].parentElement, null);
+});
+
+for ( const engine of [ 'Google', 'Bing', 'Bing News' ] ) {
+    test(`${engine}: following a result cancels only the fetch and Back resumes the same target`, async () => {
+        const f = readyToPage(engine);
+        const pending = f.api.maybeLoadMore();
+        f.state.running = true;
+        const anchor = f.root.querySelector('a[href]');
+        f.api.onResultClick({ target: anchor, isTrusted: true, button: 0 });
+        assert.equal(f.frames[0].parentElement, null, 'Cancel before the link navigates');
+        await pending;
+        assert.equal(f.state.paginationAuto, true, 'Navigation is not Stop');
+        assert.equal(f.state.paginationButton.dataset.problem, undefined, 'Navigation is not a fetch failure');
+        assert.equal(f.state.running, true, 'Website inspections keep running');
+        const target = f.state.paginationTarget;
+        await f.api.maybeLoadMore();
+        assert.equal(f.frames.length, 1, 'Late inspection replies cannot restart fetching while leaving');
+        let reconnects = 0;
+        Object.assign(f.state, {
+            vAPI: { messaging: { destroyPort() { reconnects += 1; } } },
+            refreshSettings() { f.api.maybeLoadMore(); }, retryMobileInspection() {},
+        });
+        await f.api.onPageShow({ persisted: true });
+        assert.equal(reconnects, 1);
+        assert.equal(f.frames.length, 2, 'Back resumes fetching');
+        assert.equal(f.frames[1].src, f.frames[0].src, 'Retry the interrupted page, not the first page');
+        assert.equal(f.state.paginationTarget, target, 'Back does not request ten extra results');
+        f.state.paginationButton.click({ isTrusted: true });
+        await settle();
+        await f.api.onPageShow({ persisted: true });
+        assert.equal(f.state.paginationAuto, false, 'Another Back cannot undo an explicit Stop');
+        assert.equal(f.frames.length, 2, 'A stopped search stays stopped');
+    });
+}
+
+test('Modified, new-tab, download and cancelled clicks leave pagination running', async () => {
+    const f = readyToPage();
+    const pending = f.api.maybeLoadMore();
+    const anchor = f.root.querySelector('a[href]');
+    const click = { target: anchor, isTrusted: true, button: 0 };
+    for ( const extra of [ { isTrusted: false }, { defaultPrevented: true }, { button: 1 },
+        { ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { altKey: true } ] ) {
+        f.api.onResultClick({ ...click, ...extra });
+    }
+    for ( const target of [ '_blank', 'another-window' ] ) {
+        anchor.setAttribute('target', target);
+        f.api.onResultClick(click);
+    }
+    anchor.removeAttribute('target');
+    anchor.setAttribute('download', '');
+    f.api.onResultClick(click);
+    anchor.removeAttribute('download');
+    anchor.href = `${f.state.location.href}#section`;
+    f.api.onResultClick(click);
+    assert.notEqual(f.frames[0].parentElement, null);
+    assert.equal(f.state.paginationNavigating, false);
+    f.state.paginationButton.click({ isTrusted: true });
+    await pending;
 });
 
 test('Paging keeps a full queue, stops at ten, and More advances the retained target', async () => {
@@ -1407,7 +1468,7 @@ test('Background searches keep loading; tab returns do not duplicate work and sh
     });
     Object.assign(f.state.window, { addEventListener() {}, removeEventListener() {} });
     Object.assign(f.state, {
-        onPageShow() {},
+        onPageShow() {}, onResultClick: f.api.onResultClick,
         browser: { runtime: { onMessage: { addListener() {}, removeListener() {} } } },
         vAPI: { shutdown: { add: callback => { shutdown = callback; } } },
     });

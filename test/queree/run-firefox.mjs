@@ -1493,6 +1493,45 @@ async function runPersonalMode(endpoint, session, extensionURL, origin) {
 }
 
 async function runPaginationMode(endpoint, session, extensionURL, origin) {
+    // WebDriver's element-click helper installs an unload listener. Use pointer
+    // input here so the test itself does not interfere with Firefox's Back cache.
+    const pointerClick = async selector => {
+        const point = await execute(endpoint, session, `
+            const node = document.querySelector(${JSON.stringify(selector)});
+            node.scrollIntoView({block:'center'});
+            const rect = node.getBoundingClientRect();
+            return {x:Math.round(rect.x + rect.width / 2),y:Math.round(rect.y + rect.height / 2)};
+        `);
+        await webdriverRequest(endpoint, `/session/${session}/actions`, { actions: [{
+            type:'pointer', id:'queree-back-cache', parameters:{pointerType:'mouse'},
+            actions:[ {type:'pointerMove',duration:0,origin:'viewport',...point},
+                {type:'pointerDown',button:0}, {type:'pointerUp',button:0} ],
+        }] });
+    };
+    const visitResultAndBack = async label => {
+        const token = await execute(endpoint, session, `
+            const token = crypto.randomUUID();
+            document.documentElement.setAttribute('data-queree-fixture-token', token);
+            document.documentElement.removeAttribute('data-queree-fixture-restored');
+            addEventListener('pageshow', event => document.documentElement.setAttribute(
+                'data-queree-fixture-restored', String(event.persisted)), {once:true});
+            addEventListener('pagehide', event => history.replaceState({
+                frames:document.querySelectorAll('iframe').length, persisted:event.persisted,
+                paging:document.documentElement.getAttribute('data-queree-pagination')
+            }, ''), {once:true});
+            return token;
+        `);
+        await pointerClick('#rso .MjjYud h3, #b_results h2 a[href]');
+        await waitForValue(endpoint, session, 'return location.pathname', path => path.startsWith('/entry/'));
+        await webdriverRequest(endpoint, `/session/${session}/back`, {});
+        const restored = await execute(endpoint, session, `return {
+            token:document.documentElement.getAttribute('data-queree-fixture-token'),
+            persisted:document.documentElement.getAttribute('data-queree-fixture-restored'),
+            leaving:history.state};`);
+        if ( restored.token !== token || restored.persisted !== 'true' ) {
+            throw Error(`Firefox did not keep ${label}: ${JSON.stringify(restored)}`);
+        }
+    };
     // Source-only decisions isolate paging from already-tested filter compilation.
     await configure(endpoint, session, extensionURL, { settings: {
         // Serialize source-only decisions so prefetch cannot race the exact page-count check.
@@ -1566,14 +1605,10 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
             throw Error(`Result appearance changed: ${JSON.stringify(appearance)}`);
         }
         if ( JSON.stringify(visited) !== '[0,1,2]' ) { throw Error(`Wrong automatic paging: ${JSON.stringify(visited)}`); }
-        await execute(endpoint, session, `window.quereeFixtureRestored = false;
-            addEventListener('pageshow', event => { window.quereeFixtureRestored = event.persisted; });`);
-        await navigate(endpoint, session, `${origin}/clean`);
-        await webdriverRequest(endpoint, `/session/${session}/back`, {});
+        await visitResultAndBack(`${engine}/${layout}/finished`);
         const restored = await waitForValue(endpoint, session, stateScript, state =>
             state.good === 10 && state.frames === 0 && state.status === first.status && state.button === first.button);
-        if ( await execute(endpoint, session, 'return window.quereeFixtureRestored') !== true ||
-            JSON.parse(restored.paging).complete !== true || paginationVisits.length !== visitsStart + visited.length ) {
+        if ( JSON.parse(restored.paging).complete !== true || paginationVisits.length !== visitsStart + visited.length ) {
             throw Error(`Back restarted a finished search: ${JSON.stringify(restored)}`);
         }
         const title = `return document.querySelector('#queree-results-control strong').textContent;`;
@@ -1591,15 +1626,28 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
             }] });
             await waitForValue(endpoint, session, title, value => value === expected);
         }
-        await clickElement(endpoint, session, '.queree-more-results');
+        await pointerClick('.queree-more-results');
         await waitForValue(endpoint, session, stateScript, state => state.frames === 1 && state.button === 'Stop loading');
-        await clickElement(endpoint, session, '.queree-more-results');
+        await pointerClick('.queree-more-results');
         const stopped = await waitForValue(endpoint, session, stateScript, state => state.frames === 0 && state.good === 10 && state.button === 'More results');
-        await clickElement(endpoint, session, '.queree-more-results');
+        const stoppedVisits = paginationVisits.length;
+        await visitResultAndBack(`${engine}/${layout}/stopped`);
+        const stoppedBack = await execute(endpoint, session, stateScript);
+        if ( stoppedBack.frames !== 0 || stoppedBack.good !== 10 ||
+            JSON.parse(stoppedBack.paging).auto !== false || paginationVisits.length !== stoppedVisits ) {
+            throw Error(`Back undid Stop: ${JSON.stringify(stoppedBack)}`);
+        }
+        await pointerClick('.queree-more-results');
+        await waitForValue(endpoint, session, stateScript, state => state.frames === 1);
+        await visitResultAndBack(`${engine}/${layout}/in-flight`);
         const more = await waitForValue(endpoint, session, stateScript,
             state => state.good === 20 && state.status === '4 excluded, 1 unresolved' && state.frames === 0 &&
                 state.hidden === false && state.button === 'No more results', 30000);
-        results.push({engine,layout,background,first,restored,appearance,debugGesture:true,stopped,more});
+        if ( paginationVisits.slice(visitsStart).filter(page => page.engine.toLowerCase() === engine && page.index === 0).length !== 1 ) {
+            throw Error('Back reloaded the first search page');
+        }
+        results.push({engine,layout,background,first,restored,appearance,debugGesture:true,stopped,stoppedBack,more,inflightBack:true});
+        console.log(`Firefox Back checks passed: ${engine}/${layout}`);
     }
     const news = [];
     for ( const [ layout, width ] of [ [ 'desktop', 1100 ], [ 'mobile', 420 ] ] ) {

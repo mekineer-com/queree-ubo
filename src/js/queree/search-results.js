@@ -38,6 +38,7 @@
     let paginationAuto = true;
     let paginationComplete = false;
     let paginationLoading = false;
+    let paginationNavigating = false;
     let paginationNext;
     let paginationCancel;
     let paginationButton;
@@ -319,6 +320,7 @@
         const source = searchIdentity(location.href, true);
         if ( source === paginationSource ) { return; }
         paginationSource = source;
+        paginationNavigating = false;
         paginationNext = undefined;
         paginationTarget = 10;
         paginationAuto = true;
@@ -411,7 +413,7 @@
                 if ( paginationCancel === cancel ) { paginationCancel = undefined; }
                 resolve(result);
             };
-            const cancel = () => finish(undefined);
+            const cancel = (navigating = false) => finish(navigating ? null : undefined);
             paginationCancel = cancel;
             const check = () => {
                 let doc;
@@ -561,7 +563,7 @@
 
     async function maybeLoadMore() {
         restorePagination();
-        if ( enabled === false || paginationAuto === false || paginationComplete ||
+        if ( enabled === false || paginationNavigating || paginationAuto === false || paginationComplete ||
             recorded.size === 0 ) { renderPagination(); return; }
         const counts = resultCounts();
         if ( counts.retained >= paginationTarget ) {
@@ -594,6 +596,8 @@
                 : await loadNextResultPage(next || location.href, nativePaging);
             if ( enabled === false || generation !== currentGeneration ||
                 searchIdentity(location.href, true) !== currentSearch ) { return; }
+            // Leaving the page is not a failed fetch or an explicit Stop.
+            if ( doc === null ) { return; }
             if ( doc === undefined ) {
                 if ( paginationAuto && paginationComplete === false ) {
                     paginationButton.dataset.problem = 'Next page unavailable. Retry';
@@ -1514,8 +1518,26 @@
         });
     }
 
+    function onResultClick(event) {
+        if ( paginationCancel === undefined || event.isTrusted !== true || event.defaultPrevented ||
+            event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey ) { return; }
+        const anchor = event.target.closest?.('a[href]');
+        if ( anchor === null || anchor === undefined || anchor.hasAttribute('download') ||
+            anchor.closest(adapter.containerSelector) === null || resultURL(anchor) === undefined ) { return; }
+        const target = (anchor.getAttribute('target') ??
+            document.querySelector('base[target]')?.getAttribute('target') ?? '').toLowerCase();
+        if ( target !== '' && target !== '_self' && target !== '_top' && target !== '_parent' ) { return; }
+        const url = new URL(anchor.href);
+        if ( url.origin === location.origin && url.pathname === location.pathname &&
+            url.search === location.search ) { return; }
+        // A loading iframe prevents Firefox from keeping this page for Back.
+        paginationNavigating = true;
+        paginationCancel(true);
+    }
+
     async function onPageShow(event) {
         if ( event.persisted !== true ) { return; }
+        paginationNavigating = false;
         // Cached pages can retain a port whose background reply was lost.
         vAPI.messaging.destroyPort();
         await refreshSettings();
@@ -1603,6 +1625,7 @@
     }
 
     window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('click', onResultClick);
     document.addEventListener('visibilitychange', retryMobileInspection);
     document.addEventListener('visibilitychange', maybeLoadMore);
     browser.runtime.onMessage.addListener(onMessage);
@@ -1610,6 +1633,7 @@
         shuttingDown = true;
         stop();
         window.removeEventListener('pageshow', onPageShow);
+        window.removeEventListener('click', onResultClick);
         document.removeEventListener('visibilitychange', retryMobileInspection);
         document.removeEventListener('visibilitychange', maybeLoadMore);
         browser.runtime.onMessage.removeListener(onMessage);
