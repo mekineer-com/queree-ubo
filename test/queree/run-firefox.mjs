@@ -1522,7 +1522,7 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
             return token;
         `);
         await pointerClick('#rso .MjjYud h3, #b_results h2 a[href]');
-        await waitForValue(endpoint, session, 'return location.pathname', path => path.startsWith('/entry/'));
+        await waitForValue(endpoint, session, 'return location.pathname', path => path?.startsWith('/entry/') === true);
         await webdriverRequest(endpoint, `/session/${session}/back`, {});
         const restored = await execute(endpoint, session, `return {
             token:document.documentElement.getAttribute('data-queree-fixture-token'),
