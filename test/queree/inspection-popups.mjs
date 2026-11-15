@@ -97,8 +97,12 @@ for ( const sourceTabId of [ 2, undefined ] ) {
 console.log('Passed: inspection popups are marked then closed, ordinary popups retain native handling');
 
 const controller = readFileSync(new URL('../../src/js/queree/controller.js', import.meta.url), 'utf8');
-const section = (start, end) => controller.slice(controller.indexOf(start), controller.indexOf(end))
-    .replace(/^export /gm, '');
+const section = (start, end) => {
+    const from = controller.indexOf(start);
+    const to = controller.indexOf(end, from);
+    assert.ok(from !== -1 && to > from, `Missing controller region: ${start} to ${end}`);
+    return controller.slice(from, to).replace(/^export /gm, '');
+};
 for ( const mode of [ 'allow', 'advertising', 'malware', 'tracking', 'blank-advertising' ] ) {
     const results = [];
     const popups = new Set();

@@ -8,7 +8,12 @@ import { setImmediate } from 'node:timers';
 import vm from 'node:vm';
 
 const controller = readFileSync(new URL('../../src/js/queree/controller.js', import.meta.url), 'utf8');
-const section = (from, to) => controller.slice(controller.indexOf(from), controller.indexOf(to));
+const section = (from, to) => {
+    const start = controller.indexOf(from);
+    const end = controller.indexOf(to, start);
+    assert.ok(start !== -1 && end > start, `Missing controller region: ${from} to ${to}`);
+    return controller.slice(start, end);
+};
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 function fixture({ mobile = false, debug = true, cancelled = false } = {}) {
