@@ -2843,9 +2843,10 @@ function recoveryFixture(targetURL = url) {
         readiness: () => [ { url: targetURL, complete: true, content: true } ],
         capture: () => [ structuredClone({ ...capturedDocument, url: targetURL }) ],
         commerce: async () => undefined,
+        reload: async () => {},
         safety: () => [],
         record: (_job, verdict, reasons = []) => ({ verdict, reasons: [ ...(_job.exclusionReasons || []), ...reasons ] }),
-        scripts: [], scrolls: 0, cleanups: 0, detachments: 0, advertising: false,
+        scripts: [], scrolls: 0, reloads: [], cleanups: 0, detachments: 0, advertising: false,
         tracking: false, settings: {},
     };
     const target = {
@@ -2890,6 +2891,10 @@ function recoveryFixture(targetURL = url) {
                 tabs: {
                     get: async () => state.lookup(),
                     update: () => assert.fail('Optional checks must not navigate around canceled requests'),
+                    reload: async (id, options) => {
+                        state.reloads.push({ id, ...options });
+                        await state.reload();
+                    },
                     executeScript: async (_tabId, details) => {
                         state.scripts.push(details.file);
                         if ( details.file.endsWith('inspection-dom.js') ) { return []; }
@@ -3127,6 +3132,74 @@ for ( const restoredURL of [ url, 'https://reddit.com/restored' ] ) {
     assert.equal(state.scrolls, 0);
 }
 console.log('Passed: request-less commits update identity but cannot borrow prior response evidence or pass');
+
+for ( const recovered of [ false, true ] ) {
+    const { clock, hooks, handlers, job, state, results, request } = recoveryFixture();
+    job.statusCode = undefined;
+    job.scrollDone = false;
+    job.timeout = clock.setTimeout(() => hooks.finish(job,
+        { verdict: 'unresolved', reasons: [ { kind: 'incomplete_load' } ] }), 70000);
+    const deadline = clock.timers.get(job.timeout).at;
+    hooks.scheduleCompletion(job);
+    await clock.advance(2999);
+    assert.equal(state.reloads.length, 0, 'Normal polling leaves time for response metadata to arrive');
+    await clock.advance(1);
+    assert.deepEqual(state.reloads, [ { id: 1, bypassCache: true } ]);
+    assert.equal(job.statusCode, undefined, 'Reloading does not invent response metadata');
+    assert.equal(state.scripts.length, 0, 'Inspection waits for the actual response');
+    assert.equal(clock.timers.get(job.timeout).at, deadline, 'The overall deadline is unchanged');
+
+    const root = { ...request('main_frame'), getIPAddress: () => '' };
+    const details = { requestId: 'hard-reload', frameId: 0 };
+    hooks.filterInspectionRequest(root, details);
+    if ( recovered ) {
+        hooks.filterInspectionHeaders(root, [ { name: 'X-Robots-Tag', value: 'noindex' } ],
+            [], 200, undefined, details);
+    }
+    handlers.committed({ tabId: 1, frameId: 0, url: state.tab.url });
+    hooks.inspectionRequestFinished({ ...details, tabId: 1, type: 'main_frame', statusCode: 200 });
+    await clock.advance(recovered ? 26000 : 67000);
+    assert.equal(state.reloads.length, 1, 'Another response-less commit never starts a reload loop');
+    assert.equal(results.length, 1);
+    assert.equal(results[0].verdict, recovered ? 'candidate' : 'unresolved');
+    if ( recovered ) {
+        assert.equal(job.statusCode, 200);
+        assert.deepEqual(Array.from(job.xRobotsTags), [ 'noindex' ], 'Fresh headers keep indexing restrictions');
+        assert.equal(state.scrolls, 1, 'Recovered pages receive the normal inspection');
+    } else { assert.equal(clock.Date.now(), deadline, 'An unsuccessful retry ends at the original deadline'); }
+}
+
+{
+    const { hooks, job, state, fail } = recoveryFixture();
+    job.statusCode = undefined;
+    fail({ error: 'NS_ERROR_NET_TIMEOUT' });
+    await hooks.completed(job, job.navigationId);
+    assert.equal(state.reloads.length, 0, 'Known navigation failures keep their existing recovery policy');
+}
+
+for ( const stale of [ false, true ] ) {
+    const { clock, hooks, handlers, job, state, results, request } = recoveryFixture();
+    job.statusCode = undefined;
+    const gate = Promise.withResolvers();
+    const entered = Promise.withResolvers();
+    state.reload = () => { entered.resolve(); return gate.promise; };
+    const pending = hooks.completed(job, job.navigationId);
+    await entered.promise;
+    if ( stale ) {
+        hooks.filterInspectionRequest(request('main_frame'), { requestId: 'new-document' });
+        job.statusCode = 200;
+        handlers.committed({ tabId: 1, frameId: 0, url: state.tab.url });
+    }
+    gate.reject(new Error('Reload failed'));
+    await pending;
+    if ( stale ) { assert.equal(job.recovery, undefined, 'A stale reload failure cannot reject a replacement document'); }
+    else {
+        assert.equal(job.recovery.reason.kind, 'navigation_failed');
+        await clock.advance(20000);
+        assert.equal(results[0].verdict, 'unresolved');
+    }
+}
+console.log('Passed: missing response metadata gets one native hard reload within the original deadline; headers, normal checks and failure ownership stay intact');
 
 {
     const { hooks, job, state } = recoveryFixture('https://personal.example/a');
@@ -3603,6 +3676,7 @@ let blockProbe = false;
 let resolveProbe;
 const browser = { tabs: {
     get: async () => ({ url: tabURL, status: 'complete' }),
+    reload: async () => {},
     executeScript: async () => {
         if ( blockProbe ) {
             blockProbe = false;
@@ -3995,6 +4069,7 @@ console.log('Passed: immediate exclusions and cancellation clear timers and fina
     await hooks.completed(job, 1);
     await clock.advance(0);
     assert.equal(results[0].verdict, 'candidate', 'Clean pages do not acquire an extra twenty-second delay');
+    assert.equal(state.reloads.length, 0, 'Ordinary responses do not cause a second page load');
     assert.equal(clock.timers.size, 0);
     assert.equal(state.cleanups, 1);
 }

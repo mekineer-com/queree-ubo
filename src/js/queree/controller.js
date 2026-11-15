@@ -769,9 +769,21 @@ async function completed(job, navigationId) {
     if (
         job.finished || job.navigationId !== navigationId || job.recovery !== recovery ||
         job.committedNavigationId !== navigationId ||
-        tab.url.split('#', 1)[0] !== job.destinationURL ||
-        job.statusCode === undefined
+        tab.url.split('#', 1)[0] !== job.destinationURL
     ) {
+        return;
+    }
+    if ( job.statusCode === undefined ) {
+        if ( job.responseReloaded || recovery?.reason !== undefined ) { return; }
+        // A service worker can hide tab-linked response headers. Obtain a real
+        // response with one native hard reload, keeping the original deadline.
+        job.responseReloaded = true;
+        try {
+            await browser.tabs.reload(job.tabId, { bypassCache: true });
+        } catch (reason) {
+            if ( job.finished || job.navigationId !== navigationId || job.recovery !== recovery ) { return; }
+            recoverBeforeFailure(job, { kind: 'navigation_failed', detail: String(reason) });
+        }
         return;
     }
     const url = withoutTextDirective(tab.url || job.url);
