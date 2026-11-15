@@ -41,7 +41,12 @@ export function harness({ slots = 2, firstId = 3, os = 'android', allowed = true
                     return [current.get(id)?.active === true];
                 }
                 calls.push(['probe', id, details]);
-                return details.code.includes('setTimeout') ? [true] : [{ hidden: true, fired: backgroundRuns }];
+                if (details.code.includes('setTimeout')) {
+                    return new Promise(resolve => {
+                        if (backgroundRuns) { setTimeout(() => resolve([{hidden:true, fired:true}]), 1000); }
+                    });
+                }
+                return [{ hidden: true, fired: backgroundRuns }];
             },
             query: async query => [...current.values()].filter(t => !query.active || t.active).map(t => ({ ...t })),
             get: async id => { if (!current.has(id)) { throw Error('Closed'); } return { ...current.get(id) }; },

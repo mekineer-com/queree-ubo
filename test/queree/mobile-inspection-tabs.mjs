@@ -50,7 +50,7 @@ try {
         assert.equal(a.replenishing, false, 'Returned setup state is settled');
         assert.equal(created(h), 3, 'Concurrent Q requests share the pool and one temporary probe');
         assert.equal(h.current.size, 4, 'The temporary diagnostic tab closes after the check');
-        assert.equal(probes(h), 2, 'One timer start and one result read');
+        assert.equal(probes(h), 1, 'The timer returns its result without a second read');
         assert.equal(h.current.get(1).active, true);
         assert.equal(h.current.get(2).url, 'https://personal.example/');
         const first = h.pool.acquire(), second = h.pool.acquire();
@@ -179,7 +179,7 @@ try {
         assert.equal(h.pool.replenishing, false);
         assert.equal(h.pool.size, 2, 'Retention automatically restores working capacity');
         assert.equal(h.current.get(1).active, true, 'Replacement restores the search without a manual switch');
-        assert.equal(probes(h), 2, 'Refill does not repeat the diagnostic');
+        assert.equal(probes(h), 1, 'Refill does not repeat the diagnostic');
         assert.equal(h.current.get(first).url, idleURL);
         assert.equal(h.current.get(second).url, idleURL);
         assert.equal(created(h), 5);
@@ -272,7 +272,7 @@ try {
             if (details.code === 'document.hidden === false') { return script(id, details); }
             if (failure === 'script') { throw Error('Injection unavailable'); }
             if (failure === 'foreground') { return [false]; }
-            if (failure === 'visibleLater' && !details.code.includes('setTimeout')) { return [{hidden:false, fired:true}]; }
+            if (failure === 'visibleLater') { return [{hidden:false, fired:true}]; }
             return script(id, details);
         };
         const result = await run(h.pool.prepare(1));
@@ -288,6 +288,7 @@ try {
     for ( const runs of [true, false] ) {
         const h = harness();
         const documents = new Map();
+        let deadlineElapsed = false, deadline;
         h.browser.tabs.executeScript = async (id, details) => {
             if (!documents.has(id)) {
                 documents.set(id, vm.createContext({window:{}, document:{
@@ -295,10 +296,15 @@ try {
                     addEventListener() {}, removeEventListener() {},
                 }, setTimeout: callback => { if (runs) { setTimeout(callback, 1000); } }}));
             }
-            return [vm.runInContext(details.code, documents.get(id))];
+            if (details.code.includes('setTimeout')) {
+                deadline = setTimeout(() => { deadlineElapsed = true; }, 6000);
+            }
+            return [await vm.runInContext(details.code, documents.get(id))];
         };
         assert.equal((await run(h.pool.prepare(1))).background, runs ? 'running' : 'paused',
             'The actual injected scripts distinguish a hidden timer firing from a suspended timer');
+        assert.equal(deadlineElapsed, !runs, 'A working timer reports success before the failure deadline');
+        clearTimeout(deadline);
     }
 
     {
@@ -349,7 +355,7 @@ try {
         h.current.get(1).url = 'https://www.google.com/search?q=test&rewritten=1';
         await run(h.browser.tabs.onUpdated.emit(1, {status:'complete'}));
         assert.equal((await h.pool.status()).ready, true, 'Settings return tolerates a rewritten search URL');
-        assert.equal(probes(h), before + 2);
+        assert.equal(probes(h), before + 1);
     }
     console.log('Passed: interrupted setup respects user focus; Q settings returns retest by active source id');
 

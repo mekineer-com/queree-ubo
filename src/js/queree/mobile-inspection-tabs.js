@@ -153,7 +153,7 @@ export function createMobileInspectionTabs({
                 if ( preparing === operation ) { preparing = undefined; }
                 background = 'checking';
                 publish();
-                let probeId;
+                let probeId, probeTimer;
                 try {
                     if ( await stillActive() === false ) { throw new Error('Source no longer active'); }
                     const probeTabs = await refresh();
@@ -177,21 +177,23 @@ export function createMobileInspectionTabs({
                     await delay(500);
                     await restoreSource();
                     await delay(1000);
-                    // Record visibility throughout the timer, not only when it resolves.
-                    const started = await bounded(browser.tabs.executeScript(probeId, {
-                        code: `(() => {
+                    // Return as soon as the timer fires; only a suspended timer needs the deadline.
+                    const timer = browser.tabs.executeScript(probeId, {
+                        code: `new Promise(resolve => {
                             const check = window.__quereeBackgroundTimer = { hidden: document.hidden, fired: false };
                             const visible = () => { if (!document.hidden) check.hidden = false; };
                             document.addEventListener('visibilitychange', visible);
                             setTimeout(() => { check.fired = true;
-                                document.removeEventListener('visibilitychange', visible); }, 1000);
-                            return check.hidden;
-                        })()`,
+                                document.removeEventListener('visibilitychange', visible);
+                                resolve({ ...check, hidden: check.hidden && document.hidden }); }, 1000);
+                        })`,
                         runAt: 'document_end',
-                    }), 7000);
-                    if ( started[0] !== true ) { throw new Error('Probe was not hidden'); }
-                    await delay(7000);
-                    const result = await bounded(browser.tabs.executeScript(probeId, {
+                    });
+                    const timeout = new Promise(resolve => {
+                        probeTimer = setTimeout(resolve, 7000);
+                    });
+                    const completed = await Promise.race([ timer, timeout ]);
+                    const result = completed ?? await bounded(browser.tabs.executeScript(probeId, {
                         code: '({ ...window.__quereeBackgroundTimer, hidden: window.__quereeBackgroundTimer.hidden && document.hidden })',
                         runAt: 'document_end',
                     }), 7000);
@@ -203,6 +205,7 @@ export function createMobileInspectionTabs({
                     background = 'unavailable';
                     problem = 'background_check_failed';
                 } finally {
+                    clearTimeout(probeTimer);
                     await restoreSource();
                     await release(probeId);
                 }
