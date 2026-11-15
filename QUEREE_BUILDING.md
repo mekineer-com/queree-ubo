@@ -94,10 +94,11 @@ Quer.ee uses its own numeric release versions, beginning with `2.0.0`. The
 exact uBlock Origin base is recorded separately in `SOURCE-MANIFEST.txt`; do not
 reuse uBO's release number as Quer.ee's version.
 
-Firefox checks `https://quer.ee/extension/updates.json` for versions newer than
-the installed build. Publish immutable signed XPI and matching-source URLs
-before replacing that update manifest. Existing private builds without this
-update URL require one manual installation of the first signed release.
+Public builds use Mozilla's update service, not a self-hosted update manifest.
+`gecko_android` declares Android store availability with the same minimum version.
+Private builds through 2.2.58 used `https://quer.ee/extension/updates.json`; their
+first Mozilla-hosted signed installation is manual. Keep matching source for
+every published XPI, including any identical signed copy offered on quer.ee.
 
 Release preparation compares against the latest completed `queree-v<version>`
 tag. The private-release script creates the next tag only after verification.

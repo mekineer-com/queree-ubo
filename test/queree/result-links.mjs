@@ -519,11 +519,9 @@ assert.deepEqual(
     }
 );
 assert.equal(manifest.browser_specific_settings.gecko.strict_min_version, '140.0');
-assert.equal(
-    manifest.browser_specific_settings.gecko.update_url,
-    'https://quer.ee/extension/updates.json'
-);
-assert.equal(manifest.browser_specific_settings.gecko_android, undefined);
+assert.equal(manifest.browser_specific_settings.gecko.update_url, undefined,
+    'The public build must receive Mozilla updates, not a self-hosted feed');
+assert.deepEqual(manifest.browser_specific_settings.gecko_android, {});
 assert(manifest.permissions.includes('contextualIdentities'));
 assert(manifest.permissions.includes('cookies'));
 assert.match(quereeScript, /permissions\.request\(\{\s*data_collection:/);
