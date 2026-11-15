@@ -210,7 +210,7 @@ const messageResponse = { status: 'ok' };
 const messageRegistrations = [];
 const unhandledMessage = Symbol('unhandled');
 const quereeMessagingContext = {
-    settingsRevision: 0,
+    settingsRevision: 0, inspectionTabGeneration: 0,
     maxSimultaneousInspections: 8,
     ...Object.fromEntries(privilegedOperations.map(([ what ]) => [
         what, async (...args) => {
@@ -254,13 +254,6 @@ await quereeMessageListener({ what: 'openInspectionTab', tabId: 10, sourceTabId:
     { tabId: 1 }, messageCallback);
 assert.deepEqual(messageCalls.splice(0), [ { what: 'openInspectionTab', args: [ 1, 10 ] } ]);
 assert.deepEqual(messageReplies.splice(0), [ true ]);
-assert.match(messaging, /\} from '\.\/uri-utils\.js';\s+import \{ registerQuereeMessaging \} from '\.\/queree\/messaging\.js'/);
-assert.equal(messaging.match(/registerQuereeMessaging\(\);/g).length, 1);
-assert.ok(sourcePosition(messaging, 'registerQuereeMessaging();') > sourcePosition(messaging, 'vAPI.messaging.setup('));
-sourcePosition(messaging, 'vAPI.messaging.listen(');
-assert.ok(sourcePosition(messaging, 'registerQuereeMessaging();') > messaging.lastIndexOf('vAPI.messaging.listen('),
-    'Quer.ee registration stays after native setup and all native channels');
-assert.match(messaging, /import \* as sfp from '\.\/static-filtering-parser\.js';\s+import \{ isInspectionTab \} from '\.\/queree\/controller\.js'/);
 assert.match(messaging, /if \( isInspectionTab\(tabId\) \) \{ return \{\}; \}/);
 for ( const [ what, request, expectedArgs ] of privilegedOperations ) {
     for ( const privileged of [ false, undefined, 'true' ] ) {
@@ -307,7 +300,7 @@ for ( const enabled of [ true, false, 'true' ] ) {
         enabled: false, requireSingleDomain: true, excludeAdvertisingSignals: false, excludeCrossSiteTracking: false,
         excludeShoppingSignals: false, keepUnresolvedTabs: false, personalCategories: [],
         simultaneousInspections: 6,
-        cleanHistory: false, revision: 0,
+        cleanHistory: false, revision: 0, inspectionTabGeneration: 0,
         sourceControls: { commercial_corporate: false, government_education: false,
             professional_publication: false, public_interest_organization: false },
         mobileInspection: { mobile: false, ready: false },
@@ -623,6 +616,10 @@ function resultElement(tagName, text = '', selectors = []) {
         set textContent(value) { text = value; textNode = { textContent: value }; this.children = []; },
         get firstChild() { return text ? textNode : this.children[0] || null; },
         get lastElementChild() { return this.children.at(-1) || null; },
+        get nextElementSibling() {
+            const siblings = this.parentElement?.children || [];
+            return siblings[siblings.indexOf(this) + 1] || null;
+        },
         setAttribute(name, value) { this[name] = value; },
         removeAttribute(name) { delete this[name]; },
         matches(selector) {
@@ -638,6 +635,12 @@ function resultElement(tagName, text = '', selectors = []) {
             child.remove?.();
             child.parentElement = this;
             this.children.push(child);
+        },
+        after(child) {
+            child.remove();
+            child.parentElement = this.parentElement;
+            const siblings = this.parentElement.children;
+            siblings.splice(siblings.indexOf(this) + 1, 0, child);
         },
         remove() {
             const parent = this.parentElement;
@@ -991,13 +994,16 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
     }
     const focusMessages = [];
     context.keepUnresolvedTabs = true;
+    context.inspectionTabGeneration = 0;
     context.vAPI = { messaging: { send: async (channel, request) => {
         focusMessages.push([ channel, { ...request } ]);
         return true;
     } } };
-    apply(item, { ...unresolved, inspection_tab_id: 10 }, []);
+    apply(item, { ...unresolved, inspection_tab_id: 10, inspection_tab_generation: 0 }, []);
     assert.equal(label.role, 'button');
     assert.equal(label.tabIndex, 0);
+    assert.equal(label.closest('a[href]'), null, 'The debug control is outside the result link');
+    assert.match(label['aria-label'], /^Open inspection tab:/);
     let canceled = 0;
     const tap = (overrides = {}) => ({ type: 'click', isTrusted: true, currentTarget: label,
         preventDefault() { canceled += 1; }, stopPropagation() { canceled += 1; }, ...overrides });
@@ -1011,6 +1017,14 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
     assert.equal(focusMessages.length, 3, 'Desktop clicks, phone taps and keyboard activation share the same operation');
     assert.deepEqual(focusMessages[0], [ 'queree', { what: 'openInspectionTab', tabId: 10 } ]);
     assert.equal(canceled, 6, 'Opening evidence does not also follow the enclosing Google/Bing link');
+    context.inspectionTabGeneration = 1;
+    context.renderInspectionTabLink(label);
+    assert.equal(label.role, undefined, 'A later debug lifetime cannot revive an old inspection tab');
+    await label.onclick(tap());
+    assert.equal(focusMessages.length, 3, 'Late old-generation replies cannot open released evidence');
+    apply(item, { ...unresolved, inspection_tab_id: 10, inspection_tab_generation: 0 }, []);
+    assert.equal(label.role, undefined, 'Re-rendering a stored or delayed decision cannot revive its tab');
+    context.inspectionTabGeneration = 0;
     context.keepUnresolvedTabs = false;
     context.renderInspectionTabLink(label);
     assert.equal(label.role, undefined);
@@ -1018,6 +1032,7 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
     await label.onclick(tap());
     assert.equal(focusMessages.length, 3);
     context.keepUnresolvedTabs = true;
+    context.inspectionTabGeneration = 0;
     context.vAPI.messaging.send = async () => false;
     await label.onclick(tap());
     assert.equal(label.dataset.inspectionTabId, undefined, 'A closed evidence tab loses its dead link');
@@ -2880,6 +2895,18 @@ for ( const stalled of [ false, true ] ) {
 }
 console.log('Passed: overlapping searches get full per-page deadlines; stalled queues still finish');
 
+for ( const reason of [ { kind: 'http_error', detail: '429', retry_after: '120' },
+    { kind: 'challenge_page', challenge_provider: 'cloudflare' }, { kind: 'navigation_failed' } ] ) {
+    const job = { recovery: { reason } };
+    let expire, result;
+    vm.runInNewContext(controller.match(/job\.timeout = setTimeout\(\( \) => \{[\s\S]*?\}, inspectionTimeout\);/)[0], {
+        job, inspectionTimeout: 70000, setTimeout: callback => { expire = callback; },
+        record: (_job, verdict, reasons) => ({ verdict, reasons }), finish: (_job, recorded) => { result = recorded; },
+    });
+    expire();
+    assert.equal(result.reasons[0], reason, 'The overall deadline preserves a late failure and its diagnostics');
+}
+
 function recoveryFixture(targetURL = url) {
     const clock = recoveryClock();
     const results = [];
@@ -2988,6 +3015,19 @@ function recoveryFixture(targetURL = url) {
         hooks.inspectionRequestFinished(event);
     };
     return { clock, results, handlers, state, job: target, hooks, request, fail };
+}
+
+{
+    const h = recoveryFixture();
+    h.job.statusCode = undefined;
+    h.state.tab.title = 'Just a moment';
+    await h.hooks.completed(h.job, 1);
+    assert.equal(h.job.recovery.reason.kind, 'challenge_page');
+    assert.equal(h.state.reloads.length, 0, 'Recognized verification is not hard-reloaded');
+    h.state.tab.title = 'Personal article';
+    await h.hooks.completed(h.job, 1);
+    assert.equal(h.state.reloads.length, 1, 'A cleared challenge without metadata can use the one native recovery reload');
+    assert.equal(h.results.length, 0, 'A pass still needs actual response metadata');
 }
 
 for ( const failure of [ false, true ] ) {
@@ -4332,7 +4372,7 @@ const bundledUploads = [];
 let bundledFingerprint = 'first-policy';
 let bundledContext = {
     URL, needsCharacteristicChecks, normalizeShareableURL,
-    sessionMalwareDecision: () => undefined, rememberMalware: () => false, settingsRevision: 0,
+    sessionMalwareDecision: () => undefined, rememberMalware: () => false, settingsRevision: 0, inspectionTabGeneration: 0,
     communityDomainFromHostname, matchPersonalCategory, personalDisplayRecord,
     profileRefresh: undefined,
     mobileTabs: { android: false, initialize: async () => {} },

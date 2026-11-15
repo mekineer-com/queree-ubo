@@ -1757,27 +1757,27 @@ test('Challenge detection uses engine markup rather than words in the search que
     assert.equal(status(), 'challenge');
 });
 
-test('Mobile Q rejects synthesized setup and waiting help never diagnoses a failed background check', async () => {
+test('Mobile Q rejects synthesized setup and an unchecked state is not diagnosed as failure', async () => {
     const panel = element('aside');
     panel.append(element('strong', 'Quer.ee'));
     const requests = [];
     const copied = [];
     const context = {
         panel, mobileQ: undefined, mobileHelp: undefined,
-        mobileInspection: { mobile: true, ready: false, tabsReady: true, background: 'waiting' },
+        mobileInspection: { mobile: true, ready: false, tabsReady: true, background: 'unchecked' },
         backgroundSettingsCopied: false, backgroundSettingsURL: 'chrome://settings-example',
         enabled: false,
         document: { createElement: element },
         navigator: { clipboard: { async writeText(text) { copied.push(text); } } },
         vAPI: { messaging: { async send(channel, message) {
             requests.push({ channel, ...message });
-            return { mobile: true, ready: false, tabsReady: true, background: 'waiting' };
+            return { mobile: true, ready: false, tabsReady: true, background: 'unchecked' };
         } } },
     };
     const names = [ 'renderMobileInspection', 'showBackgroundSetup', 'prepareMobileInspection', 'setMobileInspection' ];
     const api = vm.runInNewContext(names.map(helper).join('\n') + `;({ ${names.join(', ')} })`, context);
     api.renderMobileInspection();
-    assert.equal(context.mobileHelp.hidden, false);
+    assert.equal(context.mobileHelp.hidden, true);
     assert.doesNotMatch(context.mobileHelp.textContent, /dom\.suspend|not running|set.*false/);
     context.mobileQ.click({ isTrusted: false });
     await settle();

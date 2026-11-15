@@ -70,7 +70,7 @@ export function createMobileInspectionTabs({
         if ( checkBackground && checking !== undefined ) { return checking; }
         if ( preparing !== undefined ) {
             if ( checkBackground === false && refill === false ) { return preparing; }
-            await preparing;
+            await preparing.catch(() => {});
             return prepare(sourceId, refill);
         }
         let source, activeId, shownTabId, problem;
@@ -130,11 +130,11 @@ export function createMobileInspectionTabs({
                 while ( enabled() && size() < limit() && attempts-- > 0 && await stillActive() ) {
                     // Briefly show each new blank tab to initialize Android's viewport.
                     const tab = await browser.tabs.create({ active: true, url: 'about:blank' });
-                    activeId = tab.id;
                     if ( tab.incognito !== true || enabled() === false ) {
                         await browser.tabs.remove(tab.id);
                         break;
                     }
+                    activeId = tab.id;
                     tabs.set(tab.id, { busy: true });
                     shownTabId = tab.id;
                     await delay(500);
@@ -156,8 +156,9 @@ export function createMobileInspectionTabs({
                 let probeId;
                 try {
                     if ( await stillActive() === false ) { throw new Error('Source no longer active'); }
-                    const target = current.find(tab => tab.incognito && tab.active) ||
-                        current.find(tab => tab.incognito);
+                    const probeTabs = await refresh();
+                    const target = probeTabs.find(tab => tab.incognito && tab.active) ||
+                        probeTabs.find(tab => tab.incognito);
                     if ( target === undefined ) { throw new Error('No private tab'); }
                     await browser.tabs.update(target.id, { active: true });
                     activeId = target.id;
@@ -342,7 +343,10 @@ export function createMobileInspectionTabs({
         if ( entry === undefined || entry.disposable ) { return; }
         tabs.set(id, { busy: true, disposable: true });
         // Only a live replacement attempt counts as replenishing; failure needs a later Q/activation.
-        const refill = (refilling || Promise.resolve()).then(() => prepare(undefined, true))
+        const refill = (refilling || Promise.resolve()).then(async () => {
+            await checking?.catch(() => {});
+            return prepare(undefined, true);
+        })
             .catch(reason => { console.error('Quer.ee inspection tab refill failed', reason); })
             .finally(() => {
                 if ( refilling === refill ) { refilling = undefined; }

@@ -24,7 +24,7 @@ function fixture({ mobile = false, debug = true, cancelled = false } = {}) {
     const state = {
         µb: { hiddenSettings: { quereeKeepUnresolvedTabs: debug } },
         vAPI: { tabs: { select: async id => { calls.push([ 'select', id ]); } } },
-        activeJobs: 1, inspectionTabs: new Map([[ 10, job ]]), inspectionPopups: new Set(),
+        inspectionTabGeneration: 0, activeJobs: 1, inspectionTabs: new Map([[ 10, job ]]), inspectionPopups: new Set(),
         sourceLocations: new Map(), cancelSource() {},
         pendingJobs: [], dispatchPaused: false, queueTimer: undefined,
         sessionMalware: new Map(), normalizeShareableURL, getMalwareGeneration: () => 0,
@@ -247,7 +247,7 @@ for ( const mobile of [ false, true ] ) {
     await settle();
     release(false);
     await settle();
-    assert.equal(f.state.inspectionTabs.get(10), f.job);
+    assert.equal(f.state.inspectionTabs.has(10), false, 'The controller releases a tab the Android pool has disowned');
     assert.equal(f.state.activeJobs, 0, 'A failed evidence-tab close never stalls working inspections');
     assert.equal(f.job.slotReleased, true);
 }
@@ -483,12 +483,13 @@ try {
                 assert.notEqual(next.tabId, probeId);
                 assert.equal(f.state.activeJobs, 1);
                 f.api.finish(next, {verdict:'unresolved'});
-                await flush();
-                assert.equal(h.pool.size, 1, 'Retention replaces a working slot even while the probe is running');
+                assert.equal(h.pool.replenishing, true, 'Retention queues its replacement without foregrounding the probe');
             }
             return script(id, details);
         };
-        assert.equal((await run(h.pool.prepare(1))).ready, true);
+        assert.equal((await run(h.pool.prepare(1))).background, 'running');
+        await flush();
+        assert.equal((await h.pool.status()).ready, true, 'Replacement resumes after the background check');
         assert.equal(h.current.has(probeId), false, 'The dedicated diagnostic tab is temporary');
         assert.equal(h.current.has(next.tabId), true, 'Probe cleanup cannot close retained inspection evidence');
         f.api.releaseKeptInspection(next);
@@ -500,3 +501,29 @@ try {
 }
 
 console.log('Passed: unresolved tabs accumulate outside working capacity; real mobile pool/controller replacement, diagnostics and cleanup stay intact');
+
+{
+    const queries = [], messages = [];
+    let changed;
+    const kept = { kept: true };
+    const state = {
+        µb: { hiddenSettings: { quereeKeepUnresolvedTabs: false } },
+        inspectionTabGeneration: 0, settingsRevision: 0, inspectionTabs: new Map([[10, kept]]),
+        settings: () => ({ enabled: true }),
+        settingsSnapshot: () => ({ inspectionTabGeneration: state.inspectionTabGeneration, revision: state.settingsRevision }),
+        releaseKeptInspection: job => { job.kept = false; },
+        browser: { tabs: { query: () => new Promise(resolve => queries.push(resolve)),
+            sendMessage: async (_id, message) => { messages.push(message); } } },
+        onBroadcast: listener => { changed = listener; },
+    };
+    vm.runInNewContext(section('async function notifyEnabledChanged(', 'async function refreshProfile(') +
+        section('onBroadcast(message => {', 'const recoverInspectionTabs ='), state);
+    changed({what:'hiddenSettingsChanged'});
+    state.µb.hiddenSettings.quereeKeepUnresolvedTabs = true;
+    changed({what:'hiddenSettingsChanged'});
+    queries.forEach(resolve => resolve([{id:1}]));
+    await settle();
+    assert.equal(kept.kept, false);
+    assert.equal(messages.length, 1, 'The earlier off notice can be coalesced');
+    assert.equal(messages[0].inspectionTabGeneration, 1, 'The surviving on notice still invalidates old retained-tab links');
+}

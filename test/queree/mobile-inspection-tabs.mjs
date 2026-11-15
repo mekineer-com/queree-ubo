@@ -12,6 +12,29 @@ const probes = h => h.calls.filter(c => c[0] === 'probe').length;
 const idleURL = 'moz-extension://fixture/queree-inspection.html';
 
 try {
+    {
+        const h = harness({ wrongMode: true });
+        const remove = h.browser.tabs.remove;
+        h.browser.tabs.remove = async id => {
+            await remove(id);
+            await h.activate(2);
+        };
+        await run(h.pool.prepare(1));
+        assert.equal(h.current.get(1).active, true, 'Removing a wrong-mode fallback returns to the search, not its neighbour');
+    }
+    {
+        const h = harness();
+        const create = h.browser.tabs.create;
+        let failed = false;
+        h.browser.tabs.create = details => {
+            if ( failed === false ) { failed = true; return Promise.reject(new Error('First setup failed')); }
+            return create(details);
+        };
+        const outcomes = await run(Promise.allSettled([h.pool.prepare(1), h.pool.prepare(undefined, true)]));
+        assert.equal(outcomes[0].status, 'rejected');
+        assert.equal(outcomes[1].status, 'fulfilled', 'A waiting refill retries independently of a failed setup');
+        assert.equal(h.pool.size, 2);
+    }
     for ( const options of [{os:'linux'}, {allowed:false}, {privateTab:false}] ) {
         const h = harness(options);
         const result = await run(h.pool.prepare(1));

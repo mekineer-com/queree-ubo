@@ -30,6 +30,7 @@
     let excludeCrossSiteTracking = true;
     let excludeShoppingSignals = true;
     let keepUnresolvedTabs = false;
+    let inspectionTabGeneration = 0;
     let personalCategories;
     let sourceControls;
     let settingsRevision = -1;
@@ -861,10 +862,6 @@
         mobileQ.title = label;
         mobileQ.setAttribute('aria-label', label);
         if ( mobileInspection.ready ) { mobileHelp.hidden = true; }
-        else if ( mobileInspection.background === 'waiting' ) {
-            mobileHelp.textContent = 'Waiting for an available private inspection tab. Tap Q to retry.';
-            mobileHelp.hidden = false;
-        }
         if ( mobileInspection.background === 'paused' ) { showBackgroundSetup(); }
     }
 
@@ -886,9 +883,7 @@
             if ( button !== mobileQ ) { return; }
             backgroundSettingsCopied = didCopy;
             if ( mobileInspection.ready ) { help.hidden = true; }
-            else if ( mobileInspection.background === 'waiting' ) {
-                renderMobileInspection();
-            } else if ( mobileInspection.background === 'paused' ) {
+            else if ( mobileInspection.background === 'paused' ) {
                 showBackgroundSetup();
             } else if ( mobileInspection.tabsReady ) {
                 help.textContent = 'Could not check background execution. Tap Q to retry.';
@@ -1157,9 +1152,17 @@
     }
 
     function renderInspectionTabLink(label) {
-        const interactive = label.dataset.inspectionTabId !== undefined && keepUnresolvedTabs;
-        if ( interactive ) { label.setAttribute('role', 'button'); }
-        else { label.removeAttribute('role'); }
+        const interactive = label.dataset.inspectionTabId !== undefined && keepUnresolvedTabs &&
+            label.dataset.inspectionTabGeneration === String(inspectionTabGeneration);
+        if ( interactive ) {
+            label.setAttribute('role', 'button');
+            label.setAttribute('aria-label', `Open inspection tab: ${label.textContent}`);
+            const anchor = label.closest('a[href]');
+            if ( anchor !== null ) { anchor.after(label); }
+        } else {
+            label.removeAttribute('role');
+            label.removeAttribute('aria-label');
+        }
         label.tabIndex = interactive ? 0 : -1;
     }
 
@@ -1167,6 +1170,7 @@
         if ( event.isTrusted !== true || keepUnresolvedTabs === false ||
             (event.type === 'keydown' && event.key !== 'Enter' && event.key !== ' ') ) { return; }
         const label = event.currentTarget;
+        if ( label.dataset.inspectionTabGeneration !== String(inspectionTabGeneration) ) { return; }
         const tabId = Number(label.dataset.inspectionTabId);
         if ( Number.isInteger(tabId) === false ) { return; }
         event.preventDefault();
@@ -1194,8 +1198,10 @@
                 pendingSelectors.push(...selectors.map(selector => [ selector, label ]));
             }
         }
-        // Keep status in the title's orientation when result wrappers are transformed.
-        const existing = item.heading.querySelector('.queree-unresolved, .queree-characteristic');
+        // Ordinary labels follow title transforms; debug controls sit outside links.
+        const sibling = item.anchor.nextElementSibling;
+        const existing = sibling?.matches('.queree-unresolved, .queree-characteristic')
+            ? sibling : item.heading.querySelector('.queree-unresolved, .queree-characteristic');
         const missingChecks = verdict === 'exclude' && needsCharacteristicMeasurement(decision);
         const incomplete = verdict === 'unresolved' || missingChecks;
         const observedExclusion = excluded === false && verdict === 'exclude';
@@ -1208,10 +1214,13 @@
             ? 'queree-unresolved' : 'queree-characteristic';
         if ( verdict === 'unresolved' && decision.inspection_tab_id !== undefined ) {
             label.dataset.inspectionTabId = String(decision.inspection_tab_id);
-        } else { delete label.dataset.inspectionTabId; }
+            label.dataset.inspectionTabGeneration = String(decision.inspection_tab_generation);
+        } else {
+            delete label.dataset.inspectionTabId;
+            delete label.dataset.inspectionTabGeneration;
+        }
         label.onclick = openInspectionTab;
         label.onkeydown = openInspectionTab;
-        renderInspectionTabLink(label);
         const reason = decision?.reasons?.[0];
         const failure = decision?.inspection_error || reason;
         label.dataset.reason = reason?.kind || 'unresolved';
@@ -1226,6 +1235,8 @@
                         : unresolvedLabel(reason);
         if ( label.textContent !== text ) { label.textContent = text; }
         if ( existing === null ) { item.heading.append(label); }
+        renderInspectionTabLink(label);
+        if ( label.role !== 'button' && label.parentElement !== item.heading ) { item.heading.append(label); }
     }
 
     function rememberDecision(item, decision) {
@@ -1446,7 +1457,6 @@
                 running = activeBatches.size !== 0;
                 if ( running === false ) { stopProgress(); }
                 if ( freshItems.length !== 0 || running === false ) { holdStatusSummary(); }
-                if ( mobileInspection.background === 'waiting' ) { retryMobileInspection(); }
                 if ( rescan && running === false ) {
                     rescan = false;
                     scheduleScan();
@@ -1527,7 +1537,7 @@
 
     function retryMobileInspection() {
         if ( enabled && document.hidden === false && mobileInspection.tabsReady &&
-            (mobileInspection.background === 'unchecked' || mobileInspection.background === 'waiting') ) {
+            mobileInspection.background === 'unchecked' ) {
             return prepareMobileInspection(false);
         }
     }
@@ -1640,6 +1650,7 @@
             simultaneousInspections = message.simultaneousInspections ?? simultaneousInspections;
             settingEnabled = message.enabled === true;
             keepUnresolvedTabs = message.keepUnresolvedTabs === true;
+            inspectionTabGeneration = message.inspectionTabGeneration;
             renderInspectionDebugMode();
             if ( message.mobileInspection ) { setMobileInspection(message.mobileInspection); }
             const changed = requireSingleDomain !== (message.requireSingleDomain === true) ||
