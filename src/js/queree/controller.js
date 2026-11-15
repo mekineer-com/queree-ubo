@@ -1264,49 +1264,9 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         }).catch(( ) => { });
         return result;
     };
-    const saved = await Promise.all(allItems.map(async item => {
-        try {
-            if ( /^https?:$/.test(new URL(item.url).protocol) === false ) { throw new Error('Not HTTP'); }
-        } catch {
-            return record(item, 'unresolved', [ { kind: 'invalid_url' } ]);
-        }
-        const personal = matchPersonalCategory(item.url, currentSettings.personalCategories);
-        if ( personal?.enabled === false ) {
-            return record(item, 'exclude', [ { kind: 'personal_category', category: personal.name } ]);
-        }
-        // Internal Social addresses never need eligibility or malware processing.
-        const community = communityDomainFromHostname(new URL(item.url).hostname);
-        if ( community !== undefined ) {
-            return record(item, 'uninspected', [ {
-                kind: 'source_category', category: 'community_contribution', matched_hostname: community,
-            } ]);
-        }
-        // Search ads are specific to this result, not to the saved destination.
-        if ( item.sourceReasons?.length ) { return; }
-        let malware = sessionMalwareDecision(item.url);
-        if ( malware !== undefined ) { return cachedRecord(item, malware); }
-        const observation = await decisionCache.getObservation(item.url, cacheFingerprint);
-        malware = sessionMalwareDecision(item.url);
-        if ( malware !== undefined ) { return cachedRecord(item, malware); }
-        if ( (observation?.verdict === 'exclude' ||
-            (observation?.verdict === 'candidate' && typeof observation.shopping_signals === 'boolean')) &&
-            needsCharacteristicChecks({ ...observation, personal_category: personal }, currentSettings) === false ) {
-            if ( personal === undefined ) {
-                await loadDomainIndex();
-                const source = sourceDecision(item.url, currentSettings.sourceControls);
-                if ( source?.verdict !== undefined ) {
-                    return cachedRecord(item, {
-                        ...observation, verdict: source.verdict,
-                        reasons: [ ...(observation.reasons || []), ...source.reasons ],
-                    });
-                }
-            }
-            return cachedRecord(item, observation);
-        }
-        if ( firefoxRestrictedHosts.has(new URL(item.url).hostname) ) {
-            return record(item, 'unresolved', [ { kind: 'firefox_restricted' } ]);
-        }
-    }));
+    const saved = await Promise.all(allItems.map(item =>
+        savedDecision(item, currentSettings, cacheFingerprint)
+    ));
     const unavailable = (item, kind, detail) => record(item, 'unresolved',
         [ detail === undefined ? { kind } : { kind, detail } ]);
     if ( settings().enabled === false || source.generation !== sourceGeneration ) {
@@ -1337,45 +1297,9 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         return merge(items.map(item => unavailable(item, setupStaleReason)));
     }
     const batchJobs = new Set();
-    const listed = await Promise.all(items.map(async rawItem => {
-        const item = { ...rawItem, sharedCompatibility, contributionEpoch: getContributionEpoch() };
-        const adultReasons = safetyExclusionReasons(item.url);
-        if ( adultReasons.length !== 0 ) {
-            const decision = record(item, 'exclude', adultReasons);
-            return { decision, cacheDecision: true };
-        }
-        const source = sourceDecision(item.url, currentSettings.sourceControls);
-        const categorizedItem = {
-            ...item,
-            sourceCategories: source?.categories || [],
-        };
-        if ( item.sourceReasons?.length ) {
-            // An ad result is uninspected, but known destination controls still apply.
-            const reasons = [ ...item.sourceReasons ];
-            if ( source?.verdict !== undefined ) { reasons.push(...source.reasons); }
-            const intrinsicReasons = deterministicExclusionReasons(item.url);
-            reasons.push(...intrinsicReasons);
-            if ( listedSourceDomainReasons(item.url, shoppingDomainLists).length !== 0 ) {
-                categorizedItem.shoppingSignals = true;
-            }
-            return { decision: record(categorizedItem, 'exclude', reasons),
-                cacheDecision: intrinsicReasons.length !== 0 };
-        }
-        if ( source?.verdict !== undefined &&
-            matchPersonalCategory(item.url, currentSettings.personalCategories)?.enabled !== true ) {
-            return { decision: record(categorizedItem, source.verdict, source.reasons) };
-        }
-        const reasons = deterministicExclusionReasons(item.url);
-        if ( reasons.length !== 0 ) {
-            const decision = record(categorizedItem, 'exclude', reasons);
-            if ( needsCharacteristicChecks(personalDisplayRecord(decision, currentSettings.personalCategories),
-                currentSettings) === false ) {
-                return { decision, cacheDecision: true };
-            }
-            categorizedItem.exclusionReasons = reasons;
-        }
-        return { item: categorizedItem };
-    }));
+    const listed = await Promise.all(items.map(rawItem =>
+        classifyItem(rawItem, sharedCompatibility, currentSettings)
+    ));
     const privateTabNeeded = mobileTabs.android === true && mobileTabs.size === 0 && mobileTabs.replenishing !== true;
     const canInspectOrLookup = privateTabNeeded === false || getContributionEpoch() !== undefined;
     let malwareFailure;
@@ -1531,6 +1455,90 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
     return merge(finalStaleReason === undefined ? results
         : results.map(result => result.verdict === 'unresolved'
             ? result : unavailable(result, finalStaleReason)));
+}
+
+async function savedDecision(item, currentSettings, cacheFingerprint) {
+    try {
+        if ( /^https?:$/.test(new URL(item.url).protocol) === false ) { throw new Error('Not HTTP'); }
+    } catch {
+        return record(item, 'unresolved', [ { kind: 'invalid_url' } ]);
+    }
+    const personal = matchPersonalCategory(item.url, currentSettings.personalCategories);
+    if ( personal?.enabled === false ) {
+        return record(item, 'exclude', [ { kind: 'personal_category', category: personal.name } ]);
+    }
+    // Internal Social addresses never need eligibility or malware processing.
+    const community = communityDomainFromHostname(new URL(item.url).hostname);
+    if ( community !== undefined ) {
+        return record(item, 'uninspected', [ {
+            kind: 'source_category', category: 'community_contribution', matched_hostname: community,
+        } ]);
+    }
+    // Search ads are specific to this result, not to the saved destination.
+    if ( item.sourceReasons?.length ) { return; }
+    let malware = sessionMalwareDecision(item.url);
+    if ( malware !== undefined ) { return cachedRecord(item, malware); }
+    const observation = await decisionCache.getObservation(item.url, cacheFingerprint);
+    malware = sessionMalwareDecision(item.url);
+    if ( malware !== undefined ) { return cachedRecord(item, malware); }
+    if ( (observation?.verdict === 'exclude' ||
+        (observation?.verdict === 'candidate' && typeof observation.shopping_signals === 'boolean')) &&
+        needsCharacteristicChecks({ ...observation, personal_category: personal }, currentSettings) === false ) {
+        if ( personal === undefined ) {
+            await loadDomainIndex();
+            const source = sourceDecision(item.url, currentSettings.sourceControls);
+            if ( source?.verdict !== undefined ) {
+                return cachedRecord(item, {
+                    ...observation, verdict: source.verdict,
+                    reasons: [ ...(observation.reasons || []), ...source.reasons ],
+                });
+            }
+        }
+        return cachedRecord(item, observation);
+    }
+    if ( firefoxRestrictedHosts.has(new URL(item.url).hostname) ) {
+        return record(item, 'unresolved', [ { kind: 'firefox_restricted' } ]);
+    }
+}
+
+async function classifyItem(rawItem, sharedCompatibility, currentSettings) {
+    const item = { ...rawItem, sharedCompatibility, contributionEpoch: getContributionEpoch() };
+    const adultReasons = safetyExclusionReasons(item.url);
+    if ( adultReasons.length !== 0 ) {
+        const decision = record(item, 'exclude', adultReasons);
+        return { decision, cacheDecision: true };
+    }
+    const source = sourceDecision(item.url, currentSettings.sourceControls);
+    const categorizedItem = {
+        ...item,
+        sourceCategories: source?.categories || [],
+    };
+    if ( item.sourceReasons?.length ) {
+        // An ad result is uninspected, but known destination controls still apply.
+        const reasons = [ ...item.sourceReasons ];
+        if ( source?.verdict !== undefined ) { reasons.push(...source.reasons); }
+        const intrinsicReasons = deterministicExclusionReasons(item.url);
+        reasons.push(...intrinsicReasons);
+        if ( listedSourceDomainReasons(item.url, shoppingDomainLists).length !== 0 ) {
+            categorizedItem.shoppingSignals = true;
+        }
+        return { decision: record(categorizedItem, 'exclude', reasons),
+            cacheDecision: intrinsicReasons.length !== 0 };
+    }
+    if ( source?.verdict !== undefined &&
+        matchPersonalCategory(item.url, currentSettings.personalCategories)?.enabled !== true ) {
+        return { decision: record(categorizedItem, source.verdict, source.reasons) };
+    }
+    const reasons = deterministicExclusionReasons(item.url);
+    if ( reasons.length !== 0 ) {
+        const decision = record(categorizedItem, 'exclude', reasons);
+        if ( needsCharacteristicChecks(personalDisplayRecord(decision, currentSettings.personalCategories),
+            currentSettings) === false ) {
+            return { decision, cacheDecision: true };
+        }
+        categorizedItem.exclusionReasons = reasons;
+    }
+    return { item: categorizedItem };
 }
 
 export function isInspectionTab(tabId) {

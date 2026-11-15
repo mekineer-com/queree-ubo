@@ -150,6 +150,10 @@ assert.equal(listedAffiliateLinkReasons([
 console.log('Passed: all 136 Soteria and 23 Dropship entries share one page-link check, not publisher classification');
 const source=readFileSync(root + '/src/js/queree/search-results.js','utf8');
 const controller=readFileSync(root + '/src/js/queree/controller.js','utf8');
+function controllerSection(start, end) {
+    const from = sourcePosition(controller, start);
+    return controller.slice(from, sourcePosition(controller, end, from));
+}
 const commerceProbe=readFileSync(root + '/src/js/queree/commerce-probe.js','utf8');
 const background=readFileSync(root + '/src/js/background.js','utf8');
 const firefoxManifest=readFileSync(root + '/platform/firefox/manifest.json','utf8');
@@ -2305,19 +2309,9 @@ for ( const single_domain of [ false, true ] ) {
     assert.deepEqual(refreshes, [ false ], 'New measurement replaces the old unconfirmed hiding/label');
     assert.equal(context.recorded.get(item.url).single_domain, single_domain);
 }
-const inspectionBatch = controller.slice(
-    sourcePosition(controller, 'export async function inspectResults('),
-    sourcePosition(controller, 'export function isInspectionTab(')
-);
+const inspectionBatch = controllerSection('export async function inspectResults(', 'export function isInspectionTab(');
 assert.match(inspectionBatch, /source\.generation !== sourceGeneration/);
 assert.match(inspectionBatch, /policyGeneration !== expectedPolicyGeneration/);
-assert.ok(
-    sourcePosition(inspectionBatch, 'const staleReason = staleBatchReason();',
-        sourcePosition(inspectionBatch, 'decisionCache.getObservation(')) <
-    sourcePosition(inspectionBatch, 'pending = enqueue('),
-    'Stale batches must be rejected after cache lookup and before tab creation'
-);
-console.log('Passed: stale batches cannot start new inspections');
 assert.match(
     source,
     /\$\{progressCompleted\} of \$\{progressTotal\} results inspected/
@@ -4425,16 +4419,33 @@ let bundledContext = {
     setTimeout: () => 1, clearTimeout() {},
     profilePreparationTimeout: 90000,
 };
-const bundledControllerCode = controller.slice(
-    controller.indexOf('export async function inspectResults(') + 'export '.length,
-    controller.indexOf('export function isInspectionTab(')
-) + ';inspectResults';
+const bundledControllerCode = controllerSection('export async function inspectResults(',
+    'export function isInspectionTab(').slice('export '.length) + ';inspectResults';
 let inspectBundled = vm.runInNewContext(bundledControllerCode, bundledContext);
 const bundledItem = { id: 'bundled', url: 'https://store.example/item' };
 let bundledBatch = 0;
 const inspectBundledAgain = () => inspectBundled(
     1, [bundledItem], `bundled-batch-${++bundledBatch}`
 );
+{
+    let releaseCache, enabled = true, queued = 0;
+    const context = {
+        ...bundledContext, sourceAdmissions: new Map(), sourceStates: new Map(), sourceJobs: new Map(),
+        settings: () => ({ ...bundledContext.settings(), enabled }),
+        decisionCache: { getObservation: () => new Promise(resolve => { releaseCache = resolve; }) },
+        enqueue: () => { queued += 1; throw Error('Stale batch reached queue'); },
+    };
+    const inspect = vm.runInNewContext(bundledControllerCode, context);
+    const pending = inspect(1, [bundledItem], 'stale-cache-read');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(typeof releaseCache, 'function');
+    enabled = false;
+    releaseCache(undefined);
+    const [result] = await pending;
+    assert.equal(result.reasons[0].kind, 'filtering_disabled');
+    assert.equal(queued, 0, 'A batch disabled during its cache read cannot start inspections');
+}
+console.log('Passed: stale batches cannot start new inspections after an awaited cache read');
 {
     const savedSettings = bundledContext.settings;
     let finishStartup;
@@ -4502,10 +4513,7 @@ for ( const flags of [
         },
         enqueueObservations: async () => {},
     };
-    const inspect = vm.runInNewContext(controller.slice(
-        controller.indexOf('export async function inspectResults(') + 'export '.length,
-        controller.indexOf('export function isInspectionTab(')
-    ) + ';inspectResults', context);
+    const inspect = vm.runInNewContext(bundledControllerCode, context);
     const [ decision ] = await inspect(1, [ bundledItem ], 'candidate-flags');
     const complete = typeof flags.shopping_signals === 'boolean';
     assert.equal(enqueued, complete ? 0 : 1, JSON.stringify(flags));
@@ -4615,7 +4623,7 @@ console.log('Passed: actual message handler uses native tab/window identity and 
         controller.slice(controller.indexOf('function settings()'), controller.indexOf('async function sha256(')).replace(/^export /gm, '') +
         controller.slice(controller.indexOf('async function notifyEnabledChanged('), controller.indexOf('async function refreshProfile(')) +
         controller.slice(controller.indexOf('browser.storage.onChanged.addListener('), controller.indexOf('\nonBroadcast(message =>')) +
-        controller.slice(controller.indexOf('export async function inspectResults('), controller.indexOf('export function isInspectionTab('))
+        controllerSection('export async function inspectResults(', 'export function isInspectionTab(')
             .replace(/^export /gm, '') + ';({ inspectResults, notifyEnabledChanged })', context);
     f.context.vAPI.messaging.send = (_channel, request) => inspect(1, request.items, request.batchId, searchURL);
     await notify(true);
@@ -4662,10 +4670,7 @@ const safetyExclusions = vm.runInNewContext(sourceCode + ';safetyExclusionReason
     listedDomainReasons, adultDomainLists: adultLists,
     scamDomainLists: domainIndexData.categories.scam_domain,
 });
-const safetyPrepareStart = controller.indexOf('items.map(async rawItem => {', controller.indexOf('const listed ='));
-const safetyPrepareEnd = controller.indexOf('\n    }));', safetyPrepareStart);
-const safetyPrepareCode = controller.slice(safetyPrepareStart + 'items.map('.length,
-    safetyPrepareEnd + '\n    }'.length);
+const safetyPrepareCode = controllerSection('async function classifyItem(', 'export function isInspectionTab(');
 for ( const [ url, kind ] of [
     [ 'https://goodilmp.click/article', 'scam' ],
     [ 'https://sub.goodilmp.click/article', 'scam' ],
@@ -5382,10 +5387,7 @@ for ( const stalledEngine of [ 'advertising', 'tracking' ] ) {
         loadTrackingEngine: () => stalledEngine === 'tracking' ? sharedLoad : Promise.resolve(),
         setTimeout: callback => { expire = callback; return 1; },
     };
-    const inspect = vm.runInNewContext(controller.slice(
-        controller.indexOf('export async function inspectResults(') + 'export '.length,
-        controller.indexOf('export function isInspectionTab(')
-    ) + ';inspectResults', context);
+    const inspect = vm.runInNewContext(bundledControllerCode, context);
     const pending = inspect(1, [bundledItem], 'profile-deadline');
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(typeof expire, 'function');

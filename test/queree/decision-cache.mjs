@@ -785,14 +785,14 @@ for ( const mandatory of [ 'scam', 'adult_domain' ] ) {
 }
 
 const controller = readFileSync(new URL('../../src/js/queree/controller.js', import.meta.url), 'utf8');
-const prepareStart = controller.indexOf('items.map(async rawItem => {', controller.indexOf('const listed ='));
-const prepareEnd = controller.indexOf('\n    }));', prepareStart);
+const prepareStart = controller.indexOf('async function classifyItem(');
+const prepareEnd = controller.indexOf('export function isInspectionTab(', prepareStart);
 assert(prepareStart !== -1 && prepareEnd > prepareStart);
-const prepareSource = controller.slice(prepareStart + 'items.map('.length, prepareEnd + '\n    }'.length);
-const savedStart = controller.indexOf('allItems.map(async item => {');
-const savedEnd = controller.indexOf('\n    }));', savedStart);
+const prepareSource = controller.slice(prepareStart, prepareEnd);
+const savedStart = controller.indexOf('async function savedDecision(');
+const savedEnd = controller.indexOf('async function classifyItem(', savedStart);
 assert(savedStart !== -1 && savedEnd > savedStart);
-const savedSource = controller.slice(savedStart + 'allItems.map('.length, savedEnd + '\n    }'.length);
+const savedSource = controller.slice(savedStart, savedEnd);
 const restrictedHostsSource = controller.slice(controller.indexOf('const firefoxRestrictedHosts ='),
     controller.indexOf('async function prepareProfile('));
 for ( const requireSingleDomain of [ false, true ] ) {
@@ -810,7 +810,7 @@ for ( const requireSingleDomain of [ false, true ] ) {
             controller.indexOf('async function candidateRecord('));
         context.cachedRecord = vm.runInNewContext(`${cachedRecordSource}; cachedRecord`);
         const prepare = vm.runInNewContext(`${restrictedHostsSource}(${savedSource})`, context);
-        const result = await prepare({ url: 'https://measured.example/' });
+        const result = await prepare({ url: 'https://measured.example/' }, context.currentSettings, context.cacheFingerprint);
         const reuse = requireSingleDomain === false || single_domain !== undefined;
         assert.equal(result?.verdict, reuse ? 'candidate' : undefined);
         assert.equal(result?.single_domain, reuse ? single_domain : undefined);
@@ -836,7 +836,8 @@ for ( const previousVerdict of [ undefined, 'candidate', 'exclude' ] ) {
         sourceDecision: () => { throw new Error('Adult decision reached ownership/platform handling'); },
     };
     const prepare = vm.runInNewContext(`(${prepareSource})`, context);
-    const entry = await prepare({ url: adultURL, sourceReasons: [ { kind: 'source_category' } ] });
+    const entry = await prepare({ url: adultURL, sourceReasons: [ { kind: 'source_category' } ] },
+        context.sharedCompatibility, context.currentSettings);
     assert.equal(entry.decision.verdict, 'exclude', 'A cached pass must not bypass the current adult input');
     assert.equal(entry.decision.reasons[0].kind, 'adult_domain', 'Adult eligibility precedes supplied source reasons');
     assert.equal(entry.cacheDecision, true, 'Fresh adult decisions cache even with contribution disabled');
