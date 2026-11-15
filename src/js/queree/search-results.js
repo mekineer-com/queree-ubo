@@ -794,7 +794,7 @@
                 align-items: center; display: flex; flex-wrap: wrap; font: 13px/1.4 sans-serif;
                 gap: 8px; margin: 8px 0 calc(8px + 0.7em); padding: 7px 16px;
                 box-sizing: border-box; max-width: 680px; position: sticky;
-                width: 100%; z-index: 2147483647;
+                width: 100%;
             }
             #queree-results-control button { flex: none; margin-left: auto; }
             #queree-results-control strong { cursor: pointer; user-select: none; touch-action: manipulation; }

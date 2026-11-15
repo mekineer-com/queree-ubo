@@ -811,6 +811,8 @@ assert.match(source, /align-items: center; display: flex/);
 assert.match(source, /button \{ flex: none; margin-left: auto; \}/);
 assert.match(source, /max-width: 680px/);
 assert.match(source, /position: sticky/);
+assert.doesNotMatch(source.match(/#queree-results-control \{[^}]*\}/)[0], /z-index:/,
+    'The shared desktop/mobile panel must not force itself above search-engine menus');
 assert.match(source, /panel\.offsetHeight \* 1\.8/);
 assert.match(source, /const summaryHoldDuration = 2000/);
 console.log('Passed: search pages use ephemeral CSS without persisting results');
