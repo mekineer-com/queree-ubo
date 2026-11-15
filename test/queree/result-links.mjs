@@ -3069,7 +3069,7 @@ for ( const phase of [ 'completed', 'candidateRecord' ] ) {
     await clock.advance(4000);
     handlers.history({ tabId: 1, frameId: 0, url: new URL('/new-route', url).href });
     assert.equal(job.recovery, recovery, 'A history change cannot erase a failed request in the same document');
-    await clock.advance(6000);
+    await clock.advance(8000);
     assert.equal(results[0].reasons[0].kind, 'http_error');
 }
 console.log('Passed: same-document history changes retain evidence, invalidate snapshots and settle at the final route');
@@ -3774,8 +3774,8 @@ for ( const failure of [ 'http', 'navigation', 'completion' ] ) {
     hooks.finish(job, { verdict: 'candidate' });
     assert.equal(job.finished, false, `${failure}: pending recovery cannot pass`);
     assert.equal(state.scripts.length, 0, 'A known failure must not start normal page probes');
-    await clock.advance(9999);
-    assert.equal(results.length, 0, `${failure}: the full ten seconds remain available`);
+    await clock.advance(11999);
+    assert.equal(results.length, 0, `${failure}: the full twelve seconds remain available`);
     await clock.advance(1);
     assert.equal(results.length, 1);
     assert.equal(results[0].verdict, 'unresolved');
@@ -3783,7 +3783,7 @@ for ( const failure of [ 'http', 'navigation', 'completion' ] ) {
     assert.equal(job.recovery, undefined);
     assert.equal(state.cleanups, 1);
 }
-console.log('Passed: HTTP and navigation failures wait ten seconds without passing');
+console.log('Passed: HTTP and navigation failures wait twelve seconds without passing');
 
 {
     const { clock, hooks, job, results, fail } = recoveryFixture();
@@ -3797,7 +3797,7 @@ console.log('Passed: HTTP and navigation failures wait ten seconds without passi
     assert.equal(job.recovery, first, 'Repeated failures retain the original recovery');
     assert.equal(clock.timers.size, 1, 'Repeated failures do not add timers');
     assert.equal(clock.timers.get(first.timer).at, expiry);
-    await clock.advance(5999);
+    await clock.advance(7999);
     assert.equal(job.finished, false);
     await clock.advance(1);
     assert.equal(results[0].reasons[0].kind, 'http_error');
@@ -3830,7 +3830,7 @@ for ( const phase of [ 'readiness', 'commerce', 'candidate' ] ) {
     assert.equal(job.finished, false, `${phase}: late async completion cannot pass during recovery`);
     assert.equal(results.length, 0);
     assert.equal(state.cleanups, 0, 'A suppressed candidate must not clean up the recovering tab');
-    await clock.advance(10000);
+    await clock.advance(12000);
     assert.equal(results.length, 1);
     assert.equal(results[0].verdict, 'unresolved');
     assert.equal(results[0].reasons[0].kind, 'http_error');
@@ -3856,7 +3856,7 @@ for ( const phase of [ 'commerce', 'capture' ] ) {
         assert.equal(job.recovery.reason.kind, 'challenge_page');
         assert.equal(results.length, 0);
         assert.equal(state.cleanups, 0);
-        await clock.advance(10000);
+        await clock.advance(12000);
         assert.equal(results[0].verdict, 'unresolved');
         assert.equal(results[0].reasons[0].kind, 'challenge_page');
     }
@@ -3885,7 +3885,7 @@ for ( const navigation of [ 'request', 'commit' ] ) {
     assert.equal(job.recovery, replacement);
     await clock.advance(6000);
     assert.equal(results.length, 0, 'The old deadline does not apply to the replacement');
-    await clock.advance(4000);
+    await clock.advance(6000);
     assert.equal(results.length, 1);
     assert.equal(results[0].reasons[0].detail, 'NS_ERROR_NET_TIMEOUT');
 }
@@ -3898,7 +3898,7 @@ console.log('Passed: root requests and commits cancel recovery; stale callbacks 
     handlers.updated(1, { status: 'loading' });
     assert.equal(job.recovery, recovery, 'Tab loading is not evidence of a replacement document');
     assert.equal(clock.timers.has(recovery.timer), true);
-    await clock.advance(10000);
+    await clock.advance(12000);
     assert.equal(results.length, 1);
     assert.equal(results[0].reasons[0].detail, '403', 'The original document failure keeps its deadline');
 }
@@ -3957,7 +3957,7 @@ console.log('Passed: immediate exclusions and cancellation clear timers and fina
     const { clock, hooks, job, results, state } = recoveryFixture();
     await hooks.completed(job, 1);
     await clock.advance(0);
-    assert.equal(results[0].verdict, 'candidate', 'Clean pages do not acquire an extra ten-second delay');
+    assert.equal(results[0].verdict, 'candidate', 'Clean pages do not acquire an extra twelve-second delay');
     assert.equal(clock.timers.size, 0);
     assert.equal(state.cleanups, 1);
 }
@@ -3977,7 +3977,7 @@ for ( const signal of [ 'title', 'url' ] ) {
     await hooks.completed(job, 1);
     assert.equal(job.recovery.reason, undefined, 'Challenge-only recovery can clear in the same document');
     assert.notEqual(job.recovery, recovery, 'Challenge clearance invalidates work from the old recovery episode');
-    assert.equal(job.recovery.deadline, 110000, 'Challenge clearance retains the first deadline');
+    assert.equal(job.recovery.deadline, 112000, 'Challenge clearance retains the first deadline');
     assert.equal(clock.timers.has(timer), false);
     assert.equal(state.scrolls, 1, 'Recovered content must be scrolled again');
     assert.equal(job.contentReadyAt, undefined, 'Recovered content needs a fresh observation window');
@@ -4002,7 +4002,7 @@ for ( const failure of [ 'http', 'navigation' ] ) {
     await hooks.completed(job, 1);
     assert.equal(state.scripts.length, 0, 'Title disappearance cannot erase actual failure evidence');
     assert.notEqual(job.recovery, undefined);
-    await clock.advance(5999);
+    await clock.advance(7999);
     assert.equal(results.length, 0);
     await clock.advance(1);
     assert.equal(results[0].verdict, 'unresolved');
@@ -4022,7 +4022,7 @@ for ( const relapse of [ 'challenge', 'navigation', 'expired' ] ) {
     assert.notEqual(cleared, original);
     assert.equal(cleared.reason, undefined);
     assert.equal(cleared.deadline, original.deadline);
-    if ( relapse === 'expired' ) { await clock.advance(7000); }
+    if ( relapse === 'expired' ) { await clock.advance(9000); }
     if ( relapse === 'challenge' ) {
         state.tab.title = 'Attention required';
         await hooks.completed(job, 1);
@@ -4032,7 +4032,7 @@ for ( const relapse of [ 'challenge', 'navigation', 'expired' ] ) {
     assert.equal(clock.timers.get(job.recovery.timer).at,
         Math.max(clock.Date.now(), original.deadline));
     if ( relapse !== 'expired' ) {
-        await clock.advance(5999);
+        await clock.advance(7999);
         assert.equal(results.length, 0);
         await clock.advance(1);
     } else { await clock.advance(0); }
@@ -4095,7 +4095,7 @@ for ( const interruption of [ 'clear', 'replacement', 'cancel', 'navigation' ] )
     state.tab.title = 'Just a moment';
     await hooks.completed(job, 1);
     const recovery = job.recovery;
-    await clock.advance(9999);
+    await clock.advance(11999);
     const gate = Promise.withResolvers();
     const entered = Promise.withResolvers();
     state.lookup = () => { entered.resolve(); return gate.promise; };
@@ -4129,7 +4129,7 @@ for ( const interruption of [ 'clear', 'replacement', 'cancel', 'navigation' ] )
             await clock.advance(23000);
             assert.equal(results[0].verdict, 'candidate');
         } else {
-            await clock.advance(9999);
+            await clock.advance(11999);
             assert.equal(results.length, 0, 'Replacement recovery keeps its own deadline');
             await clock.advance(1);
             assert.equal(results[0].reasons[0].detail, 'NS_ERROR_NET_TIMEOUT');
@@ -4142,7 +4142,7 @@ console.log('Passed: awaiting challenge expiry rechecks recovery identity and re
     const { clock, hooks, job, results, state } = recoveryFixture();
     state.tab.title = 'Just a moment';
     await hooks.completed(job, 1);
-    await clock.advance(9999);
+    await clock.advance(11999);
     state.tab.title = 'Personal article';
     await clock.advance(1);
     assert.equal(job.finished, false, 'Expiry must re-read the tab instead of rejecting an already-cleared challenge');
@@ -4161,7 +4161,7 @@ console.log('Passed: expiry observes a last-moment challenge clearance and resum
     assert.equal(job.recovery, undefined, 'Untracked navigation errors must not start recovery');
     state.tab.title = 'Attention required';
     await hooks.completed(job, 1);
-    await clock.advance(10000);
+    await clock.advance(12000);
     assert.equal(results[0].verdict, 'unresolved');
     assert.equal(results[0].reasons[0].kind, 'challenge_page');
     assert.equal(clock.timers.size, 0, 'Persistent challenge expiry also clears its polling timer');
