@@ -79,8 +79,21 @@ export async function verifyFixtureSources(root, extension) {
         let matches;
         if ( /^_locales\/[^/]+\/messages\.json$/.test(target) ) {
             const expected = JSON.parse(await readFile(path, 'utf8'));
-            for ( const key of [ 'extName', 'extShortDesc', 'dashboardName' ] ) {
-                expected[key].message = english[key].message;
+            const identityKeys = new Set([
+                'extName', 'extShortDesc', 'dashboardName',
+                'aboutPrivacyPolicy', 'aboutChangelog', 'aboutCode',
+                'supportS1H', 'supportS1P1', 'supportS2H', 'supportS2P1',
+                'supportS3H', 'supportS3P1', 'supportS4H', 'supportS4P1', 'supportS6H',
+            ]);
+            for ( const [ key, entry ] of Object.entries(expected) ) {
+                const message = english[key]?.message || '';
+                if ( identityKeys.has(key) ) {
+                    entry.message = message;
+                } else if ( message.includes('my-ubo-q-') ) {
+                    entry.message = entry.message.replace(/ublock(?: origin|₀)?/gi, 'ubo-q');
+                } else if ( message.includes('uBO+Q') ) {
+                    entry.message = entry.message.replace(/uBlock(?: Origin|₀)?|uBO(?!\+Q)/g, 'uBO+Q');
+                }
             }
             matches = isDeepStrictEqual(JSON.parse(actual), expected);
         } else {

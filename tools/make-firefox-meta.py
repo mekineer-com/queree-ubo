@@ -36,20 +36,35 @@ with open(firefox_manifest_file, 'w') as f2:
     json.dump(firefox_manifest, f2, indent=2, separators=(',', ': '), sort_keys=True)
     f2.write('\n')
 
-# Keep the fork's identity consistent without replacing upstream translations.
+# Replace fork-specific copy; otherwise change only the name in translations.
 locales_dir = os.path.join(build_dir, '_locales')
-identity_keys = ('extName', 'extShortDesc', 'dashboardName')
+identity_keys = {
+    'extName', 'extShortDesc', 'dashboardName',
+    'aboutPrivacyPolicy', 'aboutChangelog', 'aboutCode',
+    'supportS1H', 'supportS1P1', 'supportS2H', 'supportS2P1',
+    'supportS3H', 'supportS3P1', 'supportS4H', 'supportS4P1', 'supportS6H',
+}
 with open(os.path.join(locales_dir, 'en', 'messages.json'), encoding='utf-8') as f:
     english_messages = json.load(f)
 
 for locale_file in glob.glob(os.path.join(locales_dir, '*', 'messages.json')):
     with open(locale_file, encoding='utf-8') as f:
         messages = json.load(f)
-    if all(messages[key]['message'] == english_messages[key]['message']
-           for key in identity_keys):
+    changed = False
+    for key, entry in messages.items():
+        english = english_messages.get(key, {}).get('message', '')
+        message = entry['message']
+        if key in identity_keys:
+            message = english
+        elif 'my-ubo-q-' in english:
+            message = re.sub(r'ublock(?: origin|₀)?', 'ubo-q', message, flags=re.IGNORECASE)
+        elif 'uBO+Q' in english:
+            message = re.sub(r'uBlock(?: Origin|₀)?|uBO(?!\+Q)', 'uBO+Q', message)
+        if message != entry['message']:
+            entry['message'] = message
+            changed = True
+    if not changed:
         continue
-    for key in identity_keys:
-        messages[key]['message'] = english_messages[key]['message']
     with open(locale_file, 'w', encoding='utf-8') as f:
         json.dump(messages, f, ensure_ascii=False, indent=2)
         f.write('\n')

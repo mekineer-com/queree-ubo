@@ -862,7 +862,7 @@ assert.match(quereePage, /disposable containers on desktop, reusable private tab
 assert.match(quereePage, /removes desktop inspection-only visits from history when it can distinguish them from your own browsing/);
 assert.match(quereePage, /Nothing is contributed to Quer\.ee unless/);
 assert.match(quereePage, /https:\/\/quer\.ee\/privacy\//);
-assert.match(quereePage, /https:\/\/quer\.ee\/support\//);
+assert.match(quereePage, /https:\/\/quer\.ee\/about\/#contact/);
 assert.match(privacy, /your IP address/);
 assert.match(firefoxManifest, /"homepage_url": "https:\/\/quer\.ee\/"/);
 assert.match(startup, /dashboard\.html#queree\.html/);

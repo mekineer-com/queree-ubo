@@ -28,6 +28,10 @@ The result is `dist/build/uBlock0.firefox.xpi`. ZIP timestamps are not normalize
 so compare unpacked file contents rather than expecting identical XPI hashes.
 Mozilla signing adds signature files and also changes the distributed archive.
 
+The Firefox metadata step applies the fork's identity and support wording in
+every locale. Name-only changes preserve translated text; upstream credits,
+documentation and filter-list names remain upstream references.
+
 Quer.ee's selected website-list sources and their license/provenance are kept
 under `assets/queree/website-lists/`. Regenerate their data with
 `node tools/make-queree-website-lists.mjs`, then rebuild the shared hostname
@@ -68,6 +72,8 @@ applied before startup in its disposable copy. `--startup-only` checks startup
 and observes it for a minute.
 `--single-domain-only` checks observed resource boundaries, provisional hiding,
 contribution metadata and checkbox restoration on disposable local pages.
+`--pagination-stay-only` checks that a result returning HTTP 204 leaves the
+search document alive and its unfinished pagination able to continue.
 `--explanations-only` checks fresh and cached exclusion labels, result replacement
 and label placement. `--shopping-only` checks software-only and product-offer-only
 signals, ordinary reference links, an ordinary page, independent sponsored

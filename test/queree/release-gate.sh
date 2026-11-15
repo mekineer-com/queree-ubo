@@ -563,31 +563,46 @@ cp tools/make-firefox-meta.py "$meta/tools/"
 printf '1.2.3\n' >"$meta/dist/version"
 printf '{"sidebar_action": {}, "name": "uBlock Origin + Quer.ee"}\n' \
     >"$meta/build/manifest.json"
-for locale in en es nb; do
-    cp -R "src/_locales/$locale" "$meta/build/_locales/"
-done
+cp -R src/_locales/. "$meta/build/_locales/"
 cp -R "$meta/build/_locales/nb" "$meta/build/_locales/no"
 cp -R "$meta/build/_locales" "$meta/original-locales"
 python3 "$meta/tools/make-firefox-meta.py" "$meta/build"
 python3 - "$meta" <<'PY'
 import json
+import re
 import sys
 from pathlib import Path
 
 meta = Path(sys.argv[1])
-identity_keys = ('extName', 'extShortDesc', 'dashboardName')
+identity_keys = {
+    'extName', 'extShortDesc', 'dashboardName',
+    'aboutPrivacyPolicy', 'aboutChangelog', 'aboutCode',
+    'supportS1H', 'supportS1P1', 'supportS2H', 'supportS2P1',
+    'supportS3H', 'supportS3P1', 'supportS4H', 'supportS4P1', 'supportS6H',
+}
 english = json.loads((meta / 'original-locales/en/messages.json').read_text())
 for original in (meta / 'original-locales').glob('*/messages.json'):
     expected = json.loads(original.read_text())
-    for key in identity_keys:
-        expected[key]['message'] = english[key]['message']
+    for key, entry in expected.items():
+        source = english.get(key, {}).get('message', '')
+        if key in identity_keys:
+            entry['message'] = source
+        elif 'my-ubo-q-' in source:
+            entry['message'] = re.sub(r'ublock(?: origin|₀)?', 'ubo-q', entry['message'], flags=re.IGNORECASE)
+        elif 'uBO+Q' in source:
+            entry['message'] = re.sub(r'uBlock(?: Origin|₀)?|uBO(?!\+Q)', 'uBO+Q', entry['message'])
     output = meta / 'build/_locales' / original.parent.name / 'messages.json'
     assert json.loads(output.read_text()) == expected, original.parent.name
+    assert expected['supportS2P1']['message'] == english['supportS2P1']['message']
+    assert 'not affiliated with or endorsed by' in expected['supportS2P1']['message']
+    for key in ('statsPageName', 'assetViewerPageName', 'popupPowerSwitchInfo', 'docblockedPrompt1'):
+        if key in expected:
+            assert 'uBlock' not in expected[key]['message'], (original.parent.name, key)
 
 manifest = json.loads((meta / 'build/manifest.json').read_text())
 assert manifest == {'name': 'uBlock Origin + Quer.ee', 'version': '1.2.3'}
 PY
-echo "Passed: Firefox locale identity preserves other upstream translations"
+echo "Passed: Firefox identity and support routing cover all locales without replacing unrelated translations"
 
 # Execute only the taxonomy sorter and digest with tiny rows, not vendored data.
 node --input-type=module - <<'JS'

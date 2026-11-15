@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { replaceOnce, verifyFixtureSources } from '../../tools/queree-fixture-sources.mjs';
 import { Buffer } from 'node:buffer';
 import assert from 'node:assert/strict';
@@ -8,6 +8,28 @@ import { tmpdir } from 'node:os';
 import vm from 'node:vm';
 
 const root = resolve(import.meta.dirname, '../..');
+const affiliation = 'We are not affiliated with or endorsed by the uBlock Origin project.';
+for ( const page of [ 'about.html', 'queree.html', 'support.html' ] ) {
+    const html = await readFile(resolve(root, 'src', page), 'utf8');
+    assert.ok(html.includes(affiliation), page);
+    assert.match(html, /Team GhostMaker/);
+}
+for ( const page of (await readdir(resolve(root, 'src'))).filter(name => name.endsWith('.html') && name !== 'background.html') ) {
+    const html = await readFile(resolve(root, 'src', page), 'utf8');
+    const title = html.match(/<title[^>]*>([^<]*)<\/title>/)?.[1] || '';
+    assert.doesNotMatch(title, /uBlock|uBO(?!\+Q)/, page);
+}
+const support = await readFile(resolve(root, 'src/support.html'), 'utf8');
+assert.match(support, /id="bugReport"[^>]+data-url="https:\/\/quer\.ee\/about\/#contact"/);
+assert.match(support, /id="filterReport"[^>]+data-url="https:\/\/github\.com\/uBlockOrigin\/uAssets\//);
+assert.ok(support.slice(support.indexOf('<div class="e">')).includes(affiliation), 'Quick filter-report mode must not hide the affiliation notice');
+assert.doesNotMatch(await readFile(resolve(root, 'src/js/support.js'), 'utf8'), /addDetailsToReportURL\('bugReport'/,
+    'Opening our contact page must not append troubleshooting data to its URL');
+const background = await readFile(resolve(root, 'src/background.html'), 'utf8');
+const backgroundTitle = background.match(/<title>([^<]*)<\/title>/)[1];
+assert.ok((await readFile(resolve(root, 'src/js/i18n.js'), 'utf8')).includes(`document.title === '${backgroundTitle}'`),
+    'The background title is an internal identity check, not a user-facing brand label');
+console.log('Passed: fork identity is explicit, visible in quick reporting and separate from genuine upstream tools');
 const source = await readFile(resolve(root, 'test/queree/run-firefox.mjs'), 'utf8');
 function section(from, to) {
     assert(source.includes(from) && source.includes(to), 'Browser fixture section must exist');
@@ -53,9 +75,14 @@ try {
         [ 'dist/build/uAssets/prod/filters/badware.min.txt', 'current badware' ],
         [ 'dist/build/uAssets/main/thirdparties/publicsuffix.org/list/effective_tld_names.dat', 'current suffixes' ],
     ] ) { await put(resolve(tree, path), contents); }
-    const messages = { extName: { message: 'Quer.ee' }, extShortDesc: { message: 'Search' }, dashboardName: { message: 'Settings' } };
+    const messages = { extName: { message: 'Quer.ee' }, extShortDesc: { message: 'Search' }, dashboardName: { message: 'Settings' },
+        statsPageName: { message: 'uBO+Q - Logger' }, aboutBackupFilename: { message: 'my-ubo-q-backup.txt' },
+        supportS4P1: { message: 'Quer.ee support' }, aboutCDNs: { message: "uBO's upstream lists" } };
     for ( const locale of [ 'en', 'nb' ] ) {
-        await put(resolve(tree, `src/_locales/${locale}/messages.json`), JSON.stringify(messages));
+        const original = locale === 'en' ? messages : { ...messages,
+            statsPageName: { message: 'uBlock₀ - Logger' }, aboutBackupFilename: { message: 'my-ublock-backup.txt' },
+            supportS4P1: { message: 'upstream support' } };
+        await put(resolve(tree, `src/_locales/${locale}/messages.json`), JSON.stringify(original));
     }
     for ( const locale of [ 'en', 'nb', 'no' ] ) {
         await put(resolve(extension, `_locales/${locale}/messages.json`), JSON.stringify(messages, null, 2));
