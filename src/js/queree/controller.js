@@ -2108,7 +2108,7 @@ function updateInspectionRoute(job, url) {
     if ( finishKnownDestination(job, url) === false ) { scheduleCompletion(job); }
 }
 
-browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
     const source = sourceStates.get(tabId);
     if ( changeInfo.url && source !== undefined ) {
         clearTimeout(source.navigationTimer);
@@ -2139,16 +2139,7 @@ browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
         changeInfo.url.split('#', 1)[0] === job.destinationURL ) {
         updateInspectionRoute(job, changeInfo.url);
     }
-    if ( changeInfo.status === 'loading' ) {
-        clearRecovery(job);
-        job.loaded = false;
-        clearTimeout(job.settleTimer);
-        job.settleTimer = undefined;
-        return;
-    }
-    if ( changeInfo.status !== 'complete' || /^https?:/.test(tab.url) === false ) { return; }
-    job.loaded = true;
-    scheduleCompletion(job);
+    // Root requests and commits own readiness; tab status can lag or wait on optional resources.
 });
 
 browser.webNavigation.onCommitted.addListener(details => {

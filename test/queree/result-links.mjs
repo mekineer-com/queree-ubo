@@ -3863,7 +3863,7 @@ for ( const phase of [ 'commerce', 'capture' ] ) {
 }
 console.log('Passed: final candidate lookup detects title/URL challenges first appearing during commerce or capture');
 
-for ( const navigation of [ 'request', 'commit', 'loading' ] ) {
+for ( const navigation of [ 'request', 'commit' ] ) {
     const { clock, hooks, handlers, job, results, request, fail } = recoveryFixture();
     fail();
     const oldTimer = job.recovery.timer;
@@ -3871,10 +3871,8 @@ for ( const navigation of [ 'request', 'commit', 'loading' ] ) {
     await clock.advance(4000);
     if ( navigation === 'request' ) {
         hooks.filterInspectionRequest(request('main_frame'), { requestId: 'replacement' });
-    } else if ( navigation === 'commit' ) {
-        handlers.committed({ tabId: 1, frameId: 0, url });
     } else {
-        handlers.updated(1, { status: 'loading' });
+        handlers.committed({ tabId: 1, frameId: 0, url });
     }
     assert.equal(job.recovery, undefined, `${navigation}: a new document clears recovery`);
     assert.equal(clock.timers.has(oldTimer), false, `${navigation}: old timer is cancelled`);
@@ -3891,7 +3889,19 @@ for ( const navigation of [ 'request', 'commit', 'loading' ] ) {
     assert.equal(results.length, 1);
     assert.equal(results[0].reasons[0].detail, 'NS_ERROR_NET_TIMEOUT');
 }
-console.log('Passed: root requests, commits and loading cancel recovery; stale callbacks cannot finish replacements');
+console.log('Passed: root requests and commits cancel recovery; stale callbacks cannot finish replacements');
+
+{
+    const { clock, handlers, job, results, fail } = recoveryFixture();
+    fail();
+    const recovery = job.recovery;
+    handlers.updated(1, { status: 'loading' });
+    assert.equal(job.recovery, recovery, 'Tab loading is not evidence of a replacement document');
+    assert.equal(clock.timers.has(recovery.timer), true);
+    await clock.advance(10000);
+    assert.equal(results.length, 1);
+    assert.equal(results[0].reasons[0].detail, '403', 'The original document failure keeps its deadline');
+}
 
 for ( const outcome of [ 'candidate', 'exclude' ] ) {
     const { clock, hooks, handlers, job, results, state, request, fail } = recoveryFixture();

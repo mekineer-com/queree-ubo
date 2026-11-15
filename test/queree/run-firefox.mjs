@@ -1824,7 +1824,7 @@ try {
                 if (details.frameId === 0 && /^https?:/.test(details.url) && fixtureJob?.url.includes('/route-events/')) {
                     routeFixtureEvents.push({kind:'commit',url:fixtureJob.url,eventURL:details.url});
                 }` ],
-            [ 'browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {',
+            [ 'browser.tabs.onUpdated.addListener((tabId, changeInfo) => {',
                 `const fixtureJob = inspectionTabs.get(tabId);
                 if (changeInfo.url && fixtureJob?.url.includes('/route-events/')) {
                     routeFixtureEvents.push({kind:'updated',url:fixtureJob.url,eventURL:changeInfo.url});
