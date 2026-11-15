@@ -789,12 +789,13 @@
         style = document.createElement('style');
         style.id = 'queree-results-style';
         style.textContent = `
+            :is(${adapter.panelRoot}):has(> #queree-results-control) { isolation: isolate; }
             #queree-results-control {
-                background: #f4f0e5; border: 1px solid #8e7e54; color: #282417;
+                background: rgb(244 240 229 / 85%); border: 1px solid #8e7e54; color: #282417;
                 align-items: center; display: flex; flex-wrap: wrap; font: 13px/1.4 sans-serif;
                 gap: 8px; margin: 8px 0 calc(8px + 0.7em); padding: 7px 16px;
                 box-sizing: border-box; max-width: 680px; position: sticky;
-                width: 100%;
+                width: 100%; z-index: 1;
             }
             #queree-results-control button { flex: none; margin-left: auto; }
             #queree-results-control strong { cursor: pointer; user-select: none; touch-action: manipulation; }
