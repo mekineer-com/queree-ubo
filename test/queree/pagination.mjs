@@ -210,7 +210,7 @@ function presentation(f) {
         setTimeout(callback, delay) { timers.set(++id, { callback, at: now + delay }); return id; },
         clearTimeout: timer => timers.delete(timer),
     });
-    const names = [ 'exclusionLabel', 'apply', 'rememberDecision', 'needsCharacteristicMeasurement', 'refreshCharacteristic', 'onMessage',
+    const names = [ 'exclusionLabel', 'unresolvedLabel', 'apply', 'rememberDecision', 'needsCharacteristicMeasurement', 'refreshCharacteristic', 'onMessage',
         'updateStatus', 'renderProgress', 'stopProgress', 'animateProgress', 'startProgress',
         'updateProgress', 'holdStatusSummary' ];
     const api = vm.runInNewContext(names.map(helper).join('\n') + `;({ ${names.join(', ')} })`, f.state);
