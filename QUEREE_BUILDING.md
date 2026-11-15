@@ -95,7 +95,8 @@ exact uBlock Origin base is recorded separately in `SOURCE-MANIFEST.txt`; do not
 reuse uBO's release number as Quer.ee's version.
 
 Public builds use Mozilla's update service, not a self-hosted update manifest.
-`gecko_android` declares Android store availability with the same minimum version.
+`gecko_android` declares Android store availability from Firefox 142, which
+supports the data-consent declaration; desktop Firefox remains supported from 140.
 Private builds through 2.2.58 used `https://quer.ee/extension/updates.json`; their
 first Mozilla-hosted signed installation is manual. Keep matching source for
 every published XPI, including any identical signed copy offered on quer.ee.

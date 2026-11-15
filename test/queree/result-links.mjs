@@ -521,7 +521,8 @@ assert.deepEqual(
 assert.equal(manifest.browser_specific_settings.gecko.strict_min_version, '140.0');
 assert.equal(manifest.browser_specific_settings.gecko.update_url, undefined,
     'The public build must receive Mozilla updates, not a self-hosted feed');
-assert.deepEqual(manifest.browser_specific_settings.gecko_android, {});
+assert.deepEqual(manifest.browser_specific_settings.gecko_android, { strict_min_version: '142.0' },
+    'Android must support the declared Firefox data-consent permissions');
 assert(manifest.permissions.includes('contextualIdentities'));
 assert(manifest.permissions.includes('cookies'));
 assert.match(quereeScript, /permissions\.request\(\{\s*data_collection:/);
