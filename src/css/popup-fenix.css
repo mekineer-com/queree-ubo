@@ -208,6 +208,21 @@ body.needSave #revertRules {
     margin-top: 6px;
     text-align: center;
     }
+#basicTools [href="dashboard.html"] > svg {
+    fill: var(--popup-power-ink);
+    filter: drop-shadow(0 0 2px rgb(var(--popup-power-ink-rgb) / 55%));
+    animation: queree-settings-glow 2.4s ease-in-out infinite;
+    }
+@keyframes queree-settings-glow {
+    50% {
+        filter: drop-shadow(0 0 6px rgb(var(--popup-power-ink-rgb) / 90%));
+        }
+    }
+@media (prefers-reduced-motion: reduce) {
+    #basicTools [href="dashboard.html"] > svg {
+        animation: none;
+        }
+    }
 :root.mobile.no-tooltips .toolRibbon .tool {
     font-size: 1.6em;
     }
