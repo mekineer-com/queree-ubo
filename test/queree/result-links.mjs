@@ -948,13 +948,34 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
     assert.equal(label.tagName, 'SPAN');
     assert.equal(label.parentElement, heading, 'Status shares the title heading and its transform');
     assert.equal(heading.children.at(-1), label, 'Status follows the title content inside the heading');
-    assert.equal(label.textContent, 'Quer.ee could not inspect this result');
+    assert.equal(label.textContent, 'Site returned HTTP 403');
     assert.equal(label.dataset.reason, 'http_error');
     assert.equal(label.title, '403');
     apply(item, { verdict: 'unresolved', reasons: [ { kind: 'firefox_restricted' } ] }, []);
     assert.equal(label.textContent, 'Firefox does not allow inspection');
     assert.equal(label.dataset.reason, 'firefox_restricted');
     assert.equal(label.title, '');
+    for ( const [ reason, text, detail = '' ] of [
+        [ { kind: 'challenge_page' }, 'Site verification did not finish' ],
+        [ { kind: 'http_error', detail: '403', challenge_provider: 'cloudflare' },
+            'Cloudflare verification did not finish', '403' ],
+        [ { kind: 'http_error', detail: '429', retry_after: '60' },
+            'Site rate limit reached', '429; Retry-After: 60' ],
+        [ { kind: 'http_error', detail: '503' }, 'Site returned HTTP 503', '503' ],
+        [ { kind: 'incomplete_load' }, 'Page inspection timed out' ],
+        [ { kind: 'navigation_failed', detail: 'NS_ERROR_NET_TIMEOUT' },
+            'Page could not load', 'NS_ERROR_NET_TIMEOUT' ],
+    ] ) {
+        apply(item, { verdict: 'unresolved', reasons: [ reason ] }, []);
+        assert.equal(label.textContent, text, engine);
+        assert.equal(label.title, detail, engine);
+        assert.equal(heading.querySelectorAll(statusSelector).length, 1);
+        assert.equal(resultTitle(heading), title, 'Failure labels stay out of the captured result title');
+        context.requireSingleDomain = true;
+        apply(item, { verdict: 'unresolved', reasons: [ reason ] }, []);
+        assert.equal(label.textContent, text, 'The failure takes precedence over an unconfirmed characteristic');
+        context.requireSingleDomain = false;
+    }
     apply(item, unresolved, []);
     const assertCleanTitle = () => {
         assert.equal(heading.textContent, originalText + label.textContent);
@@ -3784,6 +3805,22 @@ for ( const failure of [ 'http', 'navigation', 'completion' ] ) {
     assert.equal(state.cleanups, 1);
 }
 console.log('Passed: HTTP and navigation failures wait twenty seconds without passing');
+
+for ( const [ headers, status, evidence ] of [
+    [ { 'cf-mitigated': 'challenge' }, 403, { challenge_provider: 'cloudflare' } ],
+    [ { server: 'cloudflare' }, 403, {} ],
+    [ { 'retry-after': '60' }, 429, { retry_after: '60' } ],
+    [ { 'retry-after': 'Sun, 15 Nov 2026 14:00:00 GMT' }, 429,
+        { retry_after: 'Sun, 15 Nov 2026 14:00:00 GMT' } ],
+] ) {
+    const { clock, job, results, fail } = recoveryFixture();
+    job.rootHeaders = headers;
+    fail({ statusCode: status });
+    await clock.advance(20000);
+    assert.deepEqual(JSON.parse(JSON.stringify(results[0].reasons[0])), {
+        kind: 'http_error', detail: String(status), ...evidence,
+    }, 'Response evidence clarifies the failure without changing its kind or deadline');
+}
 
 {
     const { clock, hooks, job, results, fail } = recoveryFixture();

@@ -1130,6 +1130,27 @@
         return observed ? 'Excluded from Quer.ee index' : 'Excluded by Quer.ee';
     }
 
+    function unresolvedLabel(reason) {
+        if ( reason?.kind === 'http_error' && reason.detail === '429' ) {
+            return 'Site rate limit reached';
+        }
+        if ( reason?.challenge_provider === 'cloudflare' ) {
+            return 'Cloudflare verification did not finish';
+        }
+        const labels = {
+            challenge_page: 'Site verification did not finish',
+            incomplete_load: 'Page inspection timed out',
+            navigation_failed: 'Page could not load',
+            private_tab_needed: 'Private inspection tab needed',
+            firefox_restricted: 'Firefox does not allow inspection',
+        };
+        if ( Object.hasOwn(labels, reason?.kind) ) { return labels[reason.kind]; }
+        if ( reason?.kind === 'http_error' && reason.detail ) {
+            return `Site returned HTTP ${reason.detail}`;
+        }
+        return 'Quer.ee could not inspect this result';
+    }
+
     function apply(item, decision, pendingSelectors) {
         if ( item.anchor.href !== item.sourceHref ) { return; }
         const verdict = decision?.verdict;
@@ -1159,16 +1180,17 @@
         label.className = incomplete
             ? 'queree-unresolved' : 'queree-characteristic';
         const reason = decision?.reasons?.[0];
+        const failure = decision?.inspection_error || reason;
         label.dataset.reason = reason?.kind || 'unresolved';
-        label.title = decision?.inspection_error?.detail || reason?.detail || '';
+        label.title = [ failure?.detail || reason?.detail,
+            failure?.retry_after ? `Retry-After: ${failure.retry_after}` : '',
+        ].filter(Boolean).join('; ');
         const text = missingChecks
             ? `${exclusionLabel(decision, false, item, true)}; remaining checks ${decision.cached ? 'pending' : 'incomplete'}`
             : observedExclusion ? exclusionLabel(decision, false, item, true)
-                : reason?.kind === 'private_tab_needed' ? 'Private inspection tab needed'
-                    : reason?.kind === 'firefox_restricted' ? 'Firefox does not allow inspection'
-                        : characteristicMismatch
-                            ? exclusionLabel(decision, true, item)
-                            : 'Quer.ee could not inspect this result';
+                : verdict === 'unresolved' && reason !== undefined ? unresolvedLabel(reason)
+                    : characteristicMismatch ? exclusionLabel(decision, true, item)
+                        : unresolvedLabel(reason);
         if ( label.textContent !== text ) { label.textContent = text; }
         if ( existing === null ) { item.heading.append(label); }
     }

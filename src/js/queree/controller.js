@@ -545,6 +545,12 @@ function resumeAfterChallenge(job) {
 
 function recoverBeforeFailure(job, reason) {
     if ( job.finished ) { return; }
+    if ( job.rootHeaders?.['cf-mitigated'] === 'challenge' ) {
+        reason = { ...reason, challenge_provider: 'cloudflare' };
+    }
+    if ( reason.kind === 'http_error' && reason.detail === '429' && job.rootHeaders?.['retry-after'] ) {
+        reason = { ...reason, retry_after: job.rootHeaders['retry-after'] };
+    }
     if ( job.recovery?.reason !== undefined ) {
         // A failed request remains evidence even if the challenge title clears.
         if ( job.recovery.reason.kind === 'challenge_page' ) {
