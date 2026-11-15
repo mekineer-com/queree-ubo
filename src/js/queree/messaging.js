@@ -13,6 +13,7 @@ import {
     getDecisionCacheState,
     getMobileInspectionState,
     inspectResults,
+    openInspectionTab,
     prepareMobileInspections,
     settingsSnapshot,
     toggleKeepUnresolvedTabs,
@@ -90,6 +91,8 @@ const onMessage = function(request, sender, callback) {
         return settingWrite;
     case 'toggleKeepUnresolvedTabs':
         return toggleKeepUnresolvedTabs().then(callback);
+    case 'openInspectionTab':
+        return openInspectionTab(sender.tabId, request.tabId).then(callback);
     case 'prepareMobileInspections':
         return prepareMobileInspections(sender.tabId).then(callback,
             reason => callback({ problem: String(reason) }));

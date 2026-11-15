@@ -18,11 +18,12 @@ function fixture({ mobile = false, debug = true, cancelled = false } = {}) {
     const pages = new Set([ 10 ]);
     let nextTimer = 0;
     let nextTab = 11;
-    const job = { tabId: 10, started: true, finished: false, cancelled,
+    const job = { tabId: 10, sourceTabId: 1, started: true, finished: false, cancelled,
         mobileTab: mobile, cookieStoreId: mobile ? undefined : 'isolated',
         resolve: result => results.push(result) };
     const state = {
         µb: { hiddenSettings: { quereeKeepUnresolvedTabs: debug } },
+        vAPI: { tabs: { select: async id => { calls.push([ 'select', id ]); } } },
         activeJobs: 1, inspectionTabs: new Map([[ 10, job ]]), inspectionPopups: new Set(),
         sourceLocations: new Map(), cancelSource() {},
         pendingJobs: [], dispatchPaused: false, queueTimer: undefined,
@@ -47,6 +48,7 @@ function fixture({ mobile = false, debug = true, cancelled = false } = {}) {
         browser: { tabs: {
             onRemoved: { addListener: listener => { state.onRemoved = listener; } },
             remove: async id => { pages.delete(id); calls.push([ 'close', id ]); },
+            show: async id => { calls.push([ 'show', id ]); },
         } },
         start: next => {
             state.activeJobs += 1;
@@ -65,10 +67,31 @@ function fixture({ mobile = false, debug = true, cancelled = false } = {}) {
         section('function rememberMalware(', 'function rememberExclusion(') +
         section('function releaseSlot(', 'function clearRecovery(') +
         section('function finish(', 'function scheduleCompletion(') +
+        section('export async function openInspectionTab(', 'export async function filterInspectionPopup(').replace('export ', '') +
         section('function dispatch(', 'function enqueue(') +
         section('browser.tabs.onRemoved.addListener(', 'browser.storage.onChanged.addListener(') +
-        ';({finish,dispatch,releaseKeptInspection})', state);
+        ';({finish,dispatch,releaseKeptInspection,openInspectionTab})', state);
     return { state, api, job, calls, results, pages, timers };
+}
+
+for ( const mobile of [ false, true ] ) {
+    const f = fixture({ mobile });
+    f.api.finish(f.job, { verdict: 'unresolved' });
+    await settle();
+    assert.equal(f.results[0].inspection_tab_id, 10, 'Only retained inspection results carry their tab ID');
+    assert.equal(await f.api.openInspectionTab(1, 10), true);
+    assert.equal(f.pages.size, 1, 'Opening evidence reuses its tab instead of creating another');
+    assert.equal(f.calls.some(call => call[0] === 'show'), !mobile, 'Only desktop uses the tab-show API');
+    assert.ok(f.calls.some(call => call[0] === 'select' && call[1] === 10));
+    const before = f.calls.length;
+    assert.equal(await f.api.openInspectionTab(2, 10), false, 'Other search tabs cannot select this result\'s evidence');
+    assert.equal(await f.api.openInspectionTab(1, 999), false, 'Closed or unknown tabs are never recreated');
+    f.state.µb.hiddenSettings.quereeKeepUnresolvedTabs = false;
+    assert.equal(await f.api.openInspectionTab(1, 10), false);
+    f.state.µb.hiddenSettings.quereeKeepUnresolvedTabs = true;
+    f.job.kept = false;
+    assert.equal(await f.api.openInspectionTab(1, 10), false, 'A reused working tab is not debug evidence');
+    assert.equal(f.calls.length, before);
 }
 
 {
@@ -322,6 +345,7 @@ for ( const mobile of [ false, true ] ) {
     let click;
     const heading = { addEventListener(type, listener) { assert.equal(type, 'click'); click = listener; } };
     const state = { keepUnresolvedTabs: true, panel: { querySelector: () => heading },
+        document: { querySelectorAll: () => [] },
         vAPI: { messaging: { send: (...args) => calls.push(args) } },
     };
     const api = vm.runInNewContext(

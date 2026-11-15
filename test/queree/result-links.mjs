@@ -222,6 +222,10 @@ const quereeMessagingContext = {
         messageCalls.push({ what: 'inspectResults', args });
         return messageResponse;
     },
+    openInspectionTab: async (...args) => {
+        messageCalls.push({ what: 'openInspectionTab', args });
+        return true;
+    },
     getMobileInspectionState: async () => ({ mobile: false, ready: false }),
     prepareMobileInspections: async () => ({ mobile: true, ready: true }),
     µb: { userSettings: { quereeEnabled: true, quereePersonalCategories: [] }, hiddenSettings: {}, isReadyPromise: Promise.resolve() },
@@ -246,6 +250,10 @@ assert.equal(messageRegistrations.length, 1);
 assert.equal(messageRegistrations[0].name, 'queree');
 const quereeMessageListener = messageRegistrations[0].listener;
 const messageCallback = reply => { messageReplies.push(reply); };
+await quereeMessageListener({ what: 'openInspectionTab', tabId: 10, sourceTabId: 999 },
+    { tabId: 1 }, messageCallback);
+assert.deepEqual(messageCalls.splice(0), [ { what: 'openInspectionTab', args: [ 1, 10 ] } ]);
+assert.deepEqual(messageReplies.splice(0), [ true ]);
 assert.match(messaging, /\} from '\.\/uri-utils\.js';\s+import \{ registerQuereeMessaging \} from '\.\/queree\/messaging\.js'/);
 assert.equal(messaging.match(/registerQuereeMessaging\(\);/g).length, 1);
 assert.ok(sourcePosition(messaging, 'registerQuereeMessaging();') > sourcePosition(messaging, 'vAPI.messaging.setup('));
@@ -616,6 +624,7 @@ function resultElement(tagName, text = '', selectors = []) {
         get firstChild() { return text ? textNode : this.children[0] || null; },
         get lastElementChild() { return this.children.at(-1) || null; },
         setAttribute(name, value) { this[name] = value; },
+        removeAttribute(name) { delete this[name]; },
         matches(selector) {
             return selector.split(',').some(part => {
                 const value = part.trim();
@@ -980,7 +989,41 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         assert.equal(label.textContent, text, 'The failure takes precedence over an unconfirmed characteristic');
         context.requireSingleDomain = false;
     }
+    const focusMessages = [];
+    context.keepUnresolvedTabs = true;
+    context.vAPI = { messaging: { send: async (channel, request) => {
+        focusMessages.push([ channel, { ...request } ]);
+        return true;
+    } } };
+    apply(item, { ...unresolved, inspection_tab_id: 10 }, []);
+    assert.equal(label.role, 'button');
+    assert.equal(label.tabIndex, 0);
+    let canceled = 0;
+    const tap = (overrides = {}) => ({ type: 'click', isTrusted: true, currentTarget: label,
+        preventDefault() { canceled += 1; }, stopPropagation() { canceled += 1; }, ...overrides });
+    await label.onclick(tap({ isTrusted: false }));
+    await label.onkeydown(tap({ type: 'keydown', key: 'Tab' }));
+    assert.equal(focusMessages.length, 0);
+    assert.equal(canceled, 0);
+    await label.onclick(tap());
+    await label.onkeydown(tap({ type: 'keydown', key: 'Enter' }));
+    await label.onkeydown(tap({ type: 'keydown', key: ' ' }));
+    assert.equal(focusMessages.length, 3, 'Desktop clicks, phone taps and keyboard activation share the same operation');
+    assert.deepEqual(focusMessages[0], [ 'queree', { what: 'openInspectionTab', tabId: 10 } ]);
+    assert.equal(canceled, 6, 'Opening evidence does not also follow the enclosing Google/Bing link');
+    context.keepUnresolvedTabs = false;
+    context.renderInspectionTabLink(label);
+    assert.equal(label.role, undefined);
+    assert.equal(label.tabIndex, -1);
+    await label.onclick(tap());
+    assert.equal(focusMessages.length, 3);
+    context.keepUnresolvedTabs = true;
+    context.vAPI.messaging.send = async () => false;
+    await label.onclick(tap());
+    assert.equal(label.dataset.inspectionTabId, undefined, 'A closed evidence tab loses its dead link');
+    assert.equal(label.role, undefined);
     apply(item, unresolved, []);
+    assert.equal(label.tabIndex, -1, 'Unresolved results without a retained tab are ordinary text');
     const assertCleanTitle = () => {
         assert.equal(heading.textContent, originalText + label.textContent);
         assert.equal(resultTitle(heading), title);

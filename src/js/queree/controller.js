@@ -587,6 +587,7 @@ function finish(job, result) {
     rememberMalware(result);
     job.kept = result.verdict === 'unresolved' && job.cancelled !== true &&
         inspectionTabs.get(job.tabId) === job && µb.hiddenSettings.quereeKeepUnresolvedTabs === true;
+    if ( job.kept ) { result = { ...result, inspection_tab_id: job.tabId }; }
     clearRecovery(job);
     clearTimeout(job.timeout);
     clearTimeout(job.settleTimer);
@@ -1246,6 +1247,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
                 shopping_signals: result.shopping_signals,
                 checks_complete: result.checks_complete,
                 inspection_error: result.inspection_error,
+                inspection_tab_id: result.inspection_tab_id,
                 cached: result.cached,
                 personal_category: personalDisplayRecord(result, currentSettings.personalCategories).personal_category,
             },
@@ -1525,6 +1527,19 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
 
 export function isInspectionTab(tabId) {
     return inspectionTabs.has(tabId) || inspectionPopups.has(tabId);
+}
+
+export async function openInspectionTab(sourceTabId, tabId) {
+    const job = inspectionTabs.get(tabId);
+    if ( µb.hiddenSettings.quereeKeepUnresolvedTabs !== true ||
+        job?.kept !== true || job.sourceTabId !== sourceTabId ) { return false; }
+    try {
+        if ( job.mobileTab !== true ) { await browser.tabs.show(tabId); }
+        await vAPI.tabs.select(tabId);
+        return true;
+    } catch {
+        return false;
+    }
 }
 
 export async function filterInspectionPopup(sourceTabId, tabId, url, sourceFrameId = 0) {

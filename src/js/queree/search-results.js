@@ -819,6 +819,7 @@
             .queree-unresolved, .queree-characteristic {
                 display: block; color: #704000; background: #fff3d6; font: 12px/1.3 sans-serif;
             }
+            .queree-unresolved[role="button"] { cursor: pointer; text-decoration: underline; }
         `;
         document.documentElement.append(style);
         (document.querySelector(adapter.panelRoot) || document.body).prepend(panel);
@@ -906,6 +907,9 @@
     function renderInspectionDebugMode() {
         const heading = panel?.querySelector('strong');
         if ( heading ) { heading.textContent = keepUnresolvedTabs ? 'Quer.ee (debug)' : 'Quer.ee'; }
+        for ( const label of document.querySelectorAll('.queree-unresolved') ) {
+            renderInspectionTabLink(label);
+        }
     }
 
     function setMobileInspection(next) {
@@ -1152,6 +1156,28 @@
         return 'Quer.ee could not inspect this result';
     }
 
+    function renderInspectionTabLink(label) {
+        const interactive = label.dataset.inspectionTabId !== undefined && keepUnresolvedTabs;
+        if ( interactive ) { label.setAttribute('role', 'button'); }
+        else { label.removeAttribute('role'); }
+        label.tabIndex = interactive ? 0 : -1;
+    }
+
+    async function openInspectionTab(event) {
+        if ( event.isTrusted !== true || keepUnresolvedTabs === false ||
+            (event.type === 'keydown' && event.key !== 'Enter' && event.key !== ' ') ) { return; }
+        const label = event.currentTarget;
+        const tabId = Number(label.dataset.inspectionTabId);
+        if ( Number.isInteger(tabId) === false ) { return; }
+        event.preventDefault();
+        event.stopPropagation();
+        const opened = await vAPI.messaging.send('queree', { what: 'openInspectionTab', tabId });
+        if ( opened === false ) {
+            delete label.dataset.inspectionTabId;
+            renderInspectionTabLink(label);
+        }
+    }
+
     function apply(item, decision, pendingSelectors) {
         if ( item.anchor.href !== item.sourceHref ) { return; }
         const verdict = decision?.verdict;
@@ -1180,6 +1206,12 @@
         const label = existing || document.createElement('span');
         label.className = incomplete
             ? 'queree-unresolved' : 'queree-characteristic';
+        if ( verdict === 'unresolved' && decision.inspection_tab_id !== undefined ) {
+            label.dataset.inspectionTabId = String(decision.inspection_tab_id);
+        } else { delete label.dataset.inspectionTabId; }
+        label.onclick = openInspectionTab;
+        label.onkeydown = openInspectionTab;
+        renderInspectionTabLink(label);
         const reason = decision?.reasons?.[0];
         const failure = decision?.inspection_error || reason;
         label.dataset.reason = reason?.kind || 'unresolved';
