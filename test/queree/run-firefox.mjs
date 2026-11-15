@@ -43,7 +43,8 @@ const malwareOnly = process.argv.includes('--malware-only');
 const sharedOnly = process.argv.includes('--shared-only');
 const retentionOnly = process.argv.includes('--retention-only');
 const personalOnly = process.argv.includes('--personal-only');
-const paginationOnly = process.argv.includes('--pagination-only');
+const paginationStayOnly = process.argv.includes('--pagination-stay-only');
+const paginationOnly = process.argv.includes('--pagination-only') || paginationStayOnly;
 const routesOnly = process.argv.includes('--routes-only');
 const startupSettings = {
     ...(startupOnly ? { quereeEnabled: false } : {}),
@@ -578,9 +579,14 @@ const server = createServer((request, response) => {
         const first = [ 0, 3, 6, 10 ][index];
         const urls = Array.from({length:counts[index]}, (_,i) =>
             `http://community.localhost:${server.address().port}/entry/${first + i}`);
+        if ( index === 0 && url.searchParams.has('stay') ) {
+            urls[0] = `http://community.localhost:${server.address().port}/stay204`;
+        }
         urls.push(`http://blocked.localhost:${server.address().port}/entry/${index}`);
         if ( index === 0 ) { urls.push('https://support.mozilla.org/en-US/questions/1303336'); }
-        if ( index === 1 ) { urls.push(`http://community.localhost:${server.address().port}/entry/0`); }
+        if ( index === 1 ) {
+            urls.push(`http://community.localhost:${server.address().port}/${url.searchParams.has('stay') ? 'stay204' : 'entry/0'}`);
+        }
         const icon = '<img class="native-icon" width="16" height="16" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">';
         const rows = urls.map((href,i) => {
             const address = `<div class="native-address native-page-${index}">${icon}<cite>${new URL(href).host}</cite></div>`;
@@ -748,6 +754,11 @@ const server = createServer((request, response) => {
     }
     if ( request.url === '/late-navigation' ) {
         response.end(page('<script>setTimeout(() => location.href = "/clean?late=1", 1000)</script>'));
+        return;
+    }
+    if ( request.url === '/stay204' ) {
+        response.writeHead(204);
+        response.end();
         return;
     }
     if ( request.url === '/clean' ) {
@@ -1557,6 +1568,7 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
         [ 'google', 'desktop', 1100 ], [ 'google', 'mobile', 420 ],
         [ 'bing', 'desktop', 1100 ], [ 'bing', 'mobile', 420 ],
     ] ) {
+        if ( paginationStayOnly ) { break; }
         await webdriverRequest(endpoint, `/session/${session}/window/rect`, { width, height: 900 });
         const visitsStart = paginationVisits.length;
         const searchURL = `${origin}/search-pagination?q=notebook-${layout}&engine=${engine}`;
@@ -1649,6 +1661,26 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
         results.push({engine,layout,background,first,restored,appearance,debugGesture:true,stopped,stoppedBack,more,inflightBack:true});
         console.log(`Firefox Back checks passed: ${engine}/${layout}`);
     }
+    await navigate(endpoint, session, `${origin}/search-pagination?q=stay-on-source&engine=google&stay=1`);
+    await waitForValue(endpoint, session, stateScript,
+        state => state.good === 10 && state.frames === 0 && state.button === 'More results' &&
+            state.status === '3 excluded, 1 unresolved' && JSON.parse(state.paging).complete === true, 30000);
+    const documentStart = await execute(endpoint, session, 'return performance.timeOrigin');
+    await pointerClick('.queree-more-results');
+    await waitForValue(endpoint, session, stateScript, state => state.frames === 1);
+    await pointerClick('#rso .MjjYud h3');
+    const stayed = await waitForValue(endpoint, session, stateScript,
+        state => state.good === 20 && state.frames === 0 && state.button === 'No more results' &&
+            state.status === '4 excluded, 1 unresolved' && JSON.parse(state.paging).complete === true, 30000);
+    if ( JSON.parse(stayed.paging).target !== 20 ) { throw Error('A cancelled navigation changed the loading target'); }
+    if ( await execute(endpoint, session, 'return performance.timeOrigin') !== documentStart ) {
+        throw Error('The 204 response unexpectedly navigated away from the source');
+    }
+    console.log('Firefox 204 result kept the document and continued loading to twenty retained results');
+    if ( paginationStayOnly ) {
+        console.log(JSON.stringify({passed:true,pagination:{stayed,uploads:0}}));
+        return;
+    }
     const news = [];
     for ( const [ layout, width ] of [ [ 'desktop', 1100 ], [ 'mobile', 420 ] ] ) {
         await webdriverRequest(endpoint, `/session/${session}/window/rect`, { width, height: 900 });
@@ -1685,7 +1717,7 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
     if ( communityVisits !== 0 || contributionRequests.length !== 0 || exclusionRequests.length !== 0 ) {
         throw Error('Paging opened Social pages or uploaded test data');
     }
-    console.log(JSON.stringify({passed:true,pagination:{results,news,visits:paginationVisits,uploads:0}}));
+    console.log(JSON.stringify({passed:true,pagination:{results,stayed,news,visits:paginationVisits,uploads:0}}));
 }
 
 await new Promise((resolve, reject) => {

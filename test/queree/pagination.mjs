@@ -115,7 +115,6 @@ function fixture(engine = 'Google', previous) {
         settingsRevision: -1, sourceControls: undefined,
         activeBatches: new Set(),
         paginationTarget: 10, paginationAuto: true, paginationComplete: false, paginationLoading: false,
-        paginationNavigating: false,
         paginationNext: undefined, paginationCancel: undefined, paginationButton: undefined,
         paginationSource: undefined, mobileInspection: { mobile: false },
         requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
@@ -1014,8 +1013,8 @@ for ( const engine of [ 'Google', 'Bing', 'Bing News' ] ) {
         assert.equal(f.state.paginationButton.dataset.problem, undefined, 'Navigation is not a fetch failure');
         assert.equal(f.state.running, true, 'Website inspections keep running');
         const target = f.state.paginationTarget;
-        await f.api.maybeLoadMore();
-        assert.equal(f.frames.length, 1, 'Late inspection replies cannot restart fetching while leaving');
+        const resumed = f.api.maybeLoadMore();
+        assert.equal(f.frames.length, 2, 'If navigation leaves this document alive, normal loading can continue');
         let reconnects = 0;
         Object.assign(f.state, {
             vAPI: { messaging: { destroyPort() { reconnects += 1; } } },
@@ -1023,10 +1022,11 @@ for ( const engine of [ 'Google', 'Bing', 'Bing News' ] ) {
         });
         await f.api.onPageShow({ persisted: true });
         assert.equal(reconnects, 1);
-        assert.equal(f.frames.length, 2, 'Back resumes fetching');
+        assert.equal(f.frames.length, 2, 'Back joins the existing fetch rather than duplicating it');
         assert.equal(f.frames[1].src, f.frames[0].src, 'Retry the interrupted page, not the first page');
         assert.equal(f.state.paginationTarget, target, 'Back does not request ten extra results');
         f.state.paginationButton.click({ isTrusted: true });
+        await resumed;
         await settle();
         await f.api.onPageShow({ persisted: true });
         assert.equal(f.state.paginationAuto, false, 'Another Back cannot undo an explicit Stop');
@@ -1054,7 +1054,6 @@ test('Modified, new-tab, download and cancelled clicks leave pagination running'
     anchor.href = `${f.state.location.href}#section`;
     f.api.onResultClick(click);
     assert.notEqual(f.frames[0].parentElement, null);
-    assert.equal(f.state.paginationNavigating, false);
     f.state.paginationButton.click({ isTrusted: true });
     await pending;
 });

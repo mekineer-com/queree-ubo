@@ -38,7 +38,6 @@
     let paginationAuto = true;
     let paginationComplete = false;
     let paginationLoading = false;
-    let paginationNavigating = false;
     let paginationNext;
     let paginationCancel;
     let paginationButton;
@@ -320,7 +319,6 @@
         const source = searchIdentity(location.href, true);
         if ( source === paginationSource ) { return; }
         paginationSource = source;
-        paginationNavigating = false;
         paginationNext = undefined;
         paginationTarget = 10;
         paginationAuto = true;
@@ -563,7 +561,7 @@
 
     async function maybeLoadMore() {
         restorePagination();
-        if ( enabled === false || paginationNavigating || paginationAuto === false || paginationComplete ||
+        if ( enabled === false || paginationAuto === false || paginationComplete ||
             recorded.size === 0 ) { renderPagination(); return; }
         const counts = resultCounts();
         if ( counts.retained >= paginationTarget ) {
@@ -1530,14 +1528,13 @@
         const url = new URL(anchor.href);
         if ( url.origin === location.origin && url.pathname === location.pathname &&
             url.search === location.search ) { return; }
-        // A loading iframe prevents Firefox from keeping this page for Back.
-        paginationNavigating = true;
+        // Cancelling the frame can let Firefox keep this page for Back. Do not
+        // latch a pause: downloads or cancelled navigation can leave it alive.
         paginationCancel(true);
     }
 
     async function onPageShow(event) {
         if ( event.persisted !== true ) { return; }
-        paginationNavigating = false;
         // Cached pages can retain a port whose background reply was lost.
         vAPI.messaging.destroyPort();
         await refreshSettings();
