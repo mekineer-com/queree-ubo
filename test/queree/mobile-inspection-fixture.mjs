@@ -85,6 +85,7 @@ export function harness({ slots = 2, firstId = 3, os = 'android', allowed = true
     };
     return { pool, options, browser, current, calls, states, takeovers, activate,
         disable: () => { enabled = false; },
+        setSlots: value => { slots = value; },
         get wakes() { return wakes; },
         setBackgroundRuns: value => { backgroundRuns = value; } };
 }

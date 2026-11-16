@@ -383,13 +383,13 @@ for ( const mobile of [ false, true ] ) {
 }
 
 // Connect the real pool to the controller's actual wiring, start, dispatch and cleanup.
-async function integratedMobileFixture() {
+async function integratedMobileFixture(slots = 1) {
     const f = fixture({ mobile: true });
-    const h = harness({ slots: 1, firstId: 10 });
+    const h = harness({ slots, firstId: 10 });
     Object.assign(f.state, {
         browser: h.browser, createMobileInspectionTabs, queueMicrotask,
         mobileStateRevision: 0, inspectionTimeout: 90000,
-        settings: () => ({ enabled: true, simultaneousInspections: 1 }),
+        settings: () => ({ enabled: true, simultaneousInspections: slots }),
         record: (_job, verdict, reasons) => ({ verdict, reasons }),
         cancelJobs: (jobs, kind) => {
             for (const job of jobs) { f.api.finish(job, {verdict:'unresolved', reasons:[{kind}]}); }
@@ -420,6 +420,25 @@ async function integratedMobileFixture() {
 
 mock.timers.enable({ apis: ['setTimeout'] });
 try {
+    {
+        const { f, h, flush } = await integratedMobileFixture(2);
+        f.state.settings = () => ({ enabled: true, simultaneousInspections: 3 });
+        const create = h.browser.tabs.create;
+        h.browser.tabs.create = async details => ({ ...await create(details), incognito:false });
+        h.pool.topUp();
+        const next = {url:'https://inspection.example/working', started:false, finished:false,
+            resolve: result => f.results.push(result)};
+        f.state.pendingJobs.push(next);
+        f.api.dispatch();
+        assert.equal(next.started, true, 'Existing idle capacity starts work during a top-up');
+        await flush();
+        assert.equal(h.pool.size, 2, 'A rejected nonprivate replacement preserves both working slots');
+        assert.equal(f.job.finished, false);
+        assert.equal(next.finished, false, 'A failed top-up does not fail working inspections');
+        f.api.finish(f.job, {verdict:'candidate'});
+        f.api.finish(next, {verdict:'candidate'});
+        await flush();
+    }
     for ( const transitionType of [ 'typed', 'auto_bookmark', 'keyword' ] ) {
         const { f, h, flush } = await integratedMobileFixture();
         const probes = h.calls.filter(call => call[0] === 'probe').length;

@@ -1139,7 +1139,10 @@ export async function inspectResults(
         await µb.isReadyPromise;
         if ( settings().enabled === false ) { return []; }
         await mobileTabs.initialize();
-        if ( mobileTabs.android ) { await mobileTabs.status(); }
+        if ( mobileTabs.android ) {
+            await mobileTabs.status();
+            mobileTabs.topUp();
+        }
         do {
             while ( profileRefresh !== undefined ) { await profileRefresh; }
             sourceTab = await browser.tabs.get(sourceTabId).catch(( ) => undefined);
@@ -2304,6 +2307,7 @@ browser.storage.onChanged.addListener((changes, area) => {
         }
     }
     if ( changes.quereeSimultaneousInspections !== undefined ) {
+        mobileTabs.topUp();
         dispatch();
     }
     if ( changes.quereeCleanHistory !== undefined ) {

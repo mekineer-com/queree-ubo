@@ -114,8 +114,7 @@ export function createMobileInspectionTabs({
                 }
                 settingsReturn = undefined;
             }
-            // A smaller working pool is still usable. Do not refill on ordinary switches.
-            if ( size() === 0 || refill ) {
+            if ( size() < limit() ) {
                 const target = current.find(tab => tab.incognito && tab.active) ||
                     current.find(tab => tab.incognito);
                 if ( target === undefined ) { problem = 'private_tab_needed'; return; }
@@ -270,6 +269,7 @@ export function createMobileInspectionTabs({
                         if ( tabs.get(id)?.busy === false && changes.url !== idleURL ) {
                             tabs.delete(id);
                             publish();
+                            topUp(true);
                             wake();
                         }
                     }
@@ -278,22 +278,31 @@ export function createMobileInspectionTabs({
                 browser.tabs.onRemoved.addListener(id => {
                     navigationGeneration += 1;
                     if ( settingsReturn?.id === id ) { settingsReturn = undefined; }
-                    if ( tabs.delete(id) ) { publish(); wake(); }
+                    const working = tabs.has(id) && tabs.get(id).disposable !== true;
+                    if ( tabs.delete(id) ) {
+                        publish();
+                        if ( working ) { topUp(true); }
+                        wake();
+                    }
                 });
                 browser.webNavigation.onCommitted.addListener(details => {
                     // Activation is observation. Only explicit address-bar/bookmark navigation
                     // is distinguishable here; links and redirects are ambiguous on Android.
                     if ( details.frameId !== 0 ||
                         [ 'typed', 'auto_bookmark', 'keyword' ].includes(details.transitionType) === false ) { return; }
-                    if ( tabs.delete(details.tabId) === false ) { return; }
+                    const entry = tabs.get(details.tabId);
+                    if ( entry === undefined ) { return; }
+                    tabs.delete(details.tabId);
                     navigationGeneration += 1;
-                    takenOver(details.tabId);
                     publish();
+                    if ( entry.disposable !== true ) { topUp(true); }
+                    takenOver(details.tabId);
                     wake();
                 });
             }
             await refresh();
         }).catch(reason => { initialized = undefined; throw reason; });
+        initialized.then(() => topUp()).catch(() => {});
         return initialized;
     }
 
@@ -341,11 +350,7 @@ export function createMobileInspectionTabs({
         }
     }
 
-    function keep(id) {
-        const entry = tabs.get(id);
-        if ( entry === undefined || entry.disposable ) { return; }
-        tabs.set(id, { busy: true, disposable: true });
-        // Only a live replacement attempt counts as replenishing; failure needs a later Q/activation.
+    function refill() {
         const refill = (refilling || Promise.resolve()).then(async () => {
             await checking?.catch(() => {});
             return prepare(undefined, true);
@@ -360,6 +365,20 @@ export function createMobileInspectionTabs({
         publish();
         wake();
         return refill;
+    }
+
+    function topUp(allowEmpty = false) {
+        if ( android === false || enabled() === false || (size() === 0 && allowEmpty === false) || size() >= limit() ||
+            (allowEmpty && preparing !== undefined) || refilling !== undefined ) { return; }
+        return refill();
+    }
+
+    function keep(id) {
+        const entry = tabs.get(id);
+        if ( entry === undefined || entry.disposable ) { return; }
+        tabs.set(id, { busy: true, disposable: true });
+        // Only a live replacement attempt counts as replenishing; failure needs a later trigger.
+        return refill();
     }
 
     async function release(id) {
@@ -412,7 +431,7 @@ export function createMobileInspectionTabs({
     }
 
     return {
-        initialize, prepare, acquire, keep, release,
+        initialize, prepare, topUp, acquire, keep, release,
         async status() { await initialize(); if ( android ) { await refresh(); } return state(); },
         get android() { return android; },
         get replenishing() { return preparing !== undefined || refilling !== undefined; },

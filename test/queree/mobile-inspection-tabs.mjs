@@ -10,8 +10,98 @@ mock.timers.enable({ apis: [ 'setTimeout' ] });
 const created = h => h.calls.filter(c => c[0] === 'create').length;
 const probes = h => h.calls.filter(c => c[0] === 'probe').length;
 const idleURL = 'moz-extension://fixture/queree-inspection.html';
+const drain = h => run((async () => {
+    while (h.pool.replenishing) { await new Promise(resolve => setTimeout(resolve, 250)); }
+})());
 
 try {
+    {
+        const h = harness({slots:6, firstId:10});
+        for (let id = 3; id < 8; id++) {
+            h.current.set(id, {id, incognito:true, active:false, url:idleURL});
+        }
+        await h.pool.initialize();
+        await drain(h);
+        assert.equal(h.pool.size, 6, 'Startup tops up five recovered tabs to the configured six');
+        assert.equal(created(h), 1);
+        assert.equal(probes(h), 0, 'Automatic startup refill is not a background diagnostic');
+        assert.equal(h.current.get(1).active, true);
+        assert.equal(h.current.get(2).url, 'https://personal.example/');
+        const busy = h.pool.acquire();
+        h.setSlots(3);
+        h.pool.topUp();
+        await drain(h);
+        assert.equal(h.pool.size, 6, 'Reducing concurrency does not close idle or busy tabs');
+        assert.equal(h.current.has(busy), true);
+        h.setSlots(8);
+        await run(h.pool.topUp());
+        assert.equal(h.pool.size, 8, 'An increased limit fills only the missing slots');
+        assert.equal(h.current.has(busy), true);
+    }
+    for (const loss of ['close', 'takeover']) {
+        const h = harness({slots:2});
+        await run(h.pool.prepare(1));
+        const id = h.pool.acquire();
+        await run(h.pool.release(id));
+        const before = probes(h);
+        if (loss === 'close') { await h.browser.tabs.remove(id); }
+        else { await h.browser.tabs.update(id, {url:'https://personal.example/taken'}); }
+        await drain(h);
+        assert.equal(h.pool.size, 2, `${loss} replaces the missing working tab`);
+        assert.equal(probes(h), before, 'Replacement never repeats the diagnostic');
+        if (loss === 'takeover') {
+            assert.equal(h.current.get(id).url, 'https://personal.example/taken');
+            await h.browser.tabs.update(id, {url:idleURL});
+            await h.pool.status();
+            assert.notEqual(h.pool.acquire(), id, 'A user-owned tab is not recaptured');
+        }
+    }
+    {
+        const h = harness({slots:1});
+        await run(h.pool.prepare(1));
+        const id = h.pool.acquire();
+        await h.browser.tabs.remove(id);
+        await drain(h);
+        assert.equal(h.pool.size, 1, 'Closing the last working tab replaces it when a private seed remains');
+    }
+    {
+        const h = harness({slots:2});
+        const update = h.browser.tabs.update;
+        let increased = false;
+        h.browser.tabs.update = async (id, details) => {
+            if (id === 1 && details.active && !increased) {
+                increased = true;
+                h.setSlots(3);
+                h.pool.topUp();
+            }
+            return update(id, details);
+        };
+        await run(h.pool.prepare());
+        await drain(h);
+        assert.equal(h.pool.size, 3, 'A limit increase during setup gets one follow-up refill');
+    }
+    {
+        const h = harness({slots:2});
+        await run(h.pool.prepare(1));
+        const id = h.pool.acquire();
+        await run(h.pool.release(id));
+        const create = h.browser.tabs.create;
+        h.browser.tabs.create = async details => {
+            const tab = await create(details);
+            tab.incognito = false;
+            return tab;
+        };
+        const before = created(h), diagnostic = probes(h);
+        await h.browser.tabs.remove(id);
+        await drain(h);
+        assert.equal(created(h), before + 1, 'A failed refill makes one bounded attempt, not a focus loop');
+        assert.equal(h.pool.size, 1);
+        assert.notEqual(h.pool.acquire(), undefined, 'Remaining working capacity is still usable');
+        assert.equal(probes(h), diagnostic);
+        h.browser.tabs.create = create;
+        await run(h.pool.topUp());
+        assert.equal(h.pool.size, 2, 'A later demand can retry the failed refill');
+    }
     {
         const h = harness({ wrongMode: true });
         const remove = h.browser.tabs.remove;
@@ -74,7 +164,7 @@ try {
         assert.equal(empty.background, 'running', 'Pool emptying preserves the saved pass');
     }
     {
-        const h = harness();
+        const h = harness({slots:1});
         h.current.get(2).url = idleURL;
         await h.pool.initialize();
         const script = h.browser.tabs.executeScript;
@@ -93,7 +183,7 @@ try {
         assert.equal(h.current.size, 2, 'The startup probe is removed');
     }
     {
-        const h = harness({wrongMode:true});
+        const h = harness({wrongMode:true, slots:1});
         h.current.get(2).url = idleURL;
         await h.pool.initialize();
         const result = await run(h.pool.prepare(1));
@@ -188,9 +278,11 @@ try {
         await run(Promise.all([h.pool.release(first), h.pool.release(second)]));
         assert.equal(h.current.has(first) || h.current.has(second), false, 'Debug-off closes retained pages');
         await h.browser.tabs.remove(replacement);
+        await drain(h);
         const before = created(h);
         await run(h.activate(2));
-        assert.equal(created(h), before, 'A partial usable pool is not automatically topped up');
+        assert.equal(h.pool.size, 2, 'Closing a replacement tops the working pool back up');
+        assert.equal(created(h), before, 'Ordinary switches do not trigger another refill');
     }
     console.log('Passed: observation preserved, explicit navigation relinquishes, retained/user pages stay untouched');
 
