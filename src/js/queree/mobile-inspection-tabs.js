@@ -14,7 +14,7 @@ export function createMobileInspectionTabs({
     const tabs = new Map();
     let android = false;
     let initialized, listenersRegistered = false, discovered = false;
-    let preparing, checking, refilling, settingsReturn;
+    let preparing, checking, refilling, settingsReturn, pendingTopUp = false;
     let activeTabId, activationGeneration = 0, navigationGeneration = 0, revision = 0, published;
     let background = 'unchecked';
 
@@ -63,15 +63,15 @@ export function createMobileInspectionTabs({
         return current;
     }
 
-    async function prepare(sourceId, refill = false) {
+    async function prepare(sourceId, refillRun = false) {
         await initialize();
         if ( android === false || enabled() === false ) { return state(); }
         const checkBackground = sourceId !== undefined;
         if ( checkBackground && checking !== undefined ) { return checking; }
         if ( preparing !== undefined ) {
-            if ( checkBackground === false && refill === false ) { return preparing; }
+            if ( checkBackground === false && refillRun === false ) { return preparing; }
             await preparing.catch(() => {});
-            return prepare(sourceId, refill);
+            return prepare(sourceId, refillRun);
         }
         let source, activeId, shownTabId, problem;
         const stillActive = async () => {
@@ -134,7 +134,8 @@ export function createMobileInspectionTabs({
                         break;
                     }
                     activeId = tab.id;
-                    tabs.set(tab.id, { busy: true });
+                    // A failed initialization must not schedule its own retry.
+                    tabs.set(tab.id, { busy: true, initializing: true });
                     shownTabId = tab.id;
                     await delay(500);
                     if ( tabs.has(tab.id) === false ) { break; }
@@ -150,6 +151,7 @@ export function createMobileInspectionTabs({
                 }
                 // Diagnostics own a temporary tab, never an inspection slot or the refill lock.
                 if ( preparing === operation ) { preparing = undefined; }
+                runPendingTopUp();
                 background = 'checking';
                 publish();
                 let probeId, probeTimer;
@@ -218,6 +220,7 @@ export function createMobileInspectionTabs({
                 if ( checkBackground && source !== undefined ) {
                     settingsReturn = background === 'paused' ? { id: source.id, visited: false } : undefined;
                 }
+                runPendingTopUp();
                 publish();
                 wake();
             }
@@ -278,10 +281,10 @@ export function createMobileInspectionTabs({
                 browser.tabs.onRemoved.addListener(id => {
                     navigationGeneration += 1;
                     if ( settingsReturn?.id === id ) { settingsReturn = undefined; }
-                    const working = tabs.has(id) && tabs.get(id).disposable !== true;
+                    const entry = tabs.get(id);
                     if ( tabs.delete(id) ) {
                         publish();
-                        if ( working ) { topUp(true); }
+                        if ( entry.disposable !== true && entry.initializing !== true ) { topUp(true); }
                         wake();
                     }
                 });
@@ -295,7 +298,7 @@ export function createMobileInspectionTabs({
                     tabs.delete(details.tabId);
                     navigationGeneration += 1;
                     publish();
-                    if ( entry.disposable !== true ) { topUp(true); }
+                    if ( entry.disposable !== true && entry.initializing !== true ) { topUp(true); }
                     takenOver(details.tabId);
                     wake();
                 });
@@ -358,6 +361,7 @@ export function createMobileInspectionTabs({
             .catch(reason => { console.error('Quer.ee inspection tab refill failed', reason); })
             .finally(() => {
                 if ( refilling === refill ) { refilling = undefined; }
+                runPendingTopUp();
                 publish();
                 wake();
             });
@@ -368,9 +372,18 @@ export function createMobileInspectionTabs({
     }
 
     function topUp(allowEmpty = false) {
-        if ( android === false || enabled() === false || (size() === 0 && allowEmpty === false) || size() >= limit() ||
-            (allowEmpty && preparing !== undefined) || refilling !== undefined ) { return; }
+        if ( android === false || enabled() === false || (size() === 0 && allowEmpty === false) || size() >= limit() ) { return; }
+        if ( preparing !== undefined || refilling !== undefined ) {
+            pendingTopUp = true;
+            return;
+        }
         return refill();
+    }
+
+    function runPendingTopUp() {
+        if ( pendingTopUp === false || preparing !== undefined || refilling !== undefined ) { return; }
+        pendingTopUp = false;
+        topUp(true);
     }
 
     function keep(id) {
@@ -434,7 +447,7 @@ export function createMobileInspectionTabs({
         initialize, prepare, topUp, acquire, keep, release,
         async status() { await initialize(); if ( android ) { await refresh(); } return state(); },
         get android() { return android; },
-        get replenishing() { return preparing !== undefined || refilling !== undefined; },
+        get replenishing() { return state().replenishing; },
         get size() { return size(); },
         get available() { return available(); },
     };

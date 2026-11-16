@@ -7,7 +7,7 @@ import {
     loadDomainIndexFromBuffer,
 } from '../../src/js/queree/domain-index.js';
 import { matchPersonalCategory, personalDisplayRecord, validatePersonalCategories } from '../../src/js/queree/personal-categories.js';
-import { needsCharacteristicChecks, withoutTextDirective } from '../../src/js/queree/decision-cache.js';
+import { createDecisionCache, needsCharacteristicChecks, withoutTextDirective } from '../../src/js/queree/decision-cache.js';
 import { affiliateLinkSources, promotionSources, storefrontSources } from '../../src/js/queree/vendor/website-lists.js';
 import { Buffer } from 'node:buffer';
 import assert from 'node:assert/strict';
@@ -3406,6 +3406,19 @@ for ( const order of [ 'check-first', 'scroll-first' ] ) {
     await h.clock.advance(1);
     assert.equal(h.results[0].final_url, `${url}#section-20`);
 }
+{
+    const h = recoveryFixture(url, true);
+    Object.assign(h.job, { scrollDone: false, scrollSteps: 19, contentReadyAt: undefined });
+    h.state.scroll = () => [ { moved: true } ];
+    await h.hooks.completed(h.job, h.job.navigationId);
+    await h.clock.advance(0);
+    assert.equal(h.job.contentReadyAt, h.clock.Date.now(),
+        'The twentieth step starts observation without another scroll-interval wait');
+    await h.clock.advance(19999);
+    assert.equal(h.results.length, 0);
+    await h.clock.advance(1);
+    assert.equal(h.results[0].verdict, 'candidate');
+}
 for ( const interruption of [ 'hash-route', 'path', 'document', 'recovery' ] ) {
     const h = recoveryFixture(url, true);
     Object.assign(h.job, { scrollDone: false, scrollSteps: 7, contentReadyAt: undefined });
@@ -3454,13 +3467,18 @@ for ( const phase of [ 'readiness', 'commerce', 'capture' ] ) {
     assert.equal(h.results[0].verdict, 'candidate', phase);
     assert.equal(h.results[0].final_url, `${url}#apps`, phase);
 }
-for ( const next of [ `${url}#/inbox`, `${url}?view=inbox`, new URL('/inbox', url).href ] ) {
+for ( const next of [ `${url}#/inbox`, `${url}#intro`, `${url}?view=inbox`, new URL('/inbox', url).href ] ) {
     const h = recoveryFixture();
+    h.job.shoppingSignals = true;
+    h.job.shoppingEvidence = { product_offer: true, purchase: true };
+    h.job.exclusionReasons = [ { kind: 'commercial_store' } ];
+    h.state.sectionIDs.add('intro');
     let release;
+    const check = h.state.sectionCheck;
     h.state.sectionCheck = () => new Promise(resolve => { release = resolve; });
-    h.state.tab.url = `${url}#pricing`;
+    h.state.tab.url = `${url}#/pending-inbox`;
     const pending = h.handlers.updated(1, { url: h.state.tab.url });
-    h.state.sectionCheck = () => [ false ];
+    h.state.sectionCheck = check;
     h.state.tab.url = next;
     await h.handlers.history({ tabId: 1, frameId: 0, url: next });
     release([ true ]);
@@ -3468,6 +3486,9 @@ for ( const next of [ `${url}#/inbox`, `${url}?view=inbox`, new URL('/inbox', ur
     assert.equal(h.job.observedURL, next, 'A delayed ID result cannot restore an earlier URL');
     assert.equal(h.job.contentReadyAt, undefined);
     assert.equal(h.job.scrollDone, false);
+    assert.equal(h.job.shoppingSignals, undefined, 'An unconfirmed route cannot lend its evidence to a section');
+    assert.equal(h.job.shoppingEvidence, undefined);
+    assert.equal(h.job.exclusionReasons.length, 0);
     assert.equal(h.job.committedNavigationId, h.job.navigationId);
 }
 {
@@ -3773,21 +3794,23 @@ for ( const replacement of [ 'identity', 'generation', 'none' ] ) {
 }
 console.log('Passed: awaited source lookups recheck both identity and generation; current lookups still cancel changed searches');
 
-{
+for ( const kept of [ false, true ] ) {
     const { hooks, job, results, state } = recoveryFixture();
     job.finished = true;
+    job.kept = kept;
     state.advertising = true;
     const request = {
         tabId: 1, type: 'script', url: 'https://example.test/late.js',
         isRootDocument: () => false,
     };
-    assert.equal(hooks.filterInspectionRequest(request, { requestId: 'late' }).cancel, true);
-    assert.equal(hooks.filterInspectionHeaders(request, [], [], 200, undefined, { requestId: 'late' }).cancel, true);
+    assert.equal(hooks.filterInspectionRequest(request, { requestId: 'late' }).cancel, kept ? undefined : true);
+    assert.equal(hooks.filterInspectionHeaders(request, [], [], 200, undefined, { requestId: 'late' }).cancel,
+        kept ? undefined : true);
     assert.equal(job.requests.size, 0);
     assert.equal(job.requestHosts.size, 0);
     assert.equal(results.length, 0, 'A retained finished tab cannot produce another verdict');
 }
-console.log('Passed: retained finished inspection tabs cancel late traffic without restarting policy work');
+console.log('Passed: finished tabs allow retained-tab browsing and cancel other late traffic without restarting policy work');
 
 for ( const [ type, download, status = 200, attachment = false ] of [
     [ 'application/octet-stream', true ],
@@ -5594,7 +5617,7 @@ console.log('Passed: shopping software observation ignores generic cart evidence
         };
         document.documentElement.ownerDocument = document;
         const context = vm.createContext({ document, URL, wrappedJSObject: {},
-            location: { href: h.job.url, origin: new URL(h.job.url).origin } });
+            location: { get href() { return h.state.tab.url; }, origin: new URL(h.job.url).origin } });
         const observe = vm.runInNewContext(controller.slice(controller.indexOf('async function commerceDecision('),
             controller.indexOf('async function completed(')) + ';commerceDecision', {
             commerceConfidence: 50, commerceFingerprints, detect, listedAffiliateLinkReasons,
@@ -5609,6 +5632,86 @@ console.log('Passed: shopping software observation ignores generic cart evidence
         });
         h.state.commerce = observe;
         return { ...h, page };
+    }
+    {
+        const h = actualCommerceFixture();
+        h.state.settings = { excludeAdvertisingSignals: true };
+        h.page.affiliate = true;
+        const observe = h.state.commerce;
+        let release;
+        let calls = 0;
+        h.state.commerce = (...args) => ++calls === 1
+            ? new Promise(resolve => { release = () => resolve(observe(...args)); }) : observe(...args);
+        const pending = h.hooks.completed(h.job, h.job.navigationId);
+        while ( release === undefined ) { await Promise.resolve(); }
+        h.state.sectionIDs.add('intro');
+        h.state.tab.url = `${h.job.url}#intro`;
+        h.state.readiness = () => [ { url: h.state.tab.url, complete: true, content: true } ];
+        await h.handlers.updated(1, { url: h.state.tab.url });
+        await h.clock.advance(0);
+        assert.equal(h.results.length, 1, 'A section retries an interrupted early probe without waiting 20 seconds');
+        assert.equal(h.results[0].reasons[0].kind, 'affiliate_tracked_link');
+        assert.equal(h.results[0].final_url, h.state.tab.url);
+        release();
+        await pending;
+        assert.equal(h.results.length, 1, 'The old probe cannot publish a second result');
+    }
+    for ( const failure of [ false, true ] ) {
+        const h = actualCommerceFixture();
+        h.page.fail = failure;
+        h.state.readiness = () => [ { url: h.state.tab.url, complete: true, content: true } ];
+        await h.hooks.completed(h.job, h.job.navigationId);
+        for ( const id of [ 'intro', 'pricing' ] ) {
+            h.state.sectionIDs.add(id);
+            h.state.tab.url = `${h.job.url}#${id}`;
+            await h.handlers.updated(1, { url: h.state.tab.url });
+            await h.clock.advance(0);
+        }
+        assert.equal(h.page.calls, 1, 'A completed early probe, including an error, remains one-shot across sections');
+        h.page.fail = false;
+        h.page.affiliate = true;
+        await h.clock.advance(20000);
+        assert.equal(h.page.calls, 2, 'The final probe still sees later evidence');
+        assert.equal(h.results[0].reasons[0].kind, 'affiliate_tracked_link');
+    }
+    for ( const [ early, positive ] of [ [ true, false ], [ true, true ], [ false, false ] ] ) {
+        const h = actualCommerceFixture();
+        h.state.settings = { excludeAdvertisingSignals: early, excludeCrossSiteTracking: false,
+            excludeShoppingSignals: true };
+        h.page.affiliate = early;
+        h.page.offer = positive;
+        await h.hooks.completed(h.job, h.job.navigationId);
+        if ( early === false ) {
+            h.page.affiliate = true;
+            await h.clock.advance(20000);
+        }
+        const decision = h.results[0];
+        assert.equal(decision.verdict, 'exclude');
+        assert.equal(decision.checks_complete, !early);
+        assert.equal(decision.shopping_signals, positive ? true : early ? undefined : false,
+            'Incomplete negative shopping is unknown, not false');
+        const payload = contributionObservation(decision, {}).decision;
+        assert.equal(payload.shopping_signals, decision.shopping_signals);
+        if ( early && !positive ) {
+            assert.equal(decision.shopping_evidence, undefined);
+            assert.equal(payload.shopping_evidence, undefined,
+                'Partial-negative evidence cannot let the receiver reconstruct shopping=false');
+        } else {
+            assert.equal(payload.shopping_evidence.product_offer, positive);
+        }
+        const storage = {};
+        const cache = createDecisionCache({
+            get: async () => storage, set: async entries => Object.assign(storage, entries),
+            remove: async keys => { for ( const key of keys ) { delete storage[key]; } },
+            keys: async () => Object.keys(storage),
+        }, { now: () => Date.parse(decision.observed_at) });
+        const fingerprint = 'a'.repeat(64);
+        await cache.put([ decision ], fingerprint);
+        const cached = await cache.getObservation(h.job.url, fingerprint);
+        assert.equal(cached.shopping_signals, decision.shopping_signals);
+        assert.equal(needsCharacteristicChecks(cached, {
+            excludeAdvertisingSignals: false, excludeCrossSiteTracking: false, excludeShoppingSignals: true,
+        }), early && !positive, 'Switching off Advertising must recheck unknown shopping, but reuse true or complete false');
     }
     for ( const [ finding, settings, early ] of [
         [ 'affiliate', {}, true ],

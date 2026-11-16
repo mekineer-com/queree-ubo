@@ -667,7 +667,7 @@ async function advanceScroll(job, navigationId) {
         job.scrollEndAt = undefined;
         job.contentReadyAt = undefined;
         if ( job.scrollSteps >= scrollLimit ) { job.scrollDone = true; }
-        scheduleCompletion(job, scrollInterval);
+        scheduleCompletion(job, job.scrollDone ? 0 : scrollInterval);
         return;
     }
     if ( state?.moved !== false ) {
@@ -786,7 +786,7 @@ async function completed(job, navigationId) {
     ) {
         return;
     }
-    const url = withoutTextDirective(tab.url || job.url);
+    const url = withoutTextDirective(tab.url);
     if ( challengeTitle.test(tab.title || '') || challengeURL.test(url) ) {
         recoverBeforeFailure(job, { kind: 'challenge_page' });
         scheduleCompletion(job);
@@ -863,13 +863,17 @@ async function completed(job, navigationId) {
         scheduleCompletion(job, remaining);
         return;
     }
-    if ( early ) { job.earlyCommerce = true; }
+    if ( early ) { job.earlyCommerce = 'pending'; }
     const commerce = await commerceDecision(job, navigationId, url);
     if ( job.finished || job.navigationId !== navigationId || job.recovery !== recovery ||
         job.loaded !== true ) { return; }
+    if ( early ) { job.earlyCommerce = true; }
     if ( commerce?.kind === 'shopping_signals' ) {
-        job.shoppingSignals = job.shoppingSignals === true || commerce.shopping_signals;
-        if ( commerce.shopping_evidence !== undefined ) {
+        if ( commerce.shopping_signals === true || early === false ) {
+            job.shoppingSignals = job.shoppingSignals === true || commerce.shopping_signals;
+        }
+        if ( commerce.shopping_evidence !== undefined && (early === false ||
+            commerce.shopping_evidence.software || commerce.shopping_evidence.product_offer) ) {
             job.shoppingEvidence = job.shoppingEvidence === undefined ? commerce.shopping_evidence
                 : Object.fromEntries(Object.entries(commerce.shopping_evidence)
                     .map(([ key, value ]) => [ key, value || job.shoppingEvidence[key] === true ]));
@@ -977,7 +981,7 @@ function dispatch() {
     if ( pendingJobs.length !== 0 && mobileTabs.android && mobileTabs.size === 0 && mobileTabs.replenishing !== true ) {
         const unavailable = [];
         for ( let i = pendingJobs.length - 1; i >= 0; i-- ) {
-            if ( pendingJobs[i].finished !== true && pendingJobs[i].sharedLookups?.size ) { continue; }
+            if ( pendingJobs[i].finished !== true && pendingJobs[i].sharedLookups.size ) { continue; }
             const [ job ] = pendingJobs.splice(i, 1);
             if ( job.finished !== true ) { unavailable.push(job); }
         }
@@ -1017,7 +1021,7 @@ function enqueue(sourceTabId, sourceWindowId, item, batchJobs, sharedLookup) {
     for ( const job of jobs ) {
         if ( job.url === item.url && job.contributionEpoch === item.contributionEpoch ) {
             batchJobs.add(job);
-            if ( sharedLookup !== undefined ) { job.sharedLookups.add(sharedLookup); }
+            job.sharedLookups.add(sharedLookup);
             return job.promise;
         }
     }
@@ -1041,7 +1045,7 @@ function enqueue(sourceTabId, sourceWindowId, item, batchJobs, sharedLookup) {
         sourceControls: item.sourceControls,
         cleanHistory: settings().cleanHistory,
         captureDocument: item.captureDocument === true,
-        exclusionReasons: item.exclusionReasons && [ ...item.exclusionReasons ],
+        exclusionReasons: item.exclusionReasons,
         contributionEpoch: item.contributionEpoch,
         sharedCompatibility: item.sharedCompatibility,
         profile: profile && { id: profile.id, version: profile.version },
@@ -1049,7 +1053,7 @@ function enqueue(sourceTabId, sourceWindowId, item, batchJobs, sharedLookup) {
         navigationId: 0,
         scrollSteps: 0,
         scrollDone: false,
-        sharedLookups: new Set(sharedLookup === undefined ? [] : [ sharedLookup ]),
+        sharedLookups: new Set([ sharedLookup ]),
     };
     batchJobs.add(job);
     jobs.add(job);
@@ -1407,6 +1411,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             if ( mobileTabs.android !== true || mobileTabs.size !== 0 || mobileTabs.replenishing === true ||
                 job.sharedLookups.size !== 0 ) { continue; }
             if ( job.finished ) { continue; }
+            if ( job.started === false ) { job.cancelled = true; }
             finish(job, unavailable(job, 'private_tab_needed'));
         }
     });
@@ -2177,13 +2182,14 @@ async function refreshProfile(message) {
 async function updateInspectionRoute(job, url) {
     const observedURL = withoutTextDirective(url);
     if ( job.committedNavigationId === undefined || job.observedURL === observedURL ) { return; }
+    const pending = job.committedNavigationId !== job.navigationId;
     const previousURL = job.observedURL || job.destinationURL || job.url;
     const navigationId = ++job.navigationId;
     const recovery = job.recovery;
     job.observedURL = observedURL;
     clearTimeout(job.settleTimer);
     job.settleTimer = undefined;
-    if ( observedURL.split('#', 1)[0] === previousURL.split('#', 1)[0] &&
+    if ( pending === false && observedURL.split('#', 1)[0] === previousURL.split('#', 1)[0] &&
         new URL(observedURL).hash !== '' ) {
         let section;
         try {
@@ -2202,6 +2208,7 @@ async function updateInspectionRoute(job, url) {
         job.committedNavigationId = navigationId;
         if ( section === true && job.recovery === recovery ) {
             // Keep the sample and observation deadline, but retry old-URL snapshots.
+            if ( job.earlyCommerce === 'pending' ) { job.earlyCommerce = false; }
             scheduleCompletion(job, 0);
             return;
         }

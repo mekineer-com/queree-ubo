@@ -80,6 +80,95 @@ try {
         await drain(h);
         assert.equal(h.pool.size, 3, 'A limit increase during setup gets one follow-up refill');
     }
+    for (const phase of ['prepare', 'refill']) {
+        for (const trigger of ['close', 'increase']) {
+            const h = harness({slots:phase === 'prepare' ? 2 : 1});
+            if (phase === 'refill') {
+                await run(h.pool.prepare());
+                h.setSlots(2);
+            } else {
+                await h.pool.initialize();
+            }
+            const update = h.browser.tabs.update;
+            let triggered = false;
+            h.browser.tabs.update = async (id, details) => {
+                if (id === 1 && details.active && !triggered) {
+                    triggered = true;
+                    if (trigger === 'close') {
+                        await h.browser.tabs.remove(3);
+                    } else {
+                        h.setSlots(3);
+                        h.pool.topUp();
+                    }
+                }
+                return update(id, details);
+            };
+            await run(phase === 'prepare' ? h.pool.prepare() : h.pool.topUp());
+            await drain(h);
+            assert.equal(triggered, true);
+            assert.equal(h.pool.size, trigger === 'close' ? 2 : 3,
+                `${trigger} during ${phase} restoration gets a follow-up refill`);
+        }
+    }
+    {
+        const h = harness({slots:2});
+        await h.pool.initialize();
+        const update = h.browser.tabs.update;
+        let increased = false;
+        h.browser.tabs.update = async (id, details) => {
+            if (details.url === idleURL && !increased) {
+                increased = true;
+                h.setSlots(3);
+                h.pool.topUp();
+            }
+            return update(id, details);
+        };
+        await run(h.pool.prepare());
+        await drain(h);
+        assert.equal(increased, true);
+        assert.equal(h.pool.size, 3, 'A limit increase during creation outlives the initial attempt limit');
+    }
+    {
+        const h = harness({slots:1});
+        await h.pool.initialize();
+        const update = h.browser.tabs.update;
+        let closed = false;
+        h.browser.tabs.update = async (id, details) => {
+            if (id === 1 && details.active && !closed) {
+                closed = true;
+                await h.browser.tabs.remove(3);
+            }
+            return update(id, details);
+        };
+        await run(h.pool.prepare());
+        await drain(h);
+        assert.equal(closed, true);
+        assert.equal(h.pool.size, 1, 'Closing the last tab during setup still schedules a replacement');
+    }
+    {
+        const h = harness({slots:1});
+        await run(h.pool.prepare());
+        const script = h.browser.tabs.executeScript;
+        let checked = false;
+        h.browser.tabs.executeScript = async (id, details) => {
+            if (details.code.includes('__quereeBackgroundTimer')) {
+                const before = created(h);
+                h.setSlots(2);
+                h.pool.topUp();
+                assert.equal(h.pool.replenishing, true);
+                return new Promise(resolve => setTimeout(() => {
+                    assert.equal(created(h), before, 'An ordinary top-up waits for the diagnostic');
+                    checked = true;
+                    resolve([{hidden:true, fired:true}]);
+                }, 1000));
+            }
+            return script(id, details);
+        };
+        await run(h.pool.prepare(1));
+        await drain(h);
+        assert.equal(checked, true);
+        assert.equal(h.pool.size, 2, 'The ordinary top-up resumes after the diagnostic');
+    }
     {
         const h = harness({slots:2});
         await run(h.pool.prepare(1));
@@ -101,6 +190,21 @@ try {
         h.browser.tabs.create = create;
         await run(h.pool.topUp());
         assert.equal(h.pool.size, 2, 'A later demand can retry the failed refill');
+    }
+    {
+        const h = harness({slots:1});
+        await run(h.pool.prepare());
+        const update = h.browser.tabs.update;
+        h.browser.tabs.update = async (id, details) => {
+            if (details.url === idleURL) { throw Error('Cannot initialize tab'); }
+            return update(id, details);
+        };
+        const before = created(h);
+        h.setSlots(2);
+        await run(h.pool.topUp());
+        await drain(h);
+        assert.equal(created(h), before + 1, 'Failed initialization does not trigger another refill');
+        assert.equal(h.pool.size, 1);
     }
     {
         const h = harness({ wrongMode: true });
