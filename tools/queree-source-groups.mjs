@@ -1,5 +1,5 @@
 import { affiliateSources, storefrontSources } from '../src/js/queree/vendor/website-lists.js';
-import { applyReviewedCategory, withoutInvalidOwnershipHosts, withoutSharedHostDeclarations } from './queree-ownership-sources.mjs';
+import { applyReviewedCategory, reviewed, withoutInvalidOwnershipHosts, withoutSharedHostDeclarations } from './queree-ownership-sources.mjs';
 import commercial from '../src/js/queree/vendor/commercial-domains.js';
 import { communityDomains } from '../src/js/queree/community-domains.js';
 import corporate from '../src/js/queree/vendor/corporate-domains.js';
@@ -7,7 +7,6 @@ import institutional from '../src/js/queree/vendor/institutional-domains.js';
 import { loadAdultSources } from './queree-adult-sources.mjs';
 import publicInterest from '../src/js/queree/vendor/public-interest-domains.js';
 import { restrictedSourceNamespaces } from '../src/js/queree/restricted-namespaces.js';
-import reviewed from '../src/js/queree/vendor/reviewed-domains.js';
 
 const reviewedSources = category => reviewed.filter(source => source.category === category);
 

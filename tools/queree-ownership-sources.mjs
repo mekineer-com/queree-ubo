@@ -1,10 +1,10 @@
 import { domainToASCII, fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { isIP } from 'node:net';
 import { isNonExclusiveHost } from '../src/js/queree/nonexclusive-hosts.js';
 import publicSuffixList from '../src/lib/publicsuffixlist/publicsuffixlist.js';
 import { readFileSync } from 'node:fs';
-import reviewed from '../src/js/queree/vendor/reviewed-domains.js';
 
 execFileSync('sh', [ fileURLToPath(new URL('./check-queree-source.sh', import.meta.url)),
     fileURLToPath(new URL('../dist/build/uAssets/main', import.meta.url)), 'UASSETS_MAIN_COMMIT' ]);
@@ -22,6 +22,40 @@ export const ownershipCategories = new Set([
     'commercial_corporate', 'professional_publication', 'public_interest_organization',
 ]);
 
+export function parseReviewedDomains(bytes) {
+    const lines = bytes.toString('utf8').trimEnd().split(/\r?\n/);
+    if ( lines.shift() !== 'domain\tcategory\torganisation\tevidence\treason' ) {
+        throw Error('Expected the explicit review table, not collected or inferred source data');
+    }
+    const categories = new Set([ ...ownershipCategories, 'government_education', 'unclassified' ]);
+    const seen = new Set();
+    const groups = new Map();
+    for ( const line of lines ) {
+        const fields = line.split('\t');
+        const [ domain, category, organisation, evidence, reason ] = fields;
+        if ( fields.length !== 5 || !categories.has(category) || !organisation || !evidence || !reason ) {
+            throw Error(`Incomplete or invalid reviewed decision: ${domain}`);
+        }
+        if ( domain.startsWith('www.') || ownershipHostnameKind(domain) === undefined || seen.has(domain) ) {
+            throw Error(`Invalid or duplicate reviewed domain: ${domain}`);
+        }
+        seen.add(domain);
+        if ( !groups.has(category) ) { groups.set(category, new Map()); }
+        groups.get(category).set(domain, evidence);
+    }
+    if ( groups.size === 0 ) { throw Error('No reviewed decisions'); }
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    return [ ...groups ].sort(([ a ], [ b ]) => a.localeCompare(b)).map(([ category, domains ]) => ({
+        name: `reviewed_domains_${category}`, category,
+        source: 'Quer.ee individually reviewed domain classifications', license: 'GPL-3.0-only',
+        sha256,
+        rule: 'Explicit reviewed decisions only; no category inference from URLs or source types',
+        domains: [ ...domains.keys() ].sort(),
+        items_by_domain: Object.fromEntries([ ...domains.keys() ].sort().map(domain => [ domain, [ domains.get(domain) ] ])),
+    }));
+}
+
+export const reviewed = parseReviewedDomains(readFileSync(new URL('./vendor/reviewed-domains/reviewed.tsv', import.meta.url)));
 const reviewedCategories = new Map(reviewed.flatMap(source =>
     source.domains.map(domain => [domain, source.category])));
 

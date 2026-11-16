@@ -1,4 +1,5 @@
-import { applyReviewedCategory, ownershipCategories, ownershipHostnameKind, withoutInvalidOwnershipHosts, withoutSharedHostDeclarations } from '../../tools/queree-ownership-sources.mjs';
+import { applyReviewedCategory, ownershipCategories, ownershipHostnameKind, parseReviewedDomains, reviewed, withoutInvalidOwnershipHosts, withoutSharedHostDeclarations } from '../../tools/queree-ownership-sources.mjs';
+import { Buffer } from 'node:buffer';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import {
     domainIndexData,
@@ -82,8 +83,6 @@ assert.deepEqual(applyReviewedCategory(otherDirectory, 'commercial_corporate').d
     [ 'theguardian.com', 'unknown.example' ], 'Reviewed domain decisions apply without comparing ID schemes');
 
 try {
-    const reviewInput = join(work, 'reviewed.tsv');
-    const reviewOutput = join(work, 'reviewed.mjs');
     const reviewHeader = 'domain\tcategory\torganisation\tevidence\treason\n';
     const reviewRows = [
         'authority.example\tgovernment_education\tAuthority\thttps://authority.example/department\tReviewed municipal publisher.',
@@ -91,27 +90,29 @@ try {
         'nonprofit.example\tpublic_interest_organization\tCharity\thttps://nonprofit.example/\tReviewed nonprofit publisher.',
         'unknown.example\tunclassified\tUnconfirmed\thttps://unknown.example/\tExplicitly unresolved after review.',
     ];
-    const generateReviewed = () => execFileSync(process.execPath, [
-        'tools/make-queree-reviewed-domains.mjs', reviewInput, '2026-11-16', reviewOutput,
-    ], { stdio: 'pipe' });
-    writeFileSync(reviewInput, reviewHeader + reviewRows.join('\n') + '\n');
-    generateReviewed();
-    const reviewedSources = read(reviewOutput);
+    const reviewBytes = Buffer.from(reviewHeader + reviewRows.join('\n') + '\n');
+    const reviewedSources = parseReviewedDomains(reviewBytes);
     assert.deepEqual(Object.fromEntries(reviewedSources.map(source => [source.category, source.domains])), {
         commercial_corporate: [ 'company.example' ], government_education: [ 'authority.example' ],
         public_interest_organization: [ 'nonprofit.example' ], unclassified: [ 'unknown.example' ],
     });
-    const firstReviewed = readFileSync(reviewOutput, 'utf8');
-    generateReviewed();
-    assert.equal(readFileSync(reviewOutput, 'utf8'), firstReviewed);
+    assert.equal(reviewedSources[0].sha256, createHash('sha256').update(reviewBytes).digest('hex'));
+    assert.deepEqual(reviewedSources[0].items_by_domain['company.example'], [ 'https://company.example/en/' ]);
+    assert.deepEqual(parseReviewedDomains(reviewBytes), reviewedSources);
     for ( const bad of [ reviewHeader, reviewHeader + reviewRows[0] + '\n' + reviewRows[0],
         reviewHeader + 'company.example\t\tCompany\thttps://company.example/\tMissing human decision.',
+        reviewHeader + 'www.company.example\tcommercial_corporate\tCompany\thttps://company.example/\tNoncanonical.',
+        reviewHeader + 'Company.example\tcommercial_corporate\tCompany\thttps://company.example/\tNoncanonical.',
+        reviewHeader + 'company.example/path\tcommercial_corporate\tCompany\thttps://company.example/\tNot a host.',
+        reviewHeader + 'company.example\tcommercial_corporate\tCompany\t\tMissing evidence.',
+        reviewHeader + reviewRows[0] + '\textra',
         JSON.stringify({ results: { bindings: [{ item: { value: 'Q1' }, class: { value: 'Q4830453' } }] } }),
     ] ) {
-        writeFileSync(reviewInput, bad);
-        assert.throws(generateReviewed);
-        assert.equal(readFileSync(reviewOutput, 'utf8'), firstReviewed, 'Missing decisions or raw facts cannot overwrite reviewed data');
+        assert.throws(() => parseReviewedDomains(Buffer.from(bad)));
     }
+    assert.equal(reviewed[0].sha256, createHash('sha256').update(readFileSync(
+        new URL('../../tools/vendor/reviewed-domains/reviewed.tsv', import.meta.url)
+    )).digest('hex'));
     writeFileSync(output, 'export default [{"name":"preserved_source","domains":["example.net"]}];\n');
     const item = (id, website, nonprofit = false, status = 'Active') => ({ id, website, nonprofit, status });
     writeFileSync(input, JSON.stringify([

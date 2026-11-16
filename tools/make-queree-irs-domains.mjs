@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { applyReviewedCategory, ownershipHostnameKind } from './queree-ownership-sources.mjs';
+import { applyReviewedCategory, ownershipHostnameKind, reviewed } from './queree-ownership-sources.mjs';
 import { closeSync, createReadStream, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { domainToASCII, fileURLToPath, pathToFileURL } from 'node:url';
 import { isNonExclusiveHost, nonExclusiveHostFromHostname } from '../src/js/queree/nonexclusive-hosts.js';
@@ -15,7 +15,6 @@ import { openSourceSnapshot } from './queree-source-snapshot.mjs';
 import process from 'node:process';
 import publicSuffixList from '../src/lib/publicsuffixlist/publicsuffixlist.js';
 import { resolve } from 'node:path';
-import reviewed from '../src/js/queree/vendor/reviewed-domains.js';
 import { snapshotDate } from './queree-snapshot-date.mjs';
 import { spawn } from 'node:child_process';
 import { withStagedOutputs } from './queree-generated-files.mjs';

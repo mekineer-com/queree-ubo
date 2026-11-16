@@ -213,6 +213,9 @@ try {
     writeFileSync(join(work, 'tools/queree-source-groups.mjs'), `export const taxonomyGroups = ${JSON.stringify(groups)};`);
     writeFileSync(join(work, 'src/js/queree/nonexclusive-hosts.js'), 'export const nonExclusiveHosts = []; export const nonExclusiveHostSuffixes = [];');
     writeFileSync(join(work, 'tools/queree-ownership-sources.mjs'), 'export const ownershipCategories = new Set(); export function ownershipHostnameKind() {}');
+    fs.mkdirSync(join(work, 'tools/vendor/reviewed-domains'), { recursive: true });
+    const reviewTable = join(work, 'tools/vendor/reviewed-domains/reviewed.tsv');
+    writeFileSync(reviewTable, 'reviewed decisions');
     writeFileSync(join(work, 'package.json'), '{"type":"module"}');
     for ( const name of [ 'make-queree-source-taxonomy.mjs', 'queree-taxonomy.mjs', 'queree-generated-files.mjs' ] ) {
         fs.copyFileSync(new URL(`../../tools/${name}`, import.meta.url), join(work, 'tools', name));
@@ -245,12 +248,14 @@ try {
     await writeTaxonomy(output, taxonomy, source_commit);
     writeFileSync(join(work, 'README'), 'unrelated documentation');
     await checkServerTaxonomy(work, manifestPath, output);
+    writeFileSync(reviewTable, 'changed decision');
+    await assert.rejects(checkServerTaxonomy(work, manifestPath, output), /matching export/);
+    writeFileSync(reviewTable, 'reviewed decisions');
     writeFileSync(community, 'Quora and Stack Exchange');
     await assert.rejects(checkServerTaxonomy(work, manifestPath, output), /matching export/);
 
     // Tiny generator stand-ins exercise the release comparison's full file set.
     const generated = [
-        'src/js/queree/vendor/reviewed-domains.js',
         'src/js/queree/vendor/website-lists.js', 'src/assets/queree/domain-index.bin',
         'src/js/queree/vendor/domain-index-data.js', 'src/js/queree/vendor/commerce-fingerprints.js',
         'src/js/queree/vendor/commerce-signals.js',
@@ -260,7 +265,6 @@ try {
         writeFileSync(join(work, path), 'current');
     }
     for ( const [ tool, destinations ] of [
-        [ 'reviewed-domains', '[process.argv[4]]' ],
         [ 'website-lists', '[process.argv[3]]' ],
         [ 'domain-index', '[process.argv[2], process.argv[3]]' ],
         [ 'commerce-fingerprints', "[process.argv[4], resolve(process.argv[4], '../commerce-signals.js')]" ],

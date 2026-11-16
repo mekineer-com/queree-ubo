@@ -679,7 +679,7 @@ printf 'required terms\n' >"$package/input/assets/queree/website-lists/LICENSE"
 for fallback in popupads adguard-ads easylist-spanish; do
     printf 'bundled fallback\n' >"$package/input/assets/queree/$fallback.txt"
 done
-for source in adult commercial corporate reviewed institutional public-interest; do
+for source in adult commercial corporate institutional public-interest; do
     printf 'generator input\n' >"$package/input/js/queree/vendor/$source-domains.js"
 done
 for branch in all 1.2.3; do
