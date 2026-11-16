@@ -629,6 +629,7 @@ function resetScroll(job) {
     job.scrollSteps = 0;
     job.scrollEndAt = undefined;
     job.scrollDone = false;
+    job.earlyCommerce = false;
 }
 
 async function advanceScroll(job, navigationId) {
@@ -682,7 +683,7 @@ async function advanceScroll(job, navigationId) {
     }
     job.scrollDone = true;
     job.contentReadyAt = undefined;
-    scheduleCompletion(job);
+    scheduleCompletion(job, 0);
 }
 
 async function commerceDecision(job, navigationId, url) {
@@ -853,21 +854,35 @@ async function completed(job, navigationId) {
         return;
     }
     job.contentReadyAt ??= Date.now();
-    const remaining = observationPeriod - (Date.now() - job.contentReadyAt);
-    if ( remaining > 0 ) {
+    let remaining = observationPeriod - (Date.now() - job.contentReadyAt);
+    const early = remaining > 0;
+    if ( early && job.earlyCommerce ) {
         scheduleCompletion(job, remaining);
         return;
     }
+    if ( early ) { job.earlyCommerce = true; }
     const commerce = await commerceDecision(job, navigationId, url);
-    if ( job.finished || job.navigationId !== navigationId || job.recovery !== recovery ) { return; }
+    if ( job.finished || job.navigationId !== navigationId || job.recovery !== recovery ||
+        job.loaded !== true ) { return; }
     if ( commerce?.kind === 'shopping_signals' ) {
-        job.shoppingSignals = commerce.shopping_signals;
-        job.shoppingEvidence = commerce.shopping_evidence;
-        if ( commerce.reasons.length !== 0 ) {
-            rememberExclusion(job, commerce.reasons);
+        job.shoppingSignals = job.shoppingSignals === true || commerce.shopping_signals;
+        if ( commerce.shopping_evidence !== undefined ) {
+            job.shoppingEvidence = job.shoppingEvidence === undefined ? commerce.shopping_evidence
+                : Object.fromEntries(Object.entries(commerce.shopping_evidence)
+                    .map(([ key, value ]) => [ key, value || job.shoppingEvidence[key] === true ]));
         }
-    } else if ( commerce !== undefined ) {
+        if ( commerce.reasons.length !== 0 ) { rememberExclusion(job, commerce.reasons); }
+        if ( early && job.exclusionReasons?.length &&
+            (commerce.reasons.length !== 0 || commerce.shopping_signals === true) ) {
+            if ( observeExclusion(job, []) ) { return; }
+        }
+    } else if ( early === false && commerce !== undefined ) {
         finish(job, record(job, 'unresolved', [ commerce ]));
+        return;
+    }
+    if ( early ) {
+        remaining = observationPeriod - (Date.now() - job.contentReadyAt);
+        scheduleCompletion(job, Math.max(0, remaining));
         return;
     }
     const result = await candidateRecord(job, navigationId, url);
@@ -2161,8 +2176,11 @@ function updateInspectionRoute(job, url) {
     if ( job.committedNavigationId !== job.navigationId || job.observedURL === observedURL ) { return; }
     const previousReasons = deterministicExclusionReasons(job.observedURL || job.destinationURL || job.url);
     job.exclusionReasons = job.exclusionReasons?.filter(reason => reason.request_type !== undefined ||
+        ([ 'affiliate_link', 'affiliate_tracked_link', 'commercial_store' ].includes(reason.kind) === false &&
         previousReasons.some(previous => previous.kind === reason.kind && previous.list === reason.list &&
-            previous.rule === reason.rule && previous.request_url === reason.request_url) === false);
+            previous.rule === reason.rule && previous.request_url === reason.request_url) === false));
+    job.shoppingSignals = undefined;
+    job.shoppingEvidence = undefined;
     job.observedURL = observedURL;
     job.destinationURL = url.split('#', 1)[0];
     job.documentURLs.add(job.destinationURL);

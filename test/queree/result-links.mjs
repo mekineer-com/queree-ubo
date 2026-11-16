@@ -3142,7 +3142,8 @@ for ( const failure of [ false, true ] ) {
     assert.equal(h.hooks.filterInspectionRequest(h.request(), { requestId: 'pixel' }).cancel, true);
     assert.equal(h.results.length, 0);
     h.state.tracking = false;
-    h.state.commerce = async () => ({ kind: 'shopping_signals', shopping_signals: false, reasons: [] });
+    h.state.commerce = async () => ({ kind: 'shopping_signals', shopping_signals: false,
+        shopping_evidence: { software: false, product_offer: false, purchase: false }, reasons: [] });
     if ( failure ) { h.state.readiness = () => { throw new Error('Synthetic unreadable page'); }; }
     await h.hooks.completed(h.job, 1);
     const [ result ] = h.results;
@@ -3786,13 +3787,16 @@ console.log('Passed: overlapping scroll probes stay within the sample limit and 
         controller.indexOf('async function commerceDecision(')) + ';advanceScroll', {
         ...clock, inspectionPollInterval: 3000,
         browser: { tabs: { executeScript: async () => [ { moved: false } ] } },
-        scheduleCompletion() {},
+        scheduleCompletion: (_job, delay = 3000) => scheduled.push(delay),
         finish: () => assert.fail('A successful scroll probe with no movement is not a failure'),
     });
+    const scheduled = [];
     await advance(target, 1);
+    assert.equal(scheduled.pop(), 3000, 'A stationary scroll still needs a confirming poll');
     await clock.advance(3000);
     await advance(target, 1);
     assert.equal(target.scrollDone, true, 'A non-moving scroll ends the bounded sample');
+    assert.equal(scheduled.pop(), 0, 'Observation starts immediately after confirmation');
 }
 
 for ( const category of [ 'public_interest_organization', 'government_education',
@@ -5360,6 +5364,191 @@ assert.equal(selectCommerce([ cartDetection ]), undefined);
 assert.equal(selectCommerce([ wooDetection ]).name, 'WooCommerce');
 assert.equal(selectCommerce([ cartDetection, wooDetection ]).name, 'WooCommerce');
 console.log('Passed: shopping software observation ignores generic cart evidence');
+
+{
+    const scripts = new Map([ 'inspection-dom', 'vendor/commerce-signals', 'commerce-probe' ].map(name => [
+        `/js/queree/${name}.js`, readFileSync(`${root}/src/js/queree/${name}.js`, 'utf8'),
+    ]));
+    function actualCommerceFixture() {
+        const h = recoveryFixture('https://personal.example/article');
+        Object.assign(h.job, { contentReadyAt: undefined, rootHeaders: {}, setCookies: [], xRobotsTags: [],
+            captureDocument: true });
+        h.job.requestHosts.add('personal.example');
+        h.state.record = vm.runInNewContext(controller.slice(controller.indexOf('function record('),
+            controller.indexOf('function exclusionRecord(')) + ';record', {
+            deterministicProfile: {}, now: () => '2026-11-13T00:00:00.000Z',
+        });
+        const page = { offer: false, purchase: false, affiliate: false, fail: false, calls: 0 };
+        const document = {
+            defaultView: { frameElement: null },
+            documentElement: { outerHTML: '<html><body>Fictional article</body></html>',
+                checkVisibility: () => true },
+            querySelectorAll(selector) {
+                if ( selector === 'script[type="application/ld+json"]' && page.offer ) {
+                    return [ { ownerDocument: document, textContent: JSON.stringify({
+                        '@type': 'Product', offers: { '@type': 'Offer', price: 12 },
+                    }) } ];
+                }
+                if ( selector.includes('[name="add-to-cart"]') && page.purchase ) {
+                    return [ { ownerDocument: document, checkVisibility: () => true } ];
+                }
+                if ( selector === 'a[href],area[href]' && page.affiliate ) {
+                    return [ { ownerDocument: document, href: 'https://affiliate.godaddy.com/one',
+                        checkVisibility: () => true } ];
+                }
+                return [];
+            },
+        };
+        document.documentElement.ownerDocument = document;
+        const context = vm.createContext({ document, URL, wrappedJSObject: {},
+            location: { href: h.job.url, origin: new URL(h.job.url).origin } });
+        const observe = vm.runInNewContext(controller.slice(controller.indexOf('async function commerceDecision('),
+            controller.indexOf('async function completed(')) + ';commerceDecision', {
+            commerceConfidence: 50, commerceFingerprints, detect, listedAffiliateLinkReasons,
+            listedSourceDomainReasons, shoppingDomainLists: domainIndexData.categories.shopping_domain,
+            browser: { tabs: { executeScript: async (_tab, { file }) => {
+                if ( file.endsWith('commerce-probe.js') ) {
+                    page.calls++;
+                    if ( page.fail ) { throw new Error('Synthetic injection failure'); }
+                }
+                return [ vm.runInContext(scripts.get(file), context) ];
+            } } },
+        });
+        h.state.commerce = observe;
+        return { ...h, page };
+    }
+    for ( const [ finding, settings, early ] of [
+        [ 'affiliate', {}, true ],
+        [ 'store', {}, true ],
+        [ 'offer', {}, false ],
+        [ 'affiliate', { excludeAdvertisingSignals: false, excludeCrossSiteTracking: true }, false ],
+        [ 'store', { excludeShoppingSignals: false, excludeAdvertisingSignals: true }, false ],
+        [ 'affiliate', { personalCategories: [ { name: 'Allowed', enabled: true,
+            entries: [ 'personal.example/*' ] } ] }, true ],
+        [ 'affiliate', { excludeAdvertisingSignals: false, excludeCrossSiteTracking: false,
+            excludeShoppingSignals: false }, true ],
+    ] ) {
+        const h = actualCommerceFixture();
+        h.state.settings = { excludeAdvertisingSignals: true, excludeCrossSiteTracking: true,
+            excludeShoppingSignals: true, ...settings };
+        h.page.affiliate = finding === 'affiliate';
+        h.page.offer = finding === 'store' || finding === 'offer';
+        h.page.purchase = finding === 'store';
+        await h.hooks.completed(h.job, 1);
+        assert.equal(h.page.calls, 1, finding);
+        assert.equal(h.results.length, early ? 1 : 0, `${finding}: ${JSON.stringify(settings)}`);
+        if ( early ) {
+            assert.equal(h.results[0].verdict, 'exclude');
+            assert.equal(h.results[0].checks_complete, false);
+            assert.equal(h.results[0].reasons[0].kind,
+                finding === 'affiliate' ? 'affiliate_tracked_link' : 'commercial_store');
+            continue;
+        }
+        await h.clock.advance(19999);
+        assert.equal(h.results.length, 0, 'Nondecisive early evidence cannot waive observation');
+        await h.clock.advance(1);
+        assert.equal(h.page.calls, 2, 'The actual collector runs again at the deadline');
+        assert.equal(h.results[0].checks_complete, true);
+        assert.equal(h.results[0].verdict, finding === 'offer' ? 'candidate' : 'exclude');
+        if ( finding === 'offer' ) {
+            assert.equal(h.results[0].shopping_signals, true);
+            assert.ok(h.results[0].document, 'Shopping alone remains eligible for document capture');
+        }
+    }
+    for ( const failure of [ false, true ] ) {
+        const h = actualCommerceFixture();
+        h.page.fail = failure;
+        await h.hooks.completed(h.job, 1);
+        assert.equal(h.results.length, 0);
+        h.page.fail = false;
+        h.page.affiliate = true;
+        await h.clock.advance(20000);
+        assert.equal(h.page.calls, 2);
+        assert.equal(h.results[0].reasons[0].kind, 'affiliate_tracked_link',
+            'A negative or failed early probe cannot suppress later evidence');
+    }
+    {
+        const h = actualCommerceFixture();
+        h.state.settings = { excludeAdvertisingSignals: true, excludeCrossSiteTracking: false,
+            excludeShoppingSignals: true };
+        h.state.tracking = true;
+        h.hooks.filterInspectionRequest(h.request(), { requestId: 'tracker' });
+        assert.equal(h.results.length, 0, 'A waived tracker still needs display checks');
+        h.page.offer = true;
+        await h.hooks.completed(h.job, 1);
+        assert.equal(h.results[0].reasons[0].kind, 'cross_site_tracking');
+        assert.equal(h.results[0].shopping_signals, true,
+            'Shopping settles display when a prior tracker already excludes the index');
+    }
+    {
+        const h = actualCommerceFixture();
+        h.page.offer = true;
+        await h.hooks.completed(h.job, 1);
+        h.page.offer = false;
+        await h.clock.advance(20000);
+        assert.equal(h.results[0].verdict, 'candidate');
+        assert.equal(h.results[0].shopping_signals, true);
+        assert.equal(h.results[0].shopping_evidence.product_offer, true,
+            'A later negative must not erase early shopping evidence');
+        assert.ok(h.results[0].document);
+    }
+    for ( const interruption of [ 'route', 'recovery' ] ) {
+        const h = actualCommerceFixture();
+        let resolve;
+        h.state.commerce = () => new Promise(done => { resolve = done; });
+        const pending = h.hooks.completed(h.job, 1);
+        while ( resolve === undefined ) { await Promise.resolve(); }
+        if ( interruption === 'route' ) {
+            h.handlers.history({ tabId: 1, frameId: 0, url: `${h.job.url}#next` });
+        } else {
+            h.job.recovery = { reason: { kind: 'challenge_page' } };
+        }
+        resolve({ kind: 'shopping_signals', shopping_signals: true,
+            shopping_evidence: { product_offer: true, purchase: true, software: false },
+            reasons: [ { kind: 'commercial_store' } ] });
+        await pending;
+        assert.equal(h.results.length, 0, `A stale early probe cannot finish after ${interruption}`);
+        assert.equal(h.job.shoppingSignals, undefined);
+    }
+    for ( const kind of [ 'advertising', 'tracking' ] ) {
+        const h = actualCommerceFixture();
+        h.page.offer = true;
+        await h.hooks.completed(h.job, 1);
+        h.state[kind] = true;
+        h.hooks.filterInspectionRequest(h.request(), { requestId: 'late' });
+        assert.equal(h.results[0].reasons[0].kind,
+            kind === 'tracking' ? 'cross_site_tracking' : 'advertising');
+        assert.equal(h.results[0].shopping_signals, true, 'Early shopping evidence is retained');
+    }
+    {
+        const h = actualCommerceFixture();
+        h.page.affiliate = true;
+        h.state.settings = { excludeAdvertisingSignals: false, excludeCrossSiteTracking: true,
+            excludeShoppingSignals: false };
+        await h.hooks.completed(h.job, 1);
+        h.page.affiliate = false;
+        await h.clock.advance(20000);
+        assert.equal(h.results[0].reasons[0].kind, 'affiliate_tracked_link',
+            'A later negative must not erase an observed index exclusion');
+    }
+    {
+        const h = actualCommerceFixture();
+        h.state.settings = { excludeAdvertisingSignals: false, excludeCrossSiteTracking: true,
+            excludeShoppingSignals: false };
+        h.page.affiliate = true;
+        h.page.offer = true;
+        await h.hooks.completed(h.job, 1);
+        const requestReason = { kind: 'advertising', request_type: 'script' };
+        h.job.exclusionReasons.push(requestReason);
+        h.handlers.history({ tabId: 1, frameId: 0, url: `${h.job.url}#next` });
+        assert.deepEqual(Array.from(h.job.exclusionReasons), [ requestReason ],
+            'A route change discards commerce findings but keeps request evidence');
+        assert.equal(h.job.shoppingSignals, undefined);
+        assert.equal(h.job.shoppingEvidence, undefined);
+        assert.equal(h.job.earlyCommerce, false, 'The new route gets its own early probe');
+    }
+    console.log('Passed: early and final commerce use the real DOM probe and detector with display, index and late-evidence checks');
+}
 
 {
     const probe = {
