@@ -1168,11 +1168,12 @@
         if ( event.isTrusted !== true || keepUnresolvedTabs === false ||
             (event.type === 'keydown' && event.key !== 'Enter' && event.key !== ' ') ) { return; }
         const label = event.currentTarget;
+        if ( label.className !== 'queree-unresolved' ) { return; }
+        event.preventDefault();
+        event.stopPropagation();
         if ( label.dataset.inspectionTabGeneration !== String(inspectionTabGeneration) ) { return; }
         const tabId = Number(label.dataset.inspectionTabId);
         if ( Number.isInteger(tabId) === false ) { return; }
-        event.preventDefault();
-        event.stopPropagation();
         const opened = await vAPI.messaging.send('queree', { what: 'openInspectionTab', tabId });
         if ( opened === false ) {
             delete label.dataset.inspectionTabId;

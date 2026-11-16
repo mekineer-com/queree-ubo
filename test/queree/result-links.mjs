@@ -1035,6 +1035,53 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
     await label.onclick(tap());
     assert.equal(label.dataset.inspectionTabId, undefined, 'A closed evidence tab loses its dead link');
     assert.equal(label.role, undefined);
+    for ( const [ reason, text ] of [
+        [ 'inspection_reply_unavailable', 'Quer.ee could not inspect this result' ],
+        [ 'incomplete_load', 'Page inspection timed out' ],
+    ] ) {
+        for ( const [ metadata, opens ] of [
+            [ { inspection_tab_id: 10, inspection_tab_generation: 0 }, true ],
+            [ { inspection_tab_id: 10, inspection_tab_generation: -1 }, false ],
+            [ { inspection_tab_generation: 0 }, false ],
+            [ {}, false ],
+        ] ) {
+            focusMessages.length = 0;
+            context.vAPI.messaging.send = async (channel, request) => {
+                focusMessages.push([ channel, { ...request } ]);
+                return true;
+            };
+            apply(item, { verdict: 'unresolved', reasons: [ { kind: reason } ], ...metadata }, []);
+            assert.equal(label.textContent, text);
+            let prevented = false, stopped = false;
+            const event = { type: 'click', isTrusted: true, currentTarget: label,
+                preventDefault() { prevented = true; }, stopPropagation() { stopped = true; } };
+            await label.onclick(event);
+            const navigatesResult = !prevented && label.closest('a[href]') !== null;
+            assert.equal(navigatesResult, false, `${engine}: ${reason} must not follow the result link`);
+            assert.equal(prevented && stopped, true, `${engine}: ${reason} owns the status click`);
+            assert.equal(focusMessages.length, opens ? 1 : 0, `${engine}: ${reason} ${JSON.stringify(metadata)}`);
+            if ( opens ) {
+                assert.deepEqual(focusMessages[0], [ 'queree', { what: 'openInspectionTab', tabId: 10 } ]);
+            } else {
+                assert.equal(label.role, undefined, 'Unavailable evidence is not presented as a button');
+            }
+        }
+        apply(item, { verdict: 'unresolved', reasons: [ { kind: reason } ],
+            inspection_tab_id: 10, inspection_tab_generation: 0 }, []);
+        focusMessages.length = 0;
+        context.vAPI.messaging.send = async () => { focusMessages.push('closed'); return false; };
+        for ( let attempt = 0; attempt < 2; attempt++ ) {
+            let prevented = false;
+            await label.onclick({ type: 'click', isTrusted: true, currentTarget: label,
+                preventDefault() { prevented = true; }, stopPropagation() {} });
+            assert.equal(prevented, true, 'A closed retained tab never falls back to result navigation');
+        }
+        assert.deepEqual(focusMessages, [ 'closed' ], 'A closed tab is not reopened or recreated');
+        assert.equal(label.role, undefined);
+    }
+    assert.equal(anchor.onclick, undefined, 'The ordinary result link is not intercepted');
+    assert.equal(label.ontouchstart, undefined, 'Long-press handling is left to the browser');
+    assert.equal(label.oncontextmenu, undefined, 'The native long-press menu is not intercepted');
     apply(item, unresolved, []);
     assert.equal(label.tabIndex, -1, 'Unresolved results without a retained tab are ordinary text');
     const assertCleanTitle = () => {
@@ -1288,6 +1335,70 @@ function resultPresentationFixture({
         ';({ scan, stop, onPageShow, refreshCharacteristic, addExclusionSelectors, exclusionMarkerCSS })', context);
     return { context, items, styles, applied, replies, scheduledScans, ...lifecycle, onMessage };
 }
+for ( const engine of [ 'Google', 'Bing' ] ) {
+    const f = resultPresentationFixture({ names: [ 'first', 'waiting' ] });
+    const page = resultElement('div');
+    page.prepend = page.append;
+    Object.assign(f.context, { URL, CSS: { escape: value => JSON.stringify(value) } });
+    const adapterFor = vm.runInNewContext(source.slice(source.indexOf('    function searchEngineAdapter('),
+        source.indexOf('    let adapter =')) + ';searchEngineAdapter', f.context);
+    f.context.adapter = adapterFor(engine === 'Google' ? 'www.google.com' : 'www.bing.com', '/search');
+    f.context.selectorsForExcludedResult = vm.runInNewContext(
+        source.slice(source.indexOf('    function hrefAttributeSelectors('),
+            source.indexOf('    // Next-link selectors')) + ';selectorsForExcludedResult', f.context);
+    for ( const item of f.items ) {
+        const anchor = resultElement('a');
+        anchor.href = item.url;
+        anchor.getAttribute = name => name === 'href' ? anchor.href : null;
+        item.anchor = anchor;
+        if ( engine === 'Google' ) { anchor.append(item.heading); }
+        else { item.heading.append(anchor); }
+    }
+    Object.assign(f.context.document, {
+        documentElement: page, querySelector: () => page, getElementById: () => null,
+        createElement(tag) {
+            const node = resultElement(tag);
+            if ( tag === 'aside' ) {
+                node.append({ ...resultElement('strong', 'Quer.ee'), addEventListener() {} });
+                node.append(resultElement('span'));
+                node.append({ ...resultElement('button'), disabled: false,
+                    addEventListener(_type, listener) { this.click = listener; } });
+                node.style = {};
+            }
+            return node;
+        },
+    });
+    f.context.matchedExcludedContainers = () => [];
+    f.context.ensurePanel = vm.runInNewContext(source.slice(source.indexOf('    function ensurePanel('),
+        source.indexOf('    function renderMobileInspection(')) + ';ensurePanel', f.context);
+    let batchSettled = false;
+    const pending = f.scan();
+    pending.then(() => { batchSettled = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    const { request, resolve } = f.replies[0];
+    const decision = { id: 'first', verdict: 'exclude', reasons: [ { kind: 'advertising' } ] };
+    f.onMessage({ what: 'quereeInspectionProgress', batchId: request.batchId, completed: 1, total: 2, decision });
+    await f.context.stylesheetOperation;
+    const [ selector ] = f.context.selectorsForExcludedResult(f.items[0].anchor);
+    const [ otherSelector ] = f.context.selectorsForExcludedResult(f.items[1].anchor);
+    assert.ok(selector.includes(engine === 'Google' ? '.MjjYud' : '#b_results > li.b_algo'));
+    const hidden = [...f.styles].join('');
+    assert.ok(hidden.includes(selector), `${engine}: actual result selector is in the applied CSS`);
+    assert.equal(hidden.includes(otherSelector), false, 'The unfinished result is not hidden');
+    assert.match(hidden, /display:\s*none\s*!important/);
+    assert.equal(f.context.recorded.has(f.items[1].url), false, 'The second decision is not finished');
+    assert.equal(batchSettled, false, 'Hiding precedes the final batch reply');
+    await f.context.toggle.click({ isTrusted: true });
+    const visible = [...f.styles].join('');
+    assert.equal(visible.includes(selector), true, 'Show excluded retains the explanation marker');
+    assert.doesNotMatch(visible, /display:\s*none\s*!important/, 'Show excluded removes the hide rule');
+    assert.equal(f.items[0].anchor.href, f.items[0].url, 'The ordinary result link remains intact');
+    assert.equal(f.items[0].anchor.onclick, undefined);
+    assert.equal(batchSettled, false, 'Show excluded works while the batch remains pending');
+    resolve([ decision, { id: 'waiting', verdict: 'candidate' } ]);
+    await pending;
+}
+console.log('Passed: Google and Bing apply exclusion CSS before batch completion and restore links on request');
 {
     const f = resultPresentationFixture({ names: [ 'pending' ] });
     const renders = [];
