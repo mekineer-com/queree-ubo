@@ -915,6 +915,9 @@ for ( const [ label, decision, settings, expected ] of [
     [ 'single-domain match', { verdict: 'candidate', single_domain: true }, { requireSingleDomain: true }, 1 ],
     [ 'personal hidden', { verdict: 'candidate', personal_category: { enabled: false } }, {}, 0 ],
     [ 'personal shown without inspection', { verdict: 'uninspected', personal_category: { enabled: true } }, { requireSingleDomain: true }, 1 ],
+    [ 'file shown without inspection', { verdict: 'uninspected', domain_only: true, shopping_signals: false }, { requireSingleDomain: true }, 1 ],
+    [ 'shopping-domain file hidden', { verdict: 'uninspected', domain_only: true, shopping_signals: true }, { requireSingleDomain: true, excludeShoppingSignals: true }, 0 ],
+    [ 'waived file exclusion is finished', { verdict: 'exclude', domain_only: true, shopping_signals: false, reasons: [ { kind: 'advertising' } ] }, { requireSingleDomain: true, excludeAdvertisingSignals: false }, 1 ],
     [ 'personal unresolved', { verdict: 'unresolved', personal_category: { enabled: true } }, {}, 0 ],
     [ 'personal overrides observed exclusion', { verdict: 'exclude', shopping_signals: true, personal_category: { enabled: true } }, { requireSingleDomain: true }, 1 ],
 ] ) {

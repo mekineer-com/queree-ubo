@@ -7,6 +7,7 @@
 */
 
 (( ) => {
+    if ( document.contentType !== 'text/html' && document.contentType !== 'application/xhtml+xml' ) { return; }
     const titleLimit = 512;
     const bodyLimitBytes = 128 * 1024;
     const normalizeLine = text => text.replace(/\0/g, '').replace(/[\t\f\v ]+/g, ' ').trim();

@@ -1281,6 +1281,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
                 reasons: result.reasons,
                 single_domain: result.single_domain,
                 shopping_signals: result.shopping_signals,
+                domain_only: result.domain_only,
                 checks_complete: result.checks_complete,
                 inspection_error: result.inspection_error,
                 inspection_tab_id: result.inspection_tab_id,
@@ -1472,7 +1473,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         delete visible.document;
         delete visible.document_error;
         delete visible.contribution_epoch;
-        const reusable = staleReason === undefined &&
+        const reusable = staleReason === undefined && visible.domain_only !== true &&
             (visible.verdict === 'candidate' || visible.verdict === 'exclude') &&
             (prepared[index].item !== undefined || prepared[index].cacheDecision === true) &&
             visible.reasons?.some(reason => reason.kind === 'malware') !== true;
@@ -1909,6 +1910,20 @@ export function filterInspectionHeaders(
                 ? `${job.rootHeaders[name]}, ${value}`
                 : value;
         }
+    }
+    const contentType = responseHeaders.find(header =>
+        header.name.toLowerCase() === 'content-type'
+    )?.value?.split(';', 1)[0].trim().toLowerCase();
+    if ( fctxt.isRootDocument() && statusCode >= 200 && statusCode < 300 && statusCode !== 204 && statusCode !== 205 &&
+        /^[^\s/;,]+\/[^\s/;,]+$/.test(contentType || '') &&
+        contentType !== 'text/html' && contentType !== 'application/xhtml+xml' ) {
+        if ( current ) {
+            job.shoppingSignals = listedSourceDomainReasons(fctxt.url, shoppingDomainLists).length !== 0;
+            const result = { ...record(job, job.exclusionReasons?.length ? 'exclude' : 'uninspected'),
+                url: fctxt.url, final_url: fctxt.url, domain_only: true };
+            finish(job, result);
+        }
+        return { cancel: true };
     }
     let match;
     try {

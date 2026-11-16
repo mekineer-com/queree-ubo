@@ -1079,7 +1079,7 @@
 
     function hiddenBySettings(decision) {
         return excludedBySettings(decision) || (decision?.personal_category === undefined && (
-            (requireSingleDomain && decision?.single_domain !== true) ||
+            (requireSingleDomain && decision?.domain_only !== true && decision?.single_domain !== true) ||
             (excludeShoppingSignals && decision?.shopping_signals === true)
         ));
     }
@@ -1186,7 +1186,7 @@
         const verdict = decision?.verdict;
         const excluded = excludedBySettings(decision);
         const personal = decision?.personal_category !== undefined;
-        const characteristicMismatch = personal === false && requireSingleDomain &&
+        const characteristicMismatch = personal === false && requireSingleDomain && decision?.domain_only !== true &&
             excluded === false && decision?.single_domain !== true;
         if ( hiddenBySettings(decision) ) {
             const selectors = selectorsForExcludedResult(item.anchor);
@@ -1254,14 +1254,15 @@
         return (previous?.verdict === 'exclude' && decision.verdict !== 'exclude') ||
             (previous?.verdict !== 'exclude' && (
                 (requireSingleDomain && (decision.verdict === 'exclude' ||
-                    previous?.single_domain !== decision.single_domain)) ||
+                    previous?.single_domain !== decision.single_domain ||
+                    previous?.domain_only !== decision.domain_only)) ||
                 (excludeShoppingSignals &&
                     (previous?.shopping_signals === true) !== (decision.shopping_signals === true))
             ));
     }
 
     function needsCharacteristicMeasurement(decision) {
-        if ( decision?.personal_category !== undefined ||
+        if ( decision?.domain_only === true || decision?.personal_category !== undefined ||
             (decision?.verdict !== 'candidate' && decision?.verdict !== 'exclude') ||
             excludedBySettings(decision) ||
             (excludeShoppingSignals && decision.shopping_signals === true) ||

@@ -10,10 +10,11 @@ const source = readFileSync(
     'utf8'
 );
 
-function capture({ title = '', body = '', robots = [] } = {}) {
+function capture({ title = '', body = '', robots = [], contentType = 'text/html' } = {}) {
     return vm.runInNewContext(source, {
         TextEncoder,
         document: {
+            contentType,
             title,
             body: { innerText: body },
             querySelectorAll: selector => {
@@ -24,6 +25,14 @@ function capture({ title = '', body = '', robots = [] } = {}) {
         location: { href: 'https://example.net/article#section' },
     });
 }
+
+for ( const contentType of [ 'text/plain', 'application/pdf', 'application/json', 'image/svg+xml' ] ) {
+    const document = capture({ contentType, body: 'Must not be contributed' });
+    assert.equal(document, undefined, contentType);
+    assert.equal(contributionObservation({ verdict: 'candidate', url: 'https://example.net/',
+        observed_at: new Date().toISOString(), document }, {}), undefined);
+}
+assert.equal(capture({ contentType: 'application/xhtml+xml', body: 'XHTML' }).body, 'XHTML');
 
 const result = capture({
     title: '\0  A   Per\0sonal\tPage  \0',

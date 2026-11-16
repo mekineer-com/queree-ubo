@@ -1713,6 +1713,20 @@ for ( const finalVerdict of [ 'unresolved', 'uninspected' ] ) {
     }
 }
 console.log('Passed: stale selectors are pruned and incomplete replies remain visible as unresolved');
+for ( const [ shopping, hidden ] of [ [ false, false ], [ true, true ] ] ) {
+    const fixture = resultPresentationFixture({ names: [ 'file' ], requireSingleDomain: true });
+    const scanning = fixture.scan();
+    await new Promise(resolve => setImmediate(resolve));
+    const { request, resolve } = fixture.replies[0];
+    const decision = { id: 'file', verdict: 'uninspected', domain_only: true, shopping_signals: shopping };
+    fixture.onMessage({ what: 'quereeInspectionProgress', batchId: request.batchId,
+        completed: 1, total: 1, decision });
+    resolve([ decision ]);
+    await scanning;
+    assert.equal(fixture.context.selectorReasons.has('#file'), hidden);
+    assert.equal(fixture.items[0].heading.querySelector(statusSelector), null,
+        'A file has neither an unsupported-viewer label nor a single-domain warning');
+}
 {
     const batchIds = [];
     for ( const now of [ 1000, 2000 ] ) {
@@ -3102,6 +3116,7 @@ function recoveryFixture(targetURL = url, realScroll = false) {
             sourceDecision: rawURL => communityDomainFromHostname(new URL(rawURL).hostname)
                 ? { categories: [ 'community_contribution' ] } : undefined,
             deterministicExclusionReasons: listedPromotionalURLReasons,
+            listedSourceDomainReasons: () => [], shoppingDomainLists: [],
             contextDetails: () => ({}),
             policyCommand: () => ({ result: state.advertising ? 1 : 0 }),
             advertisingReason: fctxt => ({ kind: 'advertising', request_type: fctxt.type }),
@@ -3703,6 +3718,9 @@ for ( const sameURL of [ false, true ] ) {
         { requestId: 'current-root' });
     hooks.filterInspectionHeaders(root, [ { name: 'x-robots-tag', value: 'noindex' } ], [], 503,
         undefined, { requestId: 'previous-root' });
+    assert.equal(hooks.filterInspectionHeaders(root, [ { name: 'Content-Type', value: 'application/pdf' } ], [], 200,
+        undefined, { requestId: 'previous-root' }).cancel, true, 'A stale file cannot reach a viewer');
+    assert.equal(job.finished, false, 'A stale file response cannot classify the current root');
     hooks.inspectionRequestFinished({ tabId: 1, type: 'main_frame', requestId: 'previous-root', error: 'NS_ERROR_FAILURE' });
     assert.equal(job.statusCode, undefined, 'Late prior-root headers do not replace the new response');
     assert.equal(job.xRobotsTags.length, 0);
@@ -3812,28 +3830,34 @@ for ( const kept of [ false, true ] ) {
 }
 console.log('Passed: finished tabs allow retained-tab browsing and cancel other late traffic without restarting policy work');
 
-for ( const [ type, download, status = 200, attachment = false ] of [
-    [ 'application/octet-stream', true ],
+for ( const [ type, download, status = 200, attachment = false, verdict ] of [
+    [ 'application/octet-stream', true, 200, false, 'uninspected' ],
     [ 'application/octet-stream', false, 302 ],
     [ 'application/octet-stream', true, 404 ],
-    [ 'APPLICATION/ZIP; filename=archive.zip', true ],
-    [ 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', true ],
-    [ 'application/x-msdownload', true ],
+    [ 'application/pdf', false, 404 ],
+    [ 'application/pdf', false, 204 ],
+    [ 'application/pdf', false, 205 ],
+    [ 'APPLICATION/ZIP; filename=archive.zip', true, 200, false, 'uninspected' ],
+    [ 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', true, 200, false, 'uninspected' ],
+    [ 'application/x-msdownload', true, 200, false, 'uninspected' ],
     [ 'text/html; charset=utf-8', false ],
+    [ 'application/xhtml+xml; charset=utf-8', false ],
     [ 'text/html', true, 200, true ],
     [ 'text/html', false, 302, true ],
     [ 'application/octet-stream', false, 307, true ],
     [ 'text/html', true, 404, true ],
-    [ 'text/plain', false ],
-    [ 'image/svg+xml', false ],
-    [ 'video/webm', false ],
-    [ 'application/ogg', false ],
-    [ 'application/pdf', false ],
-    [ 'application/ld+json', false ],
-    [ 'application/atom+xml', false ],
+    [ 'text/plain', true, 200, false, 'uninspected' ],
+    [ 'image/svg+xml', true, 200, false, 'uninspected' ],
+    [ 'video/webm', true, 200, false, 'uninspected' ],
+    [ 'application/ogg', true, 200, false, 'uninspected' ],
+    [ 'application/pdf', true, 200, false, 'uninspected' ],
+    [ 'application/pdf', true, 200, true, 'uninspected' ],
+    [ 'application/ld+json', true, 200, false, 'uninspected' ],
+    [ 'application/atom+xml', true, 200, false, 'uninspected' ],
+    [ 'not-a-media-type', true ],
     [ '', false ],
 ] ) {
-    const { hooks, job, results, clock } = recoveryFixture();
+    const { hooks, job, results, clock, state } = recoveryFixture();
     const root = {
         tabId: 1, type: 'main_frame', url, isRootDocument: () => true,
         getIPAddress: () => '203.0.113.10',
@@ -3847,11 +3871,30 @@ for ( const [ type, download, status = 200, attachment = false ] of [
     assert.equal(job.finished, download, type);
     if ( download ) {
         await clock.advance(0);
-        assert.equal(results[0].verdict, 'unresolved');
-        assert.equal(results[0].reasons[0].kind, 'download_response');
+        assert.equal(results[0].verdict, verdict || 'unresolved');
+        if ( verdict ) {
+            assert.equal(results[0].domain_only, true);
+            assert.deepEqual(state.scripts, []);
+        } else {
+            assert.equal(results[0].reasons[0].kind, 'download_response');
+        }
     }
 }
-console.log('Passed: explicit file responses stop before download handling without rejecting normal document/media types');
+console.log('Passed: successful non-HTML responses finish without probes; errors and HTML attachments retain download handling');
+
+{
+    const { hooks, job, results, clock } = recoveryFixture();
+    const root = { tabId: 1, type: 'main_frame', url, isRootDocument: () => true,
+        getIPAddress: () => '203.0.113.10' };
+    const details = { tabId: 1, type: 'main_frame', requestId: 'missing-pdf' };
+    hooks.filterInspectionRequest(root, details);
+    hooks.filterInspectionHeaders(root, [ { name: 'Content-Type', value: 'application/pdf' } ], [], 404, undefined, details);
+    hooks.inspectionRequestFinished({ ...details, statusCode: 404 });
+    assert.equal(job.finished, false, 'A file HTTP error gets normal failure recovery');
+    await clock.advance(20000);
+    assert.equal(results[0].verdict, 'unresolved');
+    assert.equal(results[0].reasons[0].kind, 'http_error');
+}
 
 for ( const values of [
     [ 'first=1; Path=/', 'woocommerce_items_in_cart=1; Path=/' ],

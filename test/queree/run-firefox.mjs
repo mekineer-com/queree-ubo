@@ -37,6 +37,7 @@ const readinessConcurrency = 4;
 const historyNavigationOnly = process.argv.includes('--history-navigation-only');
 const startupOnly = process.argv.includes('--startup-only');
 const singleDomainOnly = process.argv.includes('--single-domain-only');
+const nonHtmlOnly = process.argv.includes('--non-html-only');
 const explanationsOnly = process.argv.includes('--explanations-only');
 const shoppingOnly = process.argv.includes('--shopping-only');
 const malwareOnly = process.argv.includes('--malware-only');
@@ -101,12 +102,32 @@ const shoppingVisits = new Map();
 const shoppingKinds = [ 'software', 'offer', 'plain', 'referral', 'sponsored', 'ad' ];
 const malwareVisits = new Map();
 const paginationVisits = [];
+const nonHtmlKinds = [ 'html.pdf', 'xhtml', 'pdf.html', 'text', 'attachment', 'error' ];
 
 function page(body, title = 'Fixture') {
     return `<!doctype html><meta charset="utf-8"><title>${title}</title>${body}`;
 }
 
 const server = createServer((request, response) => {
+    if ( request.url === '/search-non-html' ) {
+        const origin = `http://localhost:${server.address().port}`;
+        response.end(page(`<main id="search">${nonHtmlKinds.map(kind =>
+            `<div class="MjjYud" id="file-${kind.replace('.', '-')}"><a href="${origin}/non-html/${kind}"><h3>${kind}</h3></a></div>`
+        ).join('')}</main>`, 'Response type fixture'));
+        return;
+    }
+    if ( request.url?.startsWith('/non-html/') ) {
+        const kind = request.url.slice('/non-html/'.length);
+        const types = { 'html.pdf': 'text/html', xhtml: 'application/xhtml+xml',
+            'pdf.html': 'application/pdf', text: 'text/plain', attachment: 'application/octet-stream', error: 'text/plain' };
+        response.setHeader('content-type', types[kind]);
+        if ( kind === 'attachment' ) { response.setHeader('content-disposition', 'attachment; filename="fixture.bin"'); }
+        if ( kind === 'error' ) { response.statusCode = 404; }
+        response.end(kind === 'xhtml'
+            ? '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>XHTML fixture</title></head><body><p>Personal XHTML notebook.</p></body></html>'
+            : kind === 'html.pdf' ? page('<p>Personal HTML notebook.</p>') : 'Fixture file content');
+        return;
+    }
     if ( request.url?.startsWith('/malware/') ) {
         malwareVisits.set(request.url, (malwareVisits.get(request.url) || 0) + 1);
         response.setHeader('content-type', 'text/html; charset=utf-8');
@@ -1740,6 +1761,7 @@ try {
     }
     const manifestPath = resolve(extension, 'manifest.json');
     const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+    if ( nonHtmlOnly ) { manifest.permissions.push('downloads'); }
     manifest.content_scripts.at(-1).matches.push('http://127.0.0.1/*');
     manifest.content_scripts.at(-1).matches.push('http://localhost/*');
     await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
@@ -2246,6 +2268,33 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         }
         console.log(JSON.stringify({ passed: true, timeout, before, restored, after, whileAway, cleanup, visits: Object.fromEntries(navigationVisits) }));
         }
+    } else if ( nonHtmlOnly ) {
+    await configureAside(endpoint, session, extensionURL, {
+        requireSingleDomain: true, settings: { quereePersonalCategories: [] },
+    });
+    await navigate(endpoint, session, `${origin}/search-non-html`);
+    const finished = await waitForResults(endpoint, session, inspectionTimeout + inspectionCleanupAllowance);
+    const rows = await execute(endpoint, session, `return ${JSON.stringify(nonHtmlKinds)}.map(kind => {
+        const node = document.getElementById('file-' + kind.replace('.', '-'));
+        const label = node.querySelector('.queree-unresolved, .queree-characteristic');
+        return { kind, hidden: getComputedStyle(node).display === 'none',
+            label: label?.textContent || '', reason: label?.dataset.reason };
+    });`);
+    if ( finished.unresolved !== 1 || rows.some(row => row.kind !== 'error' && (row.hidden || row.label)) ||
+        rows.find(row => row.kind === 'error')?.reason !== 'http_error' ) {
+        throw new Error(`Non-HTML result display failed: ${JSON.stringify({ finished, rows })}`);
+    }
+    for ( let attempt = 0; contributionRequests.length < 2 && attempt < 100; attempt++ ) { await sleep(100); }
+    await sleep(1500);
+    const documents = contributionRequests.map(({ body }) => body.document?.url).sort();
+    const expected = [ `${origin}/non-html/html.pdf`, `${origin}/non-html/xhtml` ].sort();
+    if ( JSON.stringify(documents) !== JSON.stringify(expected) || exclusionRequests.length !== 0 ) {
+        throw new Error(`Non-HTML contribution boundary failed: ${JSON.stringify({ contributionRequests, exclusionRequests })}`);
+    }
+    await navigate(endpoint, session, `${extensionURL}/queree.html`);
+    const downloads = await execute(endpoint, session, 'return browser.downloads.search({});');
+    if ( downloads.length !== 0 ) { throw new Error(`Unexpected downloads: ${JSON.stringify(downloads)}`); }
+    console.log(JSON.stringify({ passed: true, nonHtml: { finished, rows, documents, downloads } }));
     } else if ( singleDomainOnly ) {
     const defaultRequirement = await execute(endpoint, session, `
         const checkbox = document.querySelector('[data-setting-name="quereeRequireSingleDomain"]');
@@ -2777,9 +2826,8 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         errors.missingHidden !== false ||
         errors.downloadHidden !== false ||
         errors.redirectCommunityHidden !== false ||
-        errors.unresolved !== 2 ||
-        errorReasons.has('http_error') === false ||
-        errorReasons.has('download_response') === false
+        errors.unresolved !== 1 ||
+        errorReasons.has('http_error') === false
     ) {
         throw new Error(`Error/redirect policy failed: ${JSON.stringify(errors)}`);
     }

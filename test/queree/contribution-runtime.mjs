@@ -487,7 +487,7 @@ function createRuntime(initialState = {}) {
         root + '/src/js/queree/document-capture.js', 'utf8'
     ), {
         TextEncoder,
-        document: { title: 'Fictional long page', body: { innerText: body }, querySelectorAll: () => [] },
+        document: { contentType: 'text/html', title: 'Fictional long page', body: { innerText: body }, querySelectorAll: () => [] },
         location: { href: decision.document.url },
     });
     for ( const truncated of [ false, true ] ) {
@@ -503,6 +503,12 @@ function createRuntime(initialState = {}) {
         assert.equal(fixture.state.outbox.length, 0, 'The full document acknowledgement drains the outbox');
     }
     assert.equal(fixture.requests.length, 2);
+    const plaintext = vm.runInNewContext(readFileSync(root + '/src/js/queree/document-capture.js', 'utf8'), {
+        document: { contentType: 'text/plain', body: { innerText: 'Not an HTML page' } },
+    });
+    assert.equal(plaintext, undefined);
+    await fixture.enqueue({ ...decision, contribution_epoch: fixture.api.getContributionEpoch(), document: plaintext });
+    assert.equal(fixture.requests.length, 2, 'A non-HTML document cannot reach the upload pump');
 }
 console.log('Passed: full-size Unicode captures survive serialization and the actual upload pump.');
 
