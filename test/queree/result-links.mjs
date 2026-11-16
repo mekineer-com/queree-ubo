@@ -3006,7 +3006,7 @@ for ( const reason of [ { kind: 'http_error', detail: '429', retry_after: '120' 
     assert.equal(result.reasons[0], reason, 'The overall deadline preserves a late failure and its diagnostics');
 }
 
-function recoveryFixture(targetURL = url) {
+function recoveryFixture(targetURL = url, realScroll = false) {
     const clock = recoveryClock();
     const results = [];
     const handlers = {};
@@ -3021,6 +3021,12 @@ function recoveryFixture(targetURL = url) {
         record: (_job, verdict, reasons = []) => ({ verdict, reasons: [ ...(_job.exclusionReasons || []), ...reasons ] }),
         scripts: [], scrolls: 0, reloads: [], cleanups: 0, detachments: 0, advertising: false,
         tracking: false, settings: {},
+        sectionIDs: new Set(),
+        sectionCheck: code => [ vm.runInNewContext(code, {
+            location: new URL(state.tab.url),
+            document: { getElementById: id => state.sectionIDs.has(id) ? { id } : null },
+        }) ],
+        scroll: () => [ { moved: false } ],
     };
     const target = {
         url: targetURL, tabId: 1, started: true, finished: false, loaded: true,
@@ -3038,7 +3044,7 @@ function recoveryFixture(targetURL = url) {
         controller.slice(controller.indexOf('const inspectionPollInterval'), controller.indexOf('const queueStallTimeout')) +
         controller.slice(controller.indexOf('const challengeTitle'), controller.indexOf('const shoppingDomainLists')) +
         controller.slice(controller.indexOf('function clearRecovery('), controller.indexOf('async function advanceScroll(')) +
-        controller.slice(controller.indexOf('function updateInspectionRoute('),
+        controller.slice(controller.indexOf('async function updateInspectionRoute('),
             controller.indexOf('browser.tabs.onUpdated.addListener(')) +
         candidateRecordCode +
         completionCode +
@@ -3048,7 +3054,9 @@ function recoveryFixture(targetURL = url) {
             controller.indexOf('browser.webNavigation.onCommitted.addListener(')) + committedCode +
         controller.slice(controller.indexOf('browser.webNavigation.onHistoryStateUpdated.addListener('),
             controller.indexOf('browser.tabs.onRemoved.addListener(')) +
-        ';({ clearRecovery, resumeAfterChallenge, recoverBeforeFailure, candidateRecord, finish, completed, scheduleCompletion, cancelJobs, filterInspectionRequest, filterInspectionHeaders, inspectionRequestFinished })', {
+        (realScroll ? controller.slice(controller.indexOf('async function advanceScroll('),
+            controller.indexOf('async function commerceDecision(')) : '') +
+        ';({ clearRecovery, resumeAfterChallenge, recoverBeforeFailure, candidateRecord, finish, completed, scheduleCompletion, advanceScroll, cancelJobs, filterInspectionRequest, filterInspectionHeaders, inspectionRequestFinished })', {
             ...clock, URL, withoutTextDirective, domainFromHostname, communityDomainFromHostname,
             needsCharacteristicChecks, personalDisplayRecord,
             firefoxRestrictedHosts,
@@ -3069,8 +3077,10 @@ function recoveryFixture(targetURL = url) {
                         await state.reload();
                     },
                     executeScript: async (_tabId, details) => {
+                        if ( details.code !== undefined ) { return state.sectionCheck(details.code); }
                         state.scripts.push(details.file);
                         if ( details.file.endsWith('inspection-dom.js') ) { return []; }
+                        if ( details.file.endsWith('scroll.js') ) { return state.scroll(); }
                         return details.file.endsWith('document-capture.js')
                             ? state.capture() : state.readiness();
                     },
@@ -3286,6 +3296,189 @@ for ( const phase of [ 'completed', 'candidateRecord' ] ) {
     assert.equal(results[0].reasons[0].kind, 'http_error');
 }
 console.log('Passed: same-document history changes retain evidence, invalidate snapshots and settle at the final route');
+
+for ( const [ fragment, id, section ] of [
+    [ '#pricing', 'pricing', true ],
+    [ '#price%20details', 'price details', true ],
+    [ '#caf%C3%A9', 'caf\u00e9', true ],
+    [ '#Pricing', 'pricing', false ],
+    [ '#/inbox', 'pricing', false ],
+    [ '#%E0%A4%A', 'pricing', false ],
+    [ '#', '', false ],
+] ) {
+    const h = recoveryFixture();
+    const readyAt = h.clock.Date.now() - 5000;
+    const requestReason = { kind: 'advertising', request_type: 'script' };
+    Object.assign(h.job, { contentReadyAt: readyAt, scrollSteps: 12, earlyCommerce: true,
+        shoppingSignals: true, shoppingEvidence: { product_offer: true },
+        exclusionReasons: [ requestReason, { kind: 'affiliate_tracked_link' } ] });
+    h.state.sectionIDs.add(id);
+    h.state.tab.url = url + fragment;
+    let checks = 0;
+    const check = h.state.sectionCheck;
+    h.state.sectionCheck = code => { checks++; return check(code); };
+    await Promise.all([
+        h.handlers.updated(1, { url: h.state.tab.url }),
+        h.handlers.history({ tabId: 1, frameId: 0, url: h.state.tab.url }),
+    ]);
+    assert.equal(checks, fragment === '#' ? 0 : 1, 'Duplicate URL events share the native check');
+    assert.equal(h.job.observedURL, h.state.tab.url);
+    assert.equal(h.job.contentReadyAt, section ? readyAt : undefined, fragment);
+    assert.equal(h.job.scrollSteps, section ? 12 : 0, fragment);
+    assert.equal(h.job.scrollDone, section, fragment);
+    assert.equal(h.job.earlyCommerce, section, fragment);
+    assert.equal(h.job.shoppingSignals, section ? true : undefined, fragment);
+    assert.equal(h.job.exclusionReasons.length, section ? 2 : 1, fragment);
+    assert.equal(h.job.exclusionReasons[0], requestReason);
+}
+{
+    const h = recoveryFixture();
+    h.job.contentReadyAt = h.clock.Date.now();
+    h.job.captureDocument = true;
+    h.job.xRobotsTags = [];
+    h.state.readiness = () => [ { url: h.state.tab.url, complete: true, content: true } ];
+    h.state.capture = () => [ structuredClone({ ...capturedDocument, url: h.state.tab.url }) ];
+    h.hooks.scheduleCompletion(h.job, 20000);
+    for ( const id of [ 'pricing', 'performance', 'apps', 'explore' ] ) {
+        await h.clock.advance(4000);
+        h.state.sectionIDs.add(id);
+        h.state.tab.url = `${url}#${id}`;
+        await h.handlers.history({ tabId: 1, frameId: 0, url: h.state.tab.url });
+    }
+    await h.clock.advance(3999);
+    assert.equal(h.results.length, 0, 'Section changes never shorten observation');
+    await h.clock.advance(1);
+    assert.equal(h.results[0].verdict, 'candidate', 'Repeated sections do not restart the 20 seconds');
+    assert.equal(h.results[0].final_url, `${url}#explore`);
+    assert.equal(h.results[0].document.url, `${url}#explore`, 'Capture belongs to the final section URL');
+}
+{
+    const h = recoveryFixture(url, true);
+    Object.assign(h.job, { scrollDone: false, scrollSteps: 7, contentReadyAt: undefined });
+    let release;
+    h.state.scroll = () => new Promise(resolve => { release = resolve; });
+    const pending = h.hooks.advanceScroll(h.job, 1);
+    h.state.sectionIDs.add('pricing');
+    h.state.tab.url = `${url}#pricing`;
+    await h.handlers.updated(1, { url: h.state.tab.url });
+    release([ { moved: true } ]);
+    await pending;
+    assert.equal(h.job.scrollSteps, 8, 'The successful move still counts in the same section sample');
+    assert.equal(h.job.scrollPending, false);
+    h.state.scroll = () => [ { moved: false } ];
+    h.state.readiness = () => [ { url: h.state.tab.url, complete: true, content: true } ];
+    await h.clock.advance(2999);
+    assert.equal(h.job.scrollDone, false, 'The normal confirming scroll poll still applies');
+    await h.clock.advance(1);
+    assert.equal(h.job.scrollDone, true);
+    await h.clock.advance(19999);
+    assert.equal(h.results.length, 0);
+    await h.clock.advance(1);
+    assert.equal(h.results[0].final_url, `${url}#pricing`);
+}
+for ( const order of [ 'check-first', 'scroll-first' ] ) {
+    const h = recoveryFixture(url, true);
+    Object.assign(h.job, { scrollDone: false, scrollSteps: 0, contentReadyAt: undefined });
+    const check = h.state.sectionCheck;
+    for ( let step = 1; step <= 20; step++ ) {
+        let releaseScroll;
+        let releaseCheck;
+        h.state.scroll = () => new Promise(resolve => { releaseScroll = resolve; });
+        const pending = h.hooks.advanceScroll(h.job, h.job.navigationId);
+        h.state.sectionIDs.add(`section-${step}`);
+        h.state.tab.url = `${url}#section-${step}`;
+        h.state.sectionCheck = code => new Promise(resolve => { releaseCheck = () => resolve(check(code)); });
+        const route = h.handlers.updated(1, { url: h.state.tab.url });
+        if ( order === 'check-first' ) { releaseCheck(); await route; }
+        releaseScroll([ { moved: true } ]);
+        await pending;
+        if ( order === 'scroll-first' ) { releaseCheck(); await route; }
+        assert.equal(h.job.scrollSteps, step, `${order}: every successful move consumes one step`);
+    }
+    assert.equal(h.job.scrollDone, true, `${order}: section changes cannot defeat the 20-step cap`);
+    h.state.scroll = () => assert.fail('A completed sample must not scroll again');
+    await h.hooks.advanceScroll(h.job, h.job.navigationId);
+    h.state.readiness = () => [ { url: h.state.tab.url, complete: true, content: true } ];
+    await h.clock.advance(750);
+    const remaining = 20000 - (h.clock.Date.now() - h.job.contentReadyAt);
+    await h.clock.advance(remaining - 1);
+    assert.equal(h.results.length, 0);
+    await h.clock.advance(1);
+    assert.equal(h.results[0].final_url, `${url}#section-20`);
+}
+for ( const interruption of [ 'hash-route', 'path', 'document', 'recovery' ] ) {
+    const h = recoveryFixture(url, true);
+    Object.assign(h.job, { scrollDone: false, scrollSteps: 7, contentReadyAt: undefined });
+    let release;
+    h.state.scroll = () => new Promise(resolve => { release = resolve; });
+    const pending = h.hooks.advanceScroll(h.job, 1);
+    if ( interruption === 'document' ) {
+        h.handlers.committed({ tabId: 1, frameId: 0, url });
+    } else if ( interruption === 'recovery' ) {
+        h.fail();
+    } else {
+        h.state.tab.url = interruption === 'path' ? new URL('/next', url).href : `${url}#/inbox`;
+        await h.handlers.history({ tabId: 1, frameId: 0, url: h.state.tab.url });
+    }
+    release([ { moved: true } ]);
+    await pending;
+    assert.equal(h.job.scrollSteps, interruption === 'recovery' ? 7 : 0,
+        `${interruption}: old scroll replies cannot consume the replacement sample`);
+}
+for ( const phase of [ 'readiness', 'commerce', 'capture' ] ) {
+    const h = recoveryFixture();
+    h.job.captureDocument = true;
+    h.job.xRobotsTags = [];
+    const readyAt = h.job.contentReadyAt;
+    const property = phase === 'readiness' ? 'readiness' : phase;
+    const fresh = () => phase === 'commerce' ? undefined : phase === 'capture'
+        ? [ structuredClone({ ...capturedDocument, url: h.state.tab.url }) ]
+        : [ { url: h.state.tab.url, complete: true, content: true } ];
+    let release;
+    h.state[property] = () => new Promise(resolve => { release = resolve; });
+    const pending = h.hooks.completed(h.job, 1);
+    while ( release === undefined ) { await Promise.resolve(); }
+    h.state.sectionIDs.add('apps');
+    h.state.tab.url = `${url}#apps`;
+    await h.handlers.updated(1, { url: h.state.tab.url });
+    release(phase === 'commerce' ? { kind: 'shopping_signals', shopping_signals: true,
+        reasons: [ { kind: 'commercial_store' } ] } : phase === 'capture'
+        ? [ structuredClone({ ...capturedDocument, url }) ] : [ { url, complete: true, content: true } ]);
+    await pending;
+    assert.equal(h.results.length, 0, `${phase}: old-URL results cannot finish inspection`);
+    assert.equal(h.job.contentReadyAt, readyAt, `${phase}: retry does not restart observation`);
+    h.state[property] = fresh;
+    h.state.readiness = () => [ { url: h.state.tab.url, complete: true, content: true } ];
+    h.state.capture = () => [ structuredClone({ ...capturedDocument, url: h.state.tab.url }) ];
+    await h.clock.advance(0);
+    assert.equal(h.results[0].verdict, 'candidate', phase);
+    assert.equal(h.results[0].final_url, `${url}#apps`, phase);
+}
+for ( const next of [ `${url}#/inbox`, `${url}?view=inbox`, new URL('/inbox', url).href ] ) {
+    const h = recoveryFixture();
+    let release;
+    h.state.sectionCheck = () => new Promise(resolve => { release = resolve; });
+    h.state.tab.url = `${url}#pricing`;
+    const pending = h.handlers.updated(1, { url: h.state.tab.url });
+    h.state.sectionCheck = () => [ false ];
+    h.state.tab.url = next;
+    await h.handlers.history({ tabId: 1, frameId: 0, url: next });
+    release([ true ]);
+    await pending;
+    assert.equal(h.job.observedURL, next, 'A delayed ID result cannot restore an earlier URL');
+    assert.equal(h.job.contentReadyAt, undefined);
+    assert.equal(h.job.scrollDone, false);
+    assert.equal(h.job.committedNavigationId, h.job.navigationId);
+}
+{
+    const h = recoveryFixture();
+    h.state.sectionCheck = () => { throw new Error('Document unavailable'); };
+    h.state.tab.url = `${url}#pricing`;
+    await h.handlers.updated(1, { url: h.state.tab.url });
+    assert.equal(h.job.scrollDone, false, 'A failed native check cannot waive real-route inspection');
+    assert.equal(h.job.contentReadyAt, undefined);
+}
+console.log('Passed: native section IDs preserve scrolling/observation, refresh final URLs and invalidate old asynchronous snapshots');
 
 for ( const restoredURL of [ url, 'https://reddit.com/restored' ] ) {
     const { clock, handlers, hooks, job, results, state } = recoveryFixture();
@@ -3746,7 +3939,7 @@ console.log('Passed: continuous background activity cannot restart the inspectio
 
 for ( const interruption of [ 'none', 'navigation', 'recovery' ] ) {
     const clock = recoveryClock();
-    const target = { finished: false, loaded: true, navigationId: 1, scrollSteps: 19 };
+    const target = { finished: false, loaded: true, navigationId: 1, routeId: 1, scrollSteps: 19 };
     const probes = [];
     const scheduled = [];
     const advance = vm.runInNewContext(controller.slice(controller.indexOf('async function advanceScroll('),
@@ -3757,7 +3950,7 @@ for ( const interruption of [ 'none', 'navigation', 'recovery' ] ) {
         finish: () => assert.fail('A delayed successful probe must not fail inspection'),
     });
     const pending = advance(target, 1);
-    if ( interruption === 'navigation' ) { target.navigationId += 1; }
+    if ( interruption === 'navigation' ) { target.navigationId += 1; target.routeId += 1; }
     if ( interruption === 'recovery' ) { target.recovery = { deadline: clock.Date.now() + 10000 }; }
     const overlap = advance(target, target.navigationId);
     assert.equal(probes.length, 1, 'Concurrent completion polls share one in-flight scroll');
@@ -5499,7 +5692,7 @@ console.log('Passed: shopping software observation ignores generic cart evidence
         const pending = h.hooks.completed(h.job, 1);
         while ( resolve === undefined ) { await Promise.resolve(); }
         if ( interruption === 'route' ) {
-            h.handlers.history({ tabId: 1, frameId: 0, url: `${h.job.url}#next` });
+            await h.handlers.history({ tabId: 1, frameId: 0, url: `${h.job.url}#next` });
         } else {
             h.job.recovery = { reason: { kind: 'challenge_page' } };
         }
@@ -5540,7 +5733,7 @@ console.log('Passed: shopping software observation ignores generic cart evidence
         await h.hooks.completed(h.job, 1);
         const requestReason = { kind: 'advertising', request_type: 'script' };
         h.job.exclusionReasons.push(requestReason);
-        h.handlers.history({ tabId: 1, frameId: 0, url: `${h.job.url}#next` });
+        await h.handlers.history({ tabId: 1, frameId: 0, url: `${h.job.url}#next` });
         assert.deepEqual(Array.from(h.job.exclusionReasons), [ requestReason ],
             'A route change discards commerce findings but keeps request evidence');
         assert.equal(h.job.shoppingSignals, undefined);

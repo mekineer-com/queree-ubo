@@ -639,6 +639,7 @@ async function advanceScroll(job, navigationId) {
     }
     job.scrollPending = true;
     const recovery = job.recovery;
+    const routeId = job.routeId;
     let state;
     try {
         [ state ] = await browser.tabs.executeScript(job.tabId, {
@@ -655,8 +656,10 @@ async function advanceScroll(job, navigationId) {
     } finally {
         job.scrollPending = false;
     }
+    // Section changes invalidate URL snapshots, not successful moves in this sample.
     if (
-        job.finished || job.navigationId !== navigationId || job.recovery !== recovery ||
+        job.finished || (job.navigationId !== navigationId &&
+            (job.routeId !== routeId || state?.moved !== true)) || job.recovery !== recovery ||
         job.loaded !== true
     ) { return; }
     if ( state?.moved === true ) {
@@ -2171,24 +2174,51 @@ async function refreshProfile(message) {
     );
 }
 
-function updateInspectionRoute(job, url) {
+async function updateInspectionRoute(job, url) {
     const observedURL = withoutTextDirective(url);
-    if ( job.committedNavigationId !== job.navigationId || job.observedURL === observedURL ) { return; }
-    const previousReasons = deterministicExclusionReasons(job.observedURL || job.destinationURL || job.url);
+    if ( job.committedNavigationId === undefined || job.observedURL === observedURL ) { return; }
+    const previousURL = job.observedURL || job.destinationURL || job.url;
+    const navigationId = ++job.navigationId;
+    const recovery = job.recovery;
+    job.observedURL = observedURL;
+    clearTimeout(job.settleTimer);
+    job.settleTimer = undefined;
+    if ( observedURL.split('#', 1)[0] === previousURL.split('#', 1)[0] &&
+        new URL(observedURL).hash !== '' ) {
+        let section;
+        try {
+            [ section ] = await browser.tabs.executeScript(job.tabId, {
+                code: `(() => {
+                    if ( location.href !== ${JSON.stringify(url)} ) { return false; }
+                    try {
+                        return document.getElementById(decodeURIComponent(${JSON.stringify(new URL(observedURL).hash.slice(1))})) !== null;
+                    } catch { return false; }
+                })()`,
+                runAt: 'document_start',
+            });
+        } catch {
+        }
+        if ( job.finished || job.navigationId !== navigationId ) { return; }
+        job.committedNavigationId = navigationId;
+        if ( section === true && job.recovery === recovery ) {
+            // Keep the sample and observation deadline, but retry old-URL snapshots.
+            scheduleCompletion(job, 0);
+            return;
+        }
+    }
+    const previousReasons = deterministicExclusionReasons(previousURL);
     job.exclusionReasons = job.exclusionReasons?.filter(reason => reason.request_type !== undefined ||
         ([ 'affiliate_link', 'affiliate_tracked_link', 'commercial_store' ].includes(reason.kind) === false &&
         previousReasons.some(previous => previous.kind === reason.kind && previous.list === reason.list &&
             previous.rule === reason.rule && previous.request_url === reason.request_url) === false));
     job.shoppingSignals = undefined;
     job.shoppingEvidence = undefined;
-    job.observedURL = observedURL;
     job.destinationURL = url.split('#', 1)[0];
     job.documentURLs.add(job.destinationURL);
     job.routeId = (job.routeId || 0) + 1;
     job.requests.clear();
     job.requestAliases?.clear();
-    job.navigationId += 1;
-    job.committedNavigationId = job.navigationId;
+    job.committedNavigationId = navigationId;
     job.contentReadyAt = undefined;
     resetScroll(job);
     if ( finishKnownDestination(job, url) === false ) { scheduleCompletion(job); }
@@ -2223,7 +2253,7 @@ browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
     if ( job === undefined || job.finished ) { return; }
     if ( typeof changeInfo.url === 'string' && /^https?:/.test(changeInfo.url) &&
         changeInfo.url.split('#', 1)[0] === job.destinationURL ) {
-        updateInspectionRoute(job, changeInfo.url);
+        return updateInspectionRoute(job, changeInfo.url);
     }
     // Root requests and commits own readiness; tab status can lag or wait on optional resources.
 });
@@ -2274,7 +2304,7 @@ browser.webNavigation.onHistoryStateUpdated.addListener(details => {
     updateSourceLocation(details.tabId, details.url);
     const job = inspectionTabs.get(details.tabId);
     if ( job === undefined || job.finished ) { return; }
-    updateInspectionRoute(job, details.url);
+    return updateInspectionRoute(job, details.url);
 });
 
 browser.tabs.onRemoved.addListener(tabId => {
