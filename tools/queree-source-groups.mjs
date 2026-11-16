@@ -1,29 +1,31 @@
 import { affiliateSources, storefrontSources } from '../src/js/queree/vendor/website-lists.js';
-import { preferWikidataHomepages, withoutInvalidOwnershipHosts, withoutSharedHostDeclarations } from './queree-ownership-sources.mjs';
+import { applyReviewedCategory, withoutInvalidOwnershipHosts, withoutSharedHostDeclarations } from './queree-ownership-sources.mjs';
 import commercial from '../src/js/queree/vendor/commercial-domains.js';
 import { communityDomains } from '../src/js/queree/community-domains.js';
 import corporate from '../src/js/queree/vendor/corporate-domains.js';
-import homepages from '../src/js/queree/vendor/homepage-domains.js';
 import institutional from '../src/js/queree/vendor/institutional-domains.js';
 import { loadAdultSources } from './queree-adult-sources.mjs';
 import publicInterest from '../src/js/queree/vendor/public-interest-domains.js';
 import { restrictedSourceNamespaces } from '../src/js/queree/restricted-namespaces.js';
+import reviewed from '../src/js/queree/vendor/reviewed-domains.js';
 
-const homepageSources = category => homepages.filter(source => source.category === category);
+const reviewedSources = category => reviewed.filter(source => source.category === category);
 
 export const sourceGroups = {
     adult_domain: loadAdultSources(),
     shopping_domain: commercial.filter(source => source.name !== 'ut1_bank'),
     scam_domain: storefrontSources,
     affiliate_publisher: affiliateSources,
-    government_education: homepageSources('government_education')
+    government_education: reviewedSources('government_education')
         .map(withoutSharedHostDeclarations).map(withoutInvalidOwnershipHosts),
     commercial_corporate: [ ...corporate, ...commercial.filter(source => source.name === 'ut1_bank'),
-        ...homepageSources('commercial_corporate') ]
-        .map(preferWikidataHomepages).map(withoutInvalidOwnershipHosts),
-    professional_publication: institutional.map(withoutInvalidOwnershipHosts),
-    public_interest_organization: [ ...publicInterest, ...homepageSources('public_interest_organization') ]
-        .map(preferWikidataHomepages).map(withoutSharedHostDeclarations).map(withoutInvalidOwnershipHosts),
+        ...reviewedSources('commercial_corporate') ]
+        .map(source => applyReviewedCategory(source, 'commercial_corporate')).map(withoutInvalidOwnershipHosts),
+    professional_publication: [ ...institutional, ...reviewedSources('professional_publication') ]
+        .map(source => applyReviewedCategory(source, 'professional_publication')).map(withoutInvalidOwnershipHosts),
+    public_interest_organization: [ ...publicInterest, ...reviewedSources('public_interest_organization') ]
+        .map(source => applyReviewedCategory(source, 'public_interest_organization'))
+        .map(withoutSharedHostDeclarations).map(withoutInvalidOwnershipHosts),
 };
 
 export const taxonomyGroups = {

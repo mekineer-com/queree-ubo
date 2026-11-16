@@ -185,33 +185,30 @@ snapshots, including older inputs. Their metadata records `shared_host_excluded`
 the original source snapshots and hashes remain intact. Company ownership claims
 are kept separately and retain the existing exact-host boundaries.
 
-### Wikidata Homepage Preference
+### Reviewed Non-root Cases
 
-`tools/vendor/wikidata-homepages/` pins the unmodified classification response
-and its query. Reproduce the build-only module offline:
+Conflicting non-root declarations (the current 198-domain review set) require
+individual review. Record each chosen category, organisation, evidence and reason
+in `tools/vendor/reviewed-domains/reviewed.tsv`. A homepage address or Wikidata type
+is evidence to inspect, not an instruction to assign that category to the domain.
+
+Tools may collect candidates and source facts. They must not fill categories,
+choose a homepage winner or promote RDF type hints into reviewed decisions.
+Review new or changed cases before editing the table; do not bulk-copy inferred
+categories and call the result reviewed. Uncertain cases may explicitly remain
+unclassified. Keep the original declarations as evidence.
+
+The build must read the reviewed TSV directly. Do not introduce a category
+generator, generated JS copy of the table, or regeneration/comparison of that
+copy. Only the existing compact index and server taxonomy need generation:
 
 ```sh
-node tools/make-queree-wikidata-homepages.mjs tools/vendor/wikidata-homepages/claims.json 2026-11-16 tools/vendor/wikidata-homepages/claims.sparql
+node tools/make-queree-domain-index.mjs
 ```
 
-For an update, use a scratch directory and the actual retrieval date:
-
-```sh
-work=$(mktemp -d)
-curl -fGsS -H 'Accept: text/tab-separated-values' --data-urlencode query@tools/vendor/wikidata-homepages/homepages.sparql https://qlever.dev/api/wikidata -o "$work/homepages.tsv"
-node tools/make-queree-wikidata-homepages.mjs --query "$work/homepages.tsv" "$work/claims.sparql"
-curl -fsS -H 'Accept: application/sparql-results+json' --data-urlencode "query@$work/claims.sparql" --data format=json https://qlever.dev/api/wikidata -o "$work/claims.json"
-node tools/make-queree-wikidata-homepages.mjs "$work/claims.json" YYYY-MM-DD "$work/claims.sparql" "$work/homepage-domains.js"
-```
-
-Glance through affected-domain/category changes before replacing the pinned query,
-response and generated module. Accept practical source errors rather than building
-an ownership subsystem or per-site exception list. Rebuild the compact index and
-matching server taxonomy together. Original company/museum declarations remain
-intact; the shared preparation rule prefers classified organisation homepages,
-retains ties and leaves existing classifications alone for unclassified records.
-YC/charity identifiers are not compared with Wikidata IDs. The raw inputs and
-declaration module are build-only, not XPI/runtime data.
+Rebuild the matching server taxonomy from the corrected clean source commit
+before rollout. The review table is build-only; browser/server matching remains the existing hostname
+lookup, with no ownership inference subsystem or runtime path matching.
 
 ### Other Ownership Inputs
 

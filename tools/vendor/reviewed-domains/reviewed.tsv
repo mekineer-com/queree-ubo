@@ -1,0 +1,199 @@
+domain	category	organisation	evidence	reason
+3ds.com	commercial_corporate	Dassault Systemes	https://www.3ds.com/	Corporate software group; BIOVIA is part of the group, not a separate site owner.
+aachen.de	government_education	City of Aachen	https://www.aachen.de/	Municipal portal; the company declaration concerns a department on that portal.
+advantest.com	commercial_corporate	Advantest	https://www.advantest.com/	Semiconductor test-equipment company; regional company records concern the same business.
+ae.com	commercial_corporate	American Eagle Outfitters	https://www.ae.com/	Retail company website; Aerie is a brand within the business.
+ainj.co.jp	commercial_corporate	AIN Group	https://www.ainj.co.jp/	Pharmacy business group; holding and operating-company records do not change the site category.
+airasia.com	commercial_corporate	AirAsia	https://www.airasia.com/	Commercial airline group website shared by its regional airlines.
+akenerji.com.tr	commercial_corporate	Akenerji	https://www.akenerji.com.tr/	Energy company website; the records describe related operating entities.
+allabolag.se	commercial_corporate	Allabolag	https://www.allabolag.se/	Commercial business-information service; a listed organisation's profile does not own the service.
+ana.co.jp	commercial_corporate	All Nippon Airways	https://www.ana.co.jp/	Airline website; the Omachi city record does not turn the airline into a municipal website.
+apple.com	commercial_corporate	Apple	https://www.apple.com/	Corporate website shared by Apple regional entities.
+ar.mih.eg	commercial_corporate	Metallurgical Industries Holding	https://ar.mih.eg/	Industrial holding-company website, not a government information portal.
+argentina.gob.ar	government_education	Government of Argentina	https://www.argentina.gob.ar/	National government portal; railway companies occupy subpages.
+atria.fi	commercial_corporate	Atria	https://www.atria.fi/	Food-industry company website; group and operating-company claims are related.
+bbva.es	commercial_corporate	BBVA	https://www.bbva.es/	Bank website; bank classifications remain Corporations.
+berlin.de	government_education	State of Berlin	https://www.berlin.de/	Government portal; a housing-service subpage cannot classify the entire portal as a company.
+bgi.com	commercial_corporate	BGI	https://www.bgi.com/	Genomics business website shared with regional entities.
+bionorpharma.com	commercial_corporate	Bionor Pharma	https://www.bionorpharma.com/	Pharmaceutical business website; overlapping company records remain corporate evidence.
+blackrock.com	commercial_corporate	BlackRock	https://www.blackrock.com/	Investment-management company website; a fund subpage does not own the whole host.
+bochk.com	commercial_corporate	Bank of China Hong Kong	https://www.bochk.com/	Banking-group website; holding and operating-bank records both concern banking.
+borregaard.com	commercial_corporate	Borregaard	https://www.borregaard.com/	Industrial company website; the regional entity is not a different publisher category.
+bt.com	commercial_corporate	BT	https://www.bt.com/	Telecommunications business website shared by the group and its divisions.
+bupa.com.sa	commercial_corporate	Bupa Arabia	https://www.bupa.com.sa/	Health-insurance business; bank/insurance commercial grouping is retained.
+cctv.com	commercial_corporate	CCTV International Network Company	https://social.cctv.cn/help/termsOfService	The site's terms identify a network company as the service provider; state affiliation is not a government-portal verdict.
+celec.gob.ec	commercial_corporate	CELEC	https://www.celec.gob.ec/	State-owned electric-power corporation; government ownership does not make the operating business a public-authority portal.
+cepa.gob.sv	government_education	Comision Ejecutiva Portuaria Autonoma	https://www.cepa.gob.sv/historia/	The statutory public port authority owns the portal; the railway is only part of its responsibilities.
+cepheid.com	commercial_corporate	Cepheid	https://www.cepheid.com/	Medical-diagnostics company website.
+chapters.indigo.ca	commercial_corporate	Indigo and Chapters	https://chapters.indigo.ca/	Bookselling business website; retail-brand records are not independent publishers.
+cisco.com	commercial_corporate	Cisco	https://www.cisco.com/	Corporate network-equipment website; regional entities use the group host.
+city.akita.lg.jp	government_education	City of Akita	https://www.city.akita.lg.jp/	Municipal website; waterworks are a department, not the owner of the whole city portal.
+city.hakodate.hokkaido.jp	government_education	City of Hakodate	https://www.city.hakodate.hokkaido.jp/	Municipal website; the water and sewer department occupies part of it.
+city.hamamatsu.shizuoka.jp	government_education	City of Hamamatsu	https://www.city.hamamatsu.shizuoka.jp/	Municipal portal, not a standalone water-company website.
+city.hiroshima.lg.jp	government_education	City of Hiroshima	https://www.city.hiroshima.lg.jp/	Municipal portal; waterworks information is a section of the city site.
+city.kagoshima.lg.jp	government_education	City of Kagoshima	https://www.city.kagoshima.lg.jp/	City portal; the ferry and art museum have hosted pages rather than ownership of the whole site.
+city.kawasaki.jp	government_education	City of Kawasaki	https://www.city.kawasaki.jp/	City portal; waterworks and transport bureaus are hosted departments.
+city.kitakyushu.lg.jp	government_education	City of Kitakyushu	https://www.city.kitakyushu.lg.jp/	Municipal portal; the water bureau does not own the entire website.
+city.kobe.lg.jp	government_education	City of Kobe	https://www.city.kobe.lg.jp/	Municipal portal; a bureau's subpage is not whole-host corporate ownership.
+city.kyoto.lg.jp	government_education	City of Kyoto	https://www.city.kyoto.lg.jp/	Municipal website, including water and sewer services.
+city.miyako.iwate.jp	government_education	City of Miyako	https://www.city.miyako.iwate.jp/	Municipal portal rather than a department's corporate website.
+city.moriya.ibaraki.jp	government_education	City of Moriya	https://www.city.moriya.ibaraki.jp/	Municipal portal; water and sewage are municipal responsibilities.
+city.naruto.tokushima.jp	government_education	City of Naruto	https://www.city.naruto.tokushima.jp/	Municipal portal; the city bus service is one hosted service.
+city.niigata.lg.jp	government_education	City of Niigata	https://www.city.niigata.lg.jp/	Municipal website rather than the water bureau's independent corporate host.
+city.osaka.lg.jp	government_education	City of Osaka	https://www.city.osaka.lg.jp/	Municipal government portal; waterworks form part of that portal.
+city.saitama.jp	government_education	City of Saitama	https://www.city.saitama.jp/	Municipal portal; water-service and museum pages do not classify the entire site as a corporation.
+city.sapporo.jp	government_education	City of Sapporo	https://www.city.sapporo.jp/	Municipal website; waterworks are a hosted city bureau.
+city.sasebo.lg.jp	government_education	City of Sasebo	https://www.city.sasebo.lg.jp/	Municipal website, including public water and sewer services.
+city.yokohama.lg.jp	government_education	City of Yokohama	https://www.city.yokohama.lg.jp/	Municipal portal; the water bureau is not an independent owner of the host.
+cityservices.act.gov.au	government_education	ACT city services	https://www.cityservices.act.gov.au/	Government services portal; a nursery's page does not establish corporate ownership of the host.
+cjenm.com	commercial_corporate	CJ ENM	https://www.cjenm.com/	Media and entertainment company website shared with its divisions.
+corporate.hasbro.com	commercial_corporate	Hasbro	https://corporate.hasbro.com/	Corporate information site; incomplete duplicate organisation records do not erase the business identity.
+crbeer.com.hk	commercial_corporate	China Resources Beer	https://www.crbeer.com.hk/	Brewing-company website.
+create-sd.co.jp	commercial_corporate	Create SD	https://www.create-sd.co.jp/	Drugstore business website; holding and operating records concern the same retail business.
+crrcgc.cc	commercial_corporate	CRRC	https://www.crrcgc.cc/	Rail-equipment business group; subsidiary records share the corporate host.
+deutschebahn.com	commercial_corporate	Deutsche Bahn	https://www.deutschebahn.com/	Railway business group; state ownership does not make this a ministry portal.
+dezuidrand.be	government_education	Streekvereniging Zuidrand	https://www.dezuidrand.be/overons/organisatie	The organisation describes a cooperation of six municipal governments, not an ordinary commercial corporation.
+digi.com	commercial_corporate	Digi International	https://www.digi.com/	Corporate technology website; XBee is a product family rather than the site owner.
+drammen.kommune.no	government_education	Drammen municipality	https://www.drammen.kommune.no/	Municipal portal; the public swimming facility is one hosted service.
+dresden.de	government_education	City of Dresden	https://www.dresden.de/	Municipal portal; childcare services are a department of the city site.
+eaton.com	commercial_corporate	Eaton	https://www.eaton.com/	Corporate industrial-products website shared with regional and component businesses.
+ehcaan.com	commercial_corporate	Egyptian Holding Company for Airports and Air Navigation	https://www.ehcaan.com/	Holding-company website; public ownership does not remove its business-company classification.
+emc.com	commercial_corporate	Dell EMC	https://www.emc.com/	Corporate technology website and acquired product businesses.
+enel.com.br	commercial_corporate	Enel Brasil	https://www.enel.com.br/	Electricity business website.
+enmtp.com	commercial_corporate	ENMTP	https://www.enmtp.com/	Industrial machinery business website; an operating unit does not change the site category.
+environment.gov.au	government_education	Australian environment department	https://www.environment.gov.au/	Government department website; national-parks functions are part of public administration.
+erfgoedceldenderland.be	government_education	Erfgoed Denderland	https://erfgoedceldenderland.be/sites/default/files/attachments/2024-12/2_Subsidiereglement_Projectsubsidies_2024_2026.pdf	Intermunicipal heritage project association serving named municipalities, not a commercial publisher.
+erfgoedvlaamseardennen.be	government_education	Projectvereniging VARIANT	https://cultuurregio-variant.be/wp-content/uploads/2024/02/Beleidsplan_ErfgoedcelVlaamsArdennen2021-2026.pdf	Its policy plan identifies a partnership of thirteen municipalities with municipal representatives.
+ericsson.com	commercial_corporate	Ericsson	https://www.ericsson.com/	Corporate telecommunications website; subsidiary pages do not change ownership category.
+etrag.dz	commercial_corporate	Etrag	https://www.etrag.dz/	Tractor-manufacturing business website.
+evergrande.com	commercial_corporate	Evergrande	https://www.evergrande.com/	Corporate group website; a vehicle brand record is not a different publisher category.
+fab.mil.br	government_education	Brazilian Air Force	https://www.fab.mil.br/	Military institution's official site; its cultural institution is not the publisher of the entire host.
+family.co.jp	commercial_corporate	FamilyMart	https://www.family.co.jp/	Convenience-store business website.
+fastjet.com	commercial_corporate	Fastjet	https://www.fastjet.com/	Commercial airline website, regardless of which group entity supplies the declaration.
+fcx.com	commercial_corporate	Freeport-McMoRan	https://www.fcx.com/	Mining-company website; acquired and subsidiary company records are related business evidence.
+fesco.ru	commercial_corporate	FESCO	https://www.fesco.ru/	Shipping and logistics business website.
+finolex.com	commercial_corporate	Finolex	https://www.finolex.com/	Industrial business-group website.
+fintraffic.fi	commercial_corporate	Fintraffic	https://www.fintraffic.fi/	Traffic-management company group, rather than a government information portal.
+fonterra.com	commercial_corporate	Fonterra	https://www.fonterra.com/	Dairy business group; regional entities share the group's website.
+ford.com.cn	commercial_corporate	Ford China	https://www.ford.com.cn/	Commercial vehicle-company website; a joint-venture record does not change the category.
+gdc.com.tw	commercial_corporate	Goldsun	https://www.gdc.com.tw/	Building-materials business website.
+glenmarkpharma.com	commercial_corporate	Glenmark Pharmaceuticals	https://www.glenmarkpharma.com/	Pharmaceutical business group website.
+gohastings.com	commercial_corporate	Hastings Entertainment	https://www.gohastings.com/	Retail business declaration; a subsidiary does not establish a noncommercial publisher.
+gwrr.com	commercial_corporate	Genesee and Wyoming	https://www.gwrr.com/	Railway business group; individual railway records use the corporate website.
+halliburton.com	commercial_corporate	Halliburton	https://www.halliburton.com/	Corporate energy-services website.
+hanglung.com	commercial_corporate	Hang Lung	https://www.hanglung.com/	Property business group website.
+hanil.com	commercial_corporate	Hanil	https://www.hanil.com/	Cement and industrial business website.
+hankyu-hanshin.co.jp	commercial_corporate	Hankyu Hanshin	https://www.hankyu-hanshin.co.jp/	Transport and property business-group website.
+helse-bergen.no	government_education	Helse Bergen	https://kvalitet.helse-bergen.no/docs/pub/dok66940.htm	Public hospital trust wholly owned by the regional health authority, serving national healthcare duties.
+hutch-med.com	commercial_corporate	HUTCHMED	https://www.hutch-med.com/	Biopharmaceutical company website.
+igg.com	commercial_corporate	IGG	https://www.igg.com/	Games-company website.
+indiatodaygroup.com	commercial_corporate	India Today Group	https://www.indiatodaygroup.com/	Corporate media-group website; a television subsidiary is not a separate noncommercial publisher.
+invesco.com	commercial_corporate	Invesco	https://www.invesco.com/	Investment-management company website, including fund pages.
+irkut.com	commercial_corporate	Yakovlev and Irkut	https://www.irkut.com/	Aircraft-manufacturing business website.
+jal.co.jp	commercial_corporate	Japan Airlines	https://www.jal.co.jp/	Airline's own website; the Izumo city record is not evidence that the airline host is a municipal site.
+jpx.co.jp	commercial_corporate	Japan Exchange Group	https://www.jpx.co.jp/	Financial-market business group; exchange records do not change the corporate category.
+jti.com	commercial_corporate	Japan Tobacco International	https://www.jti.com/	Tobacco-company website shared with regional businesses.
+kamada.com	commercial_corporate	Kamada	https://www.kamada.com/	Biopharmaceutical business website.
+kesko.fi	commercial_corporate	Kesko	https://www.kesko.fi/	Trading and retail company-group website.
+kikkoman.co.jp	commercial_corporate	Kikkoman	https://www.kikkoman.co.jp/	Food-company website; related operating-company records remain corporate evidence.
+kismetcg.com	commercial_corporate	Kismet Capital Group	https://www.kismetcg.com/	Investment business website; an investment vehicle is not an independent site publisher.
+kolmar.co.kr	commercial_corporate	Kolmar Korea	https://www.kolmar.co.kr/	Cosmetics and manufacturing company website.
+kt.com	commercial_corporate	KT	https://www.kt.com/	Telecommunications business website.
+kyndryl.com	commercial_corporate	Kyndryl	https://www.kyndryl.com/	IT-services company website; a generic duplicate organisation record does not erase this business identity.
+l.de	commercial_corporate	Leipziger Gruppe	https://www.l.de/	Utilities and transport business group; subsidiaries share the group website.
+laox.co.jp	commercial_corporate	Laox	https://www.laox.co.jp/	Retail business-group website.
+latam.com	commercial_corporate	LATAM Airlines	https://www.latam.com/	Commercial airline group website.
+lg.com	commercial_corporate	LG	https://www.lg.com/	Corporate consumer-electronics website.
+macquarie.com	commercial_corporate	Macquarie	https://www.macquarie.com/	Financial-services business group; fund declarations do not own the whole host.
+magdeburg.de	government_education	City of Magdeburg	https://www.magdeburg.de/	Municipal portal; parks and cemetery services are hosted city functions.
+marriott.com	commercial_corporate	Marriott	https://www.marriott.com/	Hotel-company website; brands do not alter the corporate classification.
+mcgc.com	commercial_corporate	Mitsubishi Chemical Group	https://www.mcgc.com/	Corporate chemicals business website.
+mechel.ru	commercial_corporate	Mechel	https://www.mechel.ru/	Industrial business-group website.
+medbo.de	government_education	medbo	https://www.medbo.de/unternehmen	Public-law healthcare institution owned by Bezirk Oberpfalz, not an ordinary private business.
+mediaasia.com	commercial_corporate	Media Asia	https://www.mediaasia.com/	Media and entertainment business website.
+metro.ca	commercial_corporate	Metro	https://www.metro.ca/	Retail company website; the Dominion brand does not make it an independent publisher.
+modine.com	commercial_corporate	Modine	https://www.modine.com/	Manufacturing company website shared with regional entities.
+mondelezinternational.com	commercial_corporate	Mondelez International	https://www.mondelezinternational.com/	Food business-group website.
+ms-ins.com	commercial_corporate	Mitsui Sumitomo Insurance	https://www.ms-ins.com/	Insurance business website; financial businesses remain Corporations.
+mtc.gov.on.ca	government_education	Ontario tourism and culture ministry	https://www.mtc.gov.on.ca/	Provincial government ministry website; Games Ontario is one hosted programme.
+neoenergia.com	commercial_corporate	Neoenergia	https://www.neoenergia.com/	Electric-power business-group website.
+newag.pl	commercial_corporate	Newag	https://www.newag.pl/	Rail-equipment manufacturing business website.
+nintendo.com	commercial_corporate	Nintendo	https://www.nintendo.com/	Games-company website; podcasts and lists of games are not competing site owners.
+nipponpapergroup.com	commercial_corporate	Nippon Paper Group	https://www.nipponpapergroup.com/	Paper-industry business-group website.
+nissin.com	commercial_corporate	Nissin Foods	https://www.nissin.com/	Food-company website shared with related product businesses.
+nongshim.com	commercial_corporate	Nongshim	https://www.nongshim.com/	Food business-group website.
+novatek.ru	commercial_corporate	Novatek	https://www.novatek.ru/	Energy business-group website.
+oceanpowertechnologies.com	commercial_corporate	Ocean Power Technologies	https://www.oceanpowertechnologies.com/	Commercial technology-company website.
+opko.com	commercial_corporate	OPKO Health	https://www.opko.com/	Healthcare business-company website, not a public hospital authority.
+oracle.com	commercial_corporate	Oracle	https://www.oracle.com/	Corporate software website; acquired companies use the group's host.
+ortn.ne	government_education	Office de Radiodiffusion Television du Niger	https://www.ortn.ne/	Public broadcasting office's institutional website rather than a subsidiary radio station's private company site.
+owenscorning.com	commercial_corporate	Owens Corning	https://www.owenscorning.com/	Manufacturing company website.
+pax.ch	commercial_corporate	Pax	https://www.pax.ch/	Insurance business website; the practical financial-company grouping is retained.
+pitchbook.com	commercial_corporate	PitchBook Data	https://www.pitchbook.com/	Business-information company's website; the Mitsubishi Chemical declaration does not identify this publisher.
+pmi.com	commercial_corporate	Philip Morris International	https://www.pmi.com/	Tobacco-company website shared with regional entities.
+posta.si	commercial_corporate	Posta Slovenije	https://www.posta.si/	Postal operating business website; a generic organisation record is not a reason to lose its company category.
+prasarbharati.gov.in	government_education	Prasar Bharati	https://prasarbharati.gov.in/wp-content/uploads/2024/04/RFP_merged.pdf	Its own publication identifies a statutory autonomous public-service broadcaster, not an ordinary commercial company.
+pref.kanagawa.jp	government_education	Kanagawa Prefecture	https://www.pref.kanagawa.jp/	Prefectural government portal; the public-enterprises agency is one part of it.
+pref.oita.jp	government_education	Oita Prefecture	https://www.pref.oita.jp/	Prefectural government portal rather than an individual enterprise's site.
+pref.tokushima.lg.jp	government_education	Tokushima Prefecture	https://www.pref.tokushima.lg.jp/	Prefectural government website, including its public-enterprises agency.
+prefeitura.poa.br	government_education	Porto Alegre municipality	https://www.prefeitura.poa.br/	Municipal portal; the transport authority's page does not own the whole host.
+pzhsteel.com.cn	commercial_corporate	Pangang	https://www.pzhsteel.com.cn/	Steel-industry business website.
+qualcomm.com	commercial_corporate	Qualcomm	https://www.qualcomm.com/	Corporate technology website; regional entities and acquired businesses do not alter the category.
+renfe.com	commercial_corporate	Renfe	https://www.renfe.com/	Railway operating business; state ownership does not make the company website a ministry portal.
+resonac.com	commercial_corporate	Resonac	https://www.resonac.com/	Chemical-industry business-group website.
+riotinto.com	commercial_corporate	Rio Tinto	https://www.riotinto.com/	Mining business-group website.
+rkb.jp	commercial_corporate	RKB Mainichi	https://www.rkb.jp/	Corporate broadcasting website.
+rlh.be	public_interest_organization	Regionaal Landschap Haspengouw en Voeren	https://www.rlh.be/organisatie	The organisation identifies itself as a nonprofit conservation association, not a commercial company.
+rma.usda.gov	government_education	USDA Risk Management Agency	https://www.rma.usda.gov/	Government agency website; the insurance corporation is one associated body.
+rrb.gov	government_education	Railroad Retirement Board	https://www.rrb.gov/	Government board website; an investment-trust declaration does not turn the board into a corporation.
+saarland.de	government_education	State of Saarland	https://www.saarland.de/	State government portal; hosted service pages do not own the host.
+salesforce.com	commercial_corporate	Salesforce	https://www.salesforce.com/	Corporate software website, including acquired businesses.
+santander.com	commercial_corporate	Santander	https://www.santander.com/	Banking-group website.
+sap.com	commercial_corporate	SAP	https://www.sap.com/	Corporate software website.
+sartorius.com	commercial_corporate	Sartorius	https://www.sartorius.com/	Life-science and laboratory-equipment company website.
+saver.one	commercial_corporate	SaverOne	https://www.saver.one/	Commercial road-safety technology-company website.
+schroders.com	commercial_corporate	Schroders	https://www.schroders.com/	Investment-management company website rather than a fund's separate host.
+seino.co.jp	commercial_corporate	Seino	https://www.seino.co.jp/	Transport and logistics business-group website.
+senaatti.fi	government_education	Senate Properties	https://www.senaatti.fi/en/about-us/organisation/	Unincorporated state property-administration enterprise operating under the Ministry of Finance, not a private property corporation.
+shikunbinui.com	commercial_corporate	Shikun and Binui	https://www.shikunbinui.com/	Construction and property business-company website.
+shionogi.com	commercial_corporate	Shionogi	https://www.shionogi.com/	Pharmaceutical business website.
+shunxinholdings.com	commercial_corporate	Shunxin Holdings	https://www.shunxinholdings.com/	Business holding-group website.
+sjmholdings.com	commercial_corporate	SJM Holdings	https://www.sjmholdings.com/	Casino and tourism business-group website.
+smics.com	commercial_corporate	Semiconductor Manufacturing International Corporation	https://www.smics.com/	Semiconductor manufacturing business website.
+socar.az	commercial_corporate	SOCAR	https://www.socar.az/	Oil company's website; the university's homepage declaration does not make this an education host.
+softbank.jp	commercial_corporate	SoftBank	https://www.softbank.jp/	Telecommunications business website; a shop or subsidiary is not a different publisher category.
+sony.com	commercial_corporate	Sony	https://www.sony.com/	Corporate electronics and entertainment website; an acquired business's homepage link is not proof of a different publisher category.
+sparebank1.no	commercial_corporate	SpareBank 1	https://www.sparebank1.no/	Banking-group website; a foundation's declaration does not make the banking host a charity site.
+stadt.winterthur.ch	government_education	City of Winterthur	https://stadt.winterthur.ch/	Municipal portal; parks services occupy part of that portal.
+sunac.com.cn	commercial_corporate	Sunac	https://www.sunac.com.cn/	Property business-group website.
+svanen.se	public_interest_organization	Miljomarkning Sverige	https://www.svanen.se/globalassets/pdf/handbok---stadtjanster-version-1.1-juli-2020.pdf	Its own handbook states that the ecolabelling organisation operates without profit; company form alone is insufficient.
+svb.com	commercial_corporate	Silicon Valley Bank	https://www.svb.com/	Banking website; historical holding-company and operating-bank records remain financial-business evidence.
+swarco.com	commercial_corporate	Swarco	https://www.swarco.com/	Traffic-technology business-group website.
+swp-potsdam.de	commercial_corporate	Stadtwerke Potsdam	https://www.swp-potsdam.de/	Utilities and transport operating-company website, distinct from the city's public-authority portal.
+sydneyairport.com.au	commercial_corporate	Sydney Airport	https://www.sydneyairport.com.au/	Airport operating business website rather than a government ministry portal.
+symetra.com	commercial_corporate	Symetra	https://www.symetra.com/	Insurance business website.
+tadano.com	commercial_corporate	Tadano	https://www.tadano.com/	Industrial equipment business website.
+telekom.com	commercial_corporate	Deutsche Telekom	https://www.telekom.com/	Corporate telecommunications website.
+teliacompany.com	commercial_corporate	Telia Company	https://www.teliacompany.com/	Corporate telecommunications website; regional entities share the group host.
+telus.com	commercial_corporate	TELUS	https://www.telus.com/	Corporate telecommunications website.
+tenaris.com	commercial_corporate	Tenaris	https://www.tenaris.com/	Industrial steel business-group website.
+tenfu.com	commercial_corporate	Tenfu	https://www.tenfu.com/	Tea business website; another tea-company declaration does not make it noncommercial.
+thk.com	commercial_corporate	THK	https://www.thk.com/	Industrial manufacturing business website.
+tienen.be	government_education	City of Tienen	https://www.tienen.be/	Municipal website; museum and local-enterprise records do not own the entire city host.
+toshiba.com	commercial_corporate	Toshiba	https://www.toshiba.com/	Corporate technology website.
+ukroboronprom.com.ua	commercial_corporate	Ukrainian Defense Industry	https://www.ukroboronprom.com.ua/	Defence-industry business group; state ownership does not turn the operating company into a government portal.
+usbank.com	commercial_corporate	US Bank	https://www.usbank.com/	Banking business website.
+usda.gov	government_education	US Department of Agriculture	https://www.usda.gov/	Government department website; a financing corporation is a hosted function.
+vaasa.fi	government_education	City of Vaasa	https://www.vaasa.fi/	Municipal portal; the city theatre is not the independent owner of this host.
+vale.com	commercial_corporate	Vale	https://www.vale.com/	Mining business-group website.
+valero.com	commercial_corporate	Valero	https://www.valero.com/	Energy business-group website.
+virginaustralia.com	commercial_corporate	Virgin Australia	https://www.virginaustralia.com/	Commercial airline website shared by the group and regional airlines.
+visit.ashdod.muni.il	government_education	Ashdod municipal tourism	https://visit.ashdod.muni.il/	Municipal visitor-information portal, not a private travel-company publisher.
+volvogroup.com	commercial_corporate	Volvo Group	https://www.volvogroup.com/	Corporate vehicle and industrial-equipment website.
+waysport.ua	commercial_corporate	WaySport	https://www.waysport.ua/	Commercial sports-nutrition business website; a manufacturer's profile does not identify the website publisher.
+westpharma.com	commercial_corporate	West Pharmaceutical Services	https://www.westpharma.com/	Pharmaceutical packaging and delivery-systems company website.
+wilan.com	commercial_corporate	WiLAN	https://www.wilan.com/	Technology licensing business website.
+www2.gov.bc.ca	government_education	Government of British Columbia	https://www2.gov.bc.ca/	Provincial government portal; a printing office is one public function.
+xinhuanet.com	commercial_corporate	Xinhuanet	https://www.xinhuanet.com/	Corporate digital-media publisher, distinct from treating all news as government administration.
+xsmd.com.cn	commercial_corporate	Xishan Coal Electricity Group	https://www.xsmd.com.cn/	Industrial energy business-group website.
+yukon.ca	government_education	Government of Yukon	https://yukon.ca/	Territorial government portal; the development corporation occupies part of it.

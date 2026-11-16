@@ -5013,6 +5013,14 @@ for ( const host of [ 'city.kagoshima.lg.jp', 'city.saitama.jp', 'city.kawasaki.
     assert.equal(decideSource(url, defaultSources).verdict, undefined, host);
     assert.equal(decideSource(url, { ...defaultSources, government_education: false }).verdict, 'exclude', host);
 }
+for ( const host of [ 'socar.az', 'ana.co.jp', 'jal.co.jp' ] ) {
+    assert.deepEqual(Array.from(decideSource(`https://${host}/article`, defaultSources).categories),
+        [ 'commercial_corporate' ], 'Reviewed publisher identity overrides misleading institutional records');
+}
+assert.deepEqual(Array.from(decideSource('https://fab.mil.br/article', defaultSources).categories), [ 'government_education' ]);
+for ( const host of [ 'rlh.be', 'svanen.se' ] ) {
+    assert.deepEqual(Array.from(decideSource(`https://${host}/article`, defaultSources).categories), [ 'public_interest_organization' ]);
+}
 const corporateDefault = decideSource('https://www.apple.com/example', defaultSources);
 assert.equal(corporateDefault.verdict, 'exclude');
 assert.deepEqual(Array.from(corporateDefault.categories), [ 'commercial_corporate' ]);

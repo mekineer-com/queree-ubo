@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 
+import { applyReviewedCategory, ownershipHostnameKind } from './queree-ownership-sources.mjs';
 import { closeSync, createReadStream, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { domainToASCII, fileURLToPath, pathToFileURL } from 'node:url';
 import { isNonExclusiveHost, nonExclusiveHostFromHostname } from '../src/js/queree/nonexclusive-hosts.js';
 import { isProfileAddress, profileAddressSource } from './queree-profile-addresses.mjs';
-import { ownershipHostnameKind, preferWikidataHomepages } from './queree-ownership-sources.mjs';
 import HNTrieContainer from '../src/js/hntrie.js';
 import commercial from '../src/js/queree/vendor/commercial-domains.js';
 import { communityDomainFromHostname } from '../src/js/queree/community-domains.js';
@@ -15,6 +15,7 @@ import { openSourceSnapshot } from './queree-source-snapshot.mjs';
 import process from 'node:process';
 import publicSuffixList from '../src/lib/publicsuffixlist/publicsuffixlist.js';
 import { resolve } from 'node:path';
+import reviewed from '../src/js/queree/vendor/reviewed-domains.js';
 import { snapshotDate } from './queree-snapshot-date.mjs';
 import { spawn } from 'node:child_process';
 import { withStagedOutputs } from './queree-generated-files.mjs';
@@ -72,7 +73,9 @@ const knownCommercial = new HNTrieContainer();
 const inheritedCommercial = new Map();
 const exactCommercial = new Set();
 // Shopping-domain lists describe page signals, not publisher ownership.
-for ( const domain of [ ...commercial.filter(source => source.name === 'ut1_bank'), ...corporate.map(preferWikidataHomepages) ]
+for ( const domain of [ ...commercial.filter(source => source.name === 'ut1_bank'), ...corporate,
+    ...reviewed.filter(source => source.category === 'commercial_corporate') ]
+    .map(source => applyReviewedCategory(source, 'commercial_corporate'))
     .flatMap(source => source.domains) ) {
     const kind = ownershipHostnameKind(domain);
     if ( kind === undefined ) { continue; }

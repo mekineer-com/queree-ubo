@@ -1,3 +1,4 @@
+import { applyReviewedCategory, ownershipCategories, ownershipHostnameKind, withoutInvalidOwnershipHosts, withoutSharedHostDeclarations } from '../../tools/queree-ownership-sources.mjs';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import {
     domainIndexData,
@@ -7,7 +8,6 @@ import {
 } from '../../src/js/queree/domain-index.js';
 import { isNonExclusiveHost, nonExclusiveHostFromHostname, nonExclusiveHostSuffixes, nonExclusiveHosts } from '../../src/js/queree/nonexclusive-hosts.js';
 import { isProfileAddress, profileAddressSource } from '../../tools/queree-profile-addresses.mjs';
-import { ownershipCategories, ownershipHostnameKind, preferWikidataHomepages, withoutInvalidOwnershipHosts, withoutSharedHostDeclarations } from '../../tools/queree-ownership-sources.mjs';
 import HNTrieContainer from '../../src/js/hntrie.js';
 import assert from 'node:assert/strict';
 import { buildTaxonomy } from '../../tools/queree-taxonomy.mjs';
@@ -72,46 +72,45 @@ const declarations = { name: 'wikidata_fixture',
     domains: [ 'city.kagoshima.lg.jp', 'theguardian.com', 'unknown.example' ],
     items_by_domain: { 'city.kagoshima.lg.jp': [ 'Q110582434' ],
         'theguardian.com': [ 'Q2665980' ], 'unknown.example': [ 'Q123' ] } };
-assert.deepEqual(preferWikidataHomepages(declarations).domains, [ 'theguardian.com', 'unknown.example' ]);
+assert.deepEqual(applyReviewedCategory(declarations, 'commercial_corporate').domains, [ 'theguardian.com', 'unknown.example' ]);
 assert.equal(declarations.domains.length, 3, 'Original declarations remain intact');
-assert.deepEqual(preferWikidataHomepages({ ...declarations,
+assert.deepEqual(applyReviewedCategory({ ...declarations,
     domains: [ 'city.kagoshima.lg.jp' ], items_by_domain: { 'city.kagoshima.lg.jp': [ 'Q15674' ] },
-}).domains, [ 'city.kagoshima.lg.jp' ], 'Tied homepage evidence is not discarded');
+}, 'government_education').domains, [ 'city.kagoshima.lg.jp' ], 'The explicit category is independent of source-record IDs');
 const otherDirectory = { ...declarations, name: 'yc_companies' };
-assert.equal(preferWikidataHomepages(otherDirectory), otherDirectory, 'Do not compare unrelated ID schemes');
+assert.deepEqual(applyReviewedCategory(otherDirectory, 'commercial_corporate').domains,
+    [ 'theguardian.com', 'unknown.example' ], 'Reviewed domain decisions apply without comparing ID schemes');
 
 try {
-    const homepageInput = join(work, 'homepages.json');
-    const homepageOutput = join(work, 'homepages.mjs');
-    const homepage = (id, host, classes) => classes.map(itemClass => ({
-        item: { value: `http://www.wikidata.org/entity/${id}` },
-        website: { value: `https://${host}/` }, class: { value: `http://www.wikidata.org/entity/${itemClass}` },
-    }));
-    const homepageRows = [
-        ...homepage('Q1', 'authority.example', [ 'Q43229', 'Q56061', 'Q783794' ]),
-        ...homepage('Q2', 'company.example', [ 'Q43229', 'Q4830453', 'Q2659904', 'Q33506' ]),
-        ...homepage('Q3', 'nonprofit.example', [ 'Q43229', 'Q163740', 'Q783794' ]),
-        ...homepage('Q4', 'unknown.example', [ 'Q43229' ]),
-        ...homepage('Q5', 'product.example', [ 'Q3231690' ]),
+    const reviewInput = join(work, 'reviewed.tsv');
+    const reviewOutput = join(work, 'reviewed.mjs');
+    const reviewHeader = 'domain\tcategory\torganisation\tevidence\treason\n';
+    const reviewRows = [
+        'authority.example\tgovernment_education\tAuthority\thttps://authority.example/department\tReviewed municipal publisher.',
+        'company.example\tcommercial_corporate\tCompany\thttps://company.example/en/\tReviewed business publisher.',
+        'nonprofit.example\tpublic_interest_organization\tCharity\thttps://nonprofit.example/\tReviewed nonprofit publisher.',
+        'unknown.example\tunclassified\tUnconfirmed\thttps://unknown.example/\tExplicitly unresolved after review.',
     ];
-    const generateHomepages = () => execFileSync(process.execPath, [
-        'tools/make-queree-wikidata-homepages.mjs', homepageInput, '2026-11-16',
-        'tools/vendor/wikidata-homepages/claims.sparql', homepageOutput,
+    const generateReviewed = () => execFileSync(process.execPath, [
+        'tools/make-queree-reviewed-domains.mjs', reviewInput, '2026-11-16', reviewOutput,
     ], { stdio: 'pipe' });
-    writeFileSync(homepageInput, JSON.stringify({ results: { bindings: homepageRows } }));
-    generateHomepages();
-    const homepageSources = read(homepageOutput);
-    assert.deepEqual(Object.fromEntries(homepageSources.map(source => [source.category, source.domains])), {
+    writeFileSync(reviewInput, reviewHeader + reviewRows.join('\n') + '\n');
+    generateReviewed();
+    const reviewedSources = read(reviewOutput);
+    assert.deepEqual(Object.fromEntries(reviewedSources.map(source => [source.category, source.domains])), {
         commercial_corporate: [ 'company.example' ], government_education: [ 'authority.example' ],
         public_interest_organization: [ 'nonprofit.example' ], unclassified: [ 'unknown.example' ],
     });
-    const firstHomepages = readFileSync(homepageOutput, 'utf8');
-    generateHomepages();
-    assert.equal(readFileSync(homepageOutput, 'utf8'), firstHomepages);
-    for ( const bad of [ [], [{ ...homepageRows[0], website: { value: 'https://authority.example/department' } }] ] ) {
-        writeFileSync(homepageInput, JSON.stringify({ results: { bindings: bad } }));
-        assert.throws(generateHomepages);
-        assert.equal(readFileSync(homepageOutput, 'utf8'), firstHomepages, 'A failed refresh preserves prior data');
+    const firstReviewed = readFileSync(reviewOutput, 'utf8');
+    generateReviewed();
+    assert.equal(readFileSync(reviewOutput, 'utf8'), firstReviewed);
+    for ( const bad of [ reviewHeader, reviewHeader + reviewRows[0] + '\n' + reviewRows[0],
+        reviewHeader + 'company.example\t\tCompany\thttps://company.example/\tMissing human decision.',
+        JSON.stringify({ results: { bindings: [{ item: { value: 'Q1' }, class: { value: 'Q4830453' } }] } }),
+    ] ) {
+        writeFileSync(reviewInput, bad);
+        assert.throws(generateReviewed);
+        assert.equal(readFileSync(reviewOutput, 'utf8'), firstReviewed, 'Missing decisions or raw facts cannot overwrite reviewed data');
     }
     writeFileSync(output, 'export default [{"name":"preserved_source","domains":["example.net"]}];\n');
     const item = (id, website, nonprofit = false, status = 'Active') => ({ id, website, nonprofit, status });

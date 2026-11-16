@@ -1,10 +1,10 @@
 import { domainToASCII, fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import homepages from '../src/js/queree/vendor/homepage-domains.js';
 import { isIP } from 'node:net';
 import { isNonExclusiveHost } from '../src/js/queree/nonexclusive-hosts.js';
 import publicSuffixList from '../src/lib/publicsuffixlist/publicsuffixlist.js';
 import { readFileSync } from 'node:fs';
+import reviewed from '../src/js/queree/vendor/reviewed-domains.js';
 
 execFileSync('sh', [ fileURLToPath(new URL('./check-queree-source.sh', import.meta.url)),
     fileURLToPath(new URL('../dist/build/uAssets/main', import.meta.url)), 'UASSETS_MAIN_COMMIT' ]);
@@ -22,25 +22,17 @@ export const ownershipCategories = new Set([
     'commercial_corporate', 'professional_publication', 'public_interest_organization',
 ]);
 
-const homepageItems = new Map();
-for ( const source of homepages ) {
-    // An unclassified record cannot settle a category conflict.
-    if ( source.category === 'unclassified' ) { continue; }
-    for ( const [domain, ids] of Object.entries(source.items_by_domain) ) {
-        if ( !homepageItems.has(domain) ) { homepageItems.set(domain, new Set()); }
-        for ( const id of ids ) { homepageItems.get(domain).add(id); }
-    }
-}
+const reviewedCategories = new Map(reviewed.flatMap(source =>
+    source.domains.map(domain => [domain, source.category])));
 
-// Wikidata IDs are comparable; YC/charity IDs are not. Retain their existing rules.
-export function preferWikidataHomepages(source) {
-    if ( !source.name.startsWith('wikidata_') ) { return source; }
+// Only explicit reviewed decisions override a supplier's classification.
+export function applyReviewedCategory(source, category) {
     const domains = source.domains.filter(domain => {
-        const preferred = homepageItems.get(domain);
-        return preferred === undefined || source.items_by_domain[domain].some(id => preferred.has(id));
+        const decision = reviewedCategories.get(domain);
+        return decision === undefined || decision === category;
     });
-    return { ...source, domains, homepage_conflict_excluded: source.domains.length - domains.length,
-        homepage_preference_sha256: homepages[0].sha256 };
+    return { ...source, domains, review_excluded: source.domains.length - domains.length,
+        review_source_sha256: reviewed[0].sha256 };
 }
 
 // Reapply import guards to older declaration snapshots at both build boundaries.

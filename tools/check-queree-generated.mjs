@@ -5,9 +5,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { buildTaxonomy } from './queree-taxonomy.mjs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import homepages from '../src/js/queree/vendor/homepage-domains.js';
 import { isDeepStrictEqual } from 'node:util';
 import process from 'node:process';
+import reviewed from '../src/js/queree/vendor/reviewed-domains.js';
 import { tmpdir } from 'node:os';
 
 export function checkGenerated(root) {
@@ -25,11 +25,11 @@ export function checkGenerated(root) {
             'assets/queree/website-lists/provenance.json', join(work, 'website-lists.js'),
         ]);
         compare(join(work, 'website-lists.js'), 'src/js/queree/vendor/website-lists.js');
-        run('make-queree-wikidata-homepages.mjs', [
-            'tools/vendor/wikidata-homepages/claims.json', homepages[0].retrieved_at,
-            'tools/vendor/wikidata-homepages/claims.sparql', join(work, 'homepage-domains.js'),
+        run('make-queree-reviewed-domains.mjs', [
+            'tools/vendor/reviewed-domains/reviewed.tsv', reviewed[0].snapshot_date,
+            join(work, 'reviewed-domains.js'),
         ]);
-        compare(join(work, 'homepage-domains.js'), 'src/js/queree/vendor/homepage-domains.js');
+        compare(join(work, 'reviewed-domains.js'), 'src/js/queree/vendor/reviewed-domains.js');
         run('make-queree-domain-index.mjs', [ join(work, 'domain-index.bin'), join(work, 'domain-index-data.js') ]);
         compare(join(work, 'domain-index.bin'), 'src/assets/queree/domain-index.bin');
         compare(join(work, 'domain-index-data.js'), 'src/js/queree/vendor/domain-index-data.js');
@@ -60,7 +60,7 @@ export async function checkServerTaxonomy(root, manifestPath, databasePath) {
         'src/lib/publicsuffixlist/publicsuffixlist.js', 'src/js/queree/nonexclusive-hosts.js',
         'src/js/queree/community-domains.js', 'src/js/queree/restricted-namespaces.js',
         'assets/queree/adult-lists',
-        ...[ 'adult', 'commercial', 'corporate', 'homepage', 'institutional', 'public-interest' ]
+        ...[ 'adult', 'commercial', 'corporate', 'reviewed', 'institutional', 'public-interest' ]
             .map(name => `src/js/queree/vendor/${name}-domains.js`),
         'src/js/queree/vendor/website-lists.js',
     ];
