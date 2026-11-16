@@ -5,6 +5,8 @@ It keeps uBlock Origin's content blocking and adds Quer.ee filtering to Google
 and Bing results. We are not affiliated with or endorsed by the uBlock Origin
 project.
 
+**Signed download pending.**
+
 For this modified version, use the [guide](https://quer.ee/extension/),
 [support](https://quer.ee/about/#contact), [privacy information](QUEREE_PRIVACY.md)
 and [build instructions](QUEREE_BUILDING.md). The code remains GPLv3; upstream
