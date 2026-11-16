@@ -623,10 +623,6 @@ function resultElement(tagName, text = '', selectors = []) {
         set textContent(value) { text = value; textNode = { textContent: value }; this.children = []; },
         get firstChild() { return text ? textNode : this.children[0] || null; },
         get lastElementChild() { return this.children.at(-1) || null; },
-        get nextElementSibling() {
-            const siblings = this.parentElement?.children || [];
-            return siblings[siblings.indexOf(this) + 1] || null;
-        },
         setAttribute(name, value) { this[name] = value; },
         removeAttribute(name) { delete this[name]; },
         matches(selector) {
@@ -642,12 +638,6 @@ function resultElement(tagName, text = '', selectors = []) {
             child.remove?.();
             child.parentElement = this;
             this.children.push(child);
-        },
-        after(child) {
-            child.remove();
-            child.parentElement = this.parentElement;
-            const siblings = this.parentElement.children;
-            siblings.splice(siblings.indexOf(this) + 1, 0, child);
         },
         remove() {
             const parent = this.parentElement;
@@ -1009,7 +999,7 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
     apply(item, { ...unresolved, inspection_tab_id: 10, inspection_tab_generation: 0 }, []);
     assert.equal(label.role, 'button');
     assert.equal(label.tabIndex, 0);
-    assert.equal(label.closest('a[href]'), null, 'The debug control is outside the result link');
+    assert.equal(label.parentElement, heading, 'Debug status must share the title transform too');
     assert.match(label['aria-label'], /^Open inspection tab:/);
     let canceled = 0;
     const tap = (overrides = {}) => ({ type: 'click', isTrusted: true, currentTarget: label,

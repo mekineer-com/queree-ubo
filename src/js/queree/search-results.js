@@ -1157,8 +1157,6 @@
         if ( interactive ) {
             label.setAttribute('role', 'button');
             label.setAttribute('aria-label', `Open inspection tab: ${label.textContent}`);
-            const anchor = label.closest('a[href]');
-            if ( anchor !== null ) { anchor.after(label); }
         } else {
             label.removeAttribute('role');
             label.removeAttribute('aria-label');
@@ -1198,10 +1196,8 @@
                 pendingSelectors.push(...selectors.map(selector => [ selector, label ]));
             }
         }
-        // Ordinary labels follow title transforms; debug controls sit outside links.
-        const sibling = item.anchor.nextElementSibling;
-        const existing = sibling?.matches('.queree-unresolved, .queree-characteristic')
-            ? sibling : item.heading.querySelector('.queree-unresolved, .queree-characteristic');
+        // Keep status in the title's orientation when result wrappers are transformed.
+        const existing = item.heading.querySelector('.queree-unresolved, .queree-characteristic');
         const missingChecks = verdict === 'exclude' && needsCharacteristicMeasurement(decision);
         const incomplete = verdict === 'unresolved' || missingChecks;
         const observedExclusion = excluded === false && verdict === 'exclude';
@@ -1236,7 +1232,6 @@
         if ( label.textContent !== text ) { label.textContent = text; }
         if ( existing === null ) { item.heading.append(label); }
         renderInspectionTabLink(label);
-        if ( label.role !== 'button' && label.parentElement !== item.heading ) { item.heading.append(label); }
     }
 
     function rememberDecision(item, decision) {
