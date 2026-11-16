@@ -7,7 +7,7 @@ import {
 } from '../../src/js/queree/domain-index.js';
 import { isNonExclusiveHost, nonExclusiveHostFromHostname, nonExclusiveHostSuffixes, nonExclusiveHosts } from '../../src/js/queree/nonexclusive-hosts.js';
 import { isProfileAddress, profileAddressSource } from '../../tools/queree-profile-addresses.mjs';
-import { ownershipCategories, ownershipHostnameKind, withoutInvalidOwnershipHosts, withoutSharedHostDeclarations } from '../../tools/queree-ownership-sources.mjs';
+import { ownershipCategories, ownershipHostnameKind, preferWikidataHomepages, withoutInvalidOwnershipHosts, withoutSharedHostDeclarations } from '../../tools/queree-ownership-sources.mjs';
 import HNTrieContainer from '../../src/js/hntrie.js';
 import assert from 'node:assert/strict';
 import { buildTaxonomy } from '../../tools/queree-taxonomy.mjs';
@@ -23,7 +23,7 @@ import { listedPromotionalURLReasons } from '../../src/js/queree/website-lists.j
 const work = mkdtempSync(join(tmpdir(), 'queree-corporate-sources-'));
 const output = join(work, 'sources.mjs');
 const input = join(work, 'input.json');
-const read = () => JSON.parse(readFileSync(output, 'utf8').split('export default ')[1].trim().slice(0, -1));
+const read = (file = output) => JSON.parse(readFileSync(file, 'utf8').split('export default ')[1].trim().slice(0, -1));
 const generate = (...args) => execFileSync(process.execPath, [
     'tools/make-queree-corporate-domains.mjs', ...args, input, '2026-11-12', output,
 ]);
@@ -68,7 +68,51 @@ const validSnapshot = withoutInvalidOwnershipHosts({ name: 'old_snapshot', domai
 assert.deepEqual(validSnapshot.domains, validHosts);
 assert.equal(validSnapshot.invalid_host_excluded, malformedHosts.length);
 
+const declarations = { name: 'wikidata_fixture',
+    domains: [ 'city.kagoshima.lg.jp', 'theguardian.com', 'unknown.example' ],
+    items_by_domain: { 'city.kagoshima.lg.jp': [ 'Q110582434' ],
+        'theguardian.com': [ 'Q2665980' ], 'unknown.example': [ 'Q123' ] } };
+assert.deepEqual(preferWikidataHomepages(declarations).domains, [ 'theguardian.com', 'unknown.example' ]);
+assert.equal(declarations.domains.length, 3, 'Original declarations remain intact');
+assert.deepEqual(preferWikidataHomepages({ ...declarations,
+    domains: [ 'city.kagoshima.lg.jp' ], items_by_domain: { 'city.kagoshima.lg.jp': [ 'Q15674' ] },
+}).domains, [ 'city.kagoshima.lg.jp' ], 'Tied homepage evidence is not discarded');
+const otherDirectory = { ...declarations, name: 'yc_companies' };
+assert.equal(preferWikidataHomepages(otherDirectory), otherDirectory, 'Do not compare unrelated ID schemes');
+
 try {
+    const homepageInput = join(work, 'homepages.json');
+    const homepageOutput = join(work, 'homepages.mjs');
+    const homepage = (id, host, classes) => classes.map(itemClass => ({
+        item: { value: `http://www.wikidata.org/entity/${id}` },
+        website: { value: `https://${host}/` }, class: { value: `http://www.wikidata.org/entity/${itemClass}` },
+    }));
+    const homepageRows = [
+        ...homepage('Q1', 'authority.example', [ 'Q43229', 'Q56061', 'Q783794' ]),
+        ...homepage('Q2', 'company.example', [ 'Q43229', 'Q4830453', 'Q2659904', 'Q33506' ]),
+        ...homepage('Q3', 'nonprofit.example', [ 'Q43229', 'Q163740', 'Q783794' ]),
+        ...homepage('Q4', 'unknown.example', [ 'Q43229' ]),
+        ...homepage('Q5', 'product.example', [ 'Q3231690' ]),
+    ];
+    const generateHomepages = () => execFileSync(process.execPath, [
+        'tools/make-queree-wikidata-homepages.mjs', homepageInput, '2026-11-16',
+        'tools/vendor/wikidata-homepages/claims.sparql', homepageOutput,
+    ], { stdio: 'pipe' });
+    writeFileSync(homepageInput, JSON.stringify({ results: { bindings: homepageRows } }));
+    generateHomepages();
+    const homepageSources = read(homepageOutput);
+    assert.deepEqual(Object.fromEntries(homepageSources.map(source => [source.category, source.domains])), {
+        commercial_corporate: [ 'company.example' ], government_education: [ 'authority.example' ],
+        public_interest_organization: [ 'nonprofit.example' ], unclassified: [ 'unknown.example' ],
+    });
+    const firstHomepages = readFileSync(homepageOutput, 'utf8');
+    generateHomepages();
+    assert.equal(readFileSync(homepageOutput, 'utf8'), firstHomepages);
+    for ( const bad of [ [], [{ ...homepageRows[0], website: { value: 'https://authority.example/department' } }] ] ) {
+        writeFileSync(homepageInput, JSON.stringify({ results: { bindings: bad } }));
+        assert.throws(generateHomepages);
+        assert.equal(readFileSync(homepageOutput, 'utf8'), firstHomepages, 'A failed refresh preserves prior data');
+    }
     writeFileSync(output, 'export default [{"name":"preserved_source","domains":["example.net"]}];\n');
     const item = (id, website, nonprofit = false, status = 'Active') => ({ id, website, nonprofit, status });
     writeFileSync(input, JSON.stringify([
@@ -255,7 +299,7 @@ const indexSource = runInNewContext(
     { container: fixtureContainer, ownershipCategories, ownershipHostnameKind, nonExclusiveHostFromHostname }
 );
 const ownership = [
-    'commercial_corporate', 'professional_publication', 'public_interest_organization',
+    'commercial_corporate', 'government_education', 'professional_publication', 'public_interest_organization',
 ];
 const fixtureCategories = {};
 for ( const category of ownership ) {

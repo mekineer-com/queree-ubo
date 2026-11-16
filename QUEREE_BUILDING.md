@@ -185,6 +185,36 @@ snapshots, including older inputs. Their metadata records `shared_host_excluded`
 the original source snapshots and hashes remain intact. Company ownership claims
 are kept separately and retain the existing exact-host boundaries.
 
+### Wikidata Homepage Preference
+
+`tools/vendor/wikidata-homepages/` pins the unmodified classification response
+and its query. Reproduce the build-only module offline:
+
+```sh
+node tools/make-queree-wikidata-homepages.mjs tools/vendor/wikidata-homepages/claims.json 2026-11-16 tools/vendor/wikidata-homepages/claims.sparql
+```
+
+For an update, use a scratch directory and the actual retrieval date:
+
+```sh
+work=$(mktemp -d)
+curl -fGsS -H 'Accept: text/tab-separated-values' --data-urlencode query@tools/vendor/wikidata-homepages/homepages.sparql https://qlever.dev/api/wikidata -o "$work/homepages.tsv"
+node tools/make-queree-wikidata-homepages.mjs --query "$work/homepages.tsv" "$work/claims.sparql"
+curl -fsS -H 'Accept: application/sparql-results+json' --data-urlencode "query@$work/claims.sparql" --data format=json https://qlever.dev/api/wikidata -o "$work/claims.json"
+node tools/make-queree-wikidata-homepages.mjs "$work/claims.json" YYYY-MM-DD "$work/claims.sparql" "$work/homepage-domains.js"
+```
+
+Glance through affected-domain/category changes before replacing the pinned query,
+response and generated module. Accept practical source errors rather than building
+an ownership subsystem or per-site exception list. Rebuild the compact index and
+matching server taxonomy together. Original company/museum declarations remain
+intact; the shared preparation rule prefers classified organisation homepages,
+retains ties and leaves existing classifications alone for unclassified records.
+YC/charity identifiers are not compared with Wikidata IDs. The raw inputs and
+declaration module are build-only, not XPI/runtime data.
+
+### Other Ownership Inputs
+
 Organization importers use the pinned Maigret data in `tools/vendor/maigret/` to
 omit account/profile addresses without treating their entire host as a platform.
 This is offline tooling, not browser code or an account scanner. New imports

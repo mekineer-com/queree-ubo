@@ -16,7 +16,7 @@ const container = new HNTrieContainer();
 const categories = {};
 
 function indexSource(source, category) {
-    const ownership = ownershipCategories.has(category);
+    const ownership = ownershipCategories.has(category) || category === 'government_education';
     const bounded = ownership || category === 'shopping_domain';
     const nonexclusiveDomains = [];
     const inheritedDomains = [];

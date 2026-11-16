@@ -142,6 +142,7 @@ const shoppingDomainLists = domainIndexData.categories.shopping_domain;
 const scamDomainLists = domainIndexData.categories.scam_domain;
 const adultDomainLists = domainIndexData.categories.adult_domain;
 const corporateDomainLists = domainIndexData.categories.commercial_corporate;
+const governmentDomainLists = domainIndexData.categories.government_education;
 const institutionalDomainLists = domainIndexData.categories.professional_publication;
 const publicInterestDomainLists = domainIndexData.categories.public_interest_organization;
 const deterministicProfile = {
@@ -1071,6 +1072,7 @@ function sourceDecision(rawURL, controls) {
         };
     }
     for ( const [ category, lists ] of [
+        [ 'government_education', governmentDomainLists ],
         [ 'commercial_corporate', corporateDomainLists ],
         [ 'professional_publication', institutionalDomainLists ],
         [ 'public_interest_organization', publicInterestDomainLists ],

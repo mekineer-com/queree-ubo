@@ -679,7 +679,7 @@ printf 'required terms\n' >"$package/input/assets/queree/website-lists/LICENSE"
 for fallback in popupads adguard-ads easylist-spanish; do
     printf 'bundled fallback\n' >"$package/input/assets/queree/$fallback.txt"
 done
-for source in adult commercial corporate institutional public-interest; do
+for source in adult commercial corporate homepage institutional public-interest; do
     printf 'generator input\n' >"$package/input/js/queree/vendor/$source-domains.js"
 done
 for branch in all 1.2.3; do
@@ -693,7 +693,7 @@ build = Path(sys.argv[1]) / 'dist/build'
 build.mkdir(parents=True, exist_ok=True)
 with ZipFile(build / 'uBlock0.firefox.xpi', 'w') as archive:
     archive.writestr('removed-file.txt', 'obsolete')
-    for source in ('adult', 'commercial', 'corporate', 'institutional', 'public-interest'):
+    for source in ('adult', 'commercial', 'corporate', 'homepage', 'institutional', 'public-interest'):
         archive.writestr(f'js/queree/vendor/{source}-domains.js', 'obsolete')
 PY
     (cd "$package" && bash tools/make-firefox.sh "$branch")
@@ -710,7 +710,7 @@ from zipfile import ZipFile
 with ZipFile(sys.argv[1]) as archive:
     names = set(archive.namelist())
     assert 'removed-file.txt' not in names, sys.argv[1]
-    for source in ('adult', 'commercial', 'corporate', 'institutional', 'public-interest'):
+    for source in ('adult', 'commercial', 'corporate', 'homepage', 'institutional', 'public-interest'):
         assert f'js/queree/vendor/{source}-domains.js' not in names, sys.argv[1]
     assert archive.read('js/queree/runtime.js') == b'runtime\n'
     assert archive.read('assets/queree/domain-index.bin') == b'tiny index\n'

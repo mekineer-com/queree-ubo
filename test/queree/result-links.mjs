@@ -4881,6 +4881,7 @@ const decideSource = vm.runInNewContext(
         URL,
         communityDomainFromHostname,
         corporateDomainLists: domainIndexData.categories.commercial_corporate,
+        governmentDomainLists: domainIndexData.categories.government_education,
         institutionalDomainLists: domainIndexData.categories.professional_publication,
         listedDomainReasons,
         listedSourceDomainReasons,
@@ -4906,6 +4907,7 @@ const decideOverlapSource = vm.runInNewContext(
         URL,
         communityDomainFromHostname,
         corporateDomainLists: overlapCorporate,
+        governmentDomainLists: [],
         institutionalDomainLists: overlapPublications,
         listedSourceDomainReasons: (_url, lists) => lists.length !== 0
             ? [ { matched_hostname: 'overlap.example', list: 'fixture' } ]
@@ -5005,6 +5007,12 @@ assert.deepEqual(Array.from(massMedia.categories), [ 'commercial_corporate' ]);
 assert.equal(decideSource('https://www.theguardian.com/example', {
     ...defaultSources, commercial_corporate: true,
 }).verdict, undefined);
+for ( const host of [ 'city.kagoshima.lg.jp', 'city.saitama.jp', 'city.kawasaki.jp', 'berlin.de', 'argentina.gob.ar' ] ) {
+    const url = `https://${host}/article`;
+    assert.deepEqual(Array.from(decideSource(url, defaultSources).categories), [ 'government_education' ], host);
+    assert.equal(decideSource(url, defaultSources).verdict, undefined, host);
+    assert.equal(decideSource(url, { ...defaultSources, government_education: false }).verdict, 'exclude', host);
+}
 const corporateDefault = decideSource('https://www.apple.com/example', defaultSources);
 assert.equal(corporateDefault.verdict, 'exclude');
 assert.deepEqual(Array.from(corporateDefault.categories), [ 'commercial_corporate' ]);
@@ -5185,6 +5193,7 @@ assert.deepEqual(domainIndexData.categories.scam_domain.map(list => list.name),
 const classifyBank = vm.runInNewContext(sourceCode + ';sourceDecision', {
     URL, communityDomainFromHostname, restrictedSourceNamespaceFromHostname,
     listedSourceDomainReasons, corporateDomainLists: domainIndexData.categories.commercial_corporate,
+    governmentDomainLists: domainIndexData.categories.government_education,
     institutionalDomainLists: [], publicInterestDomainLists: [],
 });
 for ( const hostname of [ 'bnpparibas.com', 'www.bnpparibas.com', 'sub.bnpparibas.com' ] ) {

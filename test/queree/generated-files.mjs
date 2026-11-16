@@ -250,6 +250,7 @@ try {
 
     // Tiny generator stand-ins exercise the release comparison's full file set.
     const generated = [
+        'src/js/queree/vendor/homepage-domains.js',
         'src/js/queree/vendor/website-lists.js', 'src/assets/queree/domain-index.bin',
         'src/js/queree/vendor/domain-index-data.js', 'src/js/queree/vendor/commerce-fingerprints.js',
         'src/js/queree/vendor/commerce-signals.js',
@@ -259,6 +260,7 @@ try {
         writeFileSync(join(work, path), 'current');
     }
     for ( const [ tool, destinations ] of [
+        [ 'wikidata-homepages', '[process.argv[5]]' ],
         [ 'website-lists', '[process.argv[3]]' ],
         [ 'domain-index', '[process.argv[2], process.argv[3]]' ],
         [ 'commerce-fingerprints', "[process.argv[4], resolve(process.argv[4], '../commerce-signals.js')]" ],

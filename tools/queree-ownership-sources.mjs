@@ -1,5 +1,6 @@
 import { domainToASCII, fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
+import homepages from '../src/js/queree/vendor/homepage-domains.js';
 import { isIP } from 'node:net';
 import { isNonExclusiveHost } from '../src/js/queree/nonexclusive-hosts.js';
 import publicSuffixList from '../src/lib/publicsuffixlist/publicsuffixlist.js';
@@ -20,6 +21,27 @@ const privateRules = new Set(pslText.split('// ===BEGIN PRIVATE DOMAINS===')[1]
 export const ownershipCategories = new Set([
     'commercial_corporate', 'professional_publication', 'public_interest_organization',
 ]);
+
+const homepageItems = new Map();
+for ( const source of homepages ) {
+    // An unclassified record cannot settle a category conflict.
+    if ( source.category === 'unclassified' ) { continue; }
+    for ( const [domain, ids] of Object.entries(source.items_by_domain) ) {
+        if ( !homepageItems.has(domain) ) { homepageItems.set(domain, new Set()); }
+        for ( const id of ids ) { homepageItems.get(domain).add(id); }
+    }
+}
+
+// Wikidata IDs are comparable; YC/charity IDs are not. Retain their existing rules.
+export function preferWikidataHomepages(source) {
+    if ( !source.name.startsWith('wikidata_') ) { return source; }
+    const domains = source.domains.filter(domain => {
+        const preferred = homepageItems.get(domain);
+        return preferred === undefined || source.items_by_domain[domain].some(id => preferred.has(id));
+    });
+    return { ...source, domains, homepage_conflict_excluded: source.domains.length - domains.length,
+        homepage_preference_sha256: homepages[0].sha256 };
+}
 
 // Reapply import guards to older declaration snapshots at both build boundaries.
 export function withoutSharedHostDeclarations(source) {

@@ -86,7 +86,7 @@ try {
     const irs = sources.find(source => source.name === 'irs_charities');
     const retainedDomains = [
         'abbey.herts.sch.uk', 'charity.apps.apple.com', 'charity.myshopify.com',
-        'charity.school.ck', 'charity.squarespace.com', 'magatama-sato.com',
+        'charity.school.ck', 'charity.squarespace.com', 'city.kawasaki.jp', 'magatama-sato.com',
     ];
     assert.deepEqual(irs.domains, [ ...retainedDomains, 'good.example.org', 'org.github.io', 'puerto-rico.example.org' ].sort());
     assert.deepEqual(irs.items_by_domain['good.example.org'], [ '000000001', '000000015' ]);
@@ -95,8 +95,8 @@ try {
     assert.equal(irs.counts.stale, 1);
     assert.equal(irs.counts.terminated, 1);
     assert.equal(irs.counts.missing_website, 1);
-    // The listed city.kawasaki.jp PSL exception is commercial evidence, not an invalid host.
-    assert.deepEqual(irs.excluded, { invalid: 4, platform: 1, nonexclusive_host: 2, known_commercial: 4, profile_address: 1 });
+    // Homepage authority evidence corrects this city without invalidating its PSL exception.
+    assert.deepEqual(irs.excluded, { invalid: 4, platform: 1, nonexclusive_host: 2, known_commercial: 3, profile_address: 1 });
     assert.equal(irs.profile_address_source.license, 'MIT');
     const sha256 = value => createHash('sha256').update(value).digest('hex');
     assert.equal(irs.content_sha256, sha256(rows.map(row => row.join('|')).join('\n') + '\n\n'));

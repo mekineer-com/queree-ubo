@@ -109,11 +109,14 @@ EIN/domain associations are retained. The underlying IRS data are public domain.
 
 Wikidata
 --------
-Public-company, museum, and botanical-garden website data are derived from
+Company, organisation-homepage, museum, and botanical-garden website data are derived from
 Wikidata queries. Wikidata structured data are dedicated to the public domain
 under CC0 1.0: https://creativecommons.org/publicdomain/zero/1.0/
 Quer.ee selects specified entity classes, normalizes website domains, removes
 platforms and nonexclusive hosts, and compiles the remaining domains.
+Offline preparation prefers classified organisation homepage declarations over
+competing Wikidata subpage declarations. Original records are retained; this is
+source evidence, not independent verification of website ownership or profit status.
 
 YC company directory
 --------------------

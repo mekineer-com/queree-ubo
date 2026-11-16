@@ -4,6 +4,7 @@ import { closeSync, createReadStream, existsSync, readFileSync, writeFileSync } 
 import { domainToASCII, fileURLToPath, pathToFileURL } from 'node:url';
 import { isNonExclusiveHost, nonExclusiveHostFromHostname } from '../src/js/queree/nonexclusive-hosts.js';
 import { isProfileAddress, profileAddressSource } from './queree-profile-addresses.mjs';
+import { ownershipHostnameKind, preferWikidataHomepages } from './queree-ownership-sources.mjs';
 import HNTrieContainer from '../src/js/hntrie.js';
 import commercial from '../src/js/queree/vendor/commercial-domains.js';
 import { communityDomainFromHostname } from '../src/js/queree/community-domains.js';
@@ -11,7 +12,6 @@ import corporate from '../src/js/queree/vendor/corporate-domains.js';
 import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { openSourceSnapshot } from './queree-source-snapshot.mjs';
-import { ownershipHostnameKind } from './queree-ownership-sources.mjs';
 import process from 'node:process';
 import publicSuffixList from '../src/lib/publicsuffixlist/publicsuffixlist.js';
 import { resolve } from 'node:path';
@@ -72,7 +72,7 @@ const knownCommercial = new HNTrieContainer();
 const inheritedCommercial = new Map();
 const exactCommercial = new Set();
 // Shopping-domain lists describe page signals, not publisher ownership.
-for ( const domain of [ ...commercial.filter(source => source.name === 'ut1_bank'), ...corporate ]
+for ( const domain of [ ...commercial.filter(source => source.name === 'ut1_bank'), ...corporate.map(preferWikidataHomepages) ]
     .flatMap(source => source.domains) ) {
     const kind = ownershipHostnameKind(domain);
     if ( kind === undefined ) { continue; }
