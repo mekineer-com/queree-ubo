@@ -1,4 +1,5 @@
 import { applyReviewedCategory, ownershipCategories, ownershipHostnameKind, parseReviewedDomains, reviewed, withoutInvalidOwnershipHosts, withoutSharedHostDeclarations } from '../../tools/queree-ownership-sources.mjs';
+import { broadRecordCategories } from '../../tools/queree-wikidata-broad-categories.mjs';
 import { Buffer } from 'node:buffer';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import {
@@ -20,6 +21,7 @@ import { runInNewContext } from 'node:vm';
 import { tmpdir } from 'node:os';
 import { affiliateSources, promotionSources } from '../../src/js/queree/vendor/website-lists.js';
 import { listedPromotionalURLReasons } from '../../src/js/queree/website-lists.js';
+import wikidataBroad from '../../tools/vendor/wikidata-broad-domains.js';
 
 const work = mkdtempSync(join(tmpdir(), 'queree-corporate-sources-'));
 const output = join(work, 'sources.mjs');
@@ -81,6 +83,36 @@ assert.deepEqual(applyReviewedCategory({ ...declarations,
 const otherDirectory = { ...declarations, name: 'yc_companies' };
 assert.deepEqual(applyReviewedCategory(otherDirectory, 'commercial_corporate').domains,
     [ 'theguardian.com', 'unknown.example' ], 'Reviewed domain decisions apply without comparing ID schemes');
+assert.deepEqual(applyReviewedCategory({ name: 'government_fixture', domains: [ 'swisscom.ch', 'sbb.ch' ] },
+    'government_education').domains, [], 'Corporate reviews also override government sources');
+
+const broadSources = Object.values(wikidataBroad).flat();
+const record = (claims, flags = [], government = false) => ({
+    claims: new Map(claims), flags: new Set(flags), government,
+});
+const companyClaim = [ 'private-legal', 'commercial_corporate' ];
+assert.deepEqual(broadRecordCategories(record([ companyClaim ])), [ companyClaim ]);
+assert.deepEqual(broadRecordCategories(record([ companyClaim ], [ 'public_interest_organization' ])),
+    [ [ 'private-legal', 'public_interest_organization' ] ]);
+assert.deepEqual(broadRecordCategories(record([ companyClaim ], [ 'government_education' ], true)), []);
+assert.deepEqual(broadRecordCategories(record([ companyClaim, [ 'government-direct', 'government_education' ] ],
+    [ 'government_education' ], true)), [ [ 'government-direct', 'government_education' ] ]);
+assert.deepEqual(broadRecordCategories(record([ companyClaim, [ 'public-universities', 'government_education' ] ],
+    [ 'government_education', 'public_interest_organization' ], true)), [ [ 'public-universities', 'government_education' ] ]);
+assert.deepEqual(broadRecordCategories(record([ companyClaim ], [ 'government_education' ])),
+    [ [ 'private-legal', 'government_education' ] ]);
+const broadHas = (category, domain) => (wikidataBroad[category] || []).some(source => source.domains.includes(domain));
+assert.equal(wikidataBroad.professional_publication, undefined, 'Journal URLs do not establish publisher ownership');
+assert.ok(broadHas('commercial_corporate', '01solar.es'));
+assert.ok(broadHas('government_education', 'aalto.fi'));
+assert.ok(broadHas('public_interest_organization', 'buntkicktgut.org'));
+assert.equal(broadHas('government_education', 'big.at'), false, 'A government flag alone does not classify a company as a government portal');
+for ( const source of broadSources ) {
+    assert.equal(source.domains.includes('1link.jp'), false, 'Unreviewed non-root company conflicts stay out of new sources');
+    assert.equal(source.domains.includes('nifty.com'), false, 'No new parent ownership match for the reviewed personal homepage host');
+    assert.match(source.sha256, /^[a-f0-9]{64}$/);
+    assert.match(source.query, /wdt:P856/);
+}
 
 try {
     const reviewHeader = 'domain\tcategory\torganisation\tevidence\treason\n';

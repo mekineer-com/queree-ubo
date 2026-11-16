@@ -7,6 +7,7 @@ import institutional from '../src/js/queree/vendor/institutional-domains.js';
 import { loadAdultSources } from './queree-adult-sources.mjs';
 import publicInterest from '../src/js/queree/vendor/public-interest-domains.js';
 import { restrictedSourceNamespaces } from '../src/js/queree/restricted-namespaces.js';
+import wikidataBroad from './vendor/wikidata-broad-domains.js';
 
 const reviewedSources = category => reviewed.filter(source => source.category === category);
 
@@ -15,14 +16,15 @@ export const sourceGroups = {
     shopping_domain: commercial.filter(source => source.name !== 'ut1_bank'),
     scam_domain: storefrontSources,
     affiliate_publisher: affiliateSources,
-    government_education: reviewedSources('government_education')
+    government_education: [ ...(wikidataBroad.government_education || []), ...reviewedSources('government_education') ]
+        .map(source => applyReviewedCategory(source, 'government_education'))
         .map(withoutSharedHostDeclarations).map(withoutInvalidOwnershipHosts),
     commercial_corporate: [ ...corporate, ...commercial.filter(source => source.name === 'ut1_bank'),
-        ...reviewedSources('commercial_corporate') ]
+        ...(wikidataBroad.commercial_corporate || []), ...reviewedSources('commercial_corporate') ]
         .map(source => applyReviewedCategory(source, 'commercial_corporate')).map(withoutInvalidOwnershipHosts),
     professional_publication: [ ...institutional, ...reviewedSources('professional_publication') ]
         .map(source => applyReviewedCategory(source, 'professional_publication')).map(withoutInvalidOwnershipHosts),
-    public_interest_organization: [ ...publicInterest, ...reviewedSources('public_interest_organization') ]
+    public_interest_organization: [ ...publicInterest, ...(wikidataBroad.public_interest_organization || []), ...reviewedSources('public_interest_organization') ]
         .map(source => applyReviewedCategory(source, 'public_interest_organization'))
         .map(withoutSharedHostDeclarations).map(withoutInvalidOwnershipHosts),
 };

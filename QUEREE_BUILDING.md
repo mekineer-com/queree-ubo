@@ -187,7 +187,7 @@ are kept separately and retain the existing exact-host boundaries.
 
 ### Reviewed Non-root Cases
 
-Conflicting non-root declarations (the current 198-domain review set) require
+Conflicting company non-root/homepage declarations require
 individual review. Record each chosen category, organisation, evidence and reason
 in `tools/vendor/reviewed-domains/reviewed.tsv`. A homepage address or Wikidata type
 is evidence to inspect, not an instruction to assign that category to the domain.
@@ -223,6 +223,30 @@ Corporate (including `--yc`), Wikidata public-interest and ACNC imports take
 `INPUT YYYY-MM-DD [OUTPUT]`. Supply the original retrieval day, not today's date
 when rerunning the same snapshot. The Charity Commission importer reads only
 `publicextract.charity.json` from its ZIP; other members are not records.
+
+The November 16 broad Wikidata import uses the archived exports, not the research
+cache. `tools/vendor/wikidata-broad-queries/` retains the exact queries and
+uncompressed input hashes. The 11 JSON exports and the root-homepage TSV remain
+build inputs only; neither is included in the extension. On the research host:
+
+```sh
+archive="$HOME/.local/share/queree-research/wikidata-categories-20261116"
+work=$(mktemp -d)
+tar -xzf "$archive/inputs.tar.gz" -C "$work"
+gzip -cd "$archive/public-companies.json.gz" > "$work/public-companies.json"
+gzip -cd "$archive/all-homepages.tsv.gz" > "$work/all-homepages.tsv"
+node --max-old-space-size=600 tools/make-queree-wikidata-broad-domains.mjs "$work" "$work/all-homepages.tsv"
+node tools/make-queree-domain-index.mjs
+rm -r "$work"
+```
+
+The importer checks each original input against the pinned hashes before writing
+the derived sources. Company records with a positive government type path are
+not assigned from that flag alone; direct government and public-university
+records remain usable. Positive nonprofit and education facts are retained.
+Journal URLs are evidence only, not publisher ownership. Unreviewed company
+non-root/homepage overlaps and conflicting ownership claims are omitted from
+the new sources; the original supplier snapshots and prior sources are unchanged.
 
 DOAJ journal hosts are imported from its public CC0 journal CSV. Pass the
 snapshot's date explicitly; the source hash, date and selected DOAJ records are

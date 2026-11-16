@@ -51,6 +51,7 @@ export async function checkServerTaxonomy(root, manifestPath, databasePath) {
         'tools/make-queree-source-taxonomy.mjs', 'tools/queree-source-groups.mjs',
         'tools/queree-taxonomy.mjs', 'tools/queree-ownership-sources.mjs',
         'tools/queree-adult-sources.mjs', 'tools/queree-release-sources.lock',
+        'tools/vendor/wikidata-broad-domains.js',
         'src/lib/publicsuffixlist/publicsuffixlist.js', 'src/js/queree/nonexclusive-hosts.js',
         'src/js/queree/community-domains.js', 'src/js/queree/restricted-namespaces.js',
         'assets/queree/adult-lists',

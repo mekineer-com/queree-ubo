@@ -21,6 +21,7 @@ import { listedAffiliateLinkReasons, listedPromotionalURLReasons } from '../../s
 import publicSuffixList from '../../src/lib/publicsuffixlist/publicsuffixlist.js';
 import {readFileSync} from 'node:fs';
 import { restrictedSourceNamespaceFromHostname } from '../../src/js/queree/restricted-namespaces.js';
+import { reviewed } from '../../tools/queree-ownership-sources.mjs';
 import { setImmediate } from 'node:timers';
 import vm from 'node:vm';
 
@@ -4898,6 +4899,18 @@ const defaultSources = {
     professional_publication: true,
     public_interest_organization: true,
 };
+for ( const source of reviewed ) {
+    for ( const host of source.domains ) {
+        for ( const hostname of [ host, `www.${host}` ] ) {
+            const decision = decideSource(`https://${hostname}/article`, defaultSources);
+            const expected = communityDomainFromHostname(hostname) ? 'community_contribution'
+                : source.category === 'unclassified' ? undefined : source.category;
+            assert.equal(decision?.categories[0], expected, `Reviewed source ${hostname}`);
+        }
+    }
+}
+assert.equal(decideSource('https://homepage2.nifty.com/person/', defaultSources), undefined);
+console.log('Passed: all reviewed source decisions through the compact index, including shared personal homepages');
 const overlapCorporate = [ {} ];
 const overlapPublications = [ {} ];
 const overlapCharities = [ {} ];

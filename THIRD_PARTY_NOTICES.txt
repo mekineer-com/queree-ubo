@@ -109,15 +109,17 @@ EIN/domain associations are retained. The underlying IRS data are public domain.
 
 Wikidata
 --------
-Company, organisation-homepage, museum, and botanical-garden website data are derived from
-Wikidata queries. Wikidata structured data are dedicated to the public domain
+Company, organisation-homepage, university, government, charity, museum and
+botanical-garden website data are derived from Wikidata queries. Wikidata
+structured data are dedicated to the public domain
 under CC0 1.0: https://creativecommons.org/publicdomain/zero/1.0/
 Quer.ee selects specified entity classes, normalizes website domains, removes
 platforms and nonexclusive hosts, and compiles the remaining domains.
 Conflicting organisation claims involving a company's non-homepage address are
 resolved in Quer.ee's manually reviewed TSV, licensed with the project under
 GPL-3.0-only. Builds read those decisions directly; other records keep their
-source classification. Original supplier records are retained as evidence.
+source classification. Unresolved conflicting claims are omitted from the broader
+import. Original supplier records and query recipes are retained as evidence.
 
 YC company directory
 --------------------
