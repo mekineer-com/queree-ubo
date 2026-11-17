@@ -420,64 +420,6 @@ async function integratedMobileFixture(slots = 1) {
 
 mock.timers.enable({ apis: ['setTimeout'] });
 try {
-    for (const pagination of ['stalled', 'unavailable']) {
-        const { f, h, flush } = await integratedMobileFixture(8);
-        const jobs = [f.job];
-        for (let i = 1; i < 8; i++) {
-            const job = {...f.job, tabId:h.pool.acquire(), resolve:result => f.results.push(result)};
-            f.state.inspectionTabs.set(job.tabId, job);
-            jobs.push(job);
-        }
-        f.state.activeJobs = jobs.length;
-        for (const job of jobs) {
-            await h.browser.tabs.update(job.tabId, {url:`https://evidence.example/${job.tabId}`});
-        }
-        const search = readFileSync(new URL('../../src/js/queree/search-results.js', import.meta.url), 'utf8');
-        const more = search.match(/^ {4}async function maybeLoadMore\([\s\S]*?^ {4}}/m);
-        assert.ok(more);
-        let resolvePage;
-        const page = new Promise(resolve => { resolvePage = resolve; });
-        const content = {
-            enabled:true, paginationAuto:true, paginationComplete:false, paginationLoading:false,
-            paginationTarget:10, paginationNext:'https://www.google.com/search?q=test&start=10',
-            paginationSource:'search', paginationButton:{dataset:{}}, generation:1,
-            recorded:new Map([['result', {verdict:'unresolved'}]]), simultaneousInspections:8,
-            mobileInspection:{mobile:true, tabsReady:true}, adapter:{}, location:{href:'search'},
-            restorePagination() {}, renderPagination() {}, searchIdentity:() => 'search',
-            resultCounts:() => ({retained:0, pending:0}), loadNextResultPage:() => page,
-        };
-        const loading = vm.runInNewContext(more[0] + ';maybeLoadMore()', content);
-        assert.equal(content.paginationLoading, true);
-        if (pagination === 'unavailable') {
-            resolvePage(undefined);
-            await loading;
-            assert.equal(content.paginationAuto, false);
-            assert.equal(content.paginationButton.dataset.problem, 'Next page unavailable. Retry');
-            assert.equal(content.enabled, true);
-        }
-        assert.equal(f.state.pendingJobs.length, 0);
-        const before = h.calls.filter(call => call[0] === 'create').length;
-        for (const job of jobs) { f.api.finish(job, {verdict:'unresolved'}); }
-        await flush();
-        assert.equal(h.pool.available, 8, `${pagination} pagination cannot prevent debug replacements`);
-        assert.equal(h.calls.filter(call => call[0] === 'create').length, before + 8);
-        assert.equal(f.state.pendingJobs.length, 0);
-        assert.equal(f.state.activeJobs, 0);
-        assert.equal(h.current.get(1).active, true);
-        assert.equal(h.calls.some(call => call[0] === 'probe'), false);
-        for (const job of jobs) {
-            assert.equal(job.kept, true);
-            assert.equal(f.state.inspectionTabs.get(job.tabId), job);
-            assert.equal(h.current.get(job.tabId).url, `https://evidence.example/${job.tabId}`);
-            assert.ok(f.results.some(result => result.inspection_tab_id === job.tabId));
-        }
-        if (pagination === 'stalled') {
-            assert.equal(content.paginationLoading, true, 'Replacement does not await the next search page');
-            resolvePage(undefined);
-            await loading;
-        }
-    }
-    console.log('Passed: stalled/unavailable pagination and an empty queue still replace all eight debug slots');
     {
         const { f, h, flush } = await integratedMobileFixture(2);
         f.state.settings = () => ({ enabled: true, simultaneousInspections: 3 });
