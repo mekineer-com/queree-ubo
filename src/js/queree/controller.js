@@ -588,31 +588,6 @@ function finish(job, result) {
     if ( job.finished ) { return; }
     if ( result.verdict === 'candidate' && job.recovery?.reason !== undefined ) { return; }
     job.finished = true;
-    if ( job.started && job.cancelled !== true && result.cached !== true && job.source !== undefined ) {
-        const reason = result.inspection_error || result.reasons?.[0];
-        const timeout = reason?.kind === 'incomplete_load' ||
-            (reason?.kind === 'navigation_failed' &&
-                /^(?:NS_ERROR_NET_TIMEOUT|net::ERR_TIMED_OUT)$/.test(reason.detail));
-        const liveExclusion = result.verdict === 'exclude' && result.inspection_error === undefined &&
-            job.recovery?.reason === undefined && ((job.loaded === true && job.contentReadyAt !== undefined) ||
-                result.reasons?.some(item =>
-                    (item.kind === 'advertising' || item.kind === 'cross_site_tracking') &&
-                    item.request_type !== undefined && item.request_type !== 'main_frame'));
-        if ( timeout ) {
-            job.source.timeouts += 1;
-            if ( job.source.timeouts === 4 && job.source.paused !== true ) {
-                job.source.paused = true;
-                browser.tabs.sendMessage(job.sourceTabId, {
-                    what: 'quereeInspectionPaused', sourceURL: job.source.pageURL,
-                }).catch(( ) => { });
-                const queued = pendingJobs.filter(item => item.source === job.source && item.started === false);
-                for ( const item of queued ) { pendingJobs.splice(pendingJobs.indexOf(item), 1); }
-                cancelJobs(queued, 'inspection_paused');
-            }
-        } else if ( result.domain_only !== true && (result.checks_complete === true || liveExclusion) ) {
-            job.source.timeouts = 0;
-        }
-    }
     rememberMalware(result);
     job.kept = result.verdict === 'unresolved' && job.cancelled !== true &&
         inspectionTabs.get(job.tabId) === job && µb.hiddenSettings.quereeKeepUnresolvedTabs === true;
@@ -1036,10 +1011,7 @@ function dispatch() {
     }
 }
 
-function enqueue(sourceTabId, sourceWindowId, item, batchJobs, sharedLookup, source) {
-    if ( source.paused ) {
-        return Promise.resolve(record(item, 'unresolved', [ { kind: 'inspection_paused' } ]));
-    }
+function enqueue(sourceTabId, sourceWindowId, item, batchJobs, sharedLookup) {
     let jobs = sourceJobs.get(sourceTabId);
     if ( jobs === undefined ) {
         jobs = new Set();
@@ -1061,7 +1033,6 @@ function enqueue(sourceTabId, sourceWindowId, item, batchJobs, sharedLookup, sou
         result_description: item.result_description,
         sourceTabId,
         sourceWindowId,
-        source,
         promise,
         resolve,
         started: false,
@@ -1231,8 +1202,6 @@ export async function inspectResults(
         source = {
             generation: 0, pageURL, policyGeneration,
             malwareGeneration: getMalwareGeneration(), batches: new Map(),
-            timeouts: sameSearch ? previous.timeouts : 0,
-            paused: sameSearch ? previous.paused : false,
         };
         sourceStates.set(sourceTabId, source);
     }
@@ -1250,13 +1219,6 @@ export async function inspectResults(
         });
     source.batches.set(batchId, source.promise);
     return source.promise;
-}
-
-export function retryInspections(sourceTabId, sourceURL) {
-    const source = sourceStates.get(sourceTabId);
-    if ( source === undefined || source.pageURL !== searchPageURL(sourceURL) ) { return; }
-    source.timeouts = 0;
-    source.paused = false;
 }
 
 // Firefox's default extensions.webextensions.restrictedDomains. No extension API
@@ -1481,7 +1443,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             captureDocument: epoch !== undefined,
             contributionEpoch: epoch,
             sourceControls: currentSettings.sourceControls,
-        }, batchJobs, shared, source);
+        }, batchJobs, shared);
         return pending.then(result => ({ ...result, id: item.id }));
     }).map((pending, index) => Promise.resolve(pending).then(result =>
         publishResult(result, index)
@@ -1492,7 +1454,6 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             ? result : unavailable(result, finalStaleReason)));
 
     function publishResult(result, index) {
-        if ( result.reasons?.[0]?.kind === 'inspection_paused' ) { return result; }
         const staleReason = staleBatchReason();
         if ( staleReason !== undefined && result.verdict !== 'unresolved' ) {
             result = unavailable(result, staleReason);

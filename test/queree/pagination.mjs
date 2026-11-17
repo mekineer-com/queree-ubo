@@ -114,7 +114,7 @@ function fixture(engine = 'Google', previous) {
         enabled: true, running: false, generation: 1, simultaneousInspections: 6, processed: new WeakMap(),
         settingsRevision: -1, sourceControls: undefined,
         activeBatches: new Set(),
-        paginationTarget: 10, paginationAuto: true, paginationComplete: false, paginationLoading: false, inspectionPaused: false,
+        paginationTarget: 10, paginationAuto: true, paginationComplete: false, paginationLoading: false,
         paginationNext: undefined, paginationCancel: undefined, paginationButton: undefined,
         paginationSource: undefined, mobileInspection: { mobile: false },
         requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
@@ -1003,42 +1003,6 @@ test('One frame at a time; Stop cancels without losing results, More resumes for
     assert.equal(f.frames[1].parentElement, null);
 });
 
-test('Inspection brake blocks scans and pagination until trusted More resumes without a new warning', async () => {
-    const f = readyToPage();
-    const p = presentation(f);
-    const requests = [];
-    const timedOut = { verdict: 'unresolved', reasons: [ { kind: 'incomplete_load' } ] };
-    f.state.recorded.set('https://personal.example/first', timedOut);
-    f.state.vAPI = { messaging: { send: async (_channel, request) => { requests.push(request); } } };
-    f.state.ensurePanel = () => {};
-    f.state.retryInspections = vm.runInNewContext(helper('retryInspections') + ';retryInspections', f.state);
-    const scan = vm.runInNewContext(helper('scan') + ';scan', f.state);
-    f.state.running = true;
-    f.api.renderPagination();
-    f.state.paginationButton.dataset.problem = 'Next page unavailable. Retry';
-    p.onMessage({ what: 'quereeInspectionPaused', sourceURL: f.state.location.href });
-    assert.equal(f.state.inspectionPaused, true);
-    assert.equal(f.state.paginationButton.textContent, 'More results');
-    await f.api.maybeLoadMore();
-    await scan();
-    assert.equal(f.frames.length, 0, 'Automatic pagination cannot bypass the brake');
-    assert.equal(requests.length, 0, 'A scan cannot start another inspection');
-    f.state.paginationButton.click({ isTrusted: false });
-    await settle();
-    assert.equal(requests.length, 0, 'Synthetic clicks cannot resume');
-    f.state.paginationButton.click({ isTrusted: true });
-    await settle();
-    assert.equal(requests[0].what, 'retryInspections');
-    assert.equal(f.state.inspectionPaused, false);
-    assert.equal(f.state.recorded.get('https://personal.example/first'), timedOut,
-        'More continues queued work without erasing an earlier timeout decision');
-    assert.ok(f.state.scans > 0, 'Manual retry schedules the unprocessed results');
-    const loading = f.api.maybeLoadMore();
-    assert.equal(f.frames.length, 1, 'Automatic pagination can resume after the explicit retry');
-    f.state.paginationCancel();
-    await loading;
-});
-
 for ( const engine of [ 'Google', 'Bing', 'Bing News' ] ) {
     test(`${engine}: following a result cancels only the fetch and Back resumes the same target`, async () => {
         const f = readyToPage(engine);
@@ -1511,7 +1475,7 @@ test('Background searches keep loading; tab returns do not duplicate work and sh
         vAPI: { shutdown: { add: callback => { shutdown = callback; } } },
     });
     const from = source.indexOf("    window.addEventListener('pageshow'");
-    const to = source.indexOf("\n    await vAPI.messaging.send('queree', { what: 'retryInspections'", from);
+    const to = source.indexOf('\n    await refreshSettings();', from);
     assert.ok(from >= 0 && to > from, 'Missing listener registration/shutdown section');
     vm.runInNewContext(source.slice(from, to), f.state);
     const emit = () => Promise.all(Array.from(listeners.get('visibilitychange'), listener => listener()));

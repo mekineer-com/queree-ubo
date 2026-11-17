@@ -37,7 +37,6 @@
     let simultaneousInspections = 6;
     let paginationTarget = 10;
     let paginationAuto = true;
-    let inspectionPaused = false;
     let paginationComplete = false;
     let paginationLoading = false;
     let paginationNext;
@@ -534,7 +533,7 @@
         }
         const next = paginationNext === undefined ? nextResultPage() : paginationNext;
         const nativePaging = next === null && adapter.hasNativePagination?.() === true;
-        if ( paginationButton === undefined && next === null && nativePaging === false && inspectionPaused === false ) { return; }
+        if ( paginationButton === undefined && next === null && nativePaging === false ) { return; }
         if ( paginationButton === undefined ) {
             paginationButton = document.createElement('button');
             paginationButton.type = 'button';
@@ -542,9 +541,7 @@
             panel.append(paginationButton);
             paginationButton.addEventListener('click', event => {
                 if ( event.isTrusted !== true ) { return; }
-                if ( inspectionPaused ) {
-                    retryInspections();
-                } else if ( paginationAuto && paginationComplete === false && (running || paginationLoading) ) {
+                if ( paginationAuto && paginationComplete === false && (running || paginationLoading) ) {
                     paginationAuto = false;
                     paginationCancel?.();
                 } else {
@@ -556,17 +553,16 @@
                 renderPagination();
             });
         }
-        paginationButton.disabled = inspectionPaused === false && next === null && nativePaging === false && paginationLoading === false;
+        paginationButton.disabled = next === null && nativePaging === false && paginationLoading === false;
         const text = paginationButton.disabled ? 'No more results'
-            : inspectionPaused ? 'More results'
-                : paginationAuto && paginationComplete === false && (running || paginationLoading) ? 'Stop loading'
-                    : paginationButton.dataset.problem || 'More results';
+            : paginationAuto && paginationComplete === false && (running || paginationLoading) ? 'Stop loading'
+                : paginationButton.dataset.problem || 'More results';
         if ( paginationButton.textContent !== text ) { paginationButton.textContent = text; }
     }
 
     async function maybeLoadMore() {
         restorePagination();
-        if ( enabled === false || inspectionPaused || paginationAuto === false || paginationComplete ||
+        if ( enabled === false || paginationAuto === false || paginationComplete ||
             recorded.size === 0 ) { renderPagination(); return; }
         const counts = resultCounts();
         if ( counts.retained >= paginationTarget ) {
@@ -1361,11 +1357,6 @@
 
     async function scan() {
         if ( enabled === false ) { return; }
-        if ( inspectionPaused ) {
-            ensurePanel();
-            renderPagination();
-            return;
-        }
         if ( isGoogleImages() ) {
             stop();
             return;
@@ -1451,10 +1442,6 @@
                     id: item.id, verdict: 'unresolved',
                     reasons: [ { kind: 'inspection_reply_unavailable', detail: replyError } ],
                 };
-                if ( decision.reasons?.[0]?.kind === 'inspection_paused' ) {
-                    processed.delete(item.anchor);
-                    continue;
-                }
                 refresh = rememberDecision(item, decision) || refresh;
                 apply(item, decision, pendingSelectors);
             }
@@ -1483,22 +1470,6 @@
             scanTimer = undefined;
             scan();
         }, 250);
-    }
-
-    async function retryInspections() {
-        const sourceURL = location.href;
-        try {
-            await vAPI.messaging.send('queree', { what: 'retryInspections', sourceURL });
-        } catch {
-            return;
-        }
-        if ( sourceURL !== location.href || enabled === false ) { return; }
-        processed = new WeakMap();
-        inspectionPaused = false;
-        paginationAuto = true;
-        paginationComplete = false;
-        scheduleScan();
-        renderPagination();
     }
 
     function stop() {
@@ -1635,12 +1606,6 @@
 
     function onMessage(message) {
         if ( shuttingDown ) { return; }
-        if ( message?.what === 'quereeInspectionPaused' ) {
-            if ( searchIdentity(message.sourceURL, true) !== searchIdentity(location.href, true) ) { return; }
-            inspectionPaused = true;
-            renderPagination();
-            return;
-        }
         if ( message?.what === 'quereeMobileInspectionState' ) {
             setMobileInspection(message);
             return;
@@ -1706,7 +1671,6 @@
             const identity = searchIdentity(location.href, true);
             if ( identity === sourceSearchIdentity ) { return; }
             sourceSearchIdentity = identity;
-            inspectionPaused = false;
             stop();
             adapter = searchEngineAdapter(location.hostname, location.pathname);
             paginationSource = undefined;
@@ -1735,6 +1699,5 @@
         browser.runtime.onMessage.removeListener(onMessage);
     });
 
-    await vAPI.messaging.send('queree', { what: 'retryInspections', sourceURL: location.href }).catch(( ) => { });
     await refreshSettings();
 })());
