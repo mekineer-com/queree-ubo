@@ -958,6 +958,13 @@ function showPage(f, page, readyState = 'complete') {
 
 function lifecycle(f) {
     Object.assign(f.state, {
+        restoring: undefined,
+        vAPI: { messaging: { send(channel, message) {
+            assert.equal(channel, 'queree');
+            assert.equal(message.what, 'takeRestoredInspectionDecisions');
+            assert.equal(message.sourceURL, f.state.location.href);
+            return Promise.resolve([]);
+        } } },
         emptyTimer: undefined, scanTimer: undefined, summaryTimer: undefined,
         observer: undefined, style: undefined, toggle: undefined, mobileQ: undefined, mobileHelp: undefined,
         stopProgress() {}, changeStylesheets() {}, appliedStylesheets: new Set(),
