@@ -258,6 +258,11 @@ export function createMobileInspectionTabs({
                         }
                     }
                     if ( activated && size() === 0 && tab.incognito ) { return setup(); }
+                    // A debug refill interrupted by focus/mode changes can resume
+                    // from a normal tab too, without requiring a private-tab visit.
+                    if ( activated && Array.from(tabs.values()).some(entry => entry.disposable) ) {
+                        return topUp(true);
+                    }
                 };
                 browser.tabs.onActivated.addListener(({ tabId }) => {
                     activeTabId = tabId;

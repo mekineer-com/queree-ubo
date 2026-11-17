@@ -421,6 +421,31 @@ async function integratedMobileFixture(slots = 1) {
 mock.timers.enable({ apis: ['setTimeout'] });
 try {
     {
+        const { f, h, flush } = await integratedMobileFixture();
+        await h.browser.tabs.update(10, {url:'https://evidence.example/held'});
+        for (const tab of h.current.values()) { tab.active = false; }
+        f.api.finish(f.job, {verdict:'unresolved'});
+        await flush();
+        assert.equal(f.job.kept, true);
+        assert.equal(f.results[0].inspection_tab_id, 10);
+        assert.equal(h.pool.size, 0, 'No active source prevents the first debug replacement');
+        assert.equal(h.pool.replenishing, false);
+        await run(h.activate(1));
+        await flush();
+        assert.equal(h.pool.available, 1, 'Normal activation restores usable debug capacity');
+        assert.equal(f.state.inspectionTabs.get(10), f.job, 'The retained label still owns its evidence');
+        assert.equal(h.current.get(10).url, 'https://evidence.example/held');
+        assert.equal(h.current.get(1).active, true);
+        const next = {url:'https://evidence.example/next', started:false, finished:false,
+            resolve: result => f.results.push(result)};
+        f.state.pendingJobs.push(next);
+        f.api.dispatch();
+        assert.equal(next.started, true, 'The controller can use the replacement without a private visit');
+        assert.notEqual(next.tabId, 10);
+        f.api.finish(next, {verdict:'candidate'});
+        await flush();
+    }
+    {
         const { f, h, flush } = await integratedMobileFixture(2);
         f.state.settings = () => ({ enabled: true, simultaneousInspections: 3 });
         const create = h.browser.tabs.create;

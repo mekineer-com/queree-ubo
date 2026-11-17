@@ -390,6 +390,58 @@ try {
     }
     console.log('Passed: observation preserved, explicit navigation relinquishes, retained/user pages stay untouched');
 
+    {
+        const h = harness();
+        await h.pool.initialize();
+        await h.activate(1);
+        assert.equal(created(h), 0, 'Normal activation without retained debug tabs does not start setup');
+    }
+    for ( const [failure, retained] of [['no_active_tab', 8], ['wrong_mode', 8], ['wrong_mode', 7]] ) {
+        const h = harness({slots:8});
+        await run(h.pool.prepare(1));
+        const held = Array.from({length:retained}, () => h.pool.acquire());
+        for (const id of held) {
+            await h.browser.tabs.update(id, {url:`https://evidence.example/${id}`});
+        }
+        const create = h.browser.tabs.create;
+        if (failure === 'no_active_tab') {
+            for (const tab of h.current.values()) { tab.active = false; }
+        } else {
+            h.browser.tabs.create = async details => {
+                const tab = await create(details);
+                h.current.get(tab.id).incognito = false;
+                return {...tab, incognito:false};
+            };
+        }
+        await run(Promise.all(held.map(id => h.pool.keep(id))));
+        assert.equal(h.pool.size, 8 - retained, failure);
+        assert.equal(h.pool.replenishing, false, 'Failed replacements do not spin or leave a pending wait');
+        assert.equal((await h.pool.status()).background, 'running');
+        if (failure === 'wrong_mode') {
+            const before = created(h);
+            await run(h.activate(1));
+            await drain(h);
+            assert.equal(created(h), before + 1, 'A still-wrong native mode gets one attempt, not a retry loop');
+            assert.equal(h.pool.size, 8 - retained);
+        }
+        h.browser.tabs.create = create;
+        const before = created(h), diagnostic = probes(h);
+        await run(h.activate(1));
+        await drain(h);
+        assert.equal(h.pool.size, 8, `${failure}: returning to a normal tab replaces held debug slots`);
+        assert.equal(h.pool.available, 8);
+        assert.equal(created(h), before + retained, 'Only the missing working slots are created');
+        assert.equal(probes(h), diagnostic, 'Replacement preserves the previous background pass');
+        assert.equal((await h.pool.status()).ready, true);
+        assert.equal(h.current.get(1).active, true, 'Replacement returns to the normal source');
+        for (const id of held) {
+            assert.equal(h.current.get(id).url, `https://evidence.example/${id}`);
+        }
+        await h.activate(1);
+        assert.equal(created(h), before + retained, 'A full pool needs no further replacement');
+    }
+    console.log('Passed: normal activation resumes failed debug replacements without a private visit or diagnostic');
+
     for ( const action of ['navigate', 'close', 'roundtrip'] ) {
         const h = harness();
         await run(h.pool.prepare(1));
