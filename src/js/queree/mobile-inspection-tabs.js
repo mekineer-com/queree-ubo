@@ -17,6 +17,25 @@ export function createMobileInspectionTabs({
     let preparing, checking, refilling, settingsReturn, pendingTopUp = false;
     let activeTabId, activationGeneration = 0, navigationGeneration = 0, revision = 0, published;
     let background = 'unchecked';
+    let failureWrites = Promise.resolve();
+
+    function recordFailure(reason, details = {}) {
+        const failure = { time: Date.now(), reason, activeTabId: activeTabId ?? null,
+            activationGeneration, poolSize: size(), available: available(),
+            disposable: tabs.size - size(), background, ...details };
+        // Diagnostic I/O must never delay or change tab setup, including on storage failure.
+        failureWrites = failureWrites.then(async () => {
+            const key = 'quereeMobileInspectionFailures';
+            const saved = await browser.storage.local.get(key);
+            const recent = Array.isArray(saved[key]) ? saved[key].slice(-19) : [];
+            await browser.storage.local.set({ [key]: [ ...recent, failure ] });
+        }).catch(() => {});
+    }
+
+    function errorDetails(reason) {
+        return { name: String(reason?.name ?? '').slice(0, 80),
+            message: String(reason?.message ?? reason).slice(0, 240) };
+    }
 
     function state() {
         const tabsReady = size() !== 0;
@@ -65,7 +84,10 @@ export function createMobileInspectionTabs({
 
     async function prepare(sourceId, refillRun = false) {
         await initialize();
-        if ( android === false || enabled() === false ) { return state(); }
+        if ( android === false || enabled() === false ) {
+            if ( android ) { recordFailure('disabled', { phase: 'entry', refillRun }); }
+            return state();
+        }
         const checkBackground = sourceId !== undefined;
         if ( checkBackground && checking !== undefined ) { return checking; }
         if ( preparing !== undefined ) {
@@ -74,10 +96,21 @@ export function createMobileInspectionTabs({
             return prepare(sourceId, refillRun);
         }
         let source, activeId, shownTabId, problem;
-        const stillActive = async () => {
+        const failed = (reason, details = {}) => recordFailure(reason, {
+            sourceId: source?.id ?? sourceId ?? null, expectedActiveId: activeId ?? null,
+            shownTabId: shownTabId ?? null, refillRun, checkBackground, ...details,
+        });
+        const stillActive = async (phase = 'setup') => {
             const generation = activationGeneration;
             const active = await browser.tabs.query({ active: true });
-            return generation === activationGeneration && active.some(tab => tab.id === activeId);
+            const same = generation === activationGeneration && active.some(tab => tab.id === activeId);
+            if ( same === false ) {
+                failed(generation === activationGeneration ? 'focus_lost' : 'activation_changed', {
+                    phase, queryGeneration: generation,
+                    activeTabs: active.map(tab => ({ id: tab.id, incognito: tab.incognito })),
+                });
+            }
+            return same;
         };
         const restoreSource = async () => {
             if ( source === undefined || activeId === source.id ) { return; }
@@ -94,6 +127,7 @@ export function createMobileInspectionTabs({
         const operation = (async () => {
             if ( await browser.extension.isAllowedIncognitoAccess() === false ) {
                 problem = 'private_permission_needed';
+                failed(problem);
                 return;
             }
             const current = await refresh();
@@ -101,6 +135,8 @@ export function createMobileInspectionTabs({
                 await browser.tabs.get(sourceId).catch(() => undefined);
             if ( source?.active !== true || (checkBackground && source.incognito) ) {
                 problem = 'source_unavailable';
+                failed(problem, { sourceActive: source?.active ?? null,
+                    sourceIncognito: source?.incognito ?? null });
                 return;
             }
             activeId = source.id;
@@ -110,6 +146,7 @@ export function createMobileInspectionTabs({
                 }), 7000).catch(() => []);
                 if ( visible[0] !== true ) {
                     problem = 'source_unavailable';
+                    failed('source_not_visible');
                     return;
                 }
                 settingsReturn = undefined;
@@ -117,8 +154,12 @@ export function createMobileInspectionTabs({
             if ( size() < limit() ) {
                 const target = current.find(tab => tab.incognito && tab.active) ||
                     current.find(tab => tab.incognito);
-                if ( target === undefined ) { problem = 'private_tab_needed'; return; }
-                if ( await stillActive() === false ) { problem = 'source_unavailable'; return; }
+                if ( target === undefined ) {
+                    problem = 'private_tab_needed';
+                    failed('private_seed_missing');
+                    return;
+                }
+                if ( await stillActive('seed') === false ) { problem = 'source_unavailable'; return; }
                 if ( target.id !== activeId ) {
                     await browser.tabs.update(target.id, { active: true });
                     activeId = target.id;
@@ -126,10 +167,19 @@ export function createMobileInspectionTabs({
                 // Fennec resolves tabs.update before its visible browsing mode changes.
                 await delay(1000);
                 let attempts = limit();
-                while ( enabled() && size() < limit() && attempts-- > 0 && await stillActive() ) {
+                let creationEnabled;
+                while ( (creationEnabled = enabled()) && size() < limit() && attempts-- > 0 && await stillActive('creation') ) {
                     // Briefly show each new blank tab to initialize Android's viewport.
                     const tab = await browser.tabs.create({ active: true, url: 'about:blank' });
+                    if ( tab.active === false ) {
+                        failed('created_tab_not_active', { tabId: tab.id,
+                            createdIncognito: tab.incognito ?? null });
+                    }
                     if ( tab.incognito !== true || enabled() === false ) {
+                        failed(tab.incognito !== true ? 'created_tab_not_private' : 'disabled', {
+                            phase: 'creation', tabId: tab.id, createdActive: tab.active ?? null,
+                            createdIncognito: tab.incognito ?? null,
+                        });
                         await browser.tabs.remove(tab.id);
                         break;
                     }
@@ -138,15 +188,21 @@ export function createMobileInspectionTabs({
                     tabs.set(tab.id, { busy: true, initializing: true });
                     shownTabId = tab.id;
                     await delay(500);
-                    if ( tabs.has(tab.id) === false ) { break; }
+                    if ( tabs.has(tab.id) === false ) {
+                        failed('new_tab_lost', { tabId: tab.id, createdActive: tab.active ?? null });
+                        break;
+                    }
                     await release(tab.id);
                 }
+                if ( creationEnabled === false ) { failed('disabled', { phase: 'creation' }); }
+                else if ( attempts < 0 ) { failed('attempts_exhausted'); }
             }
             await restoreSource();
             wake();
             if ( checkBackground && enabled() && size() !== 0 ) {
                 if ( await stillActive() === false || activeId !== source.id ) {
                     problem = 'source_unavailable';
+                    failed(problem, { phase: 'background_check_return' });
                     return;
                 }
                 // Diagnostics own a temporary tab, never an inspection slot or the refill lock.
@@ -202,16 +258,20 @@ export function createMobileInspectionTabs({
                         throw new Error('Probe visibility changed');
                     }
                     background = result[0].fired === true ? 'running' : 'paused';
-                } catch {
+                } catch (reason) {
                     background = 'unavailable';
                     problem = 'background_check_failed';
+                    failed(problem, { error: errorDetails(reason) });
                 } finally {
                     clearTimeout(probeTimer);
                     await restoreSource();
                     await release(probeId);
                 }
             }
-        })().finally(async () => {
+        })().catch(reason => {
+            failed('setup_exception', { error: errorDetails(reason) });
+            throw reason;
+        }).finally(async () => {
             try {
                 await restoreSource();
             } finally {
@@ -330,11 +390,14 @@ export function createMobileInspectionTabs({
 
     async function navigate(id, url, timeout = 5000) {
         const entry = tabs.get(id);
-        let finish;
+        let finish, observed;
         const settled = new Promise(resolve => { finish = resolve; });
         const check = async tabId => {
             if ( tabId !== id ) { return; }
             const tab = await browser.tabs.get(id).catch(() => undefined);
+            observed = { exists: tab !== undefined, status: tab?.status ?? null,
+                active: tab?.active ?? null, incognito: tab?.incognito ?? null,
+                targetMatched: tab?.url === url };
             if ( tabs.get(id) !== entry ) { finish(false); return; }
             if ( tab?.url === url && tab.status === 'complete' ) { finish(true); }
         };
@@ -347,6 +410,14 @@ export function createMobileInspectionTabs({
                 await check(id);
                 if ( await settled === false ) { throw new Error('Inspection tab did not finish navigation'); }
             })(), timeout);
+        } catch (reason) {
+            if ( entry?.initializing === true ) {
+                recordFailure('waiting_page_initialization_failed', { tabId: id,
+                    observed: observed ?? null, owned: tabs.get(id) === entry,
+                    timedOut: reason?.message === 'Inspection tab operation timed out',
+                    error: errorDetails(reason) });
+            }
+            throw reason;
         } finally {
             browser.tabs.onUpdated.removeListener(check);
             browser.tabs.onRemoved.removeListener(removed);

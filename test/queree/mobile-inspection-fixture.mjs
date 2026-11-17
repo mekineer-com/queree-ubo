@@ -29,8 +29,13 @@ export function harness({ slots = 2, firstId = 3, os = 'android', allowed = true
     const current = new Map([[1, { id: 1, incognito: false, active: true, url: 'https://www.google.com/search?q=test' }]]);
     if ( privateTab ) { current.set(2, { id: 2, incognito: true, active: false, url: 'https://personal.example/' }); }
     const calls = [], states = [], takeovers = [];
+    const storage = {};
     let nextId = firstId, enabled = true, wakes = 0;
     const browser = {
+        storage: { local: {
+            get: async key => ({ [key]: structuredClone(storage[key]) }),
+            set: async values => { Object.assign(storage, structuredClone(values)); },
+        } },
         runtime: { getURL: path => `moz-extension://fixture/${path}`, getPlatformInfo: async () => ({ os }) },
         extension: { isAllowedIncognitoAccess: async () => allowed },
         webNavigation: { onCommitted: event() },
@@ -83,7 +88,7 @@ export function harness({ slots = 2, firstId = 3, os = 'android', allowed = true
         for (const tab of current.values()) { tab.active = tab.id === id; }
         await browser.tabs.onActivated.emit({ tabId: id });
     };
-    return { pool, options, browser, current, calls, states, takeovers, activate,
+    return { pool, options, browser, current, calls, states, takeovers, activate, storage,
         disable: () => { enabled = false; },
         setSlots: value => { slots = value; },
         get wakes() { return wakes; },

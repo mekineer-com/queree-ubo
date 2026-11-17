@@ -1,4 +1,4 @@
-import { harness, run } from './mobile-inspection-fixture.mjs';
+import { harness, run, settle } from './mobile-inspection-fixture.mjs';
 import assert from 'node:assert/strict';
 import { createMobileInspectionTabs } from '../../src/js/queree/mobile-inspection-tabs.js';
 import { mock } from 'node:test';
@@ -10,11 +10,104 @@ mock.timers.enable({ apis: [ 'setTimeout' ] });
 const created = h => h.calls.filter(c => c[0] === 'create').length;
 const probes = h => h.calls.filter(c => c[0] === 'probe').length;
 const idleURL = 'moz-extension://fixture/queree-inspection.html';
+const failureKey = 'quereeMobileInspectionFailures';
+const failures = async h => { await settle(); return h.storage[failureKey] || []; };
 const drain = h => run((async () => {
     while (h.pool.replenishing) { await new Promise(resolve => setTimeout(resolve, 250)); }
 })());
 
 try {
+    for (const storageFailure of [undefined, 'get', 'set', 'throw', 'pending']) {
+        const h = harness({slots:1});
+        if (storageFailure === 'throw') { h.browser.storage.local.get = () => { throw Error('Storage failed'); }; }
+        else if (storageFailure === 'pending') { h.browser.storage.local.get = () => new Promise(() => {}); }
+        else if (storageFailure) { h.browser.storage.local[storageFailure] = async () => { throw Error('Storage failed'); }; }
+        const update = h.browser.tabs.update;
+        h.browser.tabs.update = async (id, details) => {
+            if (details.url !== idleURL) { return update(id, details); }
+            h.calls.push(['update', id, details]);
+            Object.assign(h.current.get(id), details, {status:'loading'});
+            return {...h.current.get(id)};
+        };
+        const result = await run(h.pool.prepare());
+        assert.equal(result.problem, 'private_tab_needed');
+        assert.equal(result.replenishing, false);
+        assert.deepEqual(h.calls, [
+            ['update', 2, {active:true}], ['create', {active:true, url:'about:blank'}],
+            ['update', 3, {url:idleURL}], ['remove', 3], ['update', 1, {active:true}],
+        ], 'Storage never changes the native tab action sequence or the initialization deadline outcome');
+        assert.equal(h.pool.size, 0);
+        const records = await failures(h);
+        if (storageFailure) { assert.equal(records.length, 0); continue; }
+        assert.deepEqual(records.map(r => r.reason), ['waiting_page_initialization_failed', 'attempts_exhausted']);
+        const failed = records[0];
+        assert.equal(failed.tabId, 3);
+        assert.equal(failed.poolSize, 1, 'Snapshot is taken before the failed new tab is removed');
+        assert.equal(failed.owned, true);
+        assert.equal(failed.timedOut, true);
+        assert.equal(failed.observed.status, 'loading');
+        assert.equal(failed.observed.targetMatched, true);
+        assert.equal(failed.error.message, 'Inspection tab operation timed out');
+        assert.equal(typeof failed.time, 'number');
+        assert.equal(records[1].poolSize, 0);
+        assert.doesNotMatch(JSON.stringify(records), /https?:|moz-extension:|example/);
+    }
+    {
+        const h = harness({slots:1});
+        const create = h.browser.tabs.create;
+        h.browser.tabs.create = async details => ({...await create(details), active:false});
+        const result = await run(h.pool.prepare());
+        assert.equal(result.tabsReady, true, 'An inactive creation reply does not add a setup exit');
+        assert.equal(created(h), 1);
+        assert.equal(h.current.has(3), true);
+        assert.equal((await failures(h))[0].reason, 'created_tab_not_active');
+    }
+    {
+        const h = harness({privateTab:false});
+        h.storage[failureKey] = Array.from({length:20}, (_, i) => ({reason:'older', time:i}));
+        for (let i = 0; i < 23; i++) { await run(h.pool.prepare()); }
+        const records = await failures(h);
+        assert.equal(records.length, 20, 'Persisted history stays bounded across many failures');
+        assert.ok(records.every(r => r.reason === 'private_seed_missing'));
+        assert.equal(h.calls.length, 0);
+    }
+    for (const reason of ['source_unavailable', 'disabled', 'new_tab_lost', 'created_tab_not_private', 'setup_exception']) {
+        const h = harness({slots:1, wrongMode:reason === 'created_tab_not_private'});
+        const error = new Error('Native create failed: ' + 'x'.repeat(300));
+        if (reason === 'source_unavailable') { h.current.get(1).active = false; }
+        if (reason === 'disabled') { h.disable(); }
+        if (reason === 'new_tab_lost') {
+            const create = h.browser.tabs.create;
+            h.browser.tabs.create = async details => {
+                const tab = await create(details);
+                setTimeout(() => { void h.browser.tabs.remove(tab.id); }, 250);
+                return tab;
+            };
+        }
+        if (reason === 'setup_exception') {
+            h.browser.tabs.create = async () => { throw error; };
+            await assert.rejects(run(h.pool.prepare()), thrown => thrown === error);
+        } else { await run(h.pool.prepare()); }
+        const record = (await failures(h)).find(r => r.reason === reason);
+        assert.ok(record, reason);
+        if (reason === 'setup_exception') {
+            assert.equal(record.error.name, 'Error');
+            assert.equal(record.error.message.length, 240);
+        }
+    }
+    for (const phase of ['mode_wait', 'created']) {
+        const h = harness({slots:1});
+        if (phase === 'mode_wait') { setTimeout(() => h.disable(), 500); }
+        else {
+            const create = h.browser.tabs.create;
+            h.browser.tabs.create = async details => { const tab = await create(details); h.disable(); return tab; };
+        }
+        await run(h.pool.prepare());
+        assert.equal(created(h), phase === 'mode_wait' ? 0 : 1);
+        assert.equal(h.pool.size, 0);
+        assert.ok((await failures(h)).some(r => r.reason === 'disabled' && r.phase === 'creation'));
+    }
+    console.log('Passed: bounded local diagnostics preserve native actions, exceptions and storage-failure outcomes');
     {
         const h = harness({slots:6, firstId:10});
         for (let id = 3; id < 8; id++) {
@@ -446,6 +539,9 @@ try {
         assert.equal(h.current.size, 2, 'Failed blank-page initialization cleans up new tabs');
         assert.equal(h.current.get(1).active, true, 'Failed setup still restores its source');
         assert.ok(created(h) <= 2, 'Failed setup has bounded creation attempts');
+        const record = (await failures(h)).find(r => r.reason === 'waiting_page_initialization_failed');
+        assert.equal(record.timedOut, false);
+        assert.equal(record.error.message, 'Waiting page navigation failed');
     }
 
     for ( const failure of ['update', 'get', 'redirect', 'script', 'foreground', 'visibleLater', 'paused'] ) {
@@ -533,6 +629,9 @@ try {
         }
         await run(h.pool.prepare(1));
         assert.equal(h.current.get(90).active, true, moment);
+        if (moment !== 'permission') {
+            assert.ok((await failures(h)).some(r => r.reason === 'focus_lost' && r.phase === 'creation'));
+        }
         assert.equal(probes(h), 0, 'Interrupted setup must not activate a probe');
         assert.equal(h.pool.replenishing, false, 'Abandoned setup leaves no pending refill');
         const before = h.calls.length;
@@ -571,6 +670,10 @@ try {
         await run(h.pool.prepare(1));
         assert.equal(captured, true);
         assert.equal(h.current.get(90).active, true, 'Stale focus-query replies cannot undo a newer user activation');
+        if (moment === 'seed') {
+            const record = (await failures(h)).find(r => r.reason === 'activation_changed');
+            assert.ok(record.queryGeneration < record.activationGeneration);
+        }
         assert.equal(probes(h), 0);
     }
 
