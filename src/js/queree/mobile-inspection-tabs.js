@@ -96,9 +96,11 @@ export function createMobileInspectionTabs({
             return prepare(sourceId, refillRun);
         }
         let source, activeId, shownTabId, problem;
+        const timing = {};
         const failed = (reason, details = {}) => recordFailure(reason, {
             sourceId: source?.id ?? sourceId ?? null, expectedActiveId: activeId ?? null,
-            shownTabId: shownTabId ?? null, refillRun, checkBackground, ...details,
+            shownTabId: shownTabId ?? null, refillRun, checkBackground,
+            timing: { ...timing }, ...details,
         });
         const stillActive = async (phase = 'setup') => {
             const generation = activationGeneration;
@@ -161,16 +163,23 @@ export function createMobileInspectionTabs({
                 }
                 if ( await stillActive('seed') === false ) { problem = 'source_unavailable'; return; }
                 if ( target.id !== activeId ) {
+                    timing.switchRequestedAt = Date.now();
                     await browser.tabs.update(target.id, { active: true });
+                    timing.switchResolvedAt = Date.now();
                     activeId = target.id;
                 }
                 // Fennec resolves tabs.update before its visible browsing mode changes.
+                timing.waitStartedAt = Date.now();
                 await delay(1000);
+                timing.waitFinishedAt = Date.now();
                 let attempts = limit();
                 let creationEnabled;
                 while ( (creationEnabled = enabled()) && size() < limit() && attempts-- > 0 && await stillActive('creation') ) {
                     // Briefly show each new blank tab to initialize Android's viewport.
+                    timing.createRequestedAt = Date.now();
+                    delete timing.createResolvedAt;
                     const tab = await browser.tabs.create({ active: true, url: 'about:blank' });
+                    timing.createResolvedAt = Date.now();
                     if ( tab.active === false ) {
                         failed('created_tab_not_active', { tabId: tab.id,
                             createdIncognito: tab.incognito ?? null });

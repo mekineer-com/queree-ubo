@@ -90,7 +90,18 @@ try {
         } else { await run(h.pool.prepare()); }
         const record = (await failures(h)).find(r => r.reason === reason);
         assert.ok(record, reason);
+        if (reason === 'created_tab_not_private') {
+            const milestones = ['switchRequestedAt', 'switchResolvedAt', 'waitStartedAt',
+                'waitFinishedAt', 'createRequestedAt', 'createResolvedAt'];
+            for (let i = 0; i < milestones.length; i++) {
+                assert.equal(typeof record.timing[milestones[i]], 'number');
+                if (i > 0) { assert.ok(record.timing[milestones[i]] >= record.timing[milestones[i - 1]]); }
+            }
+            assert.ok(record.time >= record.timing.createResolvedAt);
+        }
         if (reason === 'setup_exception') {
+            assert.equal(typeof record.timing.createRequestedAt, 'number');
+            assert.equal(record.timing.createResolvedAt, undefined);
             assert.equal(record.error.name, 'Error');
             assert.equal(record.error.message.length, 240);
         }
