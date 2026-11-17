@@ -15,6 +15,7 @@ import {
     inspectResults,
     openInspectionTab,
     prepareMobileInspections,
+    retryInspections,
     settingsSnapshot,
     toggleKeepUnresolvedTabs,
 } from './controller.js';
@@ -104,6 +105,10 @@ const onMessage = function(request, sender, callback) {
             request.batchId,
             request.sourceURL
         ).then(callback, ( ) => callback());
+    case 'retryInspections':
+        retryInspections(sender.tabId, request.sourceURL);
+        callback();
+        return;
     case 'setContributionConsent':
         if ( extensionPage === false ) { return vAPI.messaging.UNHANDLED; }
         return setContributionConsent(request.consent).then(callback, ( ) => callback());

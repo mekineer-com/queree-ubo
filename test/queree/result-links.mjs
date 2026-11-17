@@ -434,8 +434,10 @@ for ( const [ href, supported ] of [
         syncSearchMode: () => { synced += 1; },
         vAPI: {
             shutdown: { add: callback => { shutdown = callback; } },
-            messaging: { send: () => new Promise(resolve => { reply = resolve; }) },
+            messaging: { send: (_channel, request) => request.what === 'retryInspections'
+                ? Promise.resolve() : new Promise(resolve => { reply = resolve; }) },
         },
+        location: new URL('https://www.google.com/search?q=test'),
         window: { addEventListener() {}, removeEventListener: name => removed.push(name) },
         document: { addEventListener() {}, removeEventListener: name => removed.push(name) },
         retryMobileInspection() {}, maybeLoadMore() {},
@@ -448,6 +450,7 @@ for ( const [ href, supported ] of [
     const refresh = source.slice(source.indexOf('    async function refreshSettings('),
         source.indexOf('    async function onPageShow('));
     const pending = vm.runInNewContext(`(async () => { ${refresh} ${boot} })()`, context);
+    while ( reply === undefined ) { await Promise.resolve(); }
     shutdown();
     assert.equal(stopped, 1);
     assert.deepEqual(removed, [ 'pageshow', 'click', 'visibilitychange', 'visibilitychange', 'message' ]);
@@ -1278,7 +1281,7 @@ function resultPresentationFixture({
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         scanTimer: undefined, summaryTimer: undefined, activeBatches: new Set(),
         observer: undefined, panel: undefined, status: undefined, style: undefined, toggle: undefined,
-        paginationTarget: 10, paginationAuto: true, paginationComplete: false, paginationLoading: false,
+        paginationTarget: 10, paginationAuto: true, paginationComplete: false, paginationLoading: false, inspectionPaused: false,
         paginationNext: undefined, paginationCancel: undefined, paginationButton: undefined,
         paginationSource: undefined,
         maybeLoadMore() {}, renderPagination() {},
@@ -1735,7 +1738,11 @@ for ( const [ shopping, hidden ] of [ [ false, false ], [ true, true ] ] ) {
         const scanning = f.scan();
         await new Promise(resolve => setImmediate(resolve));
         batchIds.push(f.replies[0].request.batchId);
-        f.replies[0].resolve([ { id: 'reload', verdict: 'candidate' } ]);
+        assert.equal(f.replies[0].request.items[0].url, f.items[0].url,
+            'A new content-script instance inspects the result again after a timeout');
+        f.replies[0].resolve([ now === 1000
+            ? { id: 'reload', verdict: 'unresolved', reasons: [ { kind: 'incomplete_load' } ] }
+            : { id: 'reload', verdict: 'candidate' } ]);
         await scanning;
     }
     assert.notEqual(batchIds[0], batchIds[1], 'A new content-script instance must not reuse a retained background batch ID');
@@ -2453,7 +2460,7 @@ for ( const restoring of [ false, true ] ) {
         source.indexOf('    function stop(')
     );
     const scanContext = {
-        settingsGeneration: 0,
+        settingsGeneration: 0, inspectionPaused: false,
         location: { href: 'https://www.google.com/search?q=fixture' },
         enabled: true, requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true, generation: 1, restoreGeneration: 0, batchSequence: 0, running: false, rescan: false, shuttingDown: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
@@ -2513,7 +2520,7 @@ for ( const phase of [ 'preparation', 'reply', 'presentation' ] ) {
     let onMessage;
     let progressUpdates = 0;
     const scanContext = {
-        settingsGeneration: 0,
+        settingsGeneration: 0, inspectionPaused: false,
         enabled: true, requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true, generation: 1, restoreGeneration: 0, batchSequence: 0, running: false, rescan: false, shuttingDown: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         activeBatches: new Set(), scanTimer: undefined, summaryTimer: undefined,
@@ -2619,7 +2626,7 @@ console.log('Passed: stale scan completions preserve the replacement across ever
     const lifecycle = vm.runInNewContext(
         controller.slice(controller.indexOf('function searchPageURL('),
             controller.indexOf('async function inspectBatch('))
-            .replace('export async function', 'async function') +
+            .replace(/^export /gm, '') +
         controller.slice(controller.indexOf('function cancelSource('),
             controller.indexOf('function resetProfile(')) +
         ';({ inspectResults, updateSourceLocation, cancelSource })', {
@@ -4785,7 +4792,7 @@ let bundledContext = {
     profilePreparationTimeout: 90000,
 };
 const bundledControllerCode = controllerSection('export async function inspectResults(',
-    'export function isInspectionTab(').slice('export '.length) + ';inspectResults';
+    'export function isInspectionTab(').replace(/^export /gm, '') + ';inspectResults';
 let inspectBundled = vm.runInNewContext(bundledControllerCode, bundledContext);
 const bundledItem = { id: 'bundled', url: 'https://store.example/item' };
 let bundledBatch = 0;
