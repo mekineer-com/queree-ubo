@@ -16,6 +16,7 @@ import {
     openInspectionTab,
     prepareMobileInspections,
     settingsSnapshot,
+    takeRestoredInspectionDecisions,
     toggleKeepUnresolvedTabs,
 } from './controller.js';
 import {
@@ -93,6 +94,8 @@ const onMessage = function(request, sender, callback) {
         return toggleKeepUnresolvedTabs().then(callback);
     case 'openInspectionTab':
         return openInspectionTab(sender.tabId, request.tabId).then(callback);
+    case 'takeRestoredInspectionDecisions':
+        return takeRestoredInspectionDecisions(sender.tabId, request.sourceURL).then(callback, () => callback([]));
     case 'prepareMobileInspections':
         return prepareMobileInspections(sender.tabId).then(callback,
             reason => callback({ problem: String(reason) }));

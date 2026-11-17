@@ -48,6 +48,7 @@
     let settingsGeneration = 0;
     let running = false;
     let rescan = false;
+    let restoring;
     let excludedVisible = false;
     let hidingUnavailable = false;
     let stylesheetOperation = Promise.resolve();
@@ -1356,6 +1357,9 @@
     }
 
     async function scan() {
+        const initialGeneration = generation;
+        await restoring;
+        if ( initialGeneration !== generation ) { return; }
         if ( enabled === false ) { return; }
         if ( isGoogleImages() ) {
             stop();
@@ -1514,6 +1518,14 @@
         if ( enabled ) { return; }
         enabled = true;
         generation += 1;
+        const startGeneration = generation;
+        const sourceURL = location.href;
+        restoring = vAPI.messaging.send('queree', { what: 'takeRestoredInspectionDecisions', sourceURL })
+            .then(decisions => {
+                if ( enabled === false || generation !== startGeneration ||
+                    searchIdentity(location.href, true) !== searchIdentity(sourceURL, true) ) { return; }
+                for ( const decision of decisions || [] ) { recorded.set(decision.url, decision); }
+            }).catch(() => {});
         observer = new MutationObserver(records => {
             if ( records.every(record => panel?.contains(record.target)) ) { return; }
             if ( emptyStored === false && recorded.size === 0 ) {

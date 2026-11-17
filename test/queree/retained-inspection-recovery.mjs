@@ -1,0 +1,207 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { setImmediate } from 'node:timers/promises';
+import vm from 'node:vm';
+import { createMobileInspectionTabs } from '../../src/js/queree/mobile-inspection-tabs.js';
+import { createRetainedInspectionTabs } from '../../src/js/queree/retained-inspection-tabs.js';
+import { harness } from './mobile-inspection-fixture.mjs';
+
+const key = 'quereeRetainedInspectionTabs';
+const page = 'https://www.google.com/search?q=fixture';
+const record = { tabId: 2, sourceTabId: 1, sourcePageURL: page,
+    url: 'https://result.example/', reason: { kind: 'http_error', detail: '429', retry_after: '120' } };
+const controller = readFileSync(new URL('../../src/js/queree/controller.js', import.meta.url), 'utf8');
+const event = () => {
+    let listener;
+    return { addListener(fn) { listener = fn; }, emit(value) { return listener(value); } };
+};
+function fixture(saved = [ record ]) {
+    const h = harness();
+    h.storage[key] = structuredClone(saved);
+    h.browser.storage.local.remove = async name => { delete h.storage[name]; };
+    h.browser.runtime.onInstalled = event();
+    h.browser.runtime.onStartup = event();
+    const adopted = new Map();
+    const released = [];
+    const manager = createRetainedInspectionTabs({ browser: h.browser, canRestore: async () => true,
+        adopt: item => { adopted.set(item.tabId, item); h.pool.adopt(item.tabId); },
+        release: id => { released.push(id); adopted.delete(id); },
+        discard: id => { adopted.delete(id); h.pool.forget(id); },
+    });
+    return { ...h, manager, adopted, released };
+}
+
+{
+    const f = fixture();
+    await f.manager.wait();
+    assert.equal(f.adopted.size, 0, 'Ordinary operation never waits for or invents a lifecycle event');
+    await f.browser.runtime.onInstalled.emit({ reason: 'update' });
+    assert.deepEqual([...f.adopted.keys()], [ 2 ]);
+    assert.deepEqual(f.storage[key][0].reason, record.reason);
+    await f.browser.runtime.onStartup.emit();
+    assert.equal(f.storage[key], undefined, 'A browser restart clears old IDs');
+}
+
+for ( const eventName of [ 'closed', 'takeover' ] ) {
+    const f = fixture();
+    let resolveQuery;
+    const snapshot = [...f.current.values()].map(tab => ({ ...tab }));
+    f.browser.tabs.query = () => new Promise(resolve => { resolveQuery = resolve; });
+    const update = f.browser.runtime.onInstalled.emit({ reason: 'update' });
+    while ( resolveQuery === undefined ) { await setImmediate(); }
+    let discard;
+    if ( eventName === 'closed' ) {
+        const begin = controller.indexOf('browser.tabs.onRemoved.addListener(');
+        const end = controller.indexOf('// Root failures arrive', begin);
+        vm.runInNewContext(controller.slice(begin, end), {
+            browser: f.browser, retainedTabs: f.manager, inspectionPopups: new Set(),
+            sourceLocations: new Map(), inspectionTabs: new Map(), cancelSource() {},
+        });
+        f.current.delete(2);
+        await f.browser.tabs.onRemoved.emit(2);
+        discard = f.manager.wait();
+    } else {
+        const begin = controller.indexOf('browser.webNavigation.onCommitted.addListener(');
+        const end = controller.indexOf('browser.webNavigation.onHistoryStateUpdated.addListener(', begin);
+        vm.runInNewContext(controller.slice(begin, end), {
+            browser: f.browser, retainedTabs: f.manager, inspectionTabs: new Map(),
+            observeHistoryCommit() {}, updateSourceLocation() {},
+        });
+        await f.browser.webNavigation.onCommitted.emit({
+            frameId: 0, tabId: 2, url: 'https://personal.example/', transitionType: 'typed',
+        });
+        discard = f.manager.wait();
+    }
+    resolveQuery(snapshot);
+    await Promise.all([ update, discard ]);
+    assert.equal(f.adopted.size, 0, `${eventName} during discovery removes stale adoption`);
+    assert.deepEqual(f.storage[key], [], `${eventName} cannot resurrect a saved record`);
+}
+
+{
+    const f = fixture();
+    f.current.delete(1);
+    f.current.get(2).url = 'https://personal.example/after-following-a-link';
+    await f.browser.runtime.onInstalled.emit({ reason: 'update' });
+    assert.equal(f.adopted.has(2), true,
+        'A missing source or browsed evidence URL does not surrender private evidence ownership');
+}
+
+{
+    const f = fixture();
+    await f.browser.runtime.onInstalled.emit({ reason: 'update' });
+    await f.manager.retry(1, 'https://www.google.com/search?q=other', new Set([ record.url ]));
+    assert.deepEqual(f.storage[key][0].reason, record.reason, 'Another search cannot invalidate this decision');
+    await f.manager.retry(1, page, new Set([ record.url ]));
+    assert.equal(f.storage[key][0].reason, undefined, 'A fresh inspection retires the old failure for future updates');
+    assert.equal(f.adopted.has(2), true, 'Retrying never closes or surrenders the old evidence');
+}
+
+{
+    const f = fixture([]);
+    let finishWrite;
+    const write = f.browser.storage.local.set;
+    f.browser.storage.local.set = values => new Promise(resolve => {
+        finishWrite = async () => { await write(values); resolve(); };
+    });
+    const adding = f.manager.add(record, () => true);
+    while ( finishWrite === undefined ) { await setImmediate(); }
+    const removing = f.manager.remove(2);
+    await finishWrite();
+    await adding;
+    while ( f.storage[key]?.length !== 1 ) { await setImmediate(); }
+    await setImmediate();
+    await finishWrite();
+    await removing;
+    assert.deepEqual(f.storage[key], [], 'A delayed write cannot resurrect manually removed evidence');
+}
+
+{
+    const f = fixture();
+    let resolveQuery;
+    const snapshot = [...f.current.values()].map(tab => ({ ...tab }));
+    f.browser.tabs.query = () => new Promise(resolve => { resolveQuery = resolve; });
+    const update = f.browser.runtime.onInstalled.emit({ reason: 'update' });
+    while ( resolveQuery === undefined ) { await setImmediate(); }
+    const clear = f.manager.clear();
+    resolveQuery(snapshot);
+    await Promise.all([ update, clear ]);
+    assert.deepEqual(f.released, [ 2 ], 'Debug-off closes an adoption still in flight');
+    assert.equal(f.storage[key], undefined);
+}
+
+{
+    const f = fixture();
+    f.current.get(2).incognito = false;
+    await f.browser.runtime.onInstalled.emit({ reason: 'update' });
+    assert.equal(f.adopted.size, 0, 'Non-private and missing targets cannot become evidence');
+    assert.deepEqual(f.storage[key], []);
+}
+
+{
+    const h = harness();
+    h.current.get(2).url = 'moz-extension://fixture/queree-inspection.html';
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const pool = createMobileInspectionTabs({ ...h.options, beforeDiscover: () => gate });
+    const initializing = pool.initialize();
+    pool.adopt(2);
+    release();
+    await initializing;
+    assert.equal(pool.acquire(), undefined, 'Retained waiting-page IDs cannot be loaned during discovery');
+    assert.equal(pool.size, 0);
+}
+
+{
+    const begin = controller.indexOf('export async function takeRestoredInspectionDecisions(');
+    const end = controller.indexOf('export async function filterInspectionPopup(', begin);
+    const code = controller.slice(begin, end).replace(/^export /gm, '');
+    const job = { kept: true, restored: true, sourceTabId: 1, sourcePageURL: page, mobileTab: true, requests: new Set() };
+    const decisions = new Map([[ 2, structuredClone(record) ]]);
+    let sourceURL = page;
+    const selects = [];
+    const api = vm.runInNewContext(code + ';({ takeRestoredInspectionDecisions, openInspectionTab })', {
+        retainedTabs: { wait: async () => {} }, restoredDecisions: decisions,
+        inspectionTabs: new Map([[ 2, job ]]), inspectionTabGeneration: 4,
+        searchPageURL: value => value,
+        browser: { tabs: { get: async () => ({ url: sourceURL, incognito: false }) } },
+        µb: { hiddenSettings: { quereeKeepUnresolvedTabs: true } },
+        vAPI: { tabs: { select: async id => selects.push(id) } },
+    });
+    sourceURL = 'https://www.google.com/search?q=other';
+    assert.equal((await api.takeRestoredInspectionDecisions(1, sourceURL)).length, 0);
+    assert.equal(await api.openInspectionTab(1, 2), false);
+    assert.equal(decisions.size, 1, 'A different search does not destroy evidence ownership or its pending handoff');
+    sourceURL = page;
+    const delivered = await api.takeRestoredInspectionDecisions(1, page);
+    assert.equal(delivered.length, 1);
+    assert.equal(delivered[0].inspection_tab_id, 2);
+    assert.equal(delivered[0].reasons[0].retry_after, '120');
+    assert.equal((await api.takeRestoredInspectionDecisions(1, page)).length, 0,
+        'A later page refresh is a fresh inspection, not an unresolved cache hit');
+    assert.equal(await api.openInspectionTab(1, 2), true);
+    assert.deepEqual(selects, [ 2 ]);
+}
+{
+    const begin = controller.indexOf('export async function inspectResults(');
+    const end = controller.indexOf('// Firefox\'s default extensions.webextensions.restrictedDomains', begin);
+    const retries = [];
+    const pending = new Map([[ 2, structuredClone(record) ]]);
+    const inspect = vm.runInNewContext(controller.slice(begin, end).replace(/^export /gm, '') + ';inspectResults', {
+        inspectionTabs: new Map(), sourceAdmissions: new Map(), sourceStates: new Map(),
+        restoredDecisions: pending, retainedTabs: { retry: (...args) => retries.push(args) },
+        recoverInspectionTabs() {}, µb: { isReadyPromise: Promise.resolve() },
+        settings: () => ({ enabled: true, personalCategories: [] }),
+        mobileTabs: { android: true, initialize: async () => {}, status: async () => {}, topUp() {} },
+        browser: { tabs: { get: async () => ({ id: 1, url: page, incognito: false }) } },
+        searchPageURL: value => value, profileRefresh: undefined, setInspectionHistoryEnabled() {},
+        policyGeneration: 0, getMalwareGeneration: () => 0, cancelSourceWork() {},
+        inspectBatch: async () => [], personalDisplayRecord: value => value, releaseIdleProfile() {},
+    });
+    await inspect(1, [{ id: 'retry', url: record.url }], 'retry', page);
+    assert.equal(pending.size, 0);
+    assert.equal(retries[0][0], 1);
+    assert.equal(retries[0][1], page);
+    assert.equal(retries[0][2].has(record.url), true, 'Real inspection admission retires the prior failure');
+}
+console.log('Passed: update-only retained recovery, one-shot handoff, private ownership and lifecycle races');

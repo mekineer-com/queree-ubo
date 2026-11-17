@@ -1270,11 +1270,11 @@ function resultPresentationFixture({
     let onMessage;
     const context = {
         enabled: true, settingEnabled: true, requireSingleDomain, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true, shuttingDown: false,
-        keepUnresolvedTabs: false, personalCategories: undefined, sourceControls: undefined,
+        keepUnresolvedTabs: false, inspectionTabGeneration: 0, personalCategories: undefined, sourceControls: undefined,
         settingsRevision: -1, renderInspectionDebugMode() {},
         mobileInspection: { mobile: false, ready: false }, mobileQ: undefined, mobileHelp: undefined,
         renderMobileInspection() {},
-        generation: 1, restoreGeneration: 0, batchSequence: 0, settingsGeneration: 0, simultaneousInspections: 6, running: false, rescan: false,
+        generation: 1, restoreGeneration: 0, restoring: undefined, batchSequence: 0, settingsGeneration: 0, simultaneousInspections: 6, running: false, rescan: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         scanTimer: undefined, summaryTimer: undefined, activeBatches: new Set(),
         observer: undefined, panel: undefined, status: undefined, style: undefined, toggle: undefined,
@@ -1313,6 +1313,7 @@ function resultPresentationFixture({
                     resolve(context.backgroundSettings);
                     return;
                 }
+                if ( request.what === 'takeRestoredInspectionDecisions' ) { resolve([]); return; }
                 assert.equal(request.what, 'inspectResults');
                 replies.push({ request, resolve });
             }) },
@@ -1332,8 +1333,38 @@ function resultPresentationFixture({
         source.slice(source.indexOf('    async function scan('),
             source.indexOf("    window.addEventListener('pageshow', onPageShow);")) +
         'browser.runtime.onMessage.addListener(onMessage);' +
-        ';({ scan, stop, onPageShow, refreshCharacteristic, addExclusionSelectors, exclusionMarkerCSS })', context);
+        ';({ scan, stop, start, onPageShow, refreshCharacteristic, addExclusionSelectors, exclusionMarkerCSS })', context);
     return { context, items, styles, applied, replies, scheduledScans, ...lifecycle, onMessage };
+}
+{
+    const f = resultPresentationFixture({ names: [ 'retained', 'fresh' ] });
+    f.context.enabled = false;
+    f.context.keepUnresolvedTabs = true;
+    let deliver;
+    let handoffs = 0;
+    const requests = [];
+    f.context.vAPI.messaging.send = (_channel, request) => {
+        if ( request.what === 'takeRestoredInspectionDecisions' ) {
+            handoffs += 1;
+            return handoffs === 1 ? new Promise(resolve => { deliver = resolve; }) : Promise.resolve([]);
+        }
+        requests.push(request);
+        return Promise.resolve(request.items.map(item => ({ id: item.id, verdict: 'candidate' })));
+    };
+    f.start();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests.length, 0, 'The first scan waits for update restoration');
+    deliver([{ url: f.items[0].url, verdict: 'unresolved', reasons: [{ kind: 'incomplete_load' }],
+        inspection_tab_id: 10, inspection_tab_generation: 0 }]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(Array.from(requests[0].items, item => item.url), [ f.items[1].url ],
+        'Rebuilding the label never reinspects retained evidence');
+    assert.equal(f.context.recorded.get(f.items[0].url).inspection_tab_id, 10);
+    f.stop();
+    f.start();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(Array.from(requests[1].items, item => item.url), f.items.map(item => item.url),
+        'A later refresh or restart of the search inspects the result normally');
 }
 for ( const engine of [ 'Google', 'Bing' ] ) {
     const f = resultPresentationFixture({ names: [ 'first', 'waiting' ] });
@@ -2453,7 +2484,7 @@ for ( const restoring of [ false, true ] ) {
         source.indexOf('    function stop(')
     );
     const scanContext = {
-        settingsGeneration: 0,
+        settingsGeneration: 0, restoring: undefined,
         location: { href: 'https://www.google.com/search?q=fixture' },
         enabled: true, requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true, generation: 1, restoreGeneration: 0, batchSequence: 0, running: false, rescan: false, shuttingDown: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
@@ -2513,11 +2544,12 @@ for ( const phase of [ 'preparation', 'reply', 'presentation' ] ) {
     let onMessage;
     let progressUpdates = 0;
     const scanContext = {
-        settingsGeneration: 0,
+        settingsGeneration: 0, restoring: undefined,
         enabled: true, requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true, generation: 1, restoreGeneration: 0, batchSequence: 0, running: false, rescan: false, shuttingDown: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         activeBatches: new Set(), scanTimer: undefined, summaryTimer: undefined,
         location: { href: 'https://www.google.com/search?q=fixture' },
+        searchIdentity: href => href,
         panel: undefined, status: undefined, style: undefined, toggle: undefined,
         observer: undefined, excludedVisible: false, hidingUnavailable: false,
         paginationTarget: 10, paginationAuto: true, paginationComplete: false, paginationLoading: false,
@@ -2552,6 +2584,7 @@ for ( const phase of [ 'preparation', 'reply', 'presentation' ] ) {
         MutationObserver: class { observe() {} disconnect() {} },
         browser: { runtime: { onMessage: { addListener: listener => { onMessage = listener; } } } },
         vAPI: { messaging: { send: (_channel, request) => new Promise(resolve => {
+            if ( request.what === 'takeRestoredInspectionDecisions' ) { resolve([]); return; }
             replies.push({ request, resolve });
         }) } },
     };

@@ -8,7 +8,7 @@
 
 export function createMobileInspectionTabs({
     browser, enabled, limit, changed, wake = () => {},
-    takenOver = () => {},
+    takenOver = () => {}, beforeDiscover = () => {},
 }) {
     const idleURL = browser.runtime.getURL('queree-inspection.html');
     const tabs = new Map();
@@ -67,7 +67,7 @@ export function createMobileInspectionTabs({
         if ( queryGeneration === navigationGeneration ) {
             activeTabId = current.find(tab => tab.active)?.id;
             // Recover waiting pages once at startup, not after keep() or a user's Back.
-            // Live inspection pages after a background restart remain unrecoverable on Android.
+            // Running inspection pages are not recovered after a background restart.
             if ( discovered === false ) {
                 for ( const tab of current ) {
                     if ( tab.incognito && tab.url === idleURL && tabs.has(tab.id) === false ) {
@@ -372,6 +372,7 @@ export function createMobileInspectionTabs({
                     wake();
                 });
             }
+            await beforeDiscover();
             await refresh();
         }).catch(reason => { initialized = undefined; throw reason; });
         initialized.then(() => topUp()).catch(() => {});
@@ -474,6 +475,14 @@ export function createMobileInspectionTabs({
         return refill();
     }
 
+    function adopt(id) {
+        tabs.set(id, { busy: true, disposable: true });
+    }
+
+    function forget(id) {
+        tabs.delete(id);
+    }
+
     async function release(id) {
         const entry = tabs.get(id);
         if ( entry === undefined ) { return true; }
@@ -524,7 +533,7 @@ export function createMobileInspectionTabs({
     }
 
     return {
-        initialize, prepare, topUp, acquire, keep, release,
+        initialize, prepare, topUp, acquire, keep, adopt, forget, release,
         async status() { await initialize(); if ( android ) { await refresh(); } return state(); },
         get android() { return android; },
         get replenishing() { return state().replenishing; },

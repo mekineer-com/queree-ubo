@@ -117,6 +117,7 @@ const lifecycle = vm.createContext({
     µb: { hiddenSettings: {} },
     console: { error: (...args) => cleanupWarnings.push(args) },
     mobileTabs: { android: false },
+    retainedTabs: { discard() {}, add() {}, remove() {} }, restoredDecisions: new Map(),
     inspectionTabs: ownedTabs, inspectionPopups: new Set(),
     sourceLocations,
     sessionMalware: new Map(), normalizeShareableURL, getMalwareGeneration: () => 0,

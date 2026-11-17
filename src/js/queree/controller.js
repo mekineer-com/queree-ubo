@@ -73,6 +73,7 @@ import assets from '../assets.js';
 import cacheStorage from '../cachestorage.js';
 import { communityDomainFromHostname } from './community-domains.js';
 import { createMobileInspectionTabs } from './mobile-inspection-tabs.js';
+import { createRetainedInspectionTabs } from './retained-inspection-tabs.js';
 import { detect } from './vendor/opentechalyzer/detect/engine.js';
 import { domainFromHostname } from '../uri-utils.js';
 import { isLANAddress } from '../static-net-filtering.js';
@@ -98,10 +99,15 @@ const mobileTabs = createMobileInspectionTabs({
     enabled: () => settings().enabled,
     limit: () => settings().simultaneousInspections,
     wake: () => dispatch(),
+    beforeDiscover: () => retainedTabs.wait(),
     takenOver: tabId => {
         const job = inspectionTabs.get(tabId);
         if ( job === undefined ) { return; }
         inspectionTabs.delete(tabId);
+        if ( job.kept ) {
+            restoredDecisions.delete(tabId);
+            retainedTabs.remove(tabId);
+        }
         job.cancelled = true;
         finish(job, record(job, 'unresolved', [ { kind: 'inspection_taken_over' } ]));
     },
@@ -189,6 +195,36 @@ const decisionCache = createDecisionCache(cacheStorage, {
 });
 
 const inspectionTabs = new Map();
+const restoredDecisions = new Map();
+const retainedTabs = createRetainedInspectionTabs({
+    browser,
+    async canRestore() {
+        await µb.isReadyPromise;
+        const { os } = await browser.runtime.getPlatformInfo();
+        return os === 'android' && settings().enabled && µb.hiddenSettings.quereeKeepUnresolvedTabs === true;
+    },
+    adopt(record) {
+        mobileTabs.adopt(record.tabId);
+        inspectionTabs.set(record.tabId, {
+            tabId: record.tabId, sourceTabId: record.sourceTabId, sourcePageURL: record.sourcePageURL,
+            url: record.url, mobileTab: true, finished: true, kept: true,
+            started: false, requests: new Set(), restored: true,
+        });
+        if ( record.reason !== undefined ) { restoredDecisions.set(record.tabId, record); }
+    },
+    release(tabId) {
+        const job = inspectionTabs.get(tabId);
+        if ( job?.kept ) { releaseKeptInspection(job); }
+    },
+    discard(tabId) {
+        restoredDecisions.delete(tabId);
+        const job = inspectionTabs.get(tabId);
+        if ( job?.kept !== true ) { return; }
+        job.kept = false;
+        inspectionTabs.delete(tabId);
+        mobileTabs.forget(tabId);
+    },
+});
 const inspectionPopups = new Set();
 const pendingJobs = [];
 let queueTimer;
@@ -593,6 +629,18 @@ function finish(job, result) {
         inspectionTabs.get(job.tabId) === job && µb.hiddenSettings.quereeKeepUnresolvedTabs === true;
     if ( job.kept ) {
         result = { ...result, inspection_tab_id: job.tabId, inspection_tab_generation: inspectionTabGeneration };
+        if ( job.mobileTab === true ) {
+            const reason = result.reasons?.[0] || { kind: 'unresolved' };
+            const savedReason = { kind: reason.kind };
+            if ( reason.kind === 'http_error' && /^\d{3}$/.test(reason.detail) ) { savedReason.detail = reason.detail; }
+            if ( reason.kind === 'http_error' && reason.detail === '429' && reason.retry_after ) {
+                savedReason.retry_after = reason.retry_after;
+            }
+            if ( reason.challenge_provider === 'cloudflare' ) { savedReason.challenge_provider = 'cloudflare'; }
+            retainedTabs.add({ tabId: job.tabId, sourceTabId: job.sourceTabId,
+                sourcePageURL: job.sourcePageURL, url: job.url, reason: savedReason },
+            () => job.kept === true && inspectionTabs.get(job.tabId) === job);
+        }
     }
     clearRecovery(job);
     clearTimeout(job.timeout);
@@ -609,6 +657,10 @@ function finish(job, result) {
 
 function releaseKeptInspection(job) {
     job.kept = false;
+    if ( job.mobileTab === true ) {
+        restoredDecisions.delete(job.tabId);
+        retainedTabs.remove(job.tabId);
+    }
     finalizeJobResources(job).then(cleaned => {
         if ( cleaned === false ) { console.error('Quer.ee could not release a retained inspection tab'); }
     });
@@ -1033,6 +1085,7 @@ function enqueue(sourceTabId, sourceWindowId, item, batchJobs, sharedLookup) {
         result_description: item.result_description,
         sourceTabId,
         sourceWindowId,
+        sourcePageURL: item.sourcePageURL,
         promise,
         resolve,
         started: false,
@@ -1187,6 +1240,15 @@ export async function inspectResults(
         }
     }
     const pageURL = searchPageURL(sourceTab.url);
+    if ( mobileTabs.android ) {
+        const retriedURLs = new Set(items.map(item => item.url));
+        for ( const [ tabId, record ] of restoredDecisions ) {
+            if ( record.sourceTabId === sourceTabId && record.sourcePageURL === pageURL && retriedURLs.has(record.url) ) {
+                restoredDecisions.delete(tabId);
+            }
+        }
+        retainedTabs.retry(sourceTabId, pageURL, retriedURLs);
+    }
     const previous = sourceStates.get(sourceTabId);
     const sameSearch = previous?.pageURL === pageURL &&
         previous.policyGeneration === policyGeneration &&
@@ -1440,6 +1502,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             : getContributionEpoch();
         const pending = enqueue(sourceTabId, sourceTab.windowId, {
             ...item,
+            sourcePageURL: source.pageURL,
             captureDocument: epoch !== undefined,
             contributionEpoch: epoch,
             sourceControls: currentSettings.sourceControls,
@@ -1454,6 +1517,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             ? result : unavailable(result, finalStaleReason)));
 
     function publishResult(result, index) {
+        const retainedId = result.inspection_tab_id;
         const staleReason = staleBatchReason();
         if ( staleReason !== undefined && result.verdict !== 'unresolved' ) {
             result = unavailable(result, staleReason);
@@ -1470,6 +1534,10 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             decisionCache.remove(result.url, cacheFingerprint).catch(() => {});
         }
         const visible = { ...result };
+        if ( retainedId !== undefined && inspectionTabs.get(retainedId)?.mobileTab === true &&
+            (visible.verdict !== 'unresolved' || visible.inspection_tab_id !== retainedId) ) {
+            retainedTabs.decision(retainedId, undefined);
+        }
         delete visible.document;
         delete visible.document_error;
         delete visible.contribution_epoch;
@@ -1578,11 +1646,33 @@ export function isInspectionTab(tabId) {
     return inspectionTabs.has(tabId) || inspectionPopups.has(tabId);
 }
 
+export async function takeRestoredInspectionDecisions(sourceTabId, sourceURL) {
+    await retainedTabs.wait();
+    const source = await browser.tabs.get(sourceTabId).catch(() => undefined);
+    if ( source === undefined || source.incognito ||
+        searchPageURL(source.url) !== searchPageURL(sourceURL) ) { return []; }
+    const pageURL = searchPageURL(source.url);
+    const decisions = [];
+    for ( const [ tabId, record ] of restoredDecisions ) {
+        if ( record.sourceTabId !== sourceTabId || record.sourcePageURL !== pageURL ) { continue; }
+        restoredDecisions.delete(tabId);
+        if ( inspectionTabs.get(tabId)?.kept !== true ) { continue; }
+        decisions.push({ url: record.url, verdict: 'unresolved', reasons: [ record.reason ],
+            inspection_tab_id: tabId, inspection_tab_generation: inspectionTabGeneration });
+    }
+    return decisions;
+}
+
 export async function openInspectionTab(sourceTabId, tabId) {
     const job = inspectionTabs.get(tabId);
     if ( µb.hiddenSettings.quereeKeepUnresolvedTabs !== true ||
         job?.kept !== true || job.sourceTabId !== sourceTabId ) { return false; }
     try {
+        if ( job.restored ) {
+            const source = await browser.tabs.get(sourceTabId);
+            if ( source.incognito || searchPageURL(source.url) !== job.sourcePageURL ||
+                inspectionTabs.get(tabId) !== job || job.kept !== true ) { return false; }
+        }
         if ( job.mobileTab !== true ) { await browser.tabs.show(tabId); }
         await vAPI.tabs.select(tabId);
         return true;
@@ -2282,6 +2372,9 @@ browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
 
 browser.webNavigation.onCommitted.addListener(details => {
     if ( details.frameId !== 0 ) { return; }
+    if ( [ 'typed', 'auto_bookmark', 'keyword' ].includes(details.transitionType) ) {
+        retainedTabs.discard(details.tabId);
+    }
     observeHistoryCommit(details);
     updateSourceLocation(details.tabId, details.url);
     const job = inspectionTabs.get(details.tabId);
@@ -2330,6 +2423,7 @@ browser.webNavigation.onHistoryStateUpdated.addListener(details => {
 });
 
 browser.tabs.onRemoved.addListener(tabId => {
+    retainedTabs.discard(tabId);
     inspectionPopups.delete(tabId);
     sourceLocations.delete(tabId);
     const job = inspectionTabs.get(tabId);
@@ -2368,6 +2462,7 @@ browser.storage.onChanged.addListener((changes, area) => {
         if ( enabled === false ) { inspectionTabGeneration += 1; }
         notifyEnabledChanged(enabled);
         if ( enabled === false ) {
+            retainedTabs.clear();
             for ( const job of inspectionTabs.values() ) {
                 if ( job.kept ) { releaseKeptInspection(job); }
             }
@@ -2389,6 +2484,7 @@ onBroadcast(message => {
     if ( message.what === 'hiddenSettingsChanged' ) {
         if ( µb.hiddenSettings.quereeKeepUnresolvedTabs !== true ) {
             inspectionTabGeneration += 1;
+            retainedTabs.clear();
             for ( const job of inspectionTabs.values() ) {
                 if ( job.kept ) { releaseKeptInspection(job); }
             }
