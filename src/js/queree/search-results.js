@@ -534,7 +534,7 @@
         }
         const next = paginationNext === undefined ? nextResultPage() : paginationNext;
         const nativePaging = next === null && adapter.hasNativePagination?.() === true;
-        if ( paginationButton === undefined && next === null && nativePaging === false ) { return; }
+        if ( paginationButton === undefined && paginationNext === undefined && next === null && nativePaging === false ) { return; }
         if ( paginationButton === undefined ) {
             paginationButton = document.createElement('button');
             paginationButton.type = 'button';

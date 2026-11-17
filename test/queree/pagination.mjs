@@ -1436,6 +1436,11 @@ test('Reinjection restores the saved frontier, target and pause while retaining 
                 fresh.state.paginationButton.click({ isTrusted: true });
             }
             await resumed;
+            if ( hasNext === false ) {
+                assert.equal(fresh.state.paginationButton?.textContent, 'No more results',
+                    'An update must restore the exhausted paging button, not omit it');
+                assert.equal(fresh.state.paginationButton.disabled, true);
+            }
         }
     }
 });
