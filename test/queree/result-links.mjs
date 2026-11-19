@@ -1509,7 +1509,8 @@ console.log('Passed: Google and Bing apply exclusion CSS before batch completion
     await clock.advance(800);
     assert.equal(f.context.status.textContent, '1 of 2 results inspected...');
     await f.context.toggle.click({ isTrusted: true });
-    assert.equal(f.context.status.textContent, '1 excluded, 0 unresolved (still checking)',
+    assert.equal(f.context.status.ariaBusy, 'true');
+    assert.equal(f.context.status.textContent, '1 excluded, 0 unresolved',
         'A manual visibility toggle briefly shows the current summary');
     assert.equal(f.context.toggle.disabled, false);
     await clock.advance(2000);
@@ -1529,6 +1530,7 @@ console.log('Passed: Google and Bing apply exclusion CSS before batch completion
     await restored;
     assert.equal(f.context.toggle.disabled, false);
     assert.equal(f.context.status.textContent, '1 excluded, 0 unresolved');
+    assert.equal(f.context.status.ariaBusy, 'false');
     assert.equal(f.context.recorded.get(f.items[0].url).cached, true);
 
     f.items.push({ id: 'new', url: 'https://personal.example/new', sourceHref: 'https://personal.example/new',

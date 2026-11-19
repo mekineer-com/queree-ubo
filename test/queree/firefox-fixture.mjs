@@ -309,9 +309,9 @@ try {
     }
     console.log('Passed: native malware feeds are validated before fixture reload; cleanup covers every inspection store');
 
-    const statuses = [ '0 of 3 results inspected...', '2 excluded, 0 unresolved (still checking)',
-        '2 excluded, 0 unresolved' ];
-    const waiting = vm.createContext({ sleep: async () => {}, execute: async () => ({ status: statuses.shift() }) });
+    const statuses = [ { status: '0 of 3 results inspected...' },
+        { status: '2 excluded, 0 unresolved', busy: true }, { status: '2 excluded, 0 unresolved', busy: false } ];
+    const waiting = vm.createContext({ sleep: async () => {}, execute: async () => statuses.shift() });
     vm.runInContext(section('async function waitForResults(', 'async function waitForValue('), waiting);
     assert.equal((await waiting.waitForResults('fixture', 'session')).status, '2 excluded, 0 unresolved');
     assert.equal(statuses.length, 0, 'Intermediate summaries cannot masquerade as completed inspections');

@@ -261,13 +261,13 @@ test('Finished ad, tracking and shopping findings stay finished when their displ
     }
     assert.equal(f.api.resultCounts().retained, 3);
     p.updateStatus();
-    assert.equal(f.state.status.textContent, '0 excluded, 0 unresolved (still checking)');
+    assert.equal(f.state.status.textContent, '0 excluded, 0 unresolved');
     f.result('https://personal.example/unresolved');
     const [ unfinished ] = f.api.collect();
     p.apply(unfinished, { verdict: 'unresolved', reasons: [ { kind: 'timeout' } ] }, []);
     assert.ok(unfinished.heading.querySelector('.queree-unresolved'));
     p.updateStatus();
-    assert.equal(f.state.status.textContent, '0 excluded, 1 unresolved (still checking)');
+    assert.equal(f.state.status.textContent, '0 excluded, 1 unresolved');
 });
 
 test('Shopping negatives avoid rebuilds; changed exclusions preserve labels without interrupting progress', async () => {

@@ -1181,7 +1181,8 @@ async function waitForResults(endpoint, session, timeout = 180000) {
                     : getComputedStyle(node).display === 'none';
             };
             return {
-                status: panel?.querySelector('span')?.textContent || '',
+                status: panel?.querySelector('[role="status"]')?.textContent || '',
+                busy: panel?.querySelector('[role="status"]')?.ariaBusy === 'true',
                 adHidden: hidden('#ad-result'),
                 cleanHidden: hidden('#clean-result'),
                 challengeHidden: hidden('#challenge-result'),
@@ -1213,7 +1214,7 @@ async function waitForResults(endpoint, session, timeout = 180000) {
         `);
         if (
             /^\d+ of \d+ results inspected\.{0,3}$/.test(result.status) === false &&
-            result.status.endsWith('(still checking)') === false &&
+            !result.busy &&
             result.status !== ''
         ) {
             return result;

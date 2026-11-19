@@ -940,9 +940,8 @@
         const text = hidingUnavailable || presentationFailed
             ? `Result hiding unavailable, ${unresolved} unresolved`
             : `${excluded.length} excluded, ${unresolved} unresolved`;
-        const summary = activeBatches.size !== 0
-            ? `${text} (still checking)` : text;
-        if ( status.textContent !== summary ) { status.textContent = summary; }
+        status.ariaBusy = activeBatches.size !== 0 ? 'true' : 'false';
+        if ( status.textContent !== text ) { status.textContent = text; }
     }
 
     function renderProgress() {
