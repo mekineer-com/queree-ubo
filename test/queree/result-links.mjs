@@ -3471,6 +3471,45 @@ for ( const order of [ 'check-first', 'scroll-first' ] ) {
     await h.clock.advance(1);
     assert.equal(h.results[0].verdict, 'candidate');
 }
+{
+    const h = recoveryFixture(url, true);
+    Object.assign(h.job, { scrollDone: false, scrollSteps: 0, contentReadyAt: undefined });
+    h.state.scroll = () => [ { moved: true } ];
+    const readiness = () => h.state.scripts.filter(file => file.endsWith('/readiness.js')).length;
+    const ready = h.state.readiness;
+    h.state.readiness = () => [ { url, complete: true, content: false } ];
+    await h.hooks.completed(h.job, h.job.navigationId);
+    await h.clock.advance(3000);
+    assert.equal(readiness(), 2);
+    assert.equal(h.job.scrollSteps, 0, 'Unready content never marks the document ready for scrolling');
+    h.state.readiness = ready;
+    await h.clock.advance(3000);
+    await h.clock.advance(18 * 750);
+    assert.equal(h.job.scrollSteps, 19);
+    assert.equal(readiness(), 3, 'Scroll steps reuse readiness that passed for this document');
+    h.state.readiness = () => [ { url, complete: true, content: false } ];
+    await h.clock.advance(30000);
+    assert.equal(h.job.scrollDone, true);
+    assert.ok(readiness() > 1);
+    assert.equal(h.job.contentReadyAt, undefined, 'Readiness gates observation again once scrolling ends');
+    assert.equal(h.results.length, 0);
+}
+{
+    const h = recoveryFixture(url, true);
+    Object.assign(h.job, { scrollDone: false, scrollSteps: 0, contentReadyAt: undefined });
+    h.state.scroll = () => [ { moved: true } ];
+    const readiness = () => h.state.scripts.filter(file => file.endsWith('/readiness.js')).length;
+    await h.hooks.completed(h.job, h.job.navigationId);
+    await h.clock.advance(2 * 750);
+    h.state.tab.title = 'Just a moment';
+    await h.clock.advance(750);
+    assert.equal(h.job.recovery.reason.kind, 'challenge_page');
+    assert.equal(readiness(), 1);
+    h.state.tab.title = 'Personal article';
+    await h.clock.advance(3000);
+    assert.equal(h.job.recovery.reason, undefined);
+    assert.equal(readiness(), 2, 'A challenge cleared in place reruns readiness before scrolling again');
+}
 for ( const interruption of [ 'hash-route', 'path', 'document', 'recovery' ] ) {
     const h = recoveryFixture(url, true);
     Object.assign(h.job, { scrollDone: false, scrollSteps: 7, contentReadyAt: undefined });

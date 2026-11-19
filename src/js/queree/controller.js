@@ -687,6 +687,7 @@ function resetScroll(job) {
     job.scrollSteps = 0;
     job.scrollEndAt = undefined;
     job.scrollDone = false;
+    job.readyNavigationId = undefined;
     job.earlyCommerce = false;
 }
 
@@ -880,6 +881,12 @@ async function completed(job, navigationId) {
         return;
     }
     if ( job.recovery?.reason !== undefined ) { return; }
+    // Readiness walks the whole DOM. Once it passes for this document, scroll steps
+    // skip it; it runs again when scrolling ends.
+    if ( job.scrollDone !== true && job.readyNavigationId === navigationId ) {
+        await advanceScroll(job, navigationId);
+        return;
+    }
     let state;
     try {
         await browser.tabs.executeScript(job.tabId, {
@@ -911,6 +918,7 @@ async function completed(job, navigationId) {
         return;
     }
     if ( job.scrollDone !== true ) {
+        job.readyNavigationId = navigationId;
         await advanceScroll(job, navigationId);
         return;
     }
@@ -2407,17 +2415,6 @@ browser.webNavigation.onCommitted.addListener(details => {
     // Optional resources need not finish before the parsed page can be inspected.
     job.loaded = true;
     scheduleCompletion(job);
-    const navigationId = job.navigationId;
-    browser.tabs.executeScript(details.tabId, {
-        file: '/js/queree/inspection-dom.js',
-        runAt: 'document_start',
-    }).then(( ) => {
-        if ( job.finished || job.navigationId !== navigationId || inspectionTabs.get(details.tabId) !== job ) { return; }
-        return browser.tabs.executeScript(details.tabId, {
-            file: '/js/queree/readiness.js',
-            runAt: 'document_start',
-        });
-    }).catch(( ) => { });
 });
 
 browser.webNavigation.onHistoryStateUpdated.addListener(details => {
