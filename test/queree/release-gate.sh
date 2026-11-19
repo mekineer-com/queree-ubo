@@ -541,10 +541,14 @@ for metadata in ([], [('META-INF/', b'')], [('META-INF/x', b'dummy')]):
     check('not a signature', payload, payload + metadata, 'signature file set')
 check('changed payload', payload, [payload[0], ('payload.js', b'changed')] + jar,
       'changed payload file')
-check('AMO drops directories and reformats manifest',
-      [('js/', b'')] + payload, [('manifest.json', b'{ }\n'), payload[1]] + jar)
-check('changed manifest', payload, [('manifest.json', b'{"a": 1}'), payload[1]] + jar,
-      'changed payload file: manifest.json')
+newline = [('manifest.json', b'{"a": true}\n'), payload[1]]
+check('AMO drops directories and the manifest final newline',
+      [('js/', b'')] + newline, [('manifest.json', b'{"a": true}'), payload[1]] + jar)
+for changed in (b'{"a": 1}', b'{"a": true}\n\n', b'{ "a": true}\n'):
+    check('changed manifest', newline, [('manifest.json', changed), payload[1]] + jar,
+          'changed payload file: manifest.json')
+check('removed newline elsewhere', [payload[0], ('payload.js', b'release bytes\n')],
+      payload + jar, 'changed payload file: payload.js')
 check('missing payload', payload, payload[:1] + jar, 'payload file list differs')
 check('added payload', payload, payload + [('extra.js', b'extra')] + jar,
       'payload file list differs')

@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 
-import json
 import sys
 import zipfile
 
@@ -26,10 +25,8 @@ with zipfile.ZipFile(sys.argv[1]) as unsigned, zipfile.ZipFile(sys.argv[2]) as s
         raise SystemExit("signed XPI payload file list differs")
     for name in sorted(unsigned_names):
         before, after = unsigned.read(name), signed.read(name)
-        if name == "manifest.json":
-            # AMO rewrites the manifest's formatting, not its content.
-            before, after = json.loads(before), json.loads(after)
-        if before != after:
+        # AMO removes the manifest's final newline; nothing else may differ.
+        if before != after and not (name == "manifest.json" and before == after + b"\n"):
             raise SystemExit(f"signed XPI changed payload file: {name}")
     # Firefox, not this payload comparison, verifies the cryptographic signature.
     signature_sets = (
