@@ -418,7 +418,9 @@ try {
         const h = harness();
         await run(h.pool.prepare(1));
         const id = h.pool.acquire();
+        assert.equal(await h.pool.owns(id), true, 'A busy pooled tab returning to idle keeps its normal label');
         await run(h.pool.release(id));
+        assert.equal(await h.pool.owns(id), true, 'A pooled waiting page keeps its normal label');
         if (missedEvent) { h.current.get(id).url = 'https://personal.example/taken-over'; }
         else { await h.browser.tabs.update(id, { url: 'https://personal.example/taken-over' }); }
         await h.pool.status();
@@ -431,6 +433,7 @@ try {
         await h.browser.tabs.update(id, { url: idleURL });
         await h.pool.status();
         assert.equal(h.pool.size, 1, 'Back to idle must not re-adopt a user tab');
+        assert.equal(await h.pool.owns(id), false, 'A user tab back on the waiting page is labeled unused');
     }
     {
         const h = harness();
@@ -807,17 +810,33 @@ try {
 {
     const script = readFileSync(new URL('../../src/js/queree/inspection-navigation.js', import.meta.url), 'utf8');
     const html = readFileSync(new URL('../../src/queree-inspection.html', import.meta.url), 'utf8');
-    assert.ok(html.includes('src="js/queree/inspection-navigation.js"'));
+    const scripts = [ 'js/vapi.js', 'js/vapi-client.js', 'js/queree/inspection-navigation.js' ]
+        .map(src => html.indexOf(`src="${src}"`));
+    assert.ok(scripts.every((at, i) => at > (scripts[i - 1] ?? -1)), 'The waiting page loads messaging before its script');
     for ( const target of [null, 'https://fixture.example/post?a=b%26c#part', 'http://fixture.example/',
         'javascript:alert(1)', 'intent://fixture.example/'] ) {
-        const visited = [];
-        vm.runInNewContext(script, {
-            URLSearchParams,
-            window: { location: { search: target === null ? '' : '?url=' + encodeURIComponent(target),
-                replace: url => visited.push(url) } },
-        });
-        assert.deepEqual(visited, target !== null && /^https?:\/\//.test(target) ? [target] : [],
-            'Waiting-page navigation preserves web addresses and rejects non-web destinations');
+        const web = target !== null && /^https?:\/\//.test(target);
+        for ( const owned of web ? [true] : [true, undefined, false] ) {
+            const visited = [], shown = [];
+            const document = { title: 'Quer.ee inspection tab', querySelector: () => paragraph };
+            const paragraph = { textContent: 'Keep it open.' };
+            vm.runInNewContext(script, {
+                URLSearchParams, document,
+                vAPI: { messaging: { send: async (channel, { what }) =>
+                    channel === 'queree' && what === 'inspectionTabOwned' ? owned : assert.fail(what) } },
+                window: { location: { search: target === null ? '' : '?url=' + encodeURIComponent(target),
+                    replace: url => visited.push(url) },
+                    addEventListener: (type, listener) => { if ( type === 'pageshow' ) { shown.push(listener); } } },
+            });
+            assert.deepEqual(visited, web ? [target] : [],
+                'Waiting-page navigation preserves web addresses and rejects non-web destinations');
+            assert.equal(shown.length, web ? 0 : 1, 'Only a waiting page asks whether it is still used');
+            for ( const listener of shown ) { await listener(); }
+            assert.equal(document.title, owned === false ? 'Unused Quer.ee tab — close' : 'Quer.ee inspection tab',
+                'Only a tab the pool disowns is labeled unused; no reply keeps the normal label');
+            assert.equal(paragraph.textContent, owned === false
+                ? 'Quer.ee no longer uses this tab. You can close it.' : 'Keep it open.');
+        }
     }
 }
-console.log('Passed: waiting-page navigation preserves web addresses and rejects non-web destinations');
+console.log('Passed: waiting-page navigation preserves web addresses, rejects non-web destinations and labels unused tabs');
