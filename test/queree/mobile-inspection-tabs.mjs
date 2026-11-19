@@ -120,6 +120,210 @@ try {
     }
     console.log('Passed: bounded local diagnostics preserve native actions, exceptions and storage-failure outcomes');
     {
+        const h = harness({slots:3});
+        await run(h.pool.prepare(1));
+        const retained = h.pool.acquire(), inspecting = h.pool.acquire();
+        const before = created(h), diagnostic = probes(h);
+        h.setHidden(true);
+        await run(h.pool.keep(retained));
+        assert.equal(created(h), before, 'A hidden source defers only replacement creation');
+        assert.equal(h.current.get(1).active, true, 'Deferral does not switch browsing modes');
+        assert.equal(h.pool.size, 2);
+        assert.equal(h.pool.replenishing, false, 'A hidden page does not hold the refill lock');
+        assert.equal(h.documents.get(1).visibility.size, 1);
+        await run(h.pool.release(inspecting));
+        assert.notEqual(h.pool.acquire(), undefined, 'Inspections can keep using the remaining slots');
+        assert.equal(h.current.get(retained).url, idleURL, 'The retained tab is not repurposed');
+        const scripts = h.scripts.length;
+        mock.timers.tick(60000);
+        await settle();
+        assert.equal(h.scripts.length, scripts, 'Hidden refills do not poll or retry themselves');
+        h.setHidden(false);
+        await drain(h);
+        assert.equal(h.pool.size, 3, 'Same-document visibility alone refills without activation or Q');
+        assert.equal(created(h), before + 1);
+        assert.equal(probes(h), diagnostic, 'Automatic replacement does not repeat the background check');
+        assert.equal(h.documents.get(1).visibility.size, 0, 'The visibility listener is one-shot');
+        assert.equal(h.documents.get(1).pagehide.size, 0);
+        const gateScripts = h.scripts.filter(([, d]) => d.code.includes('__quereeRefillVisibility'));
+        assert.ok(gateScripts.every(([id, d]) => id === 1 && d.runAt === 'document_start'),
+            'Native execution checks the source immediately, never a private seed or helper page');
+    }
+    for (const resume of ['activation', 'navigation', 'visibility']) {
+        const h = harness({slots:1});
+        await run(h.pool.prepare());
+        const before = created(h);
+        h.setHidden(true);
+        await h.browser.tabs.remove(h.pool.acquire());
+        await drain(h);
+        assert.equal(h.pool.size, 0);
+        assert.equal(h.pool.replenishing, false);
+        if (resume === 'activation') {
+            h.current.set(90, {id:90, incognito:false, active:false, url:'https://other.example/'});
+            // Returning on another document must not depend on the old document's event.
+            h.current.get(1).active = false;
+            h.setHidden(false);
+            await run(h.activate(90));
+        } else if (resume === 'navigation') {
+            await h.browser.tabs.update(1, {url:'https://other.example/'});
+            await settle();
+            await drain(h);
+            assert.equal(h.documents.get(1).visibility.size, 1, 'A hidden new document gets its own waiter');
+            h.setHidden(false);
+        } else { h.setHidden(false); }
+        await drain(h);
+        assert.equal(h.pool.size, 1, `${resume} recovers even when the working pool is empty`);
+        assert.equal(created(h), before + 1);
+    }
+    {
+        const h = harness({slots:2, firstId:4});
+        h.current.set(3, {id:3, incognito:true, active:false, url:idleURL});
+        h.setHidden(true);
+        await h.pool.initialize();
+        await drain(h);
+        assert.equal(created(h), 0, 'Startup recovery also defers automatic creation');
+        assert.equal(h.pool.size, 1);
+        // Repeated genuine triggers replace, rather than stack, per-document listeners.
+        await run(h.pool.topUp());
+        assert.equal(h.documents.get(1).visibility.size, 1);
+        assert.equal(h.documents.get(1).pagehide.size, 1);
+        const oldDocument = h.documents.get(1);
+        await h.browser.tabs.update(1, {url:'https://replacement.example/'});
+        await settle();
+        await drain(h);
+        assert.equal(oldDocument.visibility.size, 0, 'Navigation removes the old listener');
+        assert.equal(oldDocument.pagehide.size, 0);
+        h.setHidden(false);
+        await drain(h);
+        assert.equal(h.pool.size, 2);
+        assert.equal(probes(h), 0);
+    }
+    for (const failure of ['rejected', 'empty', 'pending']) {
+        for (const resume of ['activation', 'navigation']) {
+            const h = harness({slots:2});
+            await run(h.pool.prepare());
+            const inspecting = h.pool.acquire(), before = created(h);
+            h.current.get(1).url = 'about:addons';
+            const execute = h.browser.tabs.executeScript;
+            let attempts = 0;
+            h.browser.tabs.executeScript = (id, details) => {
+                if (details.code.includes('__quereeRefillVisibility') && id === 1 && h.current.get(id).url === 'about:addons') {
+                    attempts++;
+                    if (failure === 'rejected') { return Promise.reject(Error('Missing host permission')); }
+                    if (failure === 'empty') { return Promise.resolve([]); }
+                    return new Promise(() => {});
+                }
+                if (id !== 1 && id !== 90) { throw Error('Cannot inject into a private seed/helper page'); }
+                return execute(id, details);
+            };
+            h.setSlots(3);
+            await run(h.pool.topUp());
+            assert.equal(h.pool.replenishing, false);
+            assert.equal(h.pool.size, 2, 'Unreadable visibility leaves the existing pool intact');
+            assert.equal(h.pool.available, 1, 'The existing busy inspection is still owned');
+            assert.equal(created(h), before, 'Injection failure is not permission to create');
+            mock.timers.tick(60000);
+            await settle();
+            assert.equal(attempts, 1, 'Injection rejection, empty results and hangs do not cause runaway retries');
+            if (resume === 'activation') {
+                h.current.set(90, {id:90, incognito:false, active:false, url:'https://eligible.example/'});
+                await run(h.activate(90));
+            } else {
+                await h.browser.tabs.update(1, {url:'https://eligible.example/'});
+                await settle();
+            }
+            await drain(h);
+            assert.equal(h.pool.size, 3, `${failure}: next eligible visible ${resume} resumes refill`);
+            assert.equal(created(h), before + 1);
+            assert.equal(await h.pool.owns(inspecting), true);
+        }
+    }
+    for (const resume of ['message', 'activation', 'navigation', 'query']) {
+        const h = harness({slots:1});
+        await run(h.pool.prepare());
+        h.setSlots(2);
+        h.setHidden(true);
+        const execute = h.browser.tabs.executeScript;
+        let intercepted = false;
+        if (resume === 'query') {
+            const query = h.browser.tabs.query;
+            h.browser.tabs.query = async options => {
+                const result = await query(options);
+                if (!options.active && !intercepted) {
+                    intercepted = true;
+                    h.current.set(90, {id:90, incognito:false, active:false, url:'https://eligible.example/'});
+                    h.current.get(1).active = false;
+                    h.setHidden(false);
+                    await h.activate(90);
+                }
+                return result;
+            };
+        }
+        h.browser.tabs.executeScript = async (id, details) => {
+            const result = await execute(id, details);
+            if (details.code.includes('__quereeRefillVisibility') && !intercepted) {
+                intercepted = true;
+                // Deliver the event while executeScript still owes the hidden result.
+                if (resume === 'message') { h.setHidden(false); }
+                else if (resume === 'activation') {
+                    h.current.set(90, {id:90, incognito:false, active:false, url:'https://eligible.example/'});
+                    h.current.get(1).active = false;
+                    h.setHidden(false);
+                    await h.activate(90);
+                } else {
+                    await h.browser.tabs.update(1, {url:'https://eligible.example/'});
+                    h.setHidden(false);
+                    await settle();
+                }
+            }
+            return result;
+        };
+        await run(h.pool.topUp());
+        await drain(h);
+        assert.equal(h.pool.size, 2, `An in-flight ${resume} is not lost`);
+        assert.equal(created(h), 2, 'The deferred wake creates exactly the missing slot');
+    }
+    {
+        const h = harness({slots:1});
+        await run(h.pool.prepare());
+        h.setHidden(true);
+        h.setSlots(2);
+        await run(h.pool.topUp());
+        h.disable();
+        h.setHidden(false);
+        await settle();
+        assert.equal(created(h), 1, 'A late visibility event rechecks whether inspection is enabled');
+        assert.equal(h.pool.replenishing, false);
+    }
+    for (const supersede of ['manual', 'full']) {
+        const h = harness({slots:1, backgroundRuns:false});
+        await run(h.pool.prepare(1));
+        h.setSlots(2);
+        const execute = h.browser.tabs.executeScript;
+        h.browser.tabs.executeScript = async () => { throw Error('Injection unavailable'); };
+        await run(h.pool.topUp());
+        h.browser.tabs.executeScript = execute;
+        if (supersede === 'manual') { await run(h.pool.prepare(1)); }
+        else { h.setSlots(1); }
+        const before = probes(h);
+        h.current.get(1).url = 'about:config';
+        await h.browser.tabs.onUpdated.emit(1, {status:'complete'});
+        h.setBackgroundRuns(true);
+        h.current.get(1).url = 'https://www.google.com/search?q=test';
+        await run(h.browser.tabs.onUpdated.emit(1, {status:'complete'}));
+        assert.equal(probes(h), before + 1, `${supersede} supersedes the visibility latch without stranding Q settings return`);
+        assert.equal((await h.pool.status()).ready, true);
+    }
+    {
+        const h = harness({slots:1});
+        h.current.get(2).url = 'about:config';
+        h.browser.tabs.executeScript = async () => { throw Error('Privileged page'); };
+        await h.pool.initialize();
+        await run(h.activate(2));
+        assert.equal(h.pool.size, 1, 'Opening a private settings tab still seeds manual setup without injection');
+    }
+    console.log('Passed: deferred refill wakes without polling, preserves inspections and recovers from unreadable sources');
+    {
         const h = harness({slots:6, firstId:10});
         for (let id = 3; id < 8; id++) {
             h.current.set(id, {id, incognito:true, active:false, url:idleURL});

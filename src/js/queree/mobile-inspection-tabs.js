@@ -15,6 +15,7 @@ export function createMobileInspectionTabs({
     let android = false;
     let initialized, listenersRegistered = false, discovered = false;
     let preparing, checking, refilling, settingsReturn, pendingTopUp = false;
+    let waitingForVisibility = false;
     let activeTabId, activationGeneration = 0, navigationGeneration = 0, revision = 0, published;
     let background = 'unchecked';
     let failureWrites = Promise.resolve();
@@ -82,8 +83,39 @@ export function createMobileInspectionTabs({
         return current;
     }
 
+    async function refillVisible(id) {
+        waitingForVisibility = true;
+        const result = await bounded(browser.tabs.executeScript(id, {
+            code: `(() => {
+                const key = '__quereeRefillVisibility';
+                globalThis[key]?.();
+                if (document.hidden === false) { return true; }
+                const cleanup = () => {
+                    document.removeEventListener('visibilitychange', visible);
+                    window.removeEventListener('pagehide', cleanup);
+                    delete globalThis[key];
+                };
+                const visible = () => {
+                    if (document.hidden) { return; }
+                    cleanup();
+                    browser.runtime.sendMessage({ what: 'quereeRefillVisible' }).catch(() => {});
+                };
+                globalThis[key] = cleanup;
+                document.addEventListener('visibilitychange', visible);
+                window.addEventListener('pagehide', cleanup, { once: true });
+                return false;
+            })()`,
+            // Native executeScript otherwise waits for document_idle, even on a loading page.
+            runAt: 'document_start',
+        }), 7000).catch(() => []);
+        if ( result[0] !== true ) { return false; }
+        waitingForVisibility = false;
+        return true;
+    }
+
     async function prepare(sourceId, refillRun = false) {
         await initialize();
+        if ( refillRun === false ) { waitingForVisibility = false; }
         if ( android === false || enabled() === false ) {
             if ( android ) { recordFailure('disabled', { phase: 'entry', refillRun }); }
             return state();
@@ -132,6 +164,7 @@ export function createMobileInspectionTabs({
                 failed(problem);
                 return;
             }
+            const sourceGeneration = activationGeneration;
             const current = await refresh();
             source = sourceId === undefined ? current.find(tab => tab.active) :
                 await browser.tabs.get(sourceId).catch(() => undefined);
@@ -154,6 +187,11 @@ export function createMobileInspectionTabs({
                 settingsReturn = undefined;
             }
             if ( size() < limit() ) {
+                if ( refillRun && await refillVisible(source.id) === false ) {
+                    // The new active page may have arrived before the waiter was armed.
+                    if ( sourceGeneration !== activationGeneration ) { pendingTopUp = true; }
+                    return;
+                }
                 const target = current.find(tab => tab.incognito && tab.active) ||
                     current.find(tab => tab.incognito);
                 if ( target === undefined ) {
@@ -314,9 +352,14 @@ export function createMobileInspectionTabs({
                     console.error('Quer.ee inspection tab setup failed', reason);
                 });
                 const check = async (id, activated = false) => {
-                    if ( enabled() === false || preparing !== undefined || checking !== undefined ) { return; }
+                    if ( enabled() === false ) { return; }
                     const tab = await browser.tabs.get(id).catch(() => undefined);
                     if ( tab?.active !== true ) { return; }
+                    if ( size() >= limit() ) { waitingForVisibility = false; }
+                    if ( preparing !== undefined || checking !== undefined ) {
+                        if ( waitingForVisibility ) { topUp(true); }
+                        return;
+                    }
                     if ( settingsReturn !== undefined ) {
                         if ( tab.url?.startsWith('about:config') ||
                             tab.url?.startsWith('chrome://geckoview/content/config.xhtml') ) {
@@ -326,8 +369,15 @@ export function createMobileInspectionTabs({
                             return setup(id);
                         }
                     }
+                    if ( waitingForVisibility ) { return topUp(true); }
                     if ( activated && size() === 0 && tab.incognito ) { return setup(); }
                 };
+                browser.runtime.onMessage.addListener((message, sender) => {
+                    if ( message?.what !== 'quereeRefillVisible' || sender.frameId !== 0 ||
+                        waitingForVisibility === false ) { return; }
+                    // Keep the request if visibility changes before the current attempt settles.
+                    topUp(true);
+                });
                 browser.tabs.onActivated.addListener(({ tabId }) => {
                     activeTabId = tabId;
                     activationGeneration += 1;
@@ -453,7 +503,8 @@ export function createMobileInspectionTabs({
     }
 
     function topUp(allowEmpty = false) {
-        if ( android === false || enabled() === false || (size() === 0 && allowEmpty === false) || size() >= limit() ) { return; }
+        if ( size() >= limit() ) { waitingForVisibility = false; return; }
+        if ( android === false || enabled() === false || (size() === 0 && allowEmpty === false) ) { return; }
         if ( preparing !== undefined || refilling !== undefined ) {
             pendingTopUp = true;
             return;
