@@ -538,7 +538,7 @@ export function createMobileInspectionTabs({
         // Restored cards and Back can show the waiting page outside the pool.
         async owns(id) {
             await initialize();
-            return tabs.has(id) && tabs.get(id).disposable !== true;
+            return tabs.has(id);
         },
         get android() { return android; },
         get replenishing() { return state().replenishing; },

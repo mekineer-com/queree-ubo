@@ -3497,6 +3497,22 @@ for ( const order of [ 'check-first', 'scroll-first' ] ) {
 {
     const h = recoveryFixture(url, true);
     Object.assign(h.job, { scrollDone: false, scrollSteps: 0, contentReadyAt: undefined });
+    let visible = true;
+    h.state.readiness = () => [ { url, complete: true, content: visible } ];
+    h.state.scroll = () => [ { moved: visible && h.job.scrollSteps < 2 } ];
+    h.state.commerce = async () => ({ kind: 'shopping_signals', shopping_signals: false, shopping_evidence: {},
+        reasons: h.job.scrollSteps === 2 ? [ { kind: 'affiliate_link' } ] : [] });
+    await h.hooks.completed(h.job, h.job.navigationId);
+    visible = false;
+    await h.clock.advance(4500);
+    visible = true;
+    await h.clock.advance(45000);
+    assert.equal(h.job.scrollSteps, 2, 'A temporary blank is not the bottom of the page');
+    assert.equal(h.results[0].verdict, 'exclude', 'The second scroll exposes the affiliate link');
+}
+{
+    const h = recoveryFixture(url, true);
+    Object.assign(h.job, { scrollDone: false, scrollSteps: 0, contentReadyAt: undefined });
     h.state.scroll = () => [ { moved: true } ];
     const readiness = () => h.state.scripts.filter(file => file.endsWith('/readiness.js')).length;
     await h.hooks.completed(h.job, h.job.navigationId);

@@ -483,6 +483,7 @@ try {
         assert.equal(probes(h), 1, 'Refill does not repeat the diagnostic');
         assert.equal(h.current.get(first).url, idleURL);
         assert.equal(h.current.get(second).url, idleURL);
+        assert.equal(await h.pool.owns(first), true, 'A retained debug page must not invite the user to close it');
         assert.equal(created(h), 5);
         const replacement = h.pool.acquire();
         assert.equal([first,second].includes(replacement), false);

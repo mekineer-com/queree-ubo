@@ -881,9 +881,9 @@ async function completed(job, navigationId) {
         return;
     }
     if ( job.recovery?.reason !== undefined ) { return; }
-    // Readiness walks the whole DOM. Once it passes for this document, scroll steps
-    // skip it; it runs again when scrolling ends.
-    if ( job.scrollDone !== true && job.readyNavigationId === navigationId ) {
+    // Skip the DOM walk between moves, but confirm the page is readable before
+    // treating a stalled scroll as the bottom.
+    if ( job.scrollDone !== true && job.scrollEndAt === undefined && job.readyNavigationId === navigationId ) {
         await advanceScroll(job, navigationId);
         return;
     }
