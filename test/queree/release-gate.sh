@@ -541,6 +541,10 @@ for metadata in ([], [('META-INF/', b'')], [('META-INF/x', b'dummy')]):
     check('not a signature', payload, payload + metadata, 'signature file set')
 check('changed payload', payload, [payload[0], ('payload.js', b'changed')] + jar,
       'changed payload file')
+check('AMO drops directories and reformats manifest',
+      [('js/', b'')] + payload, [('manifest.json', b'{ }\n'), payload[1]] + jar)
+check('changed manifest', payload, [('manifest.json', b'{"a": 1}'), payload[1]] + jar,
+      'changed payload file: manifest.json')
 check('missing payload', payload, payload[:1] + jar, 'payload file list differs')
 check('added payload', payload, payload + [('extra.js', b'extra')] + jar,
       'payload file list differs')
