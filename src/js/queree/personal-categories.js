@@ -4,7 +4,7 @@ import { communityDomains } from './community-domains.js';
 import { withoutTextDirective } from './decision-cache.js';
 
 export const defaultPersonalCategories = [ {
-    name: 'Social platforms', enabled: true,
+    name: 'Social platforms', enabled: false,
     entries: communityDomains.map(domain => `${domain}/*`),
 } ];
 

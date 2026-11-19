@@ -291,13 +291,13 @@ test('personal editor loads the shared starter without writes; edits, toggles an
     const ui = await dashboard();
     const writes = () => ui.messages.filter(message => message.what === 'setPersonalCategories');
     assert.equal(ui.category(0).get('.queree-category-name').textContent, 'Social platforms');
-    assert.equal(ui.category(0).get('input').checked, true);
+    assert.equal(ui.category(0).get('input').checked, false);
     assert.equal(ui.get('#quereePersonalControls').disabled, false);
     assert.equal(writes().length, 0);
     const checkbox = ui.category(0).get('input');
-    checkbox.checked = false;
+    checkbox.checked = true;
     await ui.fire(checkbox, 'change');
-    assert.equal(ui.details.quereePersonalCategories[0].enabled, false);
+    assert.equal(ui.details.quereePersonalCategories[0].enabled, true);
     assert.equal(ui.category(0).get('input').focused, true);
     assert.equal(ui.get('#quereePersonalStatus').textContent, '');
 
@@ -307,14 +307,14 @@ test('personal editor loads the shared starter without writes; edits, toggles an
     ui.get('#quereeCategoryEntries').value = ' Reddit.com/*\r\n\nhttps://Example.org/page#:~:text=part\nhttps://example.org/page\n';
     assert.equal(ui.self.hasUnsavedData(), true);
     await ui.fire('#quereePersonalEditor', 'submit');
-    const expected = [{ name: 'Forums', enabled: false, entries: ['reddit.com/*', 'https://example.org/page'] }];
+    const expected = [{ name: 'Forums', enabled: true, entries: ['reddit.com/*', 'https://example.org/page'] }];
     assert.deepEqual(ui.details.quereePersonalCategories, expected);
     assert.equal(ui.get('#quereePersonalEditor').hidden, true);
     assert.equal(ui.get('#quereePersonalStatus').textContent, 'Personal categories saved.');
     assert.equal(ui.self.hasUnsavedData(), false);
     const reopened = await dashboard({ quereePersonalCategories: ui.details.quereePersonalCategories });
     assert.equal(reopened.category(0).get('.queree-category-name').textContent, 'Forums');
-    assert.equal(reopened.category(0).get('input').checked, false);
+    assert.equal(reopened.category(0).get('input').checked, true);
 
     await ui.fire('#quereeAddCategory');
     ui.get('#quereeCategoryName').value = '<Local notes>';
@@ -352,10 +352,10 @@ test('cancel discards only the editor draft and leaves personal and builtin sett
     assert.equal(ui.messages.some(message => message.what === 'setPersonalCategories'), false);
     await ui.fire('#quereeCancelCategory');
     const checkbox = ui.category(0).get('input');
-    checkbox.checked = false;
+    checkbox.checked = true;
     await ui.fire(checkbox, 'change');
     assert.equal(ui.get('#quereePersonalStatus').textContent, '');
-    assert.deepEqual(ui.details.quereePersonalCategories, [{ ...defaultPersonalCategories[0], enabled: false }],
+    assert.deepEqual(ui.details.quereePersonalCategories, [{ ...defaultPersonalCategories[0], enabled: true }],
         'Toggling after Cancel saves only the checkbox, never the canceled draft');
 });
 
@@ -392,9 +392,9 @@ test('privileged validation errors restore toggles and preserve editable drafts 
     options.reply = (channel, message, reply) => message.what === 'setPersonalCategories'
         ? { error: 'Page already in Another category.' } : reply();
     const checkbox = ui.category(0).get('input');
-    checkbox.checked = false;
+    checkbox.checked = true;
     await ui.fire(checkbox, 'change');
-    assert.equal(checkbox.checked, true);
+    assert.equal(checkbox.checked, false);
     assert.equal(ui.get('#quereePersonalControls').disabled, false);
     assert.equal(ui.get('#quereePersonalStatus').textContent, 'Page already in Another category.');
     await ui.fire('#quereeAddCategory');

@@ -25,10 +25,10 @@ for ( const url of ['https://notexample.org/', 'https://example.org.evil.test/',
 }
 assert.equal(matchPersonalCategory('https://elsewhere.test/page#:~:text=highlight', groups).name, 'Favorites');
 assert.equal(matchPersonalCategory('https://other.test/secret', groups).enabled, false);
-assert.equal(matchPersonalCategory('https://quora.com/question', defaultPersonalCategories).enabled, true);
+assert.equal(matchPersonalCategory('https://quora.com/question', defaultPersonalCategories).enabled, false);
 for ( const host of [ 'instagram.com', 'www.instagram.com', 'tiktok.com', 'vm.tiktok.com',
     'threads.com', 'www.threads.com', 'threads.net', 'www.threads.net' ] ) {
-    assert.equal(matchPersonalCategory(`https://${host}/post`, defaultPersonalCategories).enabled, true);
+    assert.equal(matchPersonalCategory(`https://${host}/post`, defaultPersonalCategories).enabled, false);
     assert.equal(matchPersonalCategory(`https://${host}.example.org/post`, defaultPersonalCategories), undefined);
 }
 for ( const url of [ 'https://user@example.org/', 'https://:pass@example.org/',

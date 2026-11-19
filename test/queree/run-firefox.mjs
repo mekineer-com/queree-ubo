@@ -24,7 +24,7 @@ import { tmpdir } from 'node:os';
 
 const root = resolve(import.meta.dirname, '../..');
 const socialFixtureCategories = defaultPersonalCategories.map(category => ({
-    ...category, entries: [ ...category.entries, 'community.localhost/*' ],
+    ...category, enabled: true, entries: [ ...category.entries, 'community.localhost/*' ],
 }));
 const sourceXPI = resolve(root, process.env.QUEREE_TEST_XPI || 'dist/build/uBlock0.firefox.xpi');
 const geckodriver = process.env.GECKODRIVER || 'geckodriver';
@@ -2881,14 +2881,14 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         settings: { quereePersonalCategories: socialFixtureCategories },
     });
     await navigate(endpoint, session, `${origin}/search-community`);
-    const communityDefault = await waitForResults(endpoint, session);
+    const communityEnabled = await waitForResults(endpoint, session);
     if (
-        communityDefault.communityPlainHidden !== false ||
-        communityDefault.communityAdHidden !== false ||
-        communityDefault.status !== '0 excluded, 0 unresolved' ||
-        communityDefault.unresolved !== 0
+        communityEnabled.communityPlainHidden !== false ||
+        communityEnabled.communityAdHidden !== false ||
+        communityEnabled.status !== '0 excluded, 0 unresolved' ||
+        communityEnabled.unresolved !== 0
     ) {
-        throw new Error(`Social starter visibility failed: ${JSON.stringify(communityDefault)}`);
+        throw new Error(`Checked Social starter visibility failed: ${JSON.stringify(communityEnabled)}`);
     }
     await configureAside(endpoint, session, extensionURL, {
         settings: { quereePersonalCategories: socialFixtureCategories.map(category => ({ ...category, enabled: false })) },
@@ -2956,7 +2956,7 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         navigation,
         waf,
         readiness,
-        communityDefault,
+        communityEnabled,
         communityDisabled,
         communityRemoved,
         inspectionCleanup: inspectionState,
