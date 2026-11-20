@@ -1256,7 +1256,9 @@
         }
         // Keep status in the title's orientation when result wrappers are transformed.
         const existing = item.heading.querySelector('.queree-unresolved, .queree-characteristic');
-        const missingChecks = verdict === 'exclude' && needsCharacteristicMeasurement(decision);
+        const missingChecks = (verdict === 'exclude' ||
+            decision?.inspection_error?.kind === 'tracking_profile_unavailable') &&
+            needsCharacteristicMeasurement(decision);
         const incomplete = verdict === 'unresolved' || missingChecks;
         const observedExclusion = excluded === false && (verdict === 'exclude' ||
             (verdict === 'uninspected' && decision.reasons?.some(reason => reason.kind === 'search_advertising') === true));
@@ -1282,10 +1284,10 @@
         label.title = [ failure?.detail || reason?.detail,
             failure?.retry_after ? `Retry-After: ${failure.retry_after}` : '',
         ].filter(Boolean).join('; ');
-        const text = missingChecks
+        const text = missingChecks && verdict === 'exclude'
             ? `${exclusionLabel(decision, false, item, true)}; remaining checks ${decision.cached ? 'pending' : 'incomplete'}`
-            : observedExclusion ? exclusionLabel(decision, false, item, true)
-                : verdict === 'unresolved' && reason !== undefined ? unresolvedLabel(reason)
+            : missingChecks || (verdict === 'unresolved' && reason !== undefined) ? unresolvedLabel(failure)
+                : observedExclusion ? exclusionLabel(decision, false, item, true)
                     : characteristicMismatch ? exclusionLabel(decision, true, item)
                         : unresolvedLabel(reason);
         if ( label.textContent !== text ) { label.textContent = text; }
@@ -1325,9 +1327,12 @@
             excludedBySettings(decision) ||
             (excludeShoppingSignals && decision.shopping_signals === true) ||
             (requireSingleDomain && decision.single_domain === false) ) { return false; }
-        return (decision.verdict === 'exclude' && (
-            (decision.checks_complete !== true && (excludeAdvertisingSignals || excludeCrossSiteTracking)) ||
-            (excludeShoppingSignals && typeof decision.shopping_signals !== 'boolean'))) ||
+        const missingTracking = decision.inspection_error?.kind === 'tracking_profile_unavailable';
+        return (missingTracking && excludeCrossSiteTracking) ||
+            (decision.verdict === 'exclude' && (
+                (missingTracking === false && decision.checks_complete !== true &&
+                    (excludeAdvertisingSignals || excludeCrossSiteTracking)) ||
+                (excludeShoppingSignals && typeof decision.shopping_signals !== 'boolean'))) ||
             (requireSingleDomain && typeof decision.single_domain !== 'boolean');
     }
 

@@ -3,8 +3,8 @@ import { FilteringContext } from '../../src/js/filtering-context.js';
 import assert from 'node:assert/strict';
 import { communityDomainFromHostname } from '../../src/js/queree/community-domains.js';
 import { domainToASCII } from 'node:url';
-import { needsCharacteristicChecks } from '../../src/js/queree/decision-cache.js';
-import { personalDisplayRecord } from '../../src/js/queree/personal-categories.js';
+import { needsCharacteristicChecks, withoutTextDirective } from '../../src/js/queree/decision-cache.js';
+import { matchPersonalCategory, personalDisplayRecord } from '../../src/js/queree/personal-categories.js';
 import publicSuffixList from '../../src/lib/publicsuffixlist/publicsuffixlist.js';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
@@ -110,7 +110,8 @@ function harness(options = {}) {
         '({ net, inspectionRequestFinished });',
     ].join('\n').replace(/^export /gm, ''), {
         FilteringContext, URL, Promise, domainFromHostname, hostnameFromURI,
-        needsCharacteristicChecks, personalDisplayRecord, settings: () => ({ personalCategories: [] }),
+        needsCharacteristicChecks, matchPersonalCategory, personalDisplayRecord, withoutTextDirective,
+        settings: () => ({ personalCategories: [] }),
         hostnameFromNetworkURL, originFromURI, communityDomainFromHostname,
         Date: class extends Date { static now() { return ++now; } },
         vAPI: api, µBlock: ub, µb: ub, inspectionTabs, inspectionPopups: new Set(),

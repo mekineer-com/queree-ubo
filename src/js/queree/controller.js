@@ -387,7 +387,7 @@ function cachedRecord(item, observation) {
         schema: 1,
         id: item.id,
         url: item.url,
-        original_url: item.url,
+        original_url: item.original_url || item.url,
         ...observation,
         reasons: observation.reasons || [],
         cached: true,
@@ -399,7 +399,8 @@ async function candidateRecord(job, navigationId, url) {
     const recovery = job.recovery;
     let document;
     let documentError;
-    const capture = job.captureDocument === true && !job.exclusionReasons?.length &&
+    const capture = job.captureDocument === true && job.trackingFailure === undefined &&
+        !job.exclusionReasons?.length &&
         job.sourceCategories?.includes('commercial_corporate') !== true;
     if ( capture && job.localConnection ) {
         documentError = 'Local-network page not captured';
@@ -445,7 +446,10 @@ async function candidateRecord(job, navigationId, url) {
         return record(job, 'unresolved', [ { kind: 'stale_observation' } ]);
     }
     const result = record(job, job.exclusionReasons?.length ? 'exclude' : 'candidate');
-    result.checks_complete = true;
+    result.checks_complete = job.trackingFailure === undefined;
+    if ( job.trackingFailure !== undefined ) {
+        result.inspection_error = { kind: 'tracking_profile_unavailable', detail: job.trackingFailure };
+    }
     result.shopping_signals = job.shoppingSignals === true;
     result.url = result.final_url = withoutTextDirective(tab.url);
     const hostname = new URL(tab.url).hostname;
@@ -840,6 +844,8 @@ async function completed(job, navigationId) {
         return;
     }
     const url = withoutTextDirective(tab.url);
+    // A tab snapshot can see a new fragment before its navigation notification.
+    if ( job.observedURL !== undefined && url !== job.observedURL && finishPersonalHide(job, url) ) { return; }
     if ( challengeTitle.test(tab.title || '') || challengeURL.test(url) ) {
         recoverBeforeFailure(job, { kind: 'challenge_page' });
         scheduleCompletion(job);
@@ -1106,6 +1112,7 @@ function enqueue(sourceTabId, sourceWindowId, item, batchJobs, sharedLookup) {
         sourceControls: item.sourceControls,
         cleanHistory: settings().cleanHistory,
         captureDocument: item.captureDocument === true,
+        trackingFailure: item.trackingFailure,
         exclusionReasons: item.exclusionReasons,
         contributionEpoch: item.contributionEpoch,
         sharedCompatibility: item.sharedCompatibility,
@@ -1412,14 +1419,15 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         if ( canInspectOrLookup === false ) {
             return { decision: unavailable(entry.item, 'private_tab_needed') };
         }
+        // A missing fresh-check profile does not invalidate saved evidence.
         if ( malwareFailure !== undefined ) {
-            return { decision: unavailable(entry.item, 'malware_profile_unavailable', malwareFailure) };
+            return { ...entry, malwareFailure };
         }
         try {
             const decision = entry.item.exclusionReasons?.length ? undefined : malwareDecision(entry.item);
             return decision === undefined ? entry : { decision };
         } catch (reason) {
-            return { decision: unavailable(entry.item, 'malware_profile_unavailable', String(reason)) };
+            return { ...entry, malwareFailure: String(reason) };
         }
     });
     const shared = lookupSharedObservations(
@@ -1446,9 +1454,15 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         return { ...observation, server_sourced: local === false, cached: true };
     };
     let adFailure;
-    if ( prepared.some(entry => entry.item !== undefined) ) {
+    let trackingFailure;
+    if ( prepared.some(entry => entry.item !== undefined && entry.malwareFailure === undefined) ) {
         try {
-            await prepareProfile(Promise.all([ loadEngine(), loadTrackingEngine() ]), profileDeadline);
+            await Promise.all([
+                prepareProfile(loadEngine(), profileDeadline),
+                prepareProfile(loadTrackingEngine(), profileDeadline).catch(reason => {
+                    trackingFailure = String(reason);
+                }),
+            ]);
         } catch (reason) {
             adFailure = String(reason);
         }
@@ -1496,13 +1510,17 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             return entry.decision;
         }
         const item = entry.item;
-        if ( adFailure !== undefined ) {
+        if ( entry.malwareFailure !== undefined || adFailure !== undefined ||
+            (trackingFailure !== undefined && settings().excludeCrossSiteTracking !== false) ) {
             const byURL = await shared;
-            const observation = await sharedObservation(item.url, byURL.get(normalizeShareableURL(item.url)));
+            const observation = item.exclusionReasons?.length ? undefined
+                : await sharedObservation(item.url, byURL.get(normalizeShareableURL(item.url)));
             const malware = sessionMalwareDecision(item.url);
             if ( malware !== undefined ) { return cachedRecord(item, malware); }
             if ( observation !== undefined ) { return cachedRecord(item, observation); }
-            return unavailable(item, 'profile_unavailable', adFailure);
+            return entry.malwareFailure === undefined
+                ? unavailable(item, 'profile_unavailable', adFailure ?? trackingFailure)
+                : unavailable(item, 'malware_profile_unavailable', entry.malwareFailure);
         }
         const epoch = normalizeShareableURL(item.url) === undefined
             ? undefined
@@ -1511,6 +1529,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             ...item,
             sourcePageURL: source.pageURL,
             captureDocument: epoch !== undefined,
+            trackingFailure,
             contributionEpoch: epoch,
             sourceControls: currentSettings.sourceControls,
         }, batchJobs, shared);
@@ -1529,10 +1548,13 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         if ( staleReason !== undefined && result.verdict !== 'unresolved' ) {
             result = unavailable(result, staleReason);
         }
-        if ( staleReason === undefined && prepared[index].item !== undefined ) {
+        if ( staleReason === undefined && prepared[index].item !== undefined &&
+            prepared[index].malwareFailure === undefined ) {
             result = recheckMalwareResult(result);
         }
-        const knownMalware = staleReason === undefined ? sessionMalwareDecision(result.url) : undefined;
+        const personalHide = result.reasons?.some(reason => reason.kind === 'personal_category') === true;
+        const knownMalware = staleReason === undefined && personalHide === false
+            ? sessionMalwareDecision(result.url) : undefined;
         if ( knownMalware !== undefined && result.reasons?.some(reason => reason.kind === 'malware') !== true ) {
             result = cachedRecord(result, knownMalware);
         }
@@ -1548,8 +1570,10 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         delete visible.document;
         delete visible.document_error;
         delete visible.contribution_epoch;
-        const reusable = staleReason === undefined && visible.domain_only !== true &&
-            (visible.verdict === 'candidate' || visible.verdict === 'exclude') &&
+        // Genuine exclusions are evidence even when a clean check was impossible.
+        const reusable = staleReason === undefined && personalHide === false && visible.domain_only !== true &&
+            ((visible.verdict === 'candidate' && visible.inspection_error === undefined) ||
+                visible.verdict === 'exclude') &&
             (prepared[index].item !== undefined || prepared[index].cacheDecision === true) &&
             visible.reasons?.some(reason => reason.kind === 'malware') !== true;
         // Loaded rules stay fixed for the batch. Publish each checked completion
@@ -1593,7 +1617,11 @@ async function savedDecision(item, currentSettings, cacheFingerprint) {
         (observation?.verdict === 'candidate' && typeof observation.shopping_signals === 'boolean')) &&
         needsCharacteristicChecks({ ...observation, personal_category: personal }, currentSettings) === false ) {
         if ( personal === undefined ) {
-            await loadDomainIndex();
+            try {
+                await loadDomainIndex();
+            } catch (reason) {
+                return record(item, 'unresolved', [ { kind: 'profile_unavailable', detail: String(reason) } ]);
+            }
             const source = sourceDecision(item.url, currentSettings.sourceControls);
             if ( source?.verdict !== undefined ) {
                 return cachedRecord(item, {
@@ -1633,8 +1661,8 @@ async function classifyItem(rawItem, sharedCompatibility, currentSettings) {
         return { decision: record(categorizedItem, 'exclude', reasons),
             cacheDecision: intrinsicReasons.length !== 0 };
     }
-    if ( source?.verdict !== undefined &&
-        matchPersonalCategory(item.url, currentSettings.personalCategories)?.enabled !== true ) {
+    const personalShow = matchPersonalCategory(item.url, currentSettings.personalCategories)?.enabled === true;
+    if ( source?.verdict !== undefined && personalShow === false ) {
         return { decision: record(categorizedItem, source.verdict, source.reasons) };
     }
     const reasons = deterministicExclusionReasons(item.url);
@@ -1645,6 +1673,9 @@ async function classifyItem(rawItem, sharedCompatibility, currentSettings) {
             return { decision, cacheDecision: true };
         }
         categorizedItem.exclusionReasons = reasons;
+    }
+    if ( personalShow && source?.categories.includes('commercial_corporate') ) {
+        return { decision: record(categorizedItem, 'uninspected', source.reasons) };
     }
     return { item: categorizedItem };
 }
@@ -1718,9 +1749,9 @@ export async function filterInspectionPopup(sourceTabId, tabId, url, sourceFrame
             finish(job, exclusionRecord(job, [ malwareReason(url, malware, 'popup') ]));
             return true;
         }
-        const tracking = matchTrackingRequest(details);
+        const tracking = job.trackingFailure === undefined ? matchTrackingRequest(details) : undefined;
         const match = policyCommand({ what: 'matchRequest', details });
-        if ( tracking.result === 1 ) {
+        if ( tracking?.result === 1 ) {
             const reasons = [ trackingReason(details, tracking) ];
             if ( match.result === 1 ) { reasons.push(advertisingReason(details, match)); }
             observeExclusion(job, reasons);
@@ -1883,13 +1914,6 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
         } catch {
         }
     }
-    if ( replay === false && fctxt.isRootDocument() &&
-        communityDomainFromHostname(new URL(fctxt.url).hostname) !== undefined ) {
-        finish(job, { ...record(job, 'uninspected', [ {
-            kind: 'source_category', category: 'community_contribution',
-        } ]), url: fctxt.url, final_url: fctxt.url });
-        return { cancel: true };
-    }
     if ( replay === false && fctxt.isRootDocument() && finishKnownDestination(job, fctxt.url) ) {
         return { cancel: true };
     }
@@ -1915,7 +1939,7 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
     let tracking;
     try {
         const request = { ...contextDetails(fctxt), url: replay ? details.url : fctxt.url };
-        tracking = matchTrackingRequest(request);
+        if ( job.trackingFailure === undefined ) { tracking = matchTrackingRequest(request); }
         match = policyCommand({
             what: 'matchRequest',
             details: request,
@@ -1928,7 +1952,7 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
         } ]));
         return { cancel: true };
     }
-    if ( tracking.result === 1 ) {
+    if ( tracking?.result === 1 ) {
         if ( current ) {
             const url = replay ? details.url : fctxt.url;
             const reasons = [ trackingReason(fctxt, tracking, url) ];
@@ -2079,7 +2103,17 @@ function resetDestination(job, url) {
     resetScroll(job);
 }
 
+function finishPersonalHide(job, url) {
+    const personal = matchPersonalCategory(url, settings().personalCategories);
+    if ( personal?.enabled !== false ) { return false; }
+    url = withoutTextDirective(url);
+    finish(job, { ...record(job, 'exclude'), url, final_url: url,
+        reasons: [ { kind: 'personal_category', category: personal.name } ] });
+    return true;
+}
+
 function finishKnownDestination(job, url) {
+    if ( finishPersonalHide(job, url) ) { return true; }
     if ( firefoxRestrictedHosts.has(new URL(url).hostname) ) {
         finish(job, { ...record(job, 'unresolved', [ { kind: 'firefox_restricted' } ]),
             url, final_url: url });
@@ -2091,13 +2125,17 @@ function finishKnownDestination(job, url) {
         finish(job, { ...record(job, 'uninspected', source.reasons), url, final_url: url });
         return true;
     }
+    const personalShow = matchPersonalCategory(job.url, settings().personalCategories)?.enabled === true;
     const adultReasons = safetyExclusionReasons(url);
     const reasons = adultReasons.length !== 0 ? adultReasons
-        : source?.verdict !== undefined &&
-            matchPersonalCategory(job.url, settings().personalCategories)?.enabled !== true ? source.reasons
+        : source?.verdict !== undefined && personalShow === false ? source.reasons
             : deterministicExclusionReasons(url);
-    if ( reasons.length === 0 ) { return false; }
-    return observeExclusion(job, reasons);
+    if ( reasons.length !== 0 ) { return observeExclusion(job, reasons); }
+    if ( personalShow && job.sourceCategories.includes('commercial_corporate') ) {
+        finish(job, { ...record(job, 'uninspected', source.reasons), url, final_url: url });
+        return true;
+    }
+    return false;
 }
 
 function requestFromDestination(job, fctxt, details) {
@@ -2132,6 +2170,9 @@ export function inspectionRequestFinished(details) {
     job.requestAliases?.delete(details.requestId);
     if ( details.type === 'main_frame' && details.redirectUrl ) {
         trackInspectionRedirect(details.tabId, details.redirectUrl);
+        // The redirect target can include a fragment absent from the next request URL.
+        if ( job.finished === false && details.requestId === job.rootRequestId &&
+            finishPersonalHide(job, details.redirectUrl) ) { return; }
     }
     // A failed background request isn't proof the page is incomplete.
     if ( details.type === 'main_frame' && (details.error || details.statusCode >= 400) ) {
@@ -2305,6 +2346,7 @@ async function updateInspectionRoute(job, url) {
     job.settleTimer = undefined;
     if ( pending === false && observedURL.split('#', 1)[0] === previousURL.split('#', 1)[0] &&
         new URL(observedURL).hash !== '' ) {
+        if ( finishPersonalHide(job, observedURL) ) { return; }
         let section;
         try {
             [ section ] = await browser.tabs.executeScript(job.tabId, {

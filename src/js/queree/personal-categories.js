@@ -85,6 +85,9 @@ export function matchPersonalCategory(rawURL, categories) {
 }
 
 export function personalDisplayRecord(result, categories) {
-    const match = matchPersonalCategory(result.original_url || result.url, categories);
+    const hide = result.reasons?.find(reason => reason.kind === 'personal_category');
+    const match = hide === undefined
+        ? matchPersonalCategory(result.original_url || result.url, categories)
+        : { name: hide.category, enabled: false };
     return { ...result, personal_category: match && { name: match.name, enabled: match.enabled } };
 }

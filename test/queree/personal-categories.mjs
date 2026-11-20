@@ -68,6 +68,10 @@ assert.deepEqual(display.personal_category, { name: 'Favorites', enabled: true }
 assert.equal(observation.personal_category, undefined, 'Do not mutate shared observations');
 assert.equal(personalDisplayRecord({ ...observation, original_url: 'https://other.test/secret' }, groups)
     .personal_category.enabled, false, 'Display overrides belong to the search-result address');
+const localHide = { kind: 'personal_category', category: 'Hidden' };
+assert.deepEqual(personalDisplayRecord({ ...observation, original_url: observation.url,
+    final_url: 'https://other.test/secret', reasons: [ localHide ] }, groups).personal_category,
+{ name: 'Hidden', enabled: false }, 'A destination Hide overrides the original Show');
 
 // Exercise the actual privileged save boundary, not just the editor's validation.
 const source = readFileSync(new URL('../../src/js/queree/messaging.js', import.meta.url), 'utf8');

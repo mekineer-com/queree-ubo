@@ -2069,6 +2069,36 @@ for ( const completion of [ 'advertising', 'clear', 'failed' ] ) {
     assert.equal(f.replies.length, 1, 'Settled or failed fresh work is not retried in a loop');
 }
 console.log('Passed: characteristic toggles remeasure partial exclusions, enforce remaining Advertising and distinguish failed checks');
+{
+    const f = resultPresentationFixture({ names: [ 'tracking-unavailable', 'detected-ad' ] });
+    const [ clear, ad ] = f.items;
+    f.context.excludeCrossSiteTracking = false;
+    f.context.recorded.set(clear.url, {
+        verdict: 'candidate', checks_complete: false, shopping_signals: false,
+        inspection_error: { kind: 'tracking_profile_unavailable', detail: 'TrackerDB unavailable' },
+    });
+    f.context.recorded.set(ad.url, {
+        verdict: 'exclude', checks_complete: false, reasons: [ { kind: 'advertising' } ],
+    });
+    await f.refreshCharacteristic(false);
+    assert.equal(clear.heading.querySelector(statusSelector), null, 'Tracking off allows the display check to finish');
+    assert.equal(f.context.selectorReasons.get('#detected-ad'), 'Advertising');
+    await f.scan();
+    assert.equal(f.replies.length, 0);
+    f.onMessage({ what: 'quereeSettingsChanged', enabled: true,
+        excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true });
+    await f.context.stylesheetOperation;
+    assert.equal(clear.heading.querySelector(statusSelector).className, 'queree-unresolved');
+    assert.equal(f.context.selectorReasons.get('#detected-ad'), 'Advertising');
+    const pending = f.scan();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.replies.length, 1);
+    assert.deepEqual(Array.from(f.replies[0].request.items, item => item.id), [ clear.id ],
+        'Turning Tracking back on rechecks only the result missing tracking evidence');
+    f.replies[0].resolve([ { id: clear.id, verdict: 'exclude', reasons: [ { kind: 'cross_site_tracking' } ] } ]);
+    await pending;
+    assert.equal(f.context.selectorReasons.get('#tracking-unavailable'), 'Cross-site tracking');
+}
 for ( const cached of [ false, true ] ) {
     const f = resultPresentationFixture({ names: [ 'late-tracking' ] });
     const item = f.items[0];
@@ -3071,6 +3101,7 @@ function recoveryFixture(targetURL = url, realScroll = false) {
         commerce: async () => undefined,
         reload: async () => {},
         safety: () => [],
+        source: () => undefined,
         record: (_job, verdict, reasons = []) => ({ verdict, reasons: [ ...(_job.exclusionReasons || []), ...reasons ] }),
         scripts: [], scrolls: 0, reloads: [], cleanups: 0, detachments: 0, advertising: false,
         tracking: false, settings: {},
@@ -3153,14 +3184,14 @@ function recoveryFixture(targetURL = url, realScroll = false) {
             finalizeJobResources: async () => { state.cleanups += 1; return true; },
             dispatchPaused: false, dispatch: () => {},
             sourceDecision: rawURL => communityDomainFromHostname(new URL(rawURL).hostname)
-                ? { categories: [ 'community_contribution' ] } : undefined,
+                ? { categories: [ 'community_contribution' ] } : state.source(rawURL),
             deterministicExclusionReasons: listedPromotionalURLReasons,
             listedSourceDomainReasons: () => [], shoppingDomainLists: [],
             contextDetails: () => ({}),
             policyCommand: () => ({ result: state.advertising ? 1 : 0 }),
             advertisingReason: fctxt => ({ kind: 'advertising', request_type: fctxt.type }),
             trackingReason: fctxt => ({ kind: 'cross_site_tracking', request_type: fctxt.type }),
-            observeHistoryCommit: () => {}, updateSourceLocation: () => {},
+            observeHistoryCommit: () => {}, updateSourceLocation: () => {}, trackInspectionRedirect: () => {},
             commerceDecision: (...args) => state.commerce(...args),
             advanceScroll: async job => {
                 state.scrolls += 1;
@@ -3179,6 +3210,58 @@ function recoveryFixture(targetURL = url, realScroll = false) {
     };
     return { clock, results, handlers, state, job: target, hooks, request, fail };
 }
+
+for ( const [ event, destination ] of [
+    [ 'request', 'https://hidden.example/article' ],
+    [ 'request', 'https://www.reddit.com/article' ],
+    [ 'redirect', url + '#private' ],
+    [ 'committed', 'https://hidden.example/article' ],
+    [ 'updated', url + '#private' ],
+    [ 'history', 'https://example.net/private' ],
+    [ 'poll', url + '#private' ],
+    [ 'request', 'https://company.example/article' ],
+] ) {
+    const h = recoveryFixture();
+    const corporate = destination === 'https://company.example/article';
+    const category = corporate ? 'commercial_corporate' : 'Private';
+    const kind = corporate ? 'source_category' : 'personal_category';
+    const rules = validatePersonalCategories([
+        { name: 'My pages', enabled: true, entries: [ url ] },
+        { name: 'Private', enabled: false, entries: corporate ? [] : [ destination ] },
+    ]);
+    h.state.settings.personalCategories = rules;
+    h.state.record = (job, verdict, reasons = []) => ({ original_url: job.url, verdict,
+        reasons: [ ...(job.exclusionReasons || []), ...reasons ] });
+    h.state.sectionCheck = () => assert.fail('Do not probe a hidden fragment as a section jump');
+    h.state.source = () => corporate ? { verdict: 'exclude', categories: [ category ],
+        reasons: [ { kind, category } ] } : undefined;
+    h.job.observedURL = url;
+    if ( event === 'request' ) {
+        assert.equal(h.hooks.filterInspectionRequest({ ...h.request('main_frame'), url: destination },
+            { requestId: 'root' }).cancel, true);
+    } else if ( event === 'redirect' ) {
+        h.hooks.filterInspectionRequest(h.request('main_frame'), { requestId: 'root' });
+        h.fail({ requestId: 'root', statusCode: 302, redirectUrl: destination });
+    } else if ( event === 'updated' ) {
+        await h.handlers.updated(1, { url: destination });
+    } else if ( event === 'poll' ) {
+        h.state.tab.url = destination;
+        await h.hooks.completed(h.job, h.job.navigationId);
+    } else {
+        await h.handlers[event]({ tabId: 1, frameId: 1, url: destination });
+        assert.equal(h.results.length, 0, 'A subframe navigation must not hide the result');
+        await h.handlers[event]({ tabId: 1, frameId: 0, url: destination });
+    }
+    const [ result ] = h.results;
+    assert.equal(result.verdict, corporate ? 'uninspected' : 'exclude', event);
+    assert.equal(result.original_url, url, event);
+    assert.equal(result.final_url, destination, event);
+    assert.deepEqual(Array.from(result.reasons, reason => ({ ...reason })), [ { kind, category } ], event);
+    assert.deepEqual(personalDisplayRecord(result, rules).personal_category,
+        corporate ? { name: 'My pages', enabled: true } : { name: 'Private', enabled: false }, event);
+    assert.deepEqual(h.state.scripts, []);
+}
+console.log('Passed: personal Hide stops top-frame destinations; personal Show skips known corporate destinations');
 
 {
     const h = recoveryFixture();
@@ -4286,6 +4369,8 @@ vm.runInNewContext(recoveryHelpersCode + destinationHelpersCode + controller.sli
     browser,
     URL,
     firefoxRestrictedHosts,
+    matchPersonalCategory,
+    settings: () => ({ personalCategories: [] }),
     safetyExclusionReasons: () => [],
     sourceDecision: () => undefined, deterministicExclusionReasons: () => [],
     inspectionTabs: new Map([[1, job]]),
@@ -5177,7 +5262,7 @@ const redirectHooks = vm.runInNewContext(
         controller.indexOf('function cancelJobs(')).replace(/^export /gm, '') +
     ';({ filterInspectionRequest, filterInspectionHeaders, scheduleCompletion, inspectionRequestFinished })', {
         inspectionTabs: redirectTabs, inspectionPopups: new Set(),
-        Date, URL, communityDomainFromHostname, firefoxRestrictedHosts,
+        Date, URL, communityDomainFromHostname, firefoxRestrictedHosts, withoutTextDirective,
         matchPersonalCategory, personalDisplayRecord, needsCharacteristicChecks,
         settings: () => ({ personalCategories: [] }), inspectionPollInterval: 3000,
         matchMalwareRequest: () => ({ result: 0 }),
@@ -5196,7 +5281,8 @@ const redirectHooks = vm.runInNewContext(
         } ] },
         sharedCompatibility: { adult_domain: `sha256:${'b'.repeat(64)}` },
         sourceDecision: rawURL => communityDomainFromHostname(new URL(rawURL).hostname)
-            ? { categories: [ 'community_contribution' ] }
+            ? { categories: [ 'community_contribution' ],
+                reasons: [ { kind: 'source_category', category: 'community_contribution' } ] }
             : redirectMode === 'category'
                 ? { verdict: 'exclude', reasons: [ { kind: 'source_category' } ] }
                 : undefined,
@@ -6141,7 +6227,7 @@ console.log('Passed: sponsored links exclude while ordinary Spotify and newslett
 }
 
 for ( const stalledEngine of [ 'advertising', 'tracking' ] ) {
-    let expire;
+    const timers = new Set();
     let finishLoad;
     let loadFinished = false;
     const sharedLoad = new Promise(resolve => { finishLoad = resolve; })
@@ -6153,13 +6239,14 @@ for ( const stalledEngine of [ 'advertising', 'tracking' ] ) {
         settings: () => ({ personalCategories: [], enabled: true, simultaneousInspections: 2, sourceControls: {} }),
         loadEngine: () => stalledEngine === 'advertising' ? sharedLoad : Promise.resolve(),
         loadTrackingEngine: () => stalledEngine === 'tracking' ? sharedLoad : Promise.resolve(),
-        setTimeout: callback => { expire = callback; return 1; },
+        setTimeout: callback => { timers.add(callback); return callback; },
+        clearTimeout: callback => timers.delete(callback),
     };
     const inspect = vm.runInNewContext(bundledControllerCode, context);
     const pending = inspect(1, [bundledItem], 'profile-deadline');
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(typeof expire, 'function');
-    expire();
+    assert.equal(timers.size, 1);
+    for ( const expire of timers ) { expire(); }
     const results = await pending;
     assert.equal(results[0].verdict, 'unresolved');
     assert.equal(results[0].reasons[0].kind, 'profile_unavailable');
