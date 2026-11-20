@@ -132,12 +132,6 @@ export async function getMobileInspectionState() {
     return mobileTabs.status();
 }
 
-export async function inspectionTabOwned(tabId) {
-    // Pool discovery and its startup top-up need loaded settings.
-    await µb.isReadyPromise;
-    return mobileTabs.owns(tabId);
-}
-
 export async function prepareMobileInspections(sourceId) {
     await µb.isReadyPromise;
     const tab = await browser.tabs.get(sourceId).catch(() => undefined);

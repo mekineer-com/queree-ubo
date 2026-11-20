@@ -13,7 +13,6 @@ import {
     getDecisionCacheState,
     getMobileInspectionState,
     inspectResults,
-    inspectionTabOwned,
     openInspectionTab,
     prepareMobileInspections,
     settingsSnapshot,
@@ -91,9 +90,6 @@ const onMessage = function(request, sender, callback) {
             }
         });
         return settingWrite;
-    case 'inspectionTabOwned':
-        if ( extensionPage === false ) { return vAPI.messaging.UNHANDLED; }
-        return inspectionTabOwned(sender.tabId).then(callback, ( ) => callback());
     case 'toggleKeepUnresolvedTabs':
         return toggleKeepUnresolvedTabs().then(callback);
     case 'openInspectionTab':
