@@ -680,6 +680,14 @@ for ( const outcome of [ 'stop', 'navigation', 'timeout', 'throw' ] ) {
         if ( outcome === 'timeout' || outcome === 'throw' ) {
             assert.equal(f.state.paginationButton.textContent, 'Next page unavailable. Retry');
         }
+        if ( outcome === 'timeout' ) {
+            f.state.paginationButton.click({ isTrusted: true });
+            assert.equal(f.state.paginationTarget, 10, 'Retry finishes the original ten');
+            assert.equal(f.calls.length, 2, 'Retry asks Bing for the next page again');
+            f.result('https://news.example/retried');
+            f.tick();
+            await settle();
+        }
     });
 }
 

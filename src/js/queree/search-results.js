@@ -593,7 +593,11 @@
                     paginationAuto = false;
                     paginationCancel?.();
                 } else {
-                    paginationTarget = resultCounts().retained + 10;
+                    if ( paginationButton.dataset.problem ) {
+                        delete paginationButton.dataset.problem;
+                    } else {
+                        paginationTarget = resultCounts().retained + 10;
+                    }
                     paginationAuto = true;
                     paginationComplete = false;
                     maybeLoadMore();
