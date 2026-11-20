@@ -201,7 +201,7 @@ const retainedTabs = createRetainedInspectionTabs({
     async canRestore() {
         await µb.isReadyPromise;
         const { os } = await browser.runtime.getPlatformInfo();
-        return os === 'android' && settings().enabled && µb.hiddenSettings.quereeKeepUnresolvedTabs === true;
+        return os === 'android' && µb.hiddenSettings.quereeKeepUnresolvedTabs === true;
     },
     adopt(record) {
         mobileTabs.adopt(record.tabId);
@@ -1662,10 +1662,12 @@ export async function takeRestoredInspectionDecisions(sourceTabId, sourceURL) {
     const decisions = [];
     for ( const [ tabId, record ] of restoredDecisions ) {
         if ( record.sourceTabId !== sourceTabId || record.sourcePageURL !== pageURL ) { continue; }
-        restoredDecisions.delete(tabId);
-        if ( inspectionTabs.get(tabId)?.kept !== true ) { continue; }
+        const job = inspectionTabs.get(tabId);
+        if ( job?.kept !== true ) { continue; }
         decisions.push({ url: record.url, verdict: 'unresolved', reasons: [ record.reason ],
-            inspection_tab_id: tabId, inspection_tab_generation: inspectionTabGeneration });
+            inspection_tab_id: tabId, inspection_tab_generation: inspectionTabGeneration,
+            recheck: job.restoredDecisionDelivered === true });
+        job.restoredDecisionDelivered = true;
     }
     return decisions;
 }
@@ -2455,13 +2457,8 @@ browser.storage.onChanged.addListener((changes, area) => {
         const enabled = changes.quereeEnabled !== undefined
             ? changes.quereeEnabled.newValue !== false
             : µb.userSettings.quereeEnabled === true;
-        if ( enabled === false ) { inspectionTabGeneration += 1; }
         notifyEnabledChanged(enabled);
         if ( enabled === false ) {
-            retainedTabs.clear();
-            for ( const job of inspectionTabs.values() ) {
-                if ( job.kept ) { releaseKeptInspection(job); }
-            }
             resetMalwareEngine();
             resetTrackingEngine();
             resetProfile('filtering_disabled');

@@ -544,27 +544,41 @@ console.log('Passed: unresolved tabs accumulate outside working capacity; real m
 
 {
     const queries = [], messages = [];
-    let changed;
+    let changed, storageChanged;
+    let cleared = 0;
     const kept = { kept: true };
     const state = {
-        µb: { hiddenSettings: { quereeKeepUnresolvedTabs: false } },
+        µb: { hiddenSettings: { quereeKeepUnresolvedTabs: true } },
         inspectionTabGeneration: 0, settingsRevision: 0, inspectionTabs: new Map([[10, kept]]),
         settings: () => ({ enabled: true }),
-        retainedTabs: { clear() {} },
+        retainedTabs: { clear() { cleared += 1; } },
         settingsSnapshot: () => ({ inspectionTabGeneration: state.inspectionTabGeneration, revision: state.settingsRevision }),
         releaseKeptInspection: job => { job.kept = false; },
-        browser: { tabs: { query: () => new Promise(resolve => queries.push(resolve)),
+        resetMalwareEngine() {}, resetTrackingEngine() {}, resetProfile() {},
+        browser: { storage: { onChanged: { addListener: listener => { storageChanged = listener; } } },
+            tabs: { query: () => new Promise(resolve => queries.push(resolve)),
             sendMessage: async (_id, message) => { messages.push(message); } } },
         onBroadcast: listener => { changed = listener; },
     };
     vm.runInNewContext(section('async function notifyEnabledChanged(', 'async function refreshProfile(') +
+        section('browser.storage.onChanged.addListener(', 'onBroadcast(message => {') +
         section('onBroadcast(message => {', 'const recoverInspectionTabs ='), state);
+    storageChanged({ quereeEnabled: { newValue: false } }, 'local');
+    queries.shift()([{id:1}]);
+    await settle();
+    assert.equal(kept.kept, true, 'Filtering off leaves retained evidence open');
+    assert.equal(cleared, 0, 'Filtering off preserves recovery metadata');
+    assert.equal(messages[0].enabled, false);
+    assert.equal(messages[0].inspectionTabGeneration, 0, 'Filtering off does not invalidate retained links');
+    messages.length = 0;
+    state.µb.hiddenSettings.quereeKeepUnresolvedTabs = false;
     changed({what:'hiddenSettingsChanged'});
     state.µb.hiddenSettings.quereeKeepUnresolvedTabs = true;
     changed({what:'hiddenSettingsChanged'});
     queries.forEach(resolve => resolve([{id:1}]));
     await settle();
     assert.equal(kept.kept, false);
+    assert.equal(cleared, 1, 'Debug off still clears recovery metadata');
     assert.equal(messages.length, 1, 'The earlier off notice can be coalesced');
     assert.equal(messages[0].inspectionTabGeneration, 1, 'The surviving on notice still invalidates old retained-tab links');
 }

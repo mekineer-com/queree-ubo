@@ -1349,12 +1349,10 @@ function resultPresentationFixture({
     f.context.enabled = false;
     f.context.keepUnresolvedTabs = true;
     let deliver;
-    let handoffs = 0;
     const requests = [];
     f.context.vAPI.messaging.send = (_channel, request) => {
         if ( request.what === 'takeRestoredInspectionDecisions' ) {
-            handoffs += 1;
-            return handoffs === 1 ? new Promise(resolve => { deliver = resolve; }) : Promise.resolve([]);
+            return new Promise(resolve => { deliver = resolve; });
         }
         requests.push(request);
         return Promise.resolve(request.items.map(item => ({ id: item.id, verdict: 'candidate' })));
@@ -1362,17 +1360,39 @@ function resultPresentationFixture({
     f.start();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(requests.length, 0, 'The first scan waits for update restoration');
-    deliver([{ url: f.items[0].url, verdict: 'unresolved', reasons: [{ kind: 'incomplete_load' }],
-        inspection_tab_id: 10, inspection_tab_generation: 0 }]);
+    const restored = { url: f.items[0].url, verdict: 'unresolved', reasons: [{ kind: 'incomplete_load' }],
+        inspection_tab_id: 10, inspection_tab_generation: 0 };
+    deliver([{ ...restored, recheck: false }]);
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(Array.from(requests[0].items, item => item.url), [ f.items[1].url ],
         'Rebuilding the label never reinspects retained evidence');
     assert.equal(f.context.recorded.get(f.items[0].url).inspection_tab_id, 10);
-    f.stop();
-    f.start();
+
+    const reload = resultPresentationFixture({ names: [ 'retained' ] });
+    reload.context.enabled = false;
+    reload.context.keepUnresolvedTabs = true;
+    const send = reload.context.vAPI.messaging.send;
+    reload.context.vAPI.messaging.send = (channel, request) =>
+        request.what === 'takeRestoredInspectionDecisions'
+            ? Promise.resolve([{ ...restored, recheck: true }])
+            : send(channel, request);
+    reload.start();
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(Array.from(requests[1].items, item => item.url), f.items.map(item => item.url),
-        'A later refresh or restart of the search inspects the result normally');
+    const [ item ] = reload.items;
+    const label = item.heading.querySelector(statusSelector);
+    assert.equal(label.role, 'button', 'The retained link is clickable while the fresh check runs');
+    assert.equal(label.dataset.inspectionTabId, '10');
+    assert.equal(reload.replies.length, 1);
+    assert.equal(reload.replies[0].request.items[0].url, restored.url);
+    reload.context.processed = new WeakMap();
+    await reload.scan();
+    assert.equal(reload.replies.length, 1, 'A rescan does not duplicate the in-flight check');
+    reload.replies[0].resolve([{ id: item.id, verdict: 'candidate' }]);
+    await new Promise(resolve => setImmediate(resolve));
+    await reload.scan();
+    assert.equal(reload.context.recorded.get(item.url).verdict, 'candidate');
+    assert.equal(item.heading.querySelector(statusSelector), null, 'The fresh verdict replaces the old link');
+    assert.equal(reload.replies.length, 1, 'A settled recheck is not repeated on this page');
 }
 for ( const engine of [ 'Google', 'Bing' ] ) {
     const f = resultPresentationFixture({ names: [ 'first', 'waiting' ] });

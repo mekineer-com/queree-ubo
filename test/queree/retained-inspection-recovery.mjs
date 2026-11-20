@@ -171,16 +171,23 @@ for ( const eventName of [ 'closed', 'takeover' ] ) {
     sourceURL = 'https://www.google.com/search?q=other';
     assert.equal((await api.takeRestoredInspectionDecisions(1, sourceURL)).length, 0);
     assert.equal(await api.openInspectionTab(1, 2), false);
-    assert.equal(decisions.size, 1, 'A different search does not destroy evidence ownership or its pending handoff');
+    assert.equal(decisions.size, 1, 'A different search does not destroy the restored link');
     sourceURL = page;
     const delivered = await api.takeRestoredInspectionDecisions(1, page);
     assert.equal(delivered.length, 1);
     assert.equal(delivered[0].inspection_tab_id, 2);
     assert.equal(delivered[0].reasons[0].retry_after, '120');
-    assert.equal((await api.takeRestoredInspectionDecisions(1, page)).length, 0,
-        'A later page refresh is a fresh inspection, not an unresolved cache hit');
+    assert.equal(delivered[0].recheck, false, 'The first handoff does not request a fresh check');
+    for ( let reload = 0; reload < 2; reload++ ) {
+        const [ restored ] = await api.takeRestoredInspectionDecisions(1, page);
+        assert.deepEqual({ ...restored }, { ...delivered[0], recheck: true },
+            'Reloading the same search offers the link provisionally');
+    }
     assert.equal(await api.openInspectionTab(1, 2), true);
     assert.deepEqual(selects, [ 2 ]);
+    job.kept = false;
+    assert.equal((await api.takeRestoredInspectionDecisions(1, page)).length, 0,
+        'A tab that is no longer retained is not offered on reload');
 }
 {
     const begin = controller.indexOf('export async function inspectResults(');
@@ -204,4 +211,4 @@ for ( const eventName of [ 'closed', 'takeover' ] ) {
     assert.equal(retries[0][1], page);
     assert.equal(retries[0][2].has(record.url), true, 'Real inspection admission retires the prior failure');
 }
-console.log('Passed: update-only retained recovery, one-shot handoff, private ownership and lifecycle races');
+console.log('Passed: update-only retained recovery, repeated reloads, private ownership and lifecycle races');

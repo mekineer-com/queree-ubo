@@ -1445,7 +1445,8 @@
             const inspecting = new Set(Array.from(activeItems.values(), item => item.url));
             for ( const item of items ) {
                 const decision = recorded.get(item.url);
-                if ( decision === undefined || (needsCharacteristicMeasurement(decision) && decision.cached === true) ) {
+                if ( decision === undefined || decision.recheck === true ||
+                    (needsCharacteristicMeasurement(decision) && decision.cached === true) ) {
                     if ( inspecting.has(item.url) ) {
                         processed.delete(item.anchor);
                         rescan = true;
@@ -1495,7 +1496,8 @@
             let refresh = false;
             const byId = new Map((Array.isArray(decisions) ? decisions : []).map(decision => [ decision.id, decision ]));
             for ( const item of freshItems ) {
-                const decision = byId.get(item.id) || recorded.get(item.url) || {
+                const previous = recorded.get(item.url);
+                const decision = byId.get(item.id) || (previous?.recheck !== true && previous) || {
                     id: item.id, verdict: 'unresolved',
                     reasons: [ { kind: 'inspection_reply_unavailable', detail: replyError } ],
                 };
