@@ -1126,6 +1126,9 @@
             return decision.personal_category.enabled === false ||
                 decision.reasons?.some(reason => reason.kind === 'malware') === true;
         }
+        if ( decision?.verdict === 'uninspected' ) {
+            return excludeAdvertisingSignals && decision.reasons?.some(reason => reason.kind === 'search_advertising') === true;
+        }
         if ( decision?.verdict !== 'exclude' ) { return false; }
         const reasons = decision.reasons || [];
         return reasons.length === 0 || reasons.some(reasonApplies);
@@ -1255,7 +1258,8 @@
         const existing = item.heading.querySelector('.queree-unresolved, .queree-characteristic');
         const missingChecks = verdict === 'exclude' && needsCharacteristicMeasurement(decision);
         const incomplete = verdict === 'unresolved' || missingChecks;
-        const observedExclusion = excluded === false && verdict === 'exclude';
+        const observedExclusion = excluded === false && (verdict === 'exclude' ||
+            (verdict === 'uninspected' && decision.reasons?.some(reason => reason.kind === 'search_advertising') === true));
         if ( incomplete === false && characteristicMismatch === false && observedExclusion === false ) {
             existing?.remove();
             return;

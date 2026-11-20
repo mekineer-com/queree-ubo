@@ -1141,6 +1141,14 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
     }
     context.requireSingleDomain = true;
     context.selectorsForExcludedResult = () => [ '#personal-result' ];
+    const socialAd = { verdict: 'uninspected', reasons: [ { kind: 'search_advertising' },
+        { kind: 'source_category', category: 'community_contribution' } ] };
+    const adItem = { ...item, sourceReasons: [ socialAd.reasons[0] ] };
+    const hiddenAd = [];
+    apply(adItem, socialAd, hiddenAd);
+    assert.equal(hiddenAd[0][1], 'Ad result');
+    apply(adItem, { ...socialAd, personal_category: { enabled: true } }, []);
+    assert.equal(heading.querySelector(statusSelector).textContent, 'Ad result');
     for ( const [ kind, expected ] of [
         [ 'advertising', 'Advertising' ], [ 'commercial_store', 'Shopping' ],
         [ 'cross_site_tracking', 'Cross-site tracking' ],
@@ -6059,6 +6067,15 @@ console.log('Passed: shopping software observation ignores generic cart evidence
     assert.equal(contribution.decision.reasons[0].list, 'soteria_affiliate_endpoints');
     assert.equal(contribution.decision.reasons[0].host, 'affiliate.godaddy.com');
     assert.equal(JSON.stringify(contribution).includes('outboundURLs'), false);
+    probe.outboundURLs.push('https://go.banggood.com/one');
+    const both = recoveryFixture();
+    Object.assign(both.job, { url, rootHeaders: {}, setCookies: [] });
+    both.state.commerce = observe;
+    await both.hooks.completed(both.job, 1);
+    await both.clock.advance(0);
+    const combined = contributionObservation({ ...both.results[0], url, observed_at: new Date().toISOString() }, {});
+    assert.deepEqual(combined.decision.reasons.map(reason => reason.list),
+        [ 'soteria_affiliate_endpoints', 'dropship_affiliate_redirects' ]);
     for ( const target of [ 'https://go.banggood.com/one', 'https://s.click.aliexpress.com/two' ] ) {
         probe.outboundURLs = [ target ];
         const observed = await observe({

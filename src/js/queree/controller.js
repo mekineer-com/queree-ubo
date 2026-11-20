@@ -1578,7 +1578,7 @@ async function savedDecision(item, currentSettings, cacheFingerprint) {
     // Internal Social addresses never need eligibility or malware processing.
     const community = communityDomainFromHostname(new URL(item.url).hostname);
     if ( community !== undefined ) {
-        return record(item, 'uninspected', [ {
+        return record(item, 'uninspected', [ ...(item.sourceReasons || []), {
             kind: 'source_category', category: 'community_contribution', matched_hostname: community,
         } ]);
     }
@@ -1806,7 +1806,7 @@ function rememberExclusion(job, reasons) {
     job.exclusionReasons ??= [];
     for ( const reason of reasons ) {
         // A route-specific URL verdict must not hide same-document request evidence.
-        if ( job.exclusionReasons.some(item => item.kind === reason.kind &&
+        if ( job.exclusionReasons.some(item => item.kind === reason.kind && item.list === reason.list &&
             (item.request_type !== undefined) === (reason.request_type !== undefined)) ) { continue; }
         job.exclusionReasons.push(reason);
     }
