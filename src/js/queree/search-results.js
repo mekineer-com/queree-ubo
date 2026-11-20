@@ -16,7 +16,7 @@
     if ( typeof vAPI !== 'object' ) { return; }
     function isSearchPage() {
         return location.protocol === 'https:' &&
-            /^(?:www\.google\.com(?:\.pe)?\/(?:search$|sorry\/)|www\.bing\.com\/(?:search$|news\/search$|turing\/))/.test(`${location.hostname}${location.pathname}`);
+            /^(?:www\.google\.com(?:\.pe)?\/(?:search$|sorry\/)|www\.bing\.com\/(?:search$|news\/search$|turing\/)|www\.ecosia\.org\/search$)/.test(`${location.hostname}${location.pathname}`);
     }
     // Native startup reinjection does not apply the manifest's URL matches.
     if ( isSearchPage() === false ) { return; }
@@ -92,6 +92,29 @@
     }
 
     function searchEngineAdapter(hostname, pathname) {
+        if ( hostname === 'www.ecosia.org' && pathname === '/search' ) {
+            const container = '[data-test-id="mainline-result-web"]';
+            const title = '[data-test-id="result-title"]';
+            return {
+                name: 'Ecosia',
+                headingSelector: `${container} ${title}`,
+                panelRoot: '[data-test-id="mainline"]',
+                containerSelector: container,
+                resultRoot: `[data-test-id="mainline-content"] > div:has(> ${container})`,
+                nextSelector: 'a[data-test-id="next-button"]',
+                staticPagination: true,
+                offsetParameter: 'p',
+                searchParameters: [ 'q', 'freshness' ],
+                descriptionSelector: '[data-test-id="result-description"]',
+                isRedirectURL: () => false,
+                resultAnchor: heading => heading.closest('a[data-test-id="result-link"][href]'),
+                titlePath: link => `a[data-test-id="result-link"]${link} ${title}`,
+                exclusionSelectors: paths => paths.map(path => `${container}:has(${path})`),
+                resultURL: url => url,
+                sourceReasons: () => [],
+                noResults: text => /no results (?:found )?for/i.test(text),
+            };
+        }
         if ( hostname === 'www.bing.com' ) {
             const news = pathname === '/news/search';
             return {
@@ -398,6 +421,27 @@
     }
 
     function loadNextResultPage(url, scrollNative = false) {
+        // Ecosia forbids frames and serves complete result cards in the HTML response.
+        if ( adapter.staticPagination ) {
+            return new Promise(resolve => {
+                const request = new XMLHttpRequest();
+                request.open('GET', url);
+                request.responseType = 'document';
+                request.timeout = 30000;
+                const cancel = navigating => {
+                    resolve(navigating ? null : undefined);
+                    request.abort();
+                };
+                paginationCancel = cancel;
+                request.onloadend = () => {
+                    if ( paginationCancel === cancel ) { paginationCancel = undefined; }
+                    const doc = request.response;
+                    resolve(request.status === 200 && doc?.querySelector(adapter.headingSelector) &&
+                        searchIdentity(doc.URL, true) === searchIdentity(url, true) ? doc : undefined);
+                };
+                request.send();
+            });
+        }
         return new Promise(resolve => {
             const known = scrollNative ? new Set(Array.from(document.querySelectorAll(adapter.headingSelector),
                 heading => resultURL(resultAnchor(heading))?.href)) : undefined;
@@ -1304,6 +1348,7 @@
     function emptySourceStatus() {
         const text = `${document.title}\n${document.body?.textContent || ''}`;
         if (
+            (adapter.name === 'Ecosia' && /^(?:Ecosia Firewall|Just a moment\.\.\.)$/.test(document.title)) ||
             /\/(?:sorry|turing\/captcha)(?:\/|$)/.test(location.pathname) ||
             document.querySelector(
                 'form[action*="/sorry/"], iframe[src*="recaptcha"], #captcha-form'

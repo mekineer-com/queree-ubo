@@ -15,6 +15,7 @@
     const engines = {
         Google: { url: 'https://www.google.com/search', param: 'q' },
         Bing: { url: 'https://www.bing.com/search', param: 'q' },
+        Ecosia: { url: 'https://www.ecosia.org/search', param: 'q' },
         DuckGo: { url: 'https://duckduckgo.com/', param: 'q' },
         Yandex: { url: 'https://yandex.com/search/', param: 'text' },
         Mojeek: { url: 'https://www.mojeek.com/search', param: 'q' },
@@ -25,6 +26,7 @@
         const host = location.hostname;
         if ( /^www\.google\.(?:com|[a-z]{2}|(?:com|co)\.[a-z]{2})$/.test(host) ) { return 'Google'; }
         if ( host === 'www.bing.com' ) { return 'Bing'; }
+        if ( host === 'www.ecosia.org' && location.pathname === '/search' ) { return 'Ecosia'; }
         if ( host === 'duckduckgo.com' ) { return 'DuckGo'; }
         if ( /^yandex\.(?:com|ru|by|kz|uz|com\.tr)$/.test(host) ) { return 'Yandex'; }
         if ( host === 'www.mojeek.com' ) { return 'Mojeek'; }

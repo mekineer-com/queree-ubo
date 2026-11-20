@@ -142,7 +142,7 @@ export async function prepareMobileInspections(sourceId) {
     await µb.isReadyPromise;
     const tab = await browser.tabs.get(sourceId).catch(() => undefined);
     if ( tab?.incognito !== false || tab.active !== true ||
-        /^https:\/\/(?:www\.google\.com(?:\.pe)?|www\.bing\.com)\//.test(tab.url) === false ) {
+        /^https:\/\/(?:www\.google\.com(?:\.pe)?|www\.bing\.com|www\.ecosia\.org)\//.test(tab.url) === false ) {
         return { problem: 'source_unavailable' };
     }
     return mobileTabs.prepare(sourceId);
@@ -1191,13 +1191,15 @@ function safetyExclusionReasons(rawURL) {
 function searchPageURL(rawURL) {
     const url = new URL(rawURL);
     const bing = url.hostname === 'www.bing.com';
-    if ( bing === false && /(^|\.)google\./.test(url.hostname) === false ) {
+    const ecosia = url.hostname === 'www.ecosia.org';
+    if ( bing === false && ecosia === false && /(^|\.)google\./.test(url.hostname) === false ) {
         url.hash = '';
         return url.href;
     }
     // Keep identity keys and query normalization aligned with the content-script adapters.
     const keys = bing ? [ 'q', 'filters', 'qft', 'scope', 'cc', 'setlang', 'mkt', 'adlt' ]
-        : [ 'q', 'tbs', 'tbm', 'udm', 'safe', 'filter', 'nfpr', 'lr', 'cr', 'gl', 'hl',
+        : ecosia ? [ 'q', 'freshness' ]
+            : [ 'q', 'tbs', 'tbm', 'udm', 'safe', 'filter', 'nfpr', 'lr', 'cr', 'gl', 'hl',
             'as_q', 'as_epq', 'as_oq', 'as_eq', 'as_sitesearch', 'as_occt', 'as_filetype', 'as_rights' ];
     const stable = new URL(`${url.origin}${url.pathname}`);
     for ( const key of keys ) {
@@ -1205,7 +1207,7 @@ function searchPageURL(rawURL) {
             stable.searchParams.append(key, key === 'q' ? value.trim() : value);
         }
     }
-    const offsetKey = bing ? 'first' : 'start';
+    const offsetKey = bing ? 'first' : ecosia ? 'p' : 'start';
     const offset = Number(url.searchParams.get(offsetKey));
     if ( offset !== 0 ) { stable.searchParams.set(offsetKey, String(offset)); }
     return stable.href;
@@ -2190,7 +2192,7 @@ function updateSourceLocation(tabId, url) {
     const next = new URL(url);
     const isSearch = next.hostname === 'www.bing.com'
         ? /^\/(?:news\/)?search$/.test(next.pathname)
-        : /(^|\.)google\./.test(next.hostname) && next.pathname === '/search';
+        : (next.hostname === 'www.ecosia.org' || /(^|\.)google\./.test(next.hostname)) && next.pathname === '/search';
     if ( isSearch ) {
         sourceLocations.set(tabId, pageURL);
     } else {

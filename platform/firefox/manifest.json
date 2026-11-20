@@ -108,6 +108,7 @@
       "include_globs": [
         "*://www.google.*/*",
         "*://www.bing.com/*",
+        "*://www.ecosia.org/search*",
         "*://duckduckgo.com/*",
         "*://yandex.*/*",
         "*://www.mojeek.com/*",
@@ -127,7 +128,8 @@
         "https://www.google.com.pe/sorry/*",
         "https://www.bing.com/search*",
         "https://www.bing.com/news/search*",
-        "https://www.bing.com/turing/*"
+        "https://www.bing.com/turing/*",
+        "https://www.ecosia.org/search*"
       ],
       "js": [
         "/js/queree/search-results.js"

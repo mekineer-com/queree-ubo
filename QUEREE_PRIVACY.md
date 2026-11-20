@@ -4,7 +4,7 @@ Using the extension does not require sharing data with Quer.ee.
 
 ## Background Page Visits
 
-Quer.ee opens Google/Bing result websites for inspection, including results you
+Quer.ee opens search result websites for inspection, including results you
 do not click. Those sites receive your IP address and can run page scripts.
 
 Filter-list updates contact their providers, and Android's background check
@@ -21,7 +21,7 @@ Desktop history cleanup tries to remove only inspection visits, but a
 simultaneous visit to the same address could also be removed. History changes
 may sync to other devices.
 
-Google and Bing can read Quer.ee's labels and personal category names displayed
+Supported search engines can read Quer.ee's labels and personal category names displayed
 on their pages.
 
 ## Optional Contribution

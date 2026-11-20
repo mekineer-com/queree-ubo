@@ -408,6 +408,9 @@ for ( const [ href, supported ] of [
     [ 'https://www.google.com.pe/search?q=test', true ],
     [ 'https://www.google.com/sorry/index', true ],
     [ 'https://www.bing.com/search?q=test', true ],
+    [ 'https://www.ecosia.org/search?q=test', true ],
+    [ 'https://www.ecosia.org/images?q=test', false ],
+    [ 'https://www.ecosia.org.evil.test/search?q=test', false ],
     [ 'https://www.bing.com/turing/captcha', true ],
     [ 'https://mail.google.com/mail/u/0/', false ],
     [ 'https://docs.google.com/document/d/test', false ],
@@ -748,7 +751,7 @@ const emptyStatusCode=source.slice(
     source.indexOf('    function emptySourceStatus('),
     source.indexOf('    function scheduleEmptyResult(')
 );
-const sourceStatus=(title,text,pathname='/search',noResults=/no results found for/i)=>vm.runInNewContext(
+const sourceStatus=(title,text,pathname='/search',noResults=/no results found for/i,engine)=>vm.runInNewContext(
     emptyStatusCode+';emptySourceStatus()',
     {
         document:{
@@ -757,7 +760,7 @@ const sourceStatus=(title,text,pathname='/search',noResults=/no results found fo
             querySelector:()=>null,
             querySelectorAll:()=>[],
         },
-        adapter:{noResults:value=>noResults.test(value)},
+        adapter:{name:engine,noResults:value=>noResults.test(value)},
         location:{pathname},
     }
 );
@@ -769,6 +772,9 @@ assert.equal(sourceStatus(
     /there are no results for/i
 ),'no_results');
 assert.equal(sourceStatus('Bing','Checking your browser','/turing/captcha'),'challenge');
+for ( const title of [ 'Ecosia Firewall', 'Just a moment...' ] ) {
+    assert.equal(sourceStatus(title, '', '/search', undefined, 'Ecosia'), 'challenge');
+}
 console.log('Passed: empty Google and Bing pages classify to a terminal state');
 function escapedSelectorValues(hostname, href, rawHref = href) {
     const escaped = [];
@@ -6190,7 +6196,7 @@ console.log('Passed: profile deadlines, drain-before-release and native root red
     assert.equal(registration.all_frames, false);
     assert.equal(registration.run_at, 'document_idle');
     assert.deepEqual(registration.include_globs, [
-        '*://www.google.*/*', '*://www.bing.com/*', '*://duckduckgo.com/*',
+        '*://www.google.*/*', '*://www.bing.com/*', '*://www.ecosia.org/search*', '*://duckduckgo.com/*',
         '*://yandex.*/*', '*://www.mojeek.com/*', '*://quer.ee/*',
     ]);
     function searchLinksPage(url) {
@@ -6221,6 +6227,7 @@ console.log('Passed: profile deadlines, drain-before-release and native root red
         [ 'Google', 'https://www.google.com.pe/search', 'q' ],
         [ 'Google', 'https://www.google.co.uk/search', 'q' ],
         [ 'Bing', 'https://www.bing.com/search', 'q' ],
+        [ 'Ecosia', 'https://www.ecosia.org/search', 'q' ],
         [ 'DuckGo', 'https://duckduckgo.com/', 'q' ],
         [ 'Yandex', 'https://yandex.ru/search/', 'text' ],
         [ 'Mojeek', 'https://www.mojeek.com/search', 'q' ],
@@ -6233,7 +6240,7 @@ console.log('Passed: profile deadlines, drain-before-release and native root red
         const f = searchLinksPage(url.href);
         const box = f.body.children[0];
         const links = box.querySelectorAll('a');
-        assert.equal(links.length, 5, current);
+        assert.equal(links.length, 6, current);
         assert.equal(links.some(link => link.textContent === current), false);
         assert.equal(links.some(link => link.textContent === 'DuckDuckGo'), false);
         assert.equal(box.style.position, 'fixed');
@@ -6271,5 +6278,5 @@ console.log('Passed: profile deadlines, drain-before-release and native root red
     }
     const empty = searchLinksPage('https://duckduckgo.com/');
     assert.ok(empty.body.querySelectorAll('a').every(link => new URL(link.href).search === ''));
-    console.log('Passed: floating search links preserve queries, native link actions, transparent placement and reinjection across six engines');
+    console.log('Passed: floating search links preserve queries, native link actions, transparent placement and reinjection across seven engines');
 }

@@ -590,6 +590,19 @@ const server = createServer((request, response) => {
         }
         return;
     }
+    if ( request.url?.startsWith('/search-ecosia') ) {
+        const url = new URL(request.url, `http://localhost:${server.address().port}`);
+        const offset = Number(url.searchParams.get('p'));
+        response.setHeader('content-security-policy', "frame-ancestors 'none'");
+        const rows = Array.from({ length: 6 }, (_, i) => {
+            const host = i === 5 ? 'blocked' : 'community';
+            return `<div data-test-id="mainline-result-web"><article data-test-id="organic-result"><a data-test-id="result-link" href="http://${host}.localhost:${url.port}/entry/${offset}-${i}"><h2 data-test-id="result-title">Notebook ${i}</h2></a><p data-test-id="result-description">Bicycle repair</p></article></div>`;
+        }).join('');
+        url.searchParams.set('p', String(offset + 1));
+        response.end(page(`<section data-test-id="mainline"><div data-test-id="mainline-content"><div>${rows}</div></div>
+            <a data-test-id="next-button" href="${url.pathname}${url.search}">Next</a></section>`, 'Ecosia fixture'));
+        return;
+    }
     if ( request.url?.startsWith('/search-pagination') ) {
         const url = new URL(request.url, `http://localhost:${server.address().port}`);
         const bing = url.searchParams.get('engine') === 'bing';
@@ -1586,6 +1599,17 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
             h.closest('a')?.href.includes('community.localhost') || h.querySelector('a')?.href.includes('community.localhost')).length,
     };`;
     const results = [];
+    if ( paginationStayOnly === false ) {
+        await navigate(endpoint, session, `${origin}/search-ecosia?q=notebook&engine=ecosia`);
+        await waitForValue(endpoint, session, stateScript, state => state.good === 10 &&
+            state.status === '2 excluded, 0 unresolved' && state.button === 'More results');
+        const visible = await execute(endpoint, session, `return [...document.querySelectorAll('[data-test-id="mainline-result-web"]')]
+            .filter(row => row.checkVisibility()).map(row => row.querySelector('a').hostname);`);
+        if ( visible.length !== 10 || visible.some(host => host !== 'community.localhost') ) {
+            throw Error(`Wrong visible Ecosia results: ${JSON.stringify(visible)}`);
+        }
+        console.log('Firefox Ecosia: ten retained across two pages, both excluded cards hidden');
+    }
     for ( const [ engine, layout, width ] of [
         [ 'google', 'desktop', 1100 ], [ 'google', 'mobile', 420 ],
         [ 'bing', 'desktop', 1100 ], [ 'bing', 'mobile', 420 ],
@@ -1777,7 +1801,7 @@ try {
     );
     let fixtureResults = replaceOnce(fixtureScope,
         'function searchEngineAdapter(hostname, pathname) {',
-        "function searchEngineAdapter(hostname, pathname) {\n        if (['localhost', '127.0.0.1'].includes(hostname)) { const engine = new URL(location.href).searchParams.get('engine'); hostname = engine?.startsWith('bing') ? 'www.bing.com' : 'www.google.com'; if (engine === 'bing-news') { pathname = '/news/search'; } }"
+        "function searchEngineAdapter(hostname, pathname) {\n        if (['localhost', '127.0.0.1'].includes(hostname)) { const engine = new URL(location.href).searchParams.get('engine'); hostname = engine?.startsWith('bing') ? 'www.bing.com' : engine === 'ecosia' ? 'www.ecosia.org' : 'www.google.com'; if (engine === 'bing-news') { pathname = '/news/search'; } if (engine === 'ecosia') { pathname = '/search'; } }"
     );
     fixtureResults = replaceOnce(fixtureResults,
         "    window.addEventListener('pageshow', onPageShow);",
