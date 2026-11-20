@@ -332,16 +332,25 @@ for ( const directives of [
         ...capture.document, indexing_directives: directives,
     } }, producer('a')), undefined);
 }
+const withdrawalCapture = {
+    ...capture,
+    result_title: 'Search result title',
+    result_description: 'Search result description',
+};
 for ( const directives of [
     { complete: true, meta_robots: [ 'noindex, follow' ], x_robots_tag: [] },
     { complete: true, meta_robots: [ '\tnoindex\f' ], x_robots_tag: [] },
     { complete: true, meta_robots: [], x_robots_tag: [ 'queree: noindex' ] },
 ] ) {
-    const noindex = contributionDocument({ ...capture, document: {
+    const noindex = contributionObservation({ ...withdrawalCapture, document: {
         ...capture.document, indexing_directives: directives,
     } }, producer('a'));
-    assert.equal(noindex.body, '');
-    assert.equal(noindex.title, '');
+    assert.equal(noindex.document.body, '');
+    assert.equal(noindex.document.title, '');
+    const queued = enqueue(emptyState(), [{ id: 'noindex', ...noindex }], 5000);
+    const payload = nextBatch(sanitizeState(queued, 5000)).payload;
+    assert.deepEqual(payload.result, { url: capture.original_url },
+        'A noindex upload must not include search-result text');
 }
 for ( const directives of [
     { complete: false, meta_robots: [ 'noindex, follow' ], x_robots_tag: [] },
@@ -351,7 +360,7 @@ for ( const directives of [
     { complete: false, meta_robots: [], x_robots_tag: [ 'max-snippet: 50, noindex' ] },
 ] ) {
     const source = { ...capture.document, indexing_directives: directives };
-    const observation = contributionObservation({ ...capture, document: source }, producer('a'));
+    const observation = contributionObservation({ ...withdrawalCapture, document: source }, producer('a'));
     assert.equal(observation.document.title, '');
     assert.equal(observation.document.body, '');
     assert.deepEqual(observation.document.indexing_directives,
@@ -363,6 +372,7 @@ for ( const directives of [
     const payload = nextBatch(sanitizeState(queued, 5000)).payload;
     assert.deepEqual(payload.document, observation.document,
         'The text-free withdrawal survives queue persistence and upload serialization');
+    assert.deepEqual(payload.result, { url: capture.original_url });
 }
 for ( const separator of [ '\uFEFF', '\x1c', '\x1d', '\x1e', '\x1f' ] ) {
     const document = contributionDocument({ ...capture, document: {

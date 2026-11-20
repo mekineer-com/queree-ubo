@@ -145,6 +145,9 @@ export function contributionDocument(decision, producer, metadata = {}) {
     document.body = document.body.slice(0, read);
     // Reserve the full ID allowance before the outbox assigns its stable ID.
     const payload = { schema: 2, submission_id: 'x'.repeat(128), producer, ...metadata, document };
+    if ( indexable === false && payload.result !== undefined ) {
+        payload.result = { url: payload.result.url };
+    }
     if ( bytes(payload) <= maxDocumentBytes ) { return document; }
     const characters = Array.from(document.body);
     let low = 0;
@@ -228,6 +231,10 @@ export function contributionObservation(value, producer) {
     }
     const document = contributionDocument(value, producer, { result, decision });
     if ( document === undefined ) { return; }
+    // Only withdrawals can carry an empty body.
+    if ( document.body === '' ) {
+        return { url: document.url, result: { url: resultURL }, decision, document, producer };
+    }
     return { url: document.url, result, decision, document, producer };
 }
 
