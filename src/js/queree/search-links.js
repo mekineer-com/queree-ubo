@@ -42,9 +42,9 @@
     box.id = boxID;
     box.setAttribute('aria-label', 'Alternative search engines');
     Object.assign(box.style, {
-        position: 'fixed', top: '6px', right: '10px', zIndex: '2147483647',
+        position: 'fixed', top: '2px', right: '10px', zIndex: '2147483647',
         font: '11px/1.4 Verdana, sans-serif', color: '#555',
-        padding: '3px 6px', maxWidth: 'calc(100vw - 20px)', background: 'transparent',
+        padding: '0 6px 3px', maxWidth: 'calc(100vw - 20px)', background: 'transparent',
         pointerEvents: 'none',
     });
     const label = document.createElement('span');
