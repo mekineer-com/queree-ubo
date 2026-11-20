@@ -6244,7 +6244,7 @@ console.log('Passed: profile deadlines, drain-before-release and native root red
         assert.equal(links.some(link => link.textContent === current), false);
         assert.equal(links.some(link => link.textContent === 'DuckDuckGo'), false);
         assert.equal(box.style.position, 'fixed');
-        assert.equal(box.style.top, '6px');
+        assert.equal(box.style.top, '2px');
         assert.equal(box.style.right, '10px');
         assert.equal(box.style.background, 'transparent');
         assert.equal(box.style.pointerEvents, 'none');
