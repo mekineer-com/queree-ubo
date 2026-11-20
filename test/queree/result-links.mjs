@@ -1145,7 +1145,6 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         [ 'advertising', 'Advertising' ], [ 'commercial_store', 'Shopping' ],
         [ 'cross_site_tracking', 'Cross-site tracking' ],
         [ 'adult_domain', 'Adult content' ], [ 'scam', 'Fake store / scam' ],
-        [ 'malware', 'Malware' ],
     ] ) {
         // Disabled signal controls must not erase evidence on a personally shown page.
         context.excludeAdvertisingSignals = false;
@@ -1167,6 +1166,10 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         assert.equal(selectors[0][1], 'Hidden by setting: My pages');
         assert.equal(heading.querySelector(statusSelector), null, 'Hidden matches do not claim an unfinished inspection');
     }
+    const malwareSelectors = [];
+    apply(item, { verdict: 'exclude', reasons: [ { kind: 'malware' } ],
+        personal_category: { name: 'My pages', enabled: true } }, malwareSelectors);
+    assert.equal(malwareSelectors[0]?.[1], 'Malware', 'Known malware stays hidden even in a checked category');
     context.excludeShoppingSignals = true;
     const selectors = [];
     for ( const verdict of [ 'candidate', 'uninspected' ] ) {

@@ -1123,7 +1123,8 @@
 
     function excludedBySettings(decision) {
         if ( decision?.personal_category !== undefined ) {
-            return decision.personal_category.enabled === false;
+            return decision.personal_category.enabled === false ||
+                decision.reasons?.some(reason => reason.kind === 'malware') === true;
         }
         if ( decision?.verdict !== 'exclude' ) { return false; }
         const reasons = decision.reasons || [];
