@@ -10,7 +10,7 @@
 
 */
 
-/* globals browser */
+/* globals browser, content */
 
 ((async ( ) => {
     if ( typeof vAPI !== 'object' ) { return; }
@@ -425,7 +425,7 @@
         // Ecosia forbids frames and serves complete result cards in the HTML response.
         if ( adapter.staticPagination ) {
             return new Promise(resolve => {
-                const request = new XMLHttpRequest();
+                const request = new content.XMLHttpRequest();
                 request.open('GET', url);
                 request.responseType = 'document';
                 request.timeout = 30000;
