@@ -1,4 +1,5 @@
 import { adultSourceProfile, canonicalPageURL, sharedReasonKinds } from './decision-cache.js';
+import { decisionPolicyRevision } from './policy.js';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -238,6 +239,15 @@ export function contributionObservation(value, producer) {
     return { url: document.url, result, decision, document, producer };
 }
 
+function currentDocumentProducer(producer) {
+    if ( producer.policy_revision !== decisionPolicyRevision ) { return false; }
+    // 2.2.68 shipped both the corporate and HTML-only gates without a policy bump.
+    const release = /^(\d+)\.(\d+)\.(\d+)\+queree\.1$/.exec(producer.extension_release);
+    if ( release === null ) { return false; }
+    const [ , major, minor, patch ] = release.map(Number);
+    return major > 2 || (major === 2 && (minor > 2 || (minor === 2 && patch >= 68)));
+}
+
 export function sanitizeState(raw, now = Date.now()) {
     const state = emptyState();
     if ( raw instanceof Object ) {
@@ -269,7 +279,9 @@ export function sanitizeState(raw, now = Date.now()) {
                     (entry.decision.verdict === 'candidate' &&
                         entry.document?.schema === 1 && entry.document.url === entry.url &&
                         typeof entry.document.title === 'string' &&
-                        typeof entry.document.body === 'string') ||
+                        typeof entry.document.body === 'string' &&
+                        ((entry.document.body === '' && entry.document.title === '') ||
+                            currentDocumentProducer(entry.producer))) ||
                     (entry.decision.verdict === 'exclude' && entry.document === undefined &&
                         Array.isArray(entry.decision.reasons) &&
                         entry.decision.reasons.length > 0 && entry.decision.reasons.length <= 8 &&
@@ -277,6 +289,14 @@ export function sanitizeState(raw, now = Date.now()) {
                 )
             );
             state.discarded += raw.outbox.length - state.outbox.length;
+            state.outbox = state.outbox.map(entry => {
+                // Legacy noindex withdrawals already blanked the captured title and body.
+                if ( entry.document?.body !== '' ||
+                    ('title' in entry.result === false && 'description' in entry.result === false) ) {
+                    return entry;
+                }
+                return { ...entry, result: { url: entry.result.url } };
+            });
         }
     }
     const seen = new Set();
@@ -313,7 +333,7 @@ export function enqueue(state, entries, now = Date.now()) {
     return sanitizeState(state, now);
 }
 
-export function nextBatch(state, now = Date.now()) {
+export function nextBatch(state, now = Date.now(), limit = maxBatchEntries) {
     const ready = entry => (entry.retryAt || 0) <= now;
     const first = state.outbox.find(ready);
     if ( first === undefined ) { return; }
@@ -330,7 +350,7 @@ export function nextBatch(state, now = Date.now()) {
     const payload = { schema: 2, producer: first.producer, exclusions: [] };
     const producerKey = JSON.stringify(first.producer);
     for ( const entry of state.outbox ) {
-        if ( entries.length === maxBatchEntries ) { break; }
+        if ( entries.length === limit ) { break; }
         if ( ready(entry) === false || entry.decision.verdict !== 'exclude' || JSON.stringify(entry.producer) !== producerKey ) { continue; }
         const exclusions = [ ...payload.exclusions, {
             submission_id: entry.id, result: entry.result, decision: entry.decision,

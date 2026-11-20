@@ -1,4 +1,5 @@
 import { adultSourceProfile, canonicalPageURL, sharedReasonKinds } from '../../src/js/queree/decision-cache.js';
+import { decisionPolicyRevision } from '../../src/js/queree/policy.js';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
@@ -24,7 +25,7 @@ let holdUpload = false;
 let uploadSignal;
 const ctx = {
     URL, TextEncoder, TextDecoder, AbortController, setTimeout, clearTimeout, canonicalPageURL, adultSourceProfile,
-    decisionPolicyRevision: 'policy-3',
+    decisionPolicyRevision,
     crypto: {
         randomUUID: () => `temporary-id-${++nextId}`,
         subtle: { digest: () => {
@@ -43,7 +44,7 @@ const ctx = {
         onRemoved: { addListener(listener) { permissionRemoved = listener; } },
     } },
     vAPI: {
-        app: { version: '2.0.0' },
+        app: { version: '2.2.86' },
         alarms: { create() {}, clear() {}, onAlarm: { addListener(listener) { retryAlarm = listener; } } },
     },
     µb: { isReadyPromise: new Promise(() => {}) },
@@ -196,20 +197,21 @@ const waiting = JSON.parse(stored);
 assert.equal(waiting.outbox.length, 2);
 assert.equal(waiting.attempts, 1);
 assert(waiting.retryAt > Date.now());
-ctx.decisionPolicyRevision = 'policy-next-source-data';
+ctx.decisionPolicyRevision = 'queree-policy-next';
 uploadStatus = 202;
 stored = JSON.stringify({ ...waiting, retryAt: 0 });
 retryAlarm({ name: 'quereeContributionRetry' });
 for (let i=0; i<100 && JSON.parse(stored).outbox.length; i++) await new Promise(resolve => setTimeout(resolve, 1));
 assert.equal(JSON.parse(stored).outbox.length, 0);
-assert.equal(sent.length, 7);
-assert.deepEqual(sent[4], sent[5], 'Retry preserves the queued capture and its original producer');
-assert.deepEqual(sent[6].producer, waiting.outbox[1].producer);
-assert.deepEqual(sent[6].exclusions[0].decision, waiting.outbox[1].decision);
-assert.equal(sent[5].producer.policy_revision, 'policy-3');
+assert.equal(sent.length, 6, 'Only the exclusion can still be sent after a policy change');
+assert.deepEqual(sent[5].producer, waiting.outbox[1].producer);
+assert.deepEqual(sent[5].exclusions[0].decision, waiting.outbox[1].decision);
+assert.equal(sent[5].exclusions[0].submission_id, waiting.outbox[1].id);
+assert.equal(JSON.parse(stored).discarded, waiting.discarded + 1);
 assert.equal(JSON.parse(stored).consent, true);
 assert.equal(JSON.parse(stored).key, 'qk_' + 'a'.repeat(43));
-console.log('Passed: transient failures and source-policy changes preserve queued captures and exclusions.');
+ctx.decisionPolicyRevision = decisionPolicyRevision;
+console.log('Passed: an inspection policy change discards queued captures but preserves old exclusions.');
 
 await ctx.api.setContributionConsent(false);
 assert.equal((await ctx.api.lookupSharedObservations(['https://example.net/other'], {})).length, 0);
@@ -226,6 +228,7 @@ const restartState = {
             ...sent[3].exclusions[0], addedAt: Date.now() },
     ],
 };
+const uploadsBeforeRestarts = sent.length;
 for ( const interruption of [ 'missing', 'consent', 'permission', 'ready' ] ) {
     let restartStored = JSON.stringify({
         ...restartState, outbox: interruption === 'ready' ? [] : restartState.outbox,
@@ -271,7 +274,7 @@ for ( const interruption of [ 'missing', 'consent', 'permission', 'ready' ] ) {
     assert.equal(JSON.parse(restartStored).consent, false);
     assert.deepEqual(JSON.parse(restartStored).outbox, []);
     assert.equal(JSON.parse(restartStored).key, 'qk_' + 'a'.repeat(43));
-    assert.equal(sent.length, 7);
+    assert.equal(sent.length, uploadsBeforeRestarts);
 }
 console.log('Passed: startup permissions cannot revive revoked consent; a permitted restart still enables contribution.');
 
@@ -382,7 +385,7 @@ function createRuntime(initialState = {}) {
     };
     const context = {
         URL, TextEncoder, TextDecoder, AbortController, setTimeout, clearTimeout,
-        canonicalPageURL, adultSourceProfile, decisionPolicyRevision: 'policy-3',
+        canonicalPageURL, adultSourceProfile, decisionPolicyRevision,
         Date: class extends Date { static now() { return fixture.now; } },
         console: { error: (...args) => fixture.errors.push(args) },
         crypto: {
@@ -938,6 +941,34 @@ console.log('Passed: a full exclusions inbox delays only exclusions; documents c
 }
 console.log('Passed: full-inbox retries rotate batches across producers and restarts without dropping or refreshing withdrawals.');
 
+{
+    const page = restartState.outbox[0];
+    const legacy = {
+        ...page, id: 'legacy-noindex',
+        producer: { ...page.producer, extension_release: '2.2.66+queree.1', policy_revision: 'queree-policy-31' },
+        result: { ...page.result, title: 'Old result title', description: 'Old result snippet' },
+        document: { ...page.document, body: '', title: '',
+            indexing_directives: { complete: true, meta_robots: [], x_robots_tag: [ 'queree: noindex' ] } },
+    };
+    const retryAt = Date.now() + 60e3;
+    const fixture = createRuntime({ outbox: [ legacy ], retryAt, lastError: 'temporary' });
+    await fixture.start();
+    assert.equal(fixture.requests.length, 0);
+    const sanitized = { ...legacy, result: { url: legacy.result.url } };
+    assert.deepEqual(fixture.state.outbox, [ sanitized ], 'Stored snippets are removed even while upload is waiting');
+    assert.equal(fixture.writes, 1, 'The same-length outbox cleanup is persisted only once');
+    assert.equal(fixture.state.discarded, 0);
+    const restarted = createRuntime(fixture.state);
+    restarted.now = retryAt;
+    await restarted.start();
+    assert.deepEqual(restarted.requests[0].payload, {
+        schema: 2, submission_id: legacy.id, producer: legacy.producer,
+        result: sanitized.result, decision: legacy.decision, document: legacy.document,
+    });
+    assert.equal(restarted.state.outbox.length, 0);
+}
+console.log('Passed: old noindex withdrawals keep their identity and lose stored snippets before upload.');
+
 for ( const [ status, body, invalidJSON = false ] of [
     ...[ 'document', 'credentials', 'hostname', 'ip_literal', 'local_host', 'malformed',
         'not_string', 'scheme', 'too_long', 'producer', 'envelope', 'schema', 'invalid_json',
@@ -952,21 +983,47 @@ for ( const [ status, body, invalidJSON = false ] of [
             document: { ...restartState.outbox[0].document, url: 'https://following.example/' } };
         const fixture = createRuntime({ outbox: [ ...rejected, following ], discarded: 2 });
         fixture.replies.push({ status, body, invalidJSON });
+        if ( rejected.length > 1 ) {
+            fixture.replies.push({ status, body, invalidJSON });
+        }
         await fixture.api.setContributionConsent(true);
         await fixture.settle();
-        assert.equal(fixture.requests.length, 2, `${status}/${body?.error} must not stall the next upload`);
+        const expectedRequests = rejected.length > 1 ? 4 : 2;
+        assert.equal(fixture.requests.length, expectedRequests, `${status}/${body?.error} must not lose a batch sibling or stall the next upload`);
+        if ( rejected.length > 1 ) {
+            const [ batch, first, second ] = fixture.requests.map(request => request.payload);
+            assert.deepEqual(first, { ...batch, exclusions: [ batch.exclusions[0] ] });
+            assert.deepEqual(second, { ...batch, exclusions: [ batch.exclusions[1] ] });
+        }
+        assert.equal(fixture.requests.at(-1).payload.submission_id, following.id);
         assert.equal(fixture.state.outbox.length, 0);
-        assert.equal(fixture.state.discarded, 2 + rejected.length, 'Count the rejected payload once');
+        assert.equal(fixture.state.discarded, 3, 'Only the individually rejected entry counts as lost');
         assert.equal(fixture.state.attempts, 0);
         assert.equal(fixture.state.retryAt, 0);
         assert.equal(fixture.alarms.length, 0, 'Permanent errors do not schedule retries');
         assert.notEqual(fixture.api.getContributionEpoch(), undefined);
         await fixture.fireAlarm();
-        assert.equal(fixture.state.discarded, 2 + rejected.length);
-        assert.equal(fixture.requests.length, 2);
+        assert.equal(fixture.state.discarded, 3);
+        assert.equal(fixture.requests.length, expectedRequests);
     }
 }
-console.log('Passed: permanent payload/size/type rejections discard only their document or exclusion batch and allow later uploads.');
+console.log('Passed: permanent payload/size/type rejections isolate batch entries and discard only individually rejected uploads.');
+
+{
+    const outbox = [ firstExclusion, secondExclusion ];
+    const fixture = createRuntime({ outbox });
+    fixture.replies.push({ status: 413 }, { status: 503, body: { schema: 2, error: 'database_busy' } });
+    await fixture.start();
+    assert.equal(fixture.requests.length, 2);
+    assert.equal(fixture.requests[1].payload.exclusions.length, 1);
+    assert.deepEqual(fixture.state.outbox, outbox, 'A temporary failure during isolation does not discard entries');
+    assert.equal(fixture.state.discarded, 0);
+    fixture.now = fixture.state.retryAt;
+    await fixture.fireAlarm();
+    assert.equal(fixture.requests.length, 3);
+    assert.deepEqual(fixture.requests[2].payload, fixture.requests[0].payload, 'The next pump resumes batching');
+    assert.equal(fixture.state.outbox.length, 0);
+}
 
 {
     const retryAt = Date.now() + 5 * 60e3;

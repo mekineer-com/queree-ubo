@@ -17,10 +17,11 @@ import {
 } from '../../src/js/queree/contribution-core.js';
 import assert from 'node:assert/strict';
 import { canonicalPageURL } from '../../src/js/queree/decision-cache.js';
+import { decisionPolicyRevision } from '../../src/js/queree/policy.js';
 
 const producer = suffix => ({
-    extension_release: `test-${suffix}`,
-    policy_revision: 'test-policy',
+    extension_release: suffix === 'a' ? '2.2.86+queree.1' : '2.2.88+queree.1',
+    policy_revision: decisionPolicyRevision,
     ad_profile_digest: `sha256:${'a'.repeat(64)}`,
     deterministic_manifest_digest: `sha256:${'b'.repeat(64)}`,
 });
@@ -126,7 +127,7 @@ state = enqueue(state, [
     exclusionEntry('new', 'https://new.example/', 'b', 2000),
 ], 2000);
 assert.deepEqual(state.outbox.map(entry => entry.id), [ 'old', 'new' ]);
-assert.equal(state.outbox[0].producer.extension_release, 'test-a');
+assert.deepEqual(state.outbox[0].producer, producer('a'));
 
 state = sanitizeState(state, 1000 + maxAge + 1);
 assert.deepEqual(state.outbox.map(entry => entry.id), [ 'new' ]);
@@ -171,7 +172,7 @@ state = enqueue(state, Array.from({ length: 25 }, (_, index) =>
 ), 4000);
 const batch = nextBatch(state);
 assert.equal(batch.entries.length, 20);
-assert(batch.entries.every(entry => entry.producer.extension_release === 'test-a'));
+assert(batch.entries.every(entry => entry.producer.extension_release === producer('a').extension_release));
 assert.equal(batch.payload.schema, 2);
 assert.deepEqual(batch.payload.exclusions.map(entry => entry.submission_id), batch.entries.map(entry => entry.id));
 assert.deepEqual(batch.payload.exclusions.map(entry => entry.result.url), batch.entries.map(entry => entry.url));
@@ -652,4 +653,21 @@ assert.equal(sanitizeState(state, observationTime).discarded, state.discarded,
 assert.equal(nextBatch(state).entries.length, 1, 'Documents still upload individually');
 state.outbox.reverse();
 assert.equal(nextBatch(state).payload.exclusions.length, 1, 'Exclusion batches skip captured documents');
+
+for ( const obsolete of [
+    { extension_release: '2.2.66+queree.1' },
+    { policy_revision: 'queree-policy-31' },
+] ) {
+    const old = { ...persisted, producer: { ...persisted.producer, ...obsolete } };
+    const oldExclusion = { ...persistedExclusion, producer: old.producer };
+    const restored = sanitizeState({ outbox: [ old, oldExclusion ] }, observationTime);
+    assert.equal(restored.outbox.length, 1, 'An old inspection cannot supply page text');
+    assert.deepEqual(restored.outbox, [ oldExclusion ],
+        'Old exclusions keep their original producer and observation');
+    assert.equal(restored.discarded, 1);
+}
+for ( const extension_release of [ '2.2.68+queree.1', '2.2.100+queree.1' ] ) {
+    const usable = { ...persisted, producer: { ...persisted.producer, extension_release } };
+    assert.deepEqual(sanitizeState({ outbox: [ usable ] }, observationTime).outbox, [ usable ]);
+}
 console.log('Passed: bounded document and exclusion contribution queue');

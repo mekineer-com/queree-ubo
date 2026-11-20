@@ -3,6 +3,7 @@
 import {
     contributionObservation,
     enqueue,
+    maxBatchEntries,
     nextBatch,
     normalizeShareableURL,
     normalizeSharedReason,
@@ -44,7 +45,8 @@ function mutate(task, write = true) {
         const discarded = pendingDiscards;
         state.discarded += discarded;
         const result = await task(state);
-        if ( write || state.outbox.length !== (raw?.outbox?.length || 0) ) {
+        if ( write || state.outbox.length !== (raw?.outbox?.length || 0) ||
+            state.outbox.some((entry, index) => entry !== raw.outbox[index]) ) {
             await browser.storage.local.set({ [storageKey]: state });
             pendingDiscards -= discarded;
         }
@@ -286,10 +288,12 @@ async function send(snapshot) {
         (response.status === 400 && body?.schema === 1 && rejectionCodes.has(body.error)) ||
         response.status === 413 || response.status === 415
     ) {
-        const rejected = new Set(snapshot.batch.entries.map(entry => entry.id));
+        // No entry-level result: resubmit singly before deciding what was lost.
+        if ( snapshot.batch.entries.length > 1 ) { return 'isolate'; }
+        const id = snapshot.batch.entries[0].id;
         await mutate(state => {
-            state.discarded += state.outbox.filter(entry => rejected.has(entry.id)).length;
-            state.outbox = state.outbox.filter(entry => rejected.has(entry.id) === false);
+            state.discarded += state.outbox.filter(entry => entry.id === id).length;
+            state.outbox = state.outbox.filter(entry => entry.id !== id);
             clearBatchRetry(state, 'Some pages could not be contributed');
         });
         return true;
@@ -364,6 +368,7 @@ async function pump() {
         return;
     }
     sending = true;
+    let batchLimit = maxBatchEntries;
     try {
         for (;;) {
             const snapshot = await mutate(state => {
@@ -377,7 +382,7 @@ async function pump() {
                 const deadline = waiting ? state.retryAt : capacityRetryAt(state);
                 if ( deadline ) { vAPI.alarms.create(alarmName, { when: deadline }); }
                 if ( waiting ) { return; }
-                const batch = nextBatch(state);
+                const batch = nextBatch(state, Date.now(), batchLimit);
                 return batch && { batch, key: state.key, generation: permissionGeneration };
             }, false);
             if ( snapshot === undefined ) { break; }
@@ -397,6 +402,7 @@ async function pump() {
                 activeRequest = undefined;
             }
             if ( progressed === false ) { break; }
+            if ( progressed === 'isolate' ) { batchLimit = 1; }
         }
     } catch (reason) {
         console.error('Quer.ee could not access contribution state', reason);
