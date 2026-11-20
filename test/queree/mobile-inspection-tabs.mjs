@@ -11,6 +11,7 @@ const created = h => h.calls.filter(c => c[0] === 'create').length;
 const probes = h => h.calls.filter(c => c[0] === 'probe').length;
 const idleURL = 'moz-extension://fixture/queree-inspection.html';
 const failureKey = 'quereeMobileInspectionFailures';
+const backgroundKey = 'quereeMobileInspectionBackground';
 const failures = async h => { await settle(); return h.storage[failureKey] || []; };
 const drain = h => run((async () => {
     while (h.pool.replenishing) { await new Promise(resolve => setTimeout(resolve, 250)); }
@@ -307,14 +308,14 @@ try {
         h.browser.tabs.executeScript = execute;
         if (supersede === 'manual') { await run(h.pool.prepare(1)); }
         else { h.setSlots(1); }
-        const before = probes(h);
+        const before = h.calls.length;
         h.current.get(1).url = 'about:config';
         await h.browser.tabs.onUpdated.emit(1, {status:'complete'});
         h.setBackgroundRuns(true);
         h.current.get(1).url = 'https://www.google.com/search?q=test';
         await run(h.browser.tabs.onUpdated.emit(1, {status:'complete'}));
-        assert.equal(probes(h), before + 1, `${supersede} supersedes the visibility latch without stranding Q settings return`);
-        assert.equal((await h.pool.status()).ready, true);
+        assert.equal(h.calls.length, before, `${supersede} clears the deferred refill without a settings-return action`);
+        assert.equal((await h.pool.status()).background, 'paused');
     }
     {
         const h = harness({slots:1});
@@ -384,9 +385,9 @@ try {
         await h.browser.tabs.remove(id);
         await h.browser.tabs.remove(2);
         const before = created(h);
-        assert.equal((await run(h.pool.prepare(1, false))).tabsReady, false);
-        assert.equal(probes(h), 1, 'Automatic Q cannot diagnose an empty pool');
+        assert.equal((await h.pool.status()).tabsReady, false);
         assert.equal((await run(h.pool.prepare(1))).problem, 'private_tab_needed');
+        assert.equal(probes(h), 1, 'Q cannot diagnose an empty pool');
         assert.equal(created(h), before, 'Q cannot refill without a live private seed');
         h.current.set(90, {id:90, incognito:true, active:false, url:'about:blank'});
         await run(h.activate(90));
@@ -395,12 +396,13 @@ try {
     {
         const h = harness({slots:3});
         h.current.get(2).url = idleURL;
-        const automatic = await run(h.pool.prepare(1, false));
-        assert.equal(automatic.ready, true, 'Automatic Q checks the background with surviving tabs');
-        assert.equal(automatic.needsRefill, true);
+        const restored = await h.pool.status();
+        assert.equal(restored.background, 'unchecked', 'Restored tabs do not initiate a timer check');
+        assert.equal(restored.needsRefill, true);
         assert.equal(h.pool.size, 1);
-        assert.equal(created(h), 1, 'Automatic Q creates only the temporary diagnostic');
+        assert.equal(created(h), 0);
         const explicit = await run(h.pool.prepare(1));
+        assert.equal(explicit.ready, true);
         assert.equal(explicit.needsRefill, false);
         assert.equal(h.pool.size, 3);
     }
@@ -661,8 +663,8 @@ try {
         const ready = await run(h.pool.prepare(1));
         assert.equal(ready.background, 'running', 'Recovered tabs can be checked when the search becomes visible');
         assert.equal(h.pool.size, 1);
-        assert.equal(created(h), 1, 'Startup reuses the pool and creates only its temporary probe');
-        assert.equal(h.current.size, 2, 'The startup probe is removed');
+        assert.equal(created(h), 1, 'The manual check reuses the pool and creates only its temporary probe');
+        assert.equal(h.current.size, 2, 'The temporary probe is removed');
     }
     {
         const h = harness({wrongMode:true, slots:1});
@@ -845,8 +847,8 @@ try {
         assert.equal(record.error.message, 'Waiting page navigation failed');
     }
 
-    for ( const failure of ['update', 'get', 'redirect', 'script', 'foreground', 'visibleLater', 'paused'] ) {
-        const h = harness({backgroundRuns:failure !== 'paused'});
+    for ( const failure of ['update', 'get', 'redirect', 'script', 'foreground', 'visibleLater', 'missingFired', 'paused'] ) {
+        const h = harness({backgroundRuns:failure !== 'paused' && failure !== 'missingFired'});
         const update = h.browser.tabs.update;
         const get = h.browser.tabs.get;
         const script = h.browser.tabs.executeScript;
@@ -866,17 +868,57 @@ try {
             if (failure === 'script') { throw Error('Injection unavailable'); }
             if (failure === 'foreground') { return [false]; }
             if (failure === 'visibleLater') { return [{hidden:false, fired:true}]; }
+            if (failure === 'missingFired' && !details.code.includes('setTimeout')) { return [{hidden:true}]; }
             return script(id, details);
         };
         const result = await run(h.pool.prepare(1));
         assert.equal(result.background, failure === 'paused' ? 'paused' : 'unavailable', failure);
         assert.equal(result.problem, failure === 'paused' ? undefined : 'background_check_failed', failure);
+        assert.equal(h.storage[backgroundKey], failure === 'paused' ? 'paused' : undefined, failure);
         assert.equal(h.pool.replenishing, false);
         assert.equal(h.pool.available, 2);
         assert.equal(h.current.get(1).active, true);
         assert.ok(h.states.some(s => s.background === 'checking'), 'Publish checking at the start');
     }
     console.log('Passed: probe hangs, redirects, injection failures and foreground timers remain retryable, not falsely paused');
+
+    for (const background of ['running', 'paused']) {
+        const h = harness({slots:1, backgroundRuns:background === 'running'});
+        assert.equal((await run(h.pool.prepare(1))).background, background);
+        assert.equal(h.storage[backgroundKey], background);
+
+        const fresh = harness({slots:1, storage:h.storage});
+        fresh.current.get(2).url = idleURL;
+        await fresh.pool.initialize();
+        assert.equal(fresh.states.at(-1).background, background, 'Initialization publishes the saved result');
+        assert.equal((await fresh.pool.status()).ready, background === 'running');
+        assert.equal(fresh.calls.length, 0, 'Restart restores the result without creating or probing a tab');
+
+        const execute = fresh.browser.tabs.executeScript;
+        fresh.browser.tabs.executeScript = async (id, details) => {
+            if (details.code.includes('setTimeout')) { throw Error('Timer injection failed'); }
+            return execute(id, details);
+        };
+        const result = await run(fresh.pool.prepare(1));
+        assert.equal(result.background, 'unavailable');
+        assert.equal(result.ready, false);
+        assert.equal(result.problem, 'background_check_failed');
+        assert.equal(fresh.storage[backgroundKey], background, 'An inconclusive retest leaves the saved result alone');
+        fresh.browser.tabs.executeScript = execute;
+        const before = fresh.calls.length;
+        await fresh.activate(1);
+        await run(fresh.browser.tabs.onUpdated.emit(1, {status:'complete'}));
+        assert.equal((await fresh.pool.status()).background, 'unavailable');
+        assert.equal(fresh.calls.length, before, 'No automatic retry follows an inconclusive retest');
+    }
+    {
+        const h = harness({slots:1, storage:{[backgroundKey]:'unavailable'}});
+        h.current.get(2).url = idleURL;
+        assert.equal((await h.pool.status()).background, 'unchecked', 'Ignore nonconclusive stored values');
+        h.browser.storage.local.set = async () => { throw Error('Storage failed'); };
+        assert.equal((await run(h.pool.prepare(1))).background, 'running', 'A failed save does not invalidate the live measurement');
+    }
+    console.log('Passed: both conclusive results survive restart; inconclusive retests neither write nor retry');
 
     for ( const runs of [true, false] ) {
         const h = harness();
@@ -950,10 +992,13 @@ try {
         h.setBackgroundRuns(true);
         h.current.get(1).url = 'https://www.google.com/search?q=test&rewritten=1';
         await run(h.browser.tabs.onUpdated.emit(1, {status:'complete'}));
-        assert.equal((await h.pool.status()).ready, true, 'Settings return tolerates a rewritten search URL');
+        assert.equal((await h.pool.status()).background, 'paused', 'Settings return keeps the last measurement');
+        assert.equal(probes(h), before, 'No timer runs on settings return');
+        assert.equal((await run(h.pool.prepare(1))).background, 'running', 'A later tap retests explicitly');
         assert.equal(probes(h), before + 1);
+        assert.equal(h.storage[backgroundKey], 'running', 'A conclusive retest replaces the saved result');
     }
-    console.log('Passed: interrupted setup respects user focus; Q settings returns retest by active source id');
+    console.log('Passed: interrupted setup respects user focus; settings return does not retest without a tap');
 
     for (const outcome of ['retry', 'probe', 'unrelated', 'focus_lost']) {
         const h = harness({slots:1});
@@ -978,7 +1023,7 @@ try {
             assert.deepEqual(switches, [2]);
             assert.equal(h.current.get(91).active, true, 'No fallback overrides a newer user focus');
         } else {
-            const result = await run(outcome === 'probe' ? h.pool.prepare(1, false) : h.pool.prepare());
+            const result = await run(outcome === 'probe' ? h.pool.prepare(1) : h.pool.prepare());
             assert.equal(result.tabsReady, true);
             assert.equal(created(h), 1);
             assert.deepEqual(switches, [2, 90, 1], 'A vanished seed is replaced within the same action');

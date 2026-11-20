@@ -26,12 +26,11 @@ function event() {
     };
 }
 
-export function harness({ slots = 2, firstId = 3, os = 'android', allowed = true, privateTab = true, wrongMode = false, backgroundRuns = true } = {}) {
+export function harness({ slots = 2, firstId = 3, os = 'android', allowed = true, privateTab = true, wrongMode = false, backgroundRuns = true, storage = {} } = {}) {
     const current = new Map([[1, { id: 1, incognito: false, active: true, url: 'https://www.google.com/search?q=test' }]]);
     if ( privateTab ) { current.set(2, { id: 2, incognito: true, active: false, url: 'https://personal.example/' }); }
     const calls = [], states = [], takeovers = [], scripts = [];
     const documents = new Map();
-    const storage = {};
     let nextId = firstId, enabled = true, wakes = 0, hidden = false;
     const visibilityChanged = () => {
         for ( const doc of documents.values() ) { void doc.visibility.emit(); }

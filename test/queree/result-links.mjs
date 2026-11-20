@@ -441,7 +441,7 @@ for ( const [ href, supported ] of [
         },
         window: { addEventListener() {}, removeEventListener: name => removed.push(name) },
         document: { addEventListener() {}, removeEventListener: name => removed.push(name) },
-        retryMobileInspection() {}, maybeLoadMore() {},
+        maybeLoadMore() {},
         browser: { runtime: { onMessage: {
             addListener() {}, removeListener: () => removed.push('message'),
         } } },
@@ -453,7 +453,7 @@ for ( const [ href, supported ] of [
     const pending = vm.runInNewContext(`(async () => { ${refresh} ${boot} })()`, context);
     shutdown();
     assert.equal(stopped, 1);
-    assert.deepEqual(removed, [ 'pageshow', 'click', 'visibilitychange', 'visibilitychange', 'message' ]);
+    assert.deepEqual(removed, [ 'pageshow', 'click', 'visibilitychange', 'message' ]);
     reply({ enabled: true, requireSingleDomain: true });
     await pending;
     assert.equal(synced, 0, 'A settings reply after shutdown cannot restart scanning');
@@ -589,7 +589,6 @@ const { syncSearchMode, onPageShow: restoredPage } = vm.runInNewContext(
         send: async () => { modeChanges.push('settings'); return { enabled: true }; },
     } },
     onMessage: () => modeChanges.push('received'),
-    retryMobileInspection() {},
     scheduleScan: () => modeChanges.push('scan'),
     });
 syncSearchMode();
@@ -1611,24 +1610,23 @@ for ( const background of [ 'unchecked', 'checking', 'paused' ] ) {
     };
     const ui=vm.runInNewContext(source.slice(source.indexOf('    function showBackgroundSetup('),
         source.indexOf('    function updateStatus('))+
-        source.slice(source.indexOf('    function retryMobileInspection('),source.indexOf('    function syncSearchMode('))+
-        ';({renderMobileInspection,setMobileInspection,retryMobileInspection})',context);
+        ';({renderMobileInspection,setMobileInspection})',context);
     ui.renderMobileInspection();
     assert.equal(context.mobileQ.dataset.needed,'true');
     if ( background === 'paused' ) {
         assert.match(context.mobileHelp.textContent,/set dom.suspend_inactive.enabled to false/);
     }
     await context.mobileQ.click({ isTrusted: true });
-    assert.deepEqual(requests, [ { channel: 'queree', what: 'prepareMobileInspections', refillRequested: true } ]);
+    assert.deepEqual(requests, [ { channel: 'queree', what: 'prepareMobileInspections' } ]);
     assert.deepEqual(copied,[context.backgroundSettingsURL],'The same Q copies the filtered settings address');
     if ( background === 'paused' ) {
         assert.match(context.mobileHelp.textContent,/Settings address copied/);
         assert.match(context.mobileHelp.textContent,/set dom.suspend_inactive.enabled to false/);
+        assert.match(context.mobileHelp.textContent,/return to your search and tap Q again/);
     } else {
         assert.match(context.mobileHelp.textContent,/Could not check background execution/,
             'An incomplete probe must not diagnose a preference failure');
     }
-    assert.doesNotMatch(context.mobileHelp.textContent,/Checking background execution on the next/);
     if ( background !== 'paused' ) {
         assert.doesNotMatch(context.mobileHelp.textContent,/Background pages are not running/,
             'An untested background page is not a diagnosed failure');
@@ -1641,62 +1639,8 @@ for ( const background of [ 'unchecked', 'checking', 'paused' ] ) {
     await context.mobileQ.click({ isTrusted: true });
     assert.ok(context.mobileHelp.textContent.includes(context.backgroundSettingsURL));
     assert.doesNotMatch(context.mobileHelp.textContent,/Settings address copied/);
-    context.enabled=true;
-    context.document.hidden=false;
-    ui.setMobileInspection({mobile:true,tabsReady:true,background:'paused',ready:false});
-    let automatic=0;
-    context.navigator.clipboard.writeText=async()=>assert.fail('Returning from settings must not overwrite the clipboard');
-    context.vAPI.messaging.send=async(channel, message)=>{
-        automatic++;
-        assert.equal(channel, 'queree');
-        assert.equal(message.what, 'prepareMobileInspections');
-        assert.equal(message.refillRequested, false, 'The automatic check never requests more tabs');
-        return {mobile:true,tabsReady:true,background:'running',ready:true,needsRefill:true};
-    };
-    context.mobileQ.disabled=true;
-    await ui.retryMobileInspection();
-    assert.equal(automatic,0,'The setup action ignores its own foreground return while busy');
-    context.mobileQ.disabled=false;
-    await ui.retryMobileInspection();
-    assert.equal(automatic,0,'A plain tab return while paused must not start another test');
-    ui.setMobileInspection({mobile:true,tabsReady:false,background:'unchecked',ready:false});
-    ui.setMobileInspection({mobile:true,tabsReady:true,background:'unchecked',ready:false,needsRefill:true});
-    await ui.retryMobileInspection();
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(automatic,1,'An untested initial setup runs once');
-    assert.equal(context.mobileQ.dataset.needed,'true','A passing background check cannot turn an undersized pool green');
-    assert.match(context.mobileQ.title, /restore missing inspection tabs/i);
-    assert.equal(context.mobileQ['aria-label'], context.mobileQ.title);
-    assert.equal(context.mobileHelp.hidden, true, 'An undersized pool does not keep the help row open');
-    await ui.retryMobileInspection();
-    assert.equal(automatic,1,'Ordinary loads and tab switches retain the pass');
-    context.vAPI.messaging.send=async(channel, message)=>{
-        requests.push({ channel, ...message });
-        return { ...context.mobileInspection, needsRefill: false };
-    };
-    context.navigator.clipboard.writeText=async value=>{copied.push(value);};
-    await context.mobileQ.click({ isTrusted: true });
-    assert.equal(requests.at(-1).refillRequested, true, 'Tapping amber Q requests the missing tabs');
-    assert.equal(context.mobileQ.dataset.needed, 'false');
-    const manualRequests = requests.length;
-    await context.mobileQ.click({ isTrusted: true });
-    assert.equal(requests.length, manualRequests + 1, 'Green Q can still be tapped for a manual retest');
 }
-console.log('Passed: mobile Q keeps refill and background setup separate and requests refill only on tap');
-for ( const hidden of [ false, true ] ) {
-    const f = resultPresentationFixture({ names: [ 'cached' ] });
-    f.context.document.hidden = hidden;
-    f.context.mobileInspection = { mobile: true, tabsReady: false, ready: false };
-    let checks = 0;
-    f.context.retryMobileInspection = () => { checks += 1; };
-    f.context.recorded.set(f.items[0].url, { verdict: 'candidate', cached: true });
-    f.onMessage({ what: 'quereeMobileInspectionState', mobile: true, revision: 1,
-        ready: false, tabsReady: true, background: 'unchecked' });
-    assert.equal(checks, hidden ? 0 : 1, 'A visible cached search starts the late-ready background check');
-    f.onMessage({ what: 'quereeMobileInspectionState', mobile: true, revision: 2,
-        ready: false, tabsReady: true, background: 'unchecked' });
-    assert.equal(checks, hidden ? 0 : 1, 'Ordinary pool updates do not repeat the diagnostic');
-}
+console.log('Passed: mobile Q copies the settings address and explains how to retest manually');
 for ( const ready of [ false, true ] ) {
     const f = resultPresentationFixture({ names: [ 'phone' ] });
     f.context.mobileInspection = { mobile: true, ready: false, tabsReady: false };

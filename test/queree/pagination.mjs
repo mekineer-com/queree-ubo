@@ -971,7 +971,7 @@ function lifecycle(f) {
         selectorReasons: new Map(), exclusionStylesheets: new Map(), activeItems: new Map(),
         shuttingDown: false, settingEnabled: true,
         MutationObserver: class { observe() {} disconnect() {} },
-        scan() {}, retryMobileInspection() {}, isSearchPage: () => true, isGoogleImages: () => false,
+        scan() {}, isSearchPage: () => true, isGoogleImages: () => false,
     });
     const names = [ 'stop', 'start', 'syncSearchMode', 'onMessage' ];
     return vm.runInNewContext(names.map(helper).join('\n') + `;({ ${names.join(', ')} })`, f.state);
@@ -1028,7 +1028,7 @@ for ( const engine of [ 'Google', 'Bing', 'Bing News' ] ) {
         let reconnects = 0;
         Object.assign(f.state, {
             vAPI: { messaging: { destroyPort() { reconnects += 1; } } },
-            refreshSettings() { f.api.maybeLoadMore(); }, retryMobileInspection() {},
+            refreshSettings() { f.api.maybeLoadMore(); },
         });
         await f.api.onPageShow({ persisted: true });
         assert.equal(reconnects, 1);
@@ -1510,7 +1510,7 @@ test('Background searches keep loading; tab returns do not duplicate work and sh
     await loading;
     assert.equal(f.frames[0].parentElement, null);
     assert.equal(f.timers.size, 0);
-    assert.equal(listeners.get('visibilitychange').size, 0, 'Shutdown removes both visibility handlers');
+    assert.equal(listeners.get('visibilitychange').size, 0, 'Shutdown removes the visibility handler');
     f.state.document.hidden = false;
     await emit();
     assert.equal(f.frames.length, 1, 'A removed listener cannot restart pagination after shutdown');
@@ -1773,96 +1773,117 @@ test('Challenge detection uses engine markup rather than words in the search que
     assert.equal(status(), 'challenge');
 });
 
-test('Mobile Q rejects synthesized setup and an unchecked state is not diagnosed as failure', async () => {
-    const panel = element('aside');
-    panel.append(element('strong', 'Quer.ee'));
+test('Only a trusted Q tap checks the background timer on a mobile search', async () => {
+    const f = fixture();
+    const url = 'https://personal.example/cached';
+    f.result(url);
     const requests = [];
     const copied = [];
-    const context = {
-        panel, mobileQ: undefined, mobileHelp: undefined,
-        mobileInspection: { mobile: true, ready: false, tabsReady: true, background: 'unchecked' },
-        backgroundSettingsCopied: false, backgroundSettingsURL: 'chrome://settings-example',
-        enabled: false,
-        document: { createElement: element },
+    const visibility = [];
+    const unchecked = { mobile: true, tabsReady: true, ready: false, background: 'unchecked' };
+    let current = { ...unchecked, revision: 1 };
+    let reply;
+    let onMessage;
+    let onPageShow;
+    let reconnects = 0;
+    const { document, window } = f.state;
+    const createElement = document.createElement;
+    Object.assign(document, {
+        addEventListener(type, listener) { if ( type === 'visibilitychange' ) { visibility.push(listener); } },
+        getElementById: id => document.querySelector(`#${id}`),
+        createElement(tag) {
+            const node = createElement(tag);
+            if ( tag === 'aside' ) {
+                Object.defineProperty(node, 'innerHTML', { set() {
+                    this.append(element('strong', 'Quer.ee'), element('span'), element('button', 'Show excluded'));
+                } });
+            }
+            return node;
+        },
+    });
+    f.panelRoot.prepend = node => f.panelRoot.insertBefore(node, f.panelRoot.children[0]);
+    window.addEventListener = (type, listener) => { if ( type === 'pageshow' ) { onPageShow = listener; } };
+    Object.assign(f.state, {
         navigator: { clipboard: { async writeText(text) { copied.push(text); } } },
-        vAPI: { messaging: { async send(channel, message) {
-            requests.push({ channel, ...message });
-            return { mobile: true, ready: false, tabsReady: true, background: 'unchecked' };
-        } } },
+        MutationObserver: class { observe() {} },
+        browser: { runtime: { onMessage: { addListener(listener) { onMessage = listener; } } } },
+        vAPI: { shutdown: { add() {} }, messaging: {
+            destroyPort() { reconnects += 1; },
+            async send(channel, message) {
+                assert.equal(channel, 'queree');
+                if ( message.what === 'getSettings' ) {
+                    return { enabled: true, revision: 1, mobileInspection: current };
+                }
+                if ( message.what === 'takeRestoredInspectionDecisions' ) {
+                    return [ { url, verdict: 'candidate', checks_complete: true } ];
+                }
+                requests.push({ ...message });
+                return current = { ...reply, revision: current.revision + 1 };
+            },
+        } },
+    });
+    await vm.runInNewContext(source, f.state);
+    await settle();
+    const q = document.querySelector('.queree-mobile-q');
+    const help = document.querySelector('.queree-mobile-help');
+    const publish = next => {
+        current = { ...next, revision: current.revision + 1 };
+        onMessage({ what: 'quereeMobileInspectionState', ...current });
     };
-    const names = [ 'renderMobileInspection', 'showBackgroundSetup', 'prepareMobileInspection', 'setMobileInspection' ];
-    const api = vm.runInNewContext(names.map(helper).join('\n') + `;({ ${names.join(', ')} })`, context);
-    api.renderMobileInspection();
-    assert.equal(context.mobileHelp.hidden, true);
-    assert.doesNotMatch(context.mobileHelp.textContent, /dom\.suspend|not running|set.*false/);
-    context.mobileQ.click({ isTrusted: false });
-    await settle();
-    assert.equal(requests.length, 0);
-    assert.equal(copied.length, 0);
-    context.mobileQ.click({ isTrusted: true });
-    await settle();
-    assert.equal(requests.length, 1);
-    assert.deepEqual(copied, [context.backgroundSettingsURL]);
-    assert.doesNotMatch(context.mobileHelp.textContent, /dom\.suspend|not running|set.*false/);
-    api.setMobileInspection({ mobile: true, ready: true, tabsReady: true, background: 'running' });
-    assert.equal(context.mobileHelp.hidden, true);
-});
+    async function returnToSearch() {
+        document.hidden = true;
+        await Promise.all(visibility.map(listener => listener()));
+        document.hidden = false;
+        await Promise.all(visibility.map(listener => listener()));
+        await onPageShow({ persisted: true });
+        await settle();
+    }
+    async function tap(next) {
+        reply = next;
+        q.click({ isTrusted: true });
+        await settle();
+    }
 
-test('Startup checks recovered tabs once; shared failures and passes do not retry on page changes', async () => {
-    const panel = element('aside');
-    panel.append(element('strong', 'Quer.ee'));
-    let requests = 0;
-    const context = {
-        panel, mobileQ: undefined, mobileHelp: undefined,
-        mobileInspection: { mobile: true, tabsReady: false, ready: false, background: 'unchecked', revision: 1 },
-        backgroundSettingsCopied: false, backgroundSettingsURL: 'chrome://settings-example',
-        enabled: true, recorded: new Map(), processed: new WeakMap(), scheduleScan() {},
-        document: { hidden: true, createElement: element },
-        navigator: { clipboard: { async writeText() {} } },
-        vAPI: { messaging: { async send() {
-            requests += 1;
-            return { ...context.mobileInspection, background: 'unavailable', revision: context.mobileInspection.revision + 1,
-                problem: 'background_check_failed' };
-        } } },
-    };
-    const names = [ 'renderMobileInspection', 'showBackgroundSetup', 'prepareMobileInspection',
-        'setMobileInspection', 'retryMobileInspection' ];
-    const api = vm.runInNewContext(names.map(helper).join('\n') + `;({ ${names.join(', ')} })`, context);
-    api.renderMobileInspection();
-    api.setMobileInspection({ ...context.mobileInspection, tabsReady: true, revision: 2 });
-    assert.equal(requests, 0, 'An initial setup waits while its search is hidden');
-    context.document.hidden = false;
-    await api.retryMobileInspection();
-    assert.equal(requests, 1, 'Initial setup works even without an inspection batch');
-    assert.match(context.mobileHelp.textContent, /Tap Q to retry/);
-    await api.retryMobileInspection();
-    await api.retryMobileInspection();
-    assert.equal(requests, 1, 'Ordinary returns cannot repeat a failed diagnostic');
-    api.setMobileInspection({ ...context.mobileInspection, revision: 4 });
-    await api.retryMobileInspection();
-    assert.equal(requests, 1, 'Ordinary state updates do not queue another attempt');
-    context.mobileQ.click({ isTrusted: true });
+    assert.equal(q.dataset.needed, 'true', 'A fresh unchecked search has an amber Q');
+    assert.equal(help.hidden, true, 'An unchecked timer is not a diagnosed failure');
+    assert.deepEqual(requests, [], 'Startup does not check even with usable tabs and cached results');
+    publish({ ...unchecked, tabsReady: false });
+    publish(unchecked);
     await settle();
-    assert.equal(requests, 2, 'Q remains a manual retry after failure');
-    await api.retryMobileInspection();
-    assert.equal(requests, 2, 'Returning from the manual attempt cannot repeat it');
-    api.setMobileInspection({ ...context.mobileInspection, ready: true, background: 'running', revision: 6 });
-    await api.retryMobileInspection();
-    assert.equal(requests, 2, 'The existing settings-return check can publish its pass without another check');
-    assert.equal(context.mobileHelp.hidden, true);
-    context.mobileInspection = { mobile: false, ready: false };
-    api.setMobileInspection({ mobile: true, tabsReady: true, ready: false, background: 'unchecked', revision: 7 });
+    assert.deepEqual(requests, [], 'A newly usable pool does not check');
+    await returnToSearch();
+    assert.equal(reconnects, 1, 'Back still reconnects to the background');
+    assert.deepEqual(requests, [], 'Visibility and Back do not check');
+    q.click({ isTrusted: false });
     await settle();
-    await api.retryMobileInspection();
-    assert.equal(requests, 3, 'A restarted extension checks its recovered pool on the first visible search');
-    context.mobileInspection = { mobile: false, ready: false };
-    api.setMobileInspection({ mobile: true, tabsReady: true, ready: false, background: 'unavailable', revision: 9 });
-    await api.retryMobileInspection();
-    assert.equal(requests, 3, 'A later search reuses the shared failed attempt instead of starting another');
-    context.mobileInspection = { mobile: false, ready: false };
-    api.setMobileInspection({ mobile: true, tabsReady: true, ready: true, background: 'running', revision: 10 });
-    await api.retryMobileInspection();
-    assert.equal(requests, 3, 'A later search reuses the shared pass');
+    assert.deepEqual(requests, [], 'A synthesized click does not check');
+    assert.deepEqual(copied, [], 'Only a trusted tap copies the settings address');
+
+    await tap({ ...unchecked, tabsReady: false });
+    assert.match(help.textContent, /Return to your search and tap Q if it is still amber/);
+    publish(unchecked);
+    await returnToSearch();
+    assert.equal(requests.length, 1, 'Opening a private tab and returning does not check');
+    await tap({ ...unchecked, background: 'paused' });
+    assert.match(help.textContent, /return to your search and tap Q again/);
+    await returnToSearch();
+    assert.equal(requests.length, 2, 'Returning from settings does not retest');
+    assert.equal(copied.length, 2, 'Returning does not copy the settings address again');
+
+    const pass = { ...unchecked, background: 'running', ready: true };
+    await tap({ ...pass, needsRefill: true });
+    assert.equal(q.dataset.needed, 'true', 'A partial pool still pulses amber after a pass');
+    assert.equal(q.title, 'Restore missing inspection tabs');
+    assert.equal(q.getAttribute('aria-label'), q.title);
+    assert.equal(help.hidden, true, 'A partial pool does not keep the settings help open');
+
+    current = { ...pass, revision: current.revision + 1 };
+    await returnToSearch();
+    assert.equal(q.dataset.needed, 'false', 'Back renders the saved pass green for a full pool');
+    assert.equal(requests.length, 3, 'Displaying the saved pass does not retest');
+    await tap(pass);
+    assert.deepEqual(requests, Array.from({ length: 4 }, () => ({ what: 'prepareMobileInspections' })),
+        'Each tap, including on green Q, sends the same preparation request');
 });
 
 test('Long result lists keep every exclusion within bounded stylesheet batches', async () => {

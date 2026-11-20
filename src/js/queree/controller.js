@@ -132,14 +132,14 @@ export async function getMobileInspectionState() {
     return mobileTabs.status();
 }
 
-export async function prepareMobileInspections(sourceId, refillRequested) {
+export async function prepareMobileInspections(sourceId) {
     await µb.isReadyPromise;
     const tab = await browser.tabs.get(sourceId).catch(() => undefined);
     if ( tab?.incognito !== false || tab.active !== true ||
         /^https:\/\/(?:www\.google\.com(?:\.pe)?|www\.bing\.com|www\.ecosia\.org)\//.test(tab.url) === false ) {
         return { problem: 'source_unavailable' };
     }
-    return mobileTabs.prepare(sourceId, refillRequested);
+    return mobileTabs.prepare(sourceId);
 }
 const commerceConfidence = 50;
 const challengeTitle = /(?:just a moment|attention required|verify you are human|prove your humanity)/i;

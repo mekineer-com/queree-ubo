@@ -885,8 +885,8 @@
             : (mobileInspection.background === 'paused' ? 'Background pages are not running. ' : '') +
                 'Tap Q to copy the settings address. ') +
             'Paste it into the address bar and set dom.suspend_inactive.enabled to false. ' +
-            'Then return to your search. This affects all background tabs. ' +
-            'Q checks again when you return to this search. ' + backgroundSettingsURL;
+            'Then return to your search and tap Q again. This affects all background tabs. ' +
+            backgroundSettingsURL;
         mobileHelp.hidden = false;
     }
 
@@ -904,7 +904,7 @@
             panel.append(mobileHelp);
             mobileQ.addEventListener('click', event => {
                 if ( event.isTrusted !== true ) { return; }
-                prepareMobileInspection(true);
+                prepareMobileInspection();
             });
         }
         const needsRefill = mobileInspection.needsRefill === true;
@@ -918,20 +918,17 @@
         if ( mobileInspection.background === 'paused' ) { showBackgroundSetup(); }
     }
 
-    async function prepareMobileInspection(refillRequested) {
+    async function prepareMobileInspection() {
         if ( mobileQ === undefined || mobileQ.disabled ) { return; }
         const button = mobileQ;
         const help = mobileHelp;
-        const copied = refillRequested
-            ? navigator.clipboard.writeText(backgroundSettingsURL).then(() => true, () => false)
-            : Promise.resolve(backgroundSettingsCopied);
+        const copied = navigator.clipboard.writeText(backgroundSettingsURL).then(() => true, () => false);
         button.disabled = true;
-        help.textContent = refillRequested
-            ? mobileInspection.needsRefill ? 'Restoring inspection tabs...' : 'Preparing background inspections...'
-            : 'Checking background execution...';
+        help.textContent = mobileInspection.needsRefill
+            ? 'Restoring inspection tabs...' : 'Preparing background inspections...';
         help.hidden = false;
         try {
-            const reply = await vAPI.messaging.send('queree', { what: 'prepareMobileInspections', refillRequested });
+            const reply = await vAPI.messaging.send('queree', { what: 'prepareMobileInspections' });
             if ( button !== mobileQ ) { return; }
             if ( reply?.mobile ) { setMobileInspection(reply); }
             const didCopy = await copied;
@@ -945,7 +942,8 @@
             } else {
                 help.textContent = reply?.problem === 'private_permission_needed'
                     ? 'In Fennec Extensions, allow uBlock Origin + Quer.ee to run in private browsing. Then tap Q again.'
-                    : 'Open a private tab and enter about:blank. Quer.ee will prepare its inspection tabs; then return to your search.';
+                    : 'Open a private tab and enter about:blank. Quer.ee will prepare its inspection tabs. ' +
+                        'Return to your search and tap Q if it is still amber.';
             }
         } catch {
             help.textContent = 'Could not complete setup. Tap Q to try again.';
@@ -977,9 +975,6 @@
             }
             processed = new WeakMap();
             scheduleScan();
-        }
-        if ( tabsBecameReady && enabled && document.hidden === false && next.background === 'unchecked' ) {
-            retryMobileInspection();
         }
     }
 
@@ -1594,14 +1589,6 @@
             attributeFilter: [ 'href' ],
         });
         scan();
-        retryMobileInspection();
-    }
-
-    function retryMobileInspection() {
-        if ( enabled && document.hidden === false && mobileInspection.tabsReady &&
-            mobileInspection.background === 'unchecked' ) {
-            return prepareMobileInspection(false);
-        }
     }
 
     function syncSearchMode() {
@@ -1666,7 +1653,6 @@
         vAPI.messaging.destroyPort();
         await refreshSettings();
         scheduleScan();
-        retryMobileInspection();
     }
 
     function onMessage(message) {
@@ -1751,7 +1737,6 @@
 
     window.addEventListener('pageshow', onPageShow);
     window.addEventListener('click', onResultClick);
-    document.addEventListener('visibilitychange', retryMobileInspection);
     document.addEventListener('visibilitychange', maybeLoadMore);
     browser.runtime.onMessage.addListener(onMessage);
     vAPI.shutdown.add(( ) => {
@@ -1759,7 +1744,6 @@
         stop();
         window.removeEventListener('pageshow', onPageShow);
         window.removeEventListener('click', onResultClick);
-        document.removeEventListener('visibilitychange', retryMobileInspection);
         document.removeEventListener('visibilitychange', maybeLoadMore);
         browser.runtime.onMessage.removeListener(onMessage);
     });
