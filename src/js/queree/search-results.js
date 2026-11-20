@@ -1394,12 +1394,11 @@
                 return;
             }
             emptyStored = true;
+            if ( sourceStatus === 'challenge' ) { return; }
             ensurePanel();
-            status.textContent = sourceStatus === 'challenge'
-                ? `${adapter.name} blocked this automated search`
-                : sourceStatus === 'no_results'
-                    ? `No ${adapter.name} results`
-                    : `${adapter.name} results could not be read`;
+            status.textContent = sourceStatus === 'no_results'
+                ? `No ${adapter.name} results`
+                : `${adapter.name} results could not be read`;
         }, Math.min(delay, Math.max(sourceSettleDelay, remaining)));
     }
 
