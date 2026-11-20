@@ -98,7 +98,7 @@
             return {
                 name: 'Ecosia',
                 headingSelector: `${container} ${title}`,
-                panelRoot: '[data-test-id="mainline"]',
+                panelRoot: '[data-test-id="mainline-content"]',
                 containerSelector: container,
                 resultRoot: `[data-test-id="mainline-content"] > div:has(> ${container})`,
                 nextSelector: 'a[data-test-id="next-button"]',

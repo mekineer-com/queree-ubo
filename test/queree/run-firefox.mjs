@@ -601,7 +601,8 @@ const server = createServer((request, response) => {
             return `<div data-test-id="mainline-result-web" class="mainline__result-wrapper ${offset === 0 ? 'mainline__result-wrapper--visible' : ''}"><article data-test-id="organic-result"><a data-test-id="result-link" href="${href}"><h2 data-test-id="result-title">Notebook ${i}</h2></a><p data-test-id="result-description">Bicycle repair</p></article></div>`;
         }).join('');
         url.searchParams.set('p', String(offset + 1));
-        response.end(page(`<style>.mainline__result-wrapper:not(.mainline__result-wrapper--visible){visibility:hidden}
+        response.end(page(`<style>[data-test-id="mainline-content"]{max-width:654px;margin-inline:auto}
+            .mainline__result-wrapper:not(.mainline__result-wrapper--visible){visibility:hidden}
             [data-test-id="result-title"]{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1;overflow:hidden}</style>
             <section data-test-id="mainline"><div data-test-id="mainline-content"><div>${rows}</div></div>
             <a data-test-id="next-button" href="${url.pathname}${url.search}">Next</a></section>`, 'Ecosia fixture'));
@@ -1615,6 +1616,10 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
         const labelFits = await execute(endpoint, session, `const label = document.querySelector('.queree-unresolved');
             return label.offsetHeight > 0 && label.getBoundingClientRect().bottom <= label.parentElement.getBoundingClientRect().bottom + 1;`);
         if ( !labelFits ) { throw Error('Ecosia clipped the unresolved label below its title'); }
+        const aligned = await execute(endpoint, session, `const panel = document.querySelector('#queree-results-control').getBoundingClientRect();
+            const card = document.querySelector('[data-test-id="mainline-result-web"]').getBoundingClientRect();
+            return panel.left === card.left && panel.right === card.right;`);
+        if ( !aligned ) { throw Error('Ecosia panel does not align with the result cards'); }
         console.log('Firefox Ecosia: ten retained across two pages, one visible unresolved label, both excluded cards hidden');
     }
     for ( const [ engine, layout, width ] of [
