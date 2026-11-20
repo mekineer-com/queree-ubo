@@ -103,6 +103,7 @@
                 resultRoot: `[data-test-id="mainline-content"] > div:has(> ${container})`,
                 nextSelector: 'a[data-test-id="next-button"]',
                 staticPagination: true,
+                revealClass: 'mainline__result-wrapper--visible',
                 offsetParameter: 'p',
                 searchParameters: [ 'q', 'freshness' ],
                 descriptionSelector: '[data-test-id="result-description"]',
@@ -524,6 +525,8 @@
                 row = document.importNode(original, true);
             }
             row.classList.add('queree-appended-result');
+            // Inert HTML hasn't run the engine's own card reveal.
+            if ( adapter.revealClass ) { row.classList.add(adapter.revealClass); }
             for ( const widget of row.querySelectorAll(
                 'script, style, link, base, meta, template, animate, set, audio, video, iframe, object, embed, form, button, input, select, textarea, [role="button"]'
             ) ) { widget.remove(); }
