@@ -594,12 +594,15 @@ const server = createServer((request, response) => {
         const url = new URL(request.url, `http://localhost:${server.address().port}`);
         const offset = Number(url.searchParams.get('p'));
         response.setHeader('content-security-policy', "frame-ancestors 'none'");
-        const rows = Array.from({ length: 6 }, (_, i) => {
+        const rows = Array.from({ length: offset === 0 ? 7 : 6 }, (_, i) => {
             const host = i === 5 ? 'blocked' : 'community';
-            return `<div data-test-id="mainline-result-web" class="mainline__result-wrapper ${offset === 0 ? 'mainline__result-wrapper--visible' : ''}"><article data-test-id="organic-result"><a data-test-id="result-link" href="http://${host}.localhost:${url.port}/entry/${offset}-${i}"><h2 data-test-id="result-title">Notebook ${i}</h2></a><p data-test-id="result-description">Bicycle repair</p></article></div>`;
+            const href = i === 6 ? 'https://support.mozilla.org/en-US/questions/1303336'
+                : `http://${host}.localhost:${url.port}/entry/${offset}-${i}`;
+            return `<div data-test-id="mainline-result-web" class="mainline__result-wrapper ${offset === 0 ? 'mainline__result-wrapper--visible' : ''}"><article data-test-id="organic-result"><a data-test-id="result-link" href="${href}"><h2 data-test-id="result-title">Notebook ${i}</h2></a><p data-test-id="result-description">Bicycle repair</p></article></div>`;
         }).join('');
         url.searchParams.set('p', String(offset + 1));
-        response.end(page(`<style>.mainline__result-wrapper:not(.mainline__result-wrapper--visible){visibility:hidden}</style>
+        response.end(page(`<style>.mainline__result-wrapper:not(.mainline__result-wrapper--visible){visibility:hidden}
+            [data-test-id="result-title"]{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1;overflow:hidden}</style>
             <section data-test-id="mainline"><div data-test-id="mainline-content"><div>${rows}</div></div>
             <a data-test-id="next-button" href="${url.pathname}${url.search}">Next</a></section>`, 'Ecosia fixture'));
         return;
@@ -1603,13 +1606,16 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
     if ( paginationStayOnly === false ) {
         await navigate(endpoint, session, `${origin}/search-ecosia?q=notebook&engine=ecosia`);
         await waitForValue(endpoint, session, stateScript, state => state.good === 10 &&
-            state.status === '2 excluded, 0 unresolved' && state.button === 'More results');
+            state.status === '2 excluded, 1 unresolved' && state.button === 'More results');
         const visible = await execute(endpoint, session, `return [...document.querySelectorAll('[data-test-id="mainline-result-web"]')]
             .filter(row => row.checkVisibility({ visibilityProperty: true })).map(row => row.querySelector('a').hostname);`);
-        if ( visible.length !== 10 || visible.some(host => host !== 'community.localhost') ) {
+        if ( visible.length !== 11 || visible.filter(host => host === 'community.localhost').length !== 10 ) {
             throw Error(`Wrong visible Ecosia results: ${JSON.stringify(visible)}`);
         }
-        console.log('Firefox Ecosia: ten retained across two pages, both excluded cards hidden');
+        const labelFits = await execute(endpoint, session, `const label = document.querySelector('.queree-unresolved');
+            return label.offsetHeight > 0 && label.getBoundingClientRect().bottom <= label.parentElement.getBoundingClientRect().bottom + 1;`);
+        if ( !labelFits ) { throw Error('Ecosia clipped the unresolved label below its title'); }
+        console.log('Firefox Ecosia: ten retained across two pages, one visible unresolved label, both excluded cards hidden');
     }
     for ( const [ engine, layout, width ] of [
         [ 'google', 'desktop', 1100 ], [ 'google', 'mobile', 420 ],

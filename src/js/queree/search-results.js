@@ -875,6 +875,9 @@
             .queree-unresolved, .queree-characteristic {
                 display: block; color: #704000; background: #fff3d6; font: 12px/1.3 sans-serif;
             }
+            :is(${adapter.headingSelector}):has(> .queree-unresolved, > .queree-characteristic) {
+                -webkit-line-clamp: none;
+            }
             .queree-unresolved[role="button"] { cursor: pointer; text-decoration: underline; }
         `;
         document.documentElement.append(style);
