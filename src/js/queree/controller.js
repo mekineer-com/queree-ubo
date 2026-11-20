@@ -132,14 +132,14 @@ export async function getMobileInspectionState() {
     return mobileTabs.status();
 }
 
-export async function prepareMobileInspections(sourceId) {
+export async function prepareMobileInspections(sourceId, refillRequested) {
     await µb.isReadyPromise;
     const tab = await browser.tabs.get(sourceId).catch(() => undefined);
     if ( tab?.incognito !== false || tab.active !== true ||
         /^https:\/\/(?:www\.google\.com(?:\.pe)?|www\.bing\.com|www\.ecosia\.org)\//.test(tab.url) === false ) {
         return { problem: 'source_unavailable' };
     }
-    return mobileTabs.prepare(sourceId);
+    return mobileTabs.prepare(sourceId, refillRequested);
 }
 const commerceConfidence = 50;
 const challengeTitle = /(?:just a moment|attention required|verify you are human|prove your humanity)/i;
@@ -1224,10 +1224,7 @@ export async function inspectResults(
         await µb.isReadyPromise;
         if ( settings().enabled === false ) { return []; }
         await mobileTabs.initialize();
-        if ( mobileTabs.android ) {
-            await mobileTabs.status();
-            mobileTabs.topUp();
-        }
+        if ( mobileTabs.android ) { await mobileTabs.status(); }
         do {
             while ( profileRefresh !== undefined ) { await profileRefresh; }
             sourceTab = await browser.tabs.get(sourceTabId).catch(( ) => undefined);

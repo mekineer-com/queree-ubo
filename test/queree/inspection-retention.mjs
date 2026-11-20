@@ -422,6 +422,21 @@ async function integratedMobileFixture(slots = 1) {
 mock.timers.enable({ apis: ['setTimeout'] });
 try {
     {
+        const { f, h, flush } = await integratedMobileFixture(3);
+        await h.browser.tabs.remove(12);
+        const next = {url:'https://inspection.example/next', started:false, finished:false,
+            resolve: result => f.results.push(result)};
+        f.state.pendingJobs.push(next);
+        f.api.dispatch();
+        await flush();
+        assert.equal(next.tabId, 11, 'Queued work uses the surviving idle tab');
+        assert.equal(f.job.finished, false, 'Losing another tab does not interrupt the first job');
+        assert.equal(h.pool.size, 2, 'Ordinary loss does not create a replacement');
+        f.api.finish(next, {verdict:'candidate'});
+        f.api.finish(f.job, {verdict:'candidate'});
+        await flush();
+    }
+    {
         const { f, h, flush } = await integratedMobileFixture(2);
         f.state.settings = () => ({ enabled: true, simultaneousInspections: 3 });
         const create = h.browser.tabs.create;

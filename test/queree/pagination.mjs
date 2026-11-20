@@ -1258,9 +1258,10 @@ test('Private searches and missing inspection tabs pause without stopping or bla
         assert.equal(f.state.paginationComplete, false);
         assert.equal(f.state.paginationButton.dataset.problem, undefined);
         if ( kind === 'private_tab_needed' ) {
-            f.state.mobileInspection = { mobile: true, tabsReady: true, ready: false, background: 'paused' };
+            f.state.mobileInspection = { mobile: true, tabsReady: true, ready: false,
+                background: 'paused', needsRefill: true };
             const pending = f.api.maybeLoadMore();
-            assert.equal(f.frames.length, 1, 'An amber diagnostic does not block usable inspection tabs');
+            assert.equal(f.frames.length, 1, 'An undersized amber pool with usable tabs does not block pagination');
             f.state.paginationCancel();
             await pending;
         }

@@ -856,11 +856,14 @@
             }
             #queree-results-control .queree-mobile-q[data-needed="true"] {
                 background: #ffc04d; border-color: #754900;
-                animation: queree-private-needed 1.6s ease-in-out infinite;
+                animation: queree-private-needed 2.4s ease-out infinite;
             }
             #queree-results-control .queree-mobile-help { flex-basis: 100%; }
             #queree-results-control .queree-reduced-motion { display: none; }
-            @keyframes queree-private-needed { 50% { opacity: 0.35; } }
+            @keyframes queree-private-needed {
+                from { box-shadow: 0 0 0 0 rgb(148 87 0 / 75%); }
+                80%, to { box-shadow: 0 0 0 8px rgb(148 87 0 / 0%); }
+            }
             @media (prefers-reduced-motion: reduce) {
                 #queree-results-control .queree-mobile-q[data-needed="true"] { animation: none; }
                 #queree-results-control .queree-mobile-q[data-needed="true"] .queree-reduced-motion { display: inline; }
@@ -901,30 +904,34 @@
             panel.append(mobileHelp);
             mobileQ.addEventListener('click', event => {
                 if ( event.isTrusted !== true ) { return; }
-                prepareMobileInspection();
+                prepareMobileInspection(true);
             });
         }
-        mobileQ.dataset.needed = String(mobileInspection.ready !== true);
-        const label = mobileInspection.ready ? 'Background check passed'
-            : mobileInspection.tabsReady ? 'Check background inspections' : 'Start private inspection tabs';
+        const needsRefill = mobileInspection.needsRefill === true;
+        mobileQ.dataset.needed = String(needsRefill || mobileInspection.ready !== true);
+        const label = needsRefill ? 'Restore missing inspection tabs' :
+            mobileInspection.ready ? 'Background check passed' :
+                mobileInspection.tabsReady ? 'Check background inspections' : 'Start private inspection tabs';
         mobileQ.title = label;
         mobileQ.setAttribute('aria-label', label);
         if ( mobileInspection.ready ) { mobileHelp.hidden = true; }
         if ( mobileInspection.background === 'paused' ) { showBackgroundSetup(); }
     }
 
-    async function prepareMobileInspection(copySettings = true) {
+    async function prepareMobileInspection(refillRequested) {
         if ( mobileQ === undefined || mobileQ.disabled ) { return; }
         const button = mobileQ;
         const help = mobileHelp;
-        const copied = copySettings
+        const copied = refillRequested
             ? navigator.clipboard.writeText(backgroundSettingsURL).then(() => true, () => false)
             : Promise.resolve(backgroundSettingsCopied);
         button.disabled = true;
-        help.textContent = 'Preparing background inspections...';
+        help.textContent = refillRequested
+            ? mobileInspection.needsRefill ? 'Restoring inspection tabs...' : 'Preparing background inspections...'
+            : 'Checking background execution...';
         help.hidden = false;
         try {
-            const reply = await vAPI.messaging.send('queree', { what: 'prepareMobileInspections' });
+            const reply = await vAPI.messaging.send('queree', { what: 'prepareMobileInspections', refillRequested });
             if ( button !== mobileQ ) { return; }
             if ( reply?.mobile ) { setMobileInspection(reply); }
             const didCopy = await copied;

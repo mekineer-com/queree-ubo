@@ -97,7 +97,7 @@ const onMessage = function(request, sender, callback) {
     case 'takeRestoredInspectionDecisions':
         return takeRestoredInspectionDecisions(sender.tabId, request.sourceURL).then(callback, () => callback([]));
     case 'prepareMobileInspections':
-        return prepareMobileInspections(sender.tabId).then(callback,
+        return prepareMobileInspections(sender.tabId, request.refillRequested === true).then(callback,
             reason => callback({ problem: String(reason) }));
     case 'inspectResults':
         // A port's frameURL is fixed at connection time; the scan URL is checked against the live tab.
