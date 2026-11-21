@@ -594,8 +594,10 @@ function recoverBeforeFailure(job, reason) {
         reason = { ...reason, retry_after: job.rootHeaders['retry-after'] };
     }
     if ( job.recovery?.reason !== undefined ) {
-        // A failed request remains evidence even if the challenge title clears.
-        if ( job.recovery.reason.kind === 'challenge_page' ) {
+        // Keep actual failure evidence; a challenge or relay handoff can be provisional.
+        if ( job.recovery.reason.kind === 'challenge_page' ||
+            (job.braveLinkCheck && job.recovery.reason.kind === 'navigation_failed' &&
+                !job.recovery.reason.detail && reason.kind === 'http_error') ) {
             job.recovery.reason = reason;
         }
         return;
@@ -668,10 +670,18 @@ function releaseKeptInspection(job) {
 }
 
 function scheduleCompletion(job, delay = inspectionPollInterval) {
-    if ( job.finished || job.loaded !== true || job.settleTimer !== undefined ) { return; }
+    if ( job.finished || job.loaded !== true ) { return; }
+    const due = Date.now() + delay;
+    if ( job.settleTimer !== undefined ) {
+        // A generic wakeup must not interrupt a scheduled scroll or observation.
+        if ( delay >= inspectionPollInterval || due >= job.settleDue ) { return; }
+        clearTimeout(job.settleTimer);
+    }
     const navigationId = job.navigationId;
+    job.settleDue = due;
     job.settleTimer = setTimeout(( ) => {
         job.settleTimer = undefined;
+        job.settleDue = undefined;
         return completed(job, navigationId);
     }, delay);
 }
@@ -679,6 +689,7 @@ function scheduleCompletion(job, delay = inspectionPollInterval) {
 function resetScroll(job) {
     clearTimeout(job.settleTimer);
     job.settleTimer = undefined;
+    job.settleDue = undefined;
     job.scrollSteps = 0;
     job.scrollEndAt = undefined;
     job.scrollDone = false;
@@ -1380,7 +1391,13 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         const kind = settings().enabled === false ? 'filtering_disabled' : 'source_changed';
         return allItems.map(item => unavailable(item, kind));
     }
-    for ( const decision of saved ) { if ( decision !== undefined ) { report(decision); } }
+    for ( const [ i, decision ] of saved.entries() ) {
+        if ( decision === undefined ) { continue; }
+        // A sibling lookup can outlast an inspection that found malware.
+        const malware = decision.cached === true ? sessionMalwareDecision(allItems[i].url) : undefined;
+        saved[i] = malware === undefined ? decision : cachedRecord(allItems[i], malware);
+        report(saved[i]);
+    }
     const items = allItems.filter((_, i) => saved[i] === undefined);
     const merge = fresh => {
         let i = 0;
@@ -1625,6 +1642,8 @@ async function savedDecision(item, currentSettings, cacheFingerprint) {
             } catch (reason) {
                 return record(item, 'unresolved', [ { kind: 'profile_unavailable', detail: String(reason) } ]);
             }
+            malware = sessionMalwareDecision(item.url);
+            if ( malware !== undefined ) { return cachedRecord(item, malware); }
             const source = sourceDecision(item.url, currentSettings.sourceControls);
             if ( source?.verdict !== undefined ) {
                 return cachedRecord(item, {
@@ -2053,9 +2072,10 @@ export function filterInspectionHeaders(
         /^[^\s/;,]+\/[^\s/;,]+$/.test(contentType || '') &&
         contentType !== 'text/html' && contentType !== 'application/xhtml+xml' ) {
         if ( current ) {
+            const url = job.observedURL || fctxt.url;
             job.shoppingSignals = listedSourceDomainReasons(fctxt.url, shoppingDomainLists).length !== 0;
             const result = { ...record(job, job.exclusionReasons?.length ? 'exclude' : 'uninspected'),
-                url: fctxt.url, final_url: fctxt.url, domain_only: true };
+                url, final_url: url, domain_only: true };
             finish(job, result);
         }
         return { cancel: true };
@@ -2138,7 +2158,7 @@ function finishKnownDestination(job, url) {
         finish(job, { ...record(job, 'uninspected', source.reasons), url, final_url: url });
         return true;
     }
-    // An opaque result link names no site; its destination's show rule applies.
+    // Personal matching ignores opaque relays but honors ordinary result links.
     const personalShow = [ url, job.url ].some(candidate =>
         matchPersonalCategory(candidate, settings().personalCategories)?.enabled === true);
     const adultReasons = safetyExclusionReasons(url);
@@ -2378,6 +2398,7 @@ async function updateInspectionRoute(job, url) {
     job.observedURL = observedURL;
     clearTimeout(job.settleTimer);
     job.settleTimer = undefined;
+    job.settleDue = undefined;
     if ( pending === false && observedURL.split('#', 1)[0] === previousURL.split('#', 1)[0] &&
         new URL(observedURL).hash !== '' ) {
         if ( finishPersonalHide(job, observedURL) ) { return; }
@@ -2467,7 +2488,6 @@ browser.webNavigation.onCommitted.addListener(details => {
     if ( job.mobileTab === true &&
         [ 'typed', 'auto_bookmark', 'keyword' ].includes(details.transitionType) ) { return; }
     if ( /^https?:/.test(details.url) === false ) { return; }
-    clearRecovery(job);
     // History restoration can commit a new document without a network request.
     const requested = job.committedNavigationId === undefined &&
         job.rootRequestId !== undefined &&
@@ -2475,6 +2495,8 @@ browser.webNavigation.onCommitted.addListener(details => {
     if ( requested === false ) {
         // Knowing the restored URL does not supply a response status or headers.
         resetDestination(job, details.url);
+    } else if ( !job.braveLinkCheck || job.recovery?.reason?.kind !== 'http_error' ) {
+        clearRecovery(job);
     }
     job.observedURL = withoutTextDirective(details.url);
     if ( !job.braveLinkCheck && finishKnownDestination(job, details.url) ) { return; }
@@ -2485,7 +2507,9 @@ browser.webNavigation.onCommitted.addListener(details => {
     job.documentId = details.documentId;
     if ( job.braveLinkCheck ) {
         // Brave's link check page is not the result; it must hand off to the destination.
-        recoverBeforeFailure(job, { kind: 'navigation_failed' });
+        recoverBeforeFailure(job, job.statusCode >= 400
+            ? { kind: 'http_error', detail: String(job.statusCode) }
+            : { kind: 'navigation_failed' });
         browser.tabs.executeScript(job.tabId, { file: '/js/queree/brave-link-check.js' }).catch(reason => {
             console.error('Quer.ee could not follow a Brave link check', reason);
         });

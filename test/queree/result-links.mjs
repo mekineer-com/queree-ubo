@@ -4093,6 +4093,33 @@ for ( const [ type, download, status = 200, attachment = false, verdict ] of [
 console.log('Passed: successful non-HTML responses finish without probes; errors and HTML attachments retain download handling');
 
 {
+    const relay = 'https://search.brave.com/go/v1/token';
+    const file = 'https://files.example/guide.pdf';
+    const destination = file + '#chapter';
+    const h = recoveryFixture(relay);
+    const categories = validatePersonalCategories([
+        { name: 'Relay host', enabled: false, entries: [ 'brave.com/*' ] },
+        { name: 'Chapter', enabled: true, entries: [ destination ] },
+    ]);
+    h.state.settings.personalCategories = categories;
+    h.state.record = (job, verdict) => ({ verdict, original_url: job.url });
+    const details = { requestId: 'relay' };
+    assert.notEqual(h.hooks.filterInspectionRequest(h.request('main_frame'), details)?.cancel, true);
+    h.fail({ requestId: 'relay', statusCode: 302, redirectUrl: destination });
+    const root = { ...h.request('main_frame'), url: file, getIPAddress: () => '203.0.113.10' };
+    const response = { requestId: 'pdf' };
+    h.hooks.filterInspectionRequest(root, response);
+    assert.equal(h.hooks.filterInspectionHeaders(root,
+        [ { name: 'Content-Type', value: 'application/pdf' } ], [], 200, undefined, response).cancel, true);
+    const [ result ] = h.results;
+    assert.equal(result.verdict, 'uninspected');
+    assert.equal(result.url, destination);
+    assert.equal(result.final_url, destination);
+    assert.equal(personalDisplayRecord(result, categories).personal_category.name, 'Chapter');
+    assert.deepEqual(h.state.scripts, []);
+}
+
+{
     const { hooks, job, results, clock } = recoveryFixture();
     const root = { tabId: 1, type: 'main_frame', url, isRootDocument: () => true,
         getIPAddress: () => '203.0.113.10' };
@@ -4196,6 +4223,96 @@ console.log('Passed: inspected pages share readiness, settling, scrolling, obser
     assert.ok(job.requests.size > 0, 'The page can finish inspection while background requests remain open');
 }
 console.log('Passed: continuous background activity cannot restart the inspection clock');
+
+for ( const steps of [ 0, 19 ] ) {
+    const { clock, hooks, job, state, request } = recoveryFixture(url, true);
+    Object.assign(job, { scrollDone: false, scrollSteps: steps, contentReadyAt: undefined });
+    let release;
+    state.scroll = () => new Promise(resolve => { release = resolve; });
+    const pending = hooks.completed(job, job.navigationId);
+    while ( release === undefined ) { await Promise.resolve(); }
+    hooks.filterInspectionRequest(request(), { requestId: 'optional-script' });
+    hooks.inspectionRequestFinished({ tabId: 1, requestId: 'optional-script', type: 'script' });
+    assert.equal(job.requests.size, 0, 'A completed script still releases request tracking');
+    release([ { moved: true } ]);
+    await pending;
+    state.scroll = () => [ { moved: true } ];
+    if ( steps === 0 ) {
+        await clock.advance(749);
+        assert.equal(job.scrollSteps, 1, 'The next sample waits for the scroll interval');
+        await clock.advance(1);
+        assert.equal(job.scrollSteps, 2, 'Request completion cannot delay the next scroll sample');
+    } else {
+        await clock.advance(0);
+        assert.equal(job.contentReadyAt, clock.Date.now(),
+            'Request completion cannot delay observation after the final scroll');
+    }
+}
+console.log('Passed: request completion does not delay the next scroll sample or observation');
+
+for ( const initial of [ 'observation', 'tab-lookup-error', 'missing-response' ] ) {
+    const { clock, hooks, job, state, request, results } = recoveryFixture();
+    job.contentReadyAt = undefined;
+    if ( initial === 'tab-lookup-error' ) {
+        state.lookup = () => { throw new Error('Transient tab lookup failure'); };
+    } else if ( initial === 'missing-response' ) {
+        job.statusCode = undefined;
+        job.responseReloaded = true;
+    }
+    await hooks.completed(job, job.navigationId);
+    const timer = job.settleTimer;
+    assert.equal(timer !== undefined, initial === 'observation', initial);
+    state.lookup = () => state.tab;
+    job.statusCode = 200;
+    hooks.filterInspectionRequest(request(), { requestId: 'wakeup' });
+    hooks.inspectionRequestFinished({ tabId: 1, requestId: 'wakeup', type: 'script' });
+    assert.notEqual(job.settleTimer, undefined, initial);
+    if ( initial === 'observation' ) {
+        assert.equal(job.settleTimer, timer, 'Request completion does not pull observation forward');
+        await clock.advance(20000);
+    } else {
+        await clock.advance(3000);
+        assert.equal(job.contentReadyAt, clock.Date.now(), initial);
+        await clock.advance(20000);
+    }
+    assert.equal(results[0].verdict, 'candidate', initial);
+}
+console.log('Passed: request completion wakes stalled polls without preempting observation');
+
+for ( const interruption of [ 'navigation', 'recovery' ] ) {
+    const { clock, hooks, handlers, job, state, request } = recoveryFixture(url, true);
+    Object.assign(job, { scrollDone: false, scrollSteps: 0, contentReadyAt: undefined });
+    let release;
+    state.scroll = () => new Promise(resolve => {
+        assert.equal(release, undefined, 'A pending probe must not overlap another probe');
+        release = resolve;
+    });
+    const stale = hooks.completed(job, job.navigationId);
+    while ( release === undefined ) { await Promise.resolve(); }
+    if ( interruption === 'navigation' ) {
+        const root = { ...request('main_frame'), getIPAddress: () => '203.0.113.10' };
+        const details = { requestId: 'replacement-root' };
+        hooks.filterInspectionRequest(root, details);
+        hooks.filterInspectionHeaders(root, [], [], 200, undefined, details);
+        handlers.committed({ tabId: 1, frameId: 0, url });
+    } else {
+        state.tab.title = 'Just a moment';
+        await hooks.completed(job, job.navigationId);
+        state.tab.title = 'Personal article';
+    }
+    await clock.advance(3000);
+    assert.equal(job.scrollPending, true, interruption);
+    assert.equal(job.scrollSteps, 0, interruption);
+    state.scroll = () => [ { moved: true } ];
+    release([ { moved: true } ]);
+    await stale;
+    assert.equal(job.scrollSteps, 0, 'The stale reply must not consume a step');
+    await clock.advance(3000);
+    assert.equal(job.scrollSteps, 1, `${interruption}: the queued retry wakes the current sample`);
+    await clock.advance(750);
+    assert.equal(job.scrollSteps, 2, `${interruption}: normal scroll cadence resumes`);
+}
+console.log('Passed: pending scroll retries wake the current sample after navigation or recovery');
 
 {
     const { clock, hooks, handlers, job, results, state, request } = recoveryFixture();
@@ -4542,6 +4659,36 @@ for ( const failure of [ 'http', 'navigation', 'completion' ] ) {
     assert.equal(state.cleanups, 1);
 }
 console.log('Passed: HTTP and navigation failures wait thirty seconds without passing');
+
+for ( const order of [ 'before-commit', 'at-commit', 'after-commit' ] ) {
+    const relay = 'https://search.brave.com/go/v1?url=example';
+    const { clock, handlers, hooks, job, request, results } = recoveryFixture(relay);
+    const details = { requestId: 'relay' };
+    const root = { ...request('main_frame'), getIPAddress: () => '203.0.113.10' };
+    hooks.filterInspectionRequest(root, details);
+    if ( order !== 'after-commit' ) {
+        hooks.filterInspectionHeaders(root, [], [], 503, undefined, details);
+    }
+    const fail = () => hooks.inspectionRequestFinished({
+        ...details, tabId: 1, type: 'main_frame', statusCode: 503,
+    });
+    if ( order === 'before-commit' ) {
+        fail();
+        await clock.advance(1000);
+    }
+    handlers.committed({ tabId: 1, frameId: 0, url: relay });
+    if ( order === 'after-commit' ) {
+        await clock.advance(1000);
+        hooks.filterInspectionHeaders(root, [], [], 503, undefined, details);
+        fail();
+    }
+    await clock.advance(order === 'at-commit' ? 30000 : 29000);
+    assert.equal(results[0].verdict, 'unresolved');
+    assert.equal(results[0].reasons[0].kind, 'http_error', order);
+    assert.equal(results[0].reasons[0].detail, '503', order);
+    assert.equal(job.statusCode, 503, order);
+}
+console.log('Passed: Brave relay HTTP failures retain their status and recovery deadline across commit orderings');
 
 for ( const [ headers, status, evidence ] of [
     [ { 'cf-mitigated': 'challenge' }, 403, { challenge_provider: 'cloudflare' } ],

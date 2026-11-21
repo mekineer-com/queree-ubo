@@ -70,6 +70,17 @@ assert.equal(observation.personal_category, undefined, 'Do not mutate shared obs
 assert.equal(personalDisplayRecord({ ...observation, original_url: 'https://other.test/secret' }, groups)
     .personal_category.enabled, false, 'Display overrides belong to the search-result address');
 const localHide = { kind: 'personal_category', category: 'Hidden' };
+for ( const original_url of [ 'https://search.brave.com/go/v1#token',
+    'https://www.google.com/goto?url=token', 'https://www.bing.com/ck/a?u=token' ] ) {
+    const host = new URL(original_url).hostname;
+    const categories = normalize(category('Relay host', [ `${host}/*` ]),
+        category('Destination', [ 'https://example.org/file.pdf#chapter' ]));
+    assert.equal(matchPersonalCategory(original_url, categories), undefined);
+    assert.equal(matchPersonalCategory(`https://${host}/ordinary-page`, categories).name, 'Relay host');
+    assert.equal(personalDisplayRecord({ url: original_url }, categories).personal_category, undefined);
+    assert.equal(personalDisplayRecord({ url: original_url, original_url,
+        final_url: 'https://example.org/file.pdf#chapter' }, categories).personal_category.name, 'Destination');
+}
 assert.deepEqual(personalDisplayRecord({ ...observation, original_url: observation.url,
     final_url: 'https://other.test/secret', reasons: [ localHide ] }, groups).personal_category,
 { name: 'Hidden', enabled: false }, 'A destination Hide overrides the original Show');

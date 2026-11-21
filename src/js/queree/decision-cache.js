@@ -87,6 +87,12 @@ export function withoutTextDirective(rawURL) {
     return rawURL.slice(0, directive === hash + 1 ? hash : directive);
 }
 
+export function isSearchRelay(url) {
+    return (/(^|\.)google\./.test(url.hostname) && /^\/(?:goto|url)$/.test(url.pathname)) ||
+        (url.hostname === 'www.bing.com' && url.pathname === '/ck/a') ||
+        braveRelayURL.test(url.origin + url.pathname);
+}
+
 export function canonicalPageURL(rawURL) {
     let url;
     try {
@@ -94,19 +100,7 @@ export function canonicalPageURL(rawURL) {
     } catch {
         return;
     }
-    if ( /^https?:$/.test(url.protocol) === false ) { return; }
-    if (
-        (
-            /(^|\.)google\./.test(url.hostname) &&
-            /^\/(?:goto|url)$/.test(url.pathname)
-        ) || (
-            url.hostname === 'www.bing.com' && url.pathname === '/ck/a'
-        ) || (
-            braveRelayURL.test(url.origin + url.pathname)
-        )
-    ) {
-        return;
-    }
+    if ( /^https?:$/.test(url.protocol) === false || isSearchRelay(url) ) { return; }
     if ( url.search === '' ) { return url.href; }
     const parts = url.search.slice(1).split('&');
     const kept = parts.filter(part => {
