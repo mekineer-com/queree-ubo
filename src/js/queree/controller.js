@@ -501,7 +501,6 @@ async function cleanupJobResources(job) {
         return true;
     }
     if ( job.mobileTab === true ) {
-        if ( job.tabId === undefined ) { return true; }
         const cleaned = await mobileTabs.release(job.tabId);
         // The pool may already have lent this ID to the next job.
         if ( inspectionTabs.get(job.tabId) === job ) { inspectionTabs.delete(job.tabId); }
@@ -1022,10 +1021,6 @@ async function start(job) {
         if ( mobileTabs.android ) {
             job.mobileTab = true;
             job.tabId = mobileTabs.acquire();
-            if ( job.tabId === undefined ) {
-                finish(job, record(job, 'unresolved', [ { kind: 'private_tab_needed' } ]));
-                return;
-            }
             inspectionTabs.set(job.tabId, job);
             await browser.tabs.update(job.tabId, {
                 url: browser.runtime.getURL('queree-inspection.html') +
