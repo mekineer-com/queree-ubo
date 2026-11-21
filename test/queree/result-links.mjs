@@ -685,7 +685,9 @@ const rawURLs=[
 const headings=rawURLs.map(href=>{
     const container={querySelector:()=>({textContent:'Search description'}),querySelectorAll:()=>[{}]};
     const anchor={href,closest:()=>container,setAttribute(name,value){assert.equal(name,'href');this.href=value;}};
-    return Object.assign(resultElement('h3', 'Search title'), { closest:()=>anchor });
+    return Object.assign(resultElement('h3', 'Search title'), {
+        closest: selector => selector === '.MjjYud' ? container : anchor,
+    });
 });
 headings.push({closest:()=>({href:'https://not-a-result.example/',closest:()=>null})});
 const context={
@@ -710,10 +712,14 @@ for ( const [ href, expected ] of [
         source.indexOf('    function hasResultAnchor('),
         source.indexOf('    function scheduleEmptyResult(')
     ) + ';return hasResultAnchor();})()', {
-        document: { querySelectorAll: () => [ Object.assign(resultElement('h3'), {
-            closest: () => ({ href, closest: () => ({}) }),
-        }) ], querySelector: () => null },
-        location: new URL('https://www.google.com/search?q=test'), URL,
+        document: { querySelectorAll: () => {
+            const container = {};
+            const anchor = { href, closest: () => container };
+            return [ Object.assign(resultElement('h3'), {
+                closest: selector => selector === '.MjjYud' ? container : anchor,
+            }) ];
+        }, querySelector: () => null },
+        location: new URL('https://www.google.com/search?q=test'), processed: new WeakMap(), URL,
     });
     assert.equal(hasAnchor, expected, href);
 }
@@ -721,7 +727,9 @@ console.log('Passed: unusable heading links cannot suppress the empty-search sta
 {
     const container = { querySelector: () => null, querySelectorAll: () => [ heading ] };
     const anchor = { href: 'https://search.brave.com/go/v1#token', closest: () => container };
-    const heading = Object.assign(resultElement('div', 'Brave web result'), { closest: () => anchor });
+    const heading = Object.assign(resultElement('div', 'Brave web result'), {
+        closest: selector => selector === 'a[href]' ? anchor : container,
+    });
     const collect = vm.runInNewContext('(function(){' + collectCode + ';return collect;})()', {
         document: { querySelectorAll: () => [ heading ] },
         location: new URL('https://search.brave.com/search?q=test'), processed: new WeakMap(), URL, Date,
@@ -740,6 +748,7 @@ const bingHeadings=[bingRedirect,bingURLs[1],bingURLs[2],malformedBingRedirect].
     const container={querySelector:()=>({textContent:'Bing description'}),querySelectorAll:()=>[{}]};
     const anchor={href,closest:()=>container,setAttribute(name,value){assert.equal(name,'href');this.href=value;}};
     const heading = resultElement('h2', 'Bing title');
+    heading.closest = () => container;
     const querySelector = heading.querySelector;
     heading.querySelector = selector => selector === 'a[href]' ? anchor : querySelector.call(heading, selector);
     return heading;
@@ -761,6 +770,47 @@ assert.deepEqual(
     [ { kind:'search_advertising',engine:'bing',medium:'cpc' } ]
 );
 console.log('Passed: Bing adapter collects only direct organic result links');
+for ( const [ host, containerSelector, titleSelector, anchorSelector, headingSelector ] of [
+    [ 'search.brave.com', '.snippet[data-type="web"]', '.search-snippet-title',
+        'a[href]', '#mixed-main > .snippet[data-type="web"] .search-snippet-title' ],
+    [ 'www.ecosia.org', '[data-test-id="mainline-result-web"]', '[data-test-id="result-title"]',
+        'a[data-test-id="result-link"][href]', '[data-test-id="mainline-result-web"] [data-test-id="result-title"]' ],
+] ) {
+    const page = resultElement('div');
+    const urls = [ 'first', 'wrapped', 'nested', 'last' ].map(name => `https://personal.example/${name}`);
+    for ( const [ index, url ] of urls.entries() ) {
+        const card = resultElement('div', '', [ containerSelector ]);
+        card.checkVisibility = () => true;
+        const title = resultElement('span', 'Result', [ titleSelector, headingSelector ]);
+        const anchor = resultElement('a', '', [ anchorSelector ]);
+        anchor.href = url;
+        if ( index === 1 || index === 2 ) {
+            // An outer card must not lend its own boundary to this inner result.
+            const outer = resultElement('div', '', index === 2 ? [ containerSelector ] : []);
+            outer.append(anchor);
+            anchor.append(card);
+            card.append(title);
+            page.append(outer);
+        } else {
+            card.append(anchor);
+            anchor.append(title);
+            page.append(card);
+        }
+    }
+    const { collect, resultCounts } = vm.runInNewContext('(function(){' + collectCode +
+        ';return { collect, resultCounts };})()', {
+        document: page,
+        location: new URL(`https://${host}/search?q=test`),
+        processed: new WeakMap(), URL, Date,
+        recorded: new Map(urls.slice(0, 3).map(url => [ url, { verdict: 'candidate' } ])),
+        requireSingleDomain: false, excludeShoppingSignals: false,
+        needsCharacteristicMeasurement: () => false,
+    });
+    assert.deepEqual(Array.from(collect(), item => item.url), [ urls[0], urls[3] ], host);
+    const { retained, pending } = resultCounts();
+    assert.equal(retained, 1, 'The wrapped link is not counted as its outer card');
+    assert.equal(pending, 1, 'The ordinary sibling still counts as pending');
+}
 assert.doesNotMatch(source, /Google blocked this automated search|No Google results/);
 assert.match(source, /`No \$\{adapter\.name\} results`/);
 const emptyStatusCode=source.slice(
@@ -802,41 +852,47 @@ for ( const title of [ 'Ecosia Firewall', 'Just a moment...' ] ) {
     assert.equal(sourceStatus(title, '', '/search', undefined, 'Ecosia'), 'challenge');
 }
 console.log('Passed: empty Google and Bing pages classify to a terminal state');
-function escapedSelectorValues(hostname, href, rawHref = href) {
-    const escaped = [];
-    vm.runInNewContext(
-        `(function(){${collectCode};hrefAttributeSelectors(anchor)})()`,
+function linkSelectors(hostname, href, rawHref = href) {
+    return Array.from(vm.runInNewContext(
+        `(function(){${collectCode};return hrefAttributeSelectors(anchor)})()`,
         {
             anchor: { href, getAttribute: ( ) => rawHref },
             atob,
-            CSS: { escape: value => {
-                escaped.push(value);
-                return `escaped-${escaped.length}`;
-            } },
+            CSS: { escape: JSON.stringify },
             document: { querySelector: ( ) => null },
             location: new URL(`https://${hostname}/search?q=test`),
             TextDecoder,
             Uint8Array,
             URL,
         }
-    );
-    return Array.from(new Set(escaped));
+    ));
 }
 assert.deepEqual(
-    escapedSelectorValues(
+    linkSelectors(
         'www.google.com', 'https://different.example/find?q=lamp'
     ),
-    [ 'https://different.example/find?q=lamp' ]
+    [ '[href="https://different.example/find?q=lamp"]' ]
 );
+for ( const [ host, path, param ] of [
+    [ 'www.google.com', '/goto', 'q=token' ],
+    [ 'www.bing.com', '/ck/a', 'u=a1TARGET' ],
+] ) {
+    const origin = `https://${host}`;
+    const raw = `${path}?p=volatile&${param}&x=1`;
+    const selectors = linkSelectors(host, origin + raw, raw);
+    const guarded = ':not([href*="#"])';
+    assert.deepEqual(selectors, [ path, origin + path ].flatMap(endpoint => {
+        const scope = `[href^="${endpoint}?"]${guarded}`;
+        return [
+            `[href="${endpoint}?${param}"]`,
+            `[href^="${endpoint}?${param}&"]${guarded}`,
+            `${scope}[href*="&${param}&"]`,
+            `${scope}[href$="&${param}"]`,
+        ];
+    }));
+}
 assert.deepEqual(
-    escapedSelectorValues(
-        'www.bing.com',
-        'https://www.bing.com/ck/a?p=volatile&u=a1TARGET&x=1'
-    ).sort(),
-    [ '?u=a1TARGET&', '?u=a1TARGET', '&u=a1TARGET&', '&u=a1TARGET' ].sort()
-);
-assert.deepEqual(
-    escapedSelectorValues(
+    linkSelectors(
         'www.google.com', 'https://www.google.com/url?q=&source=web'
     ),
     []
@@ -951,6 +1007,7 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
     const title = `${engine} result title`;
     const containerSelector = google ? '.MjjYud' : '#b_results > li.b_algo';
     const container = resultElement(google ? 'div' : 'li', '', [ containerSelector ]);
+    container.checkVisibility = () => true;
     const heading = resultElement(google ? 'h3' : 'h2');
     const anchor = resultElement('a');
     anchor.href = 'https://personal.example/article';
@@ -964,6 +1021,7 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         heading.append(anchor);
         anchor.append(titleSpan);
     }
+    let parses = 0;
     const context = {
         requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
         selectorsForExcludedResult: () => [],
@@ -975,11 +1033,14 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
             },
         },
         location: new URL(`https://www.${google ? 'google' : 'bing'}.com/search?q=test`),
-        processed: new WeakMap(), URL, Date,
+        processed: new WeakMap(), Date,
+        URL: class extends URL {
+            constructor(...args) { super(...args); parses += 1; }
+        },
     };
     vm.createContext(context);
-    const { collect, resultTitle } = vm.runInContext(
-        '(function(){' + collectCode + ';return { collect, resultTitle };})()', context
+    const { collect, resultTitle, resultCounts } = vm.runInContext(
+        '(function(){' + collectCode + ';return { collect, resultTitle, resultCounts };})()', context
     );
     const apply = vm.runInContext(source.slice(source.indexOf('    function reasonApplies('),
         source.indexOf('    async function refreshCharacteristic(')) + '; apply', context);
@@ -1127,6 +1188,70 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         assert.deepEqual(heading.children.slice(0, -1), originalChildren);
     };
     assertCleanTitle();
+    context.recorded = new Map();
+    const queryHeadings = context.document.querySelectorAll;
+    context.document.querySelectorAll = selector => selector === '.queree-unresolved'
+        ? heading.querySelectorAll(selector) : queryHeadings(selector);
+    Object.assign(context, {
+        status: resultElement('span'), activeBatches: new Set(), emptyStored: false, toggle: undefined,
+        stylesheetOperationsPending: 0, excludedVisible: false, hidingUnavailable: false,
+        matchedExcludedContainers: () => [],
+    });
+    const updateStatus = vm.runInContext(source.slice(source.indexOf('    function updateStatus('),
+        source.indexOf('    function renderProgress(')) + ';updateStatus', context);
+    context.excludeAdvertisingSignals = false;
+    context.vAPI.messaging.send = async (channel, request) => {
+        focusMessages.push([ channel, { ...request } ]);
+        return true;
+    };
+    for ( const decision of [
+        { ...unresolved, inspection_tab_id: 10, inspection_tab_generation: 0 },
+        { verdict: 'exclude', reasons: [ { kind: 'advertising' } ], shopping_signals: false },
+        { verdict: 'candidate', inspection_error: { kind: 'tracking_profile_unavailable' } },
+    ] ) {
+        apply(item, decision, []);
+        assert.equal(label.className, 'queree-unresolved');
+        context.recorded.set(item.url, decision);
+        label.remove();
+        assert.equal(collect().length, 0, 'A title redraw never queues another inspection');
+        const repaired = heading.querySelector(statusSelector);
+        assert.equal(repaired?.className, label.className, decision.verdict);
+        assert.equal(repaired.textContent, label.textContent, 'A title redraw restores the recorded warning');
+        updateStatus();
+        assert.equal(context.status.textContent, '0 excluded, 1 unresolved');
+        assert.equal(collect().length, 0);
+        assert.equal(heading.querySelectorAll(statusSelector).length, 1);
+        if ( decision.verdict === 'unresolved' ) {
+            focusMessages.length = 0;
+            assert.equal(repaired.role, 'button');
+            assert.equal(repaired.tabIndex, 0);
+            await repaired.onclick(tap({ currentTarget: repaired }));
+            await repaired.onkeydown(tap({ type: 'keydown', key: 'Enter', currentTarget: repaired }));
+            assert.deepEqual(focusMessages, Array(2).fill([ 'queree', { what: 'openInspectionTab', tabId: 10 } ]));
+            context.inspectionTabGeneration += 1;
+            repaired.remove();
+            assert.equal(collect().length, 0);
+            const stale = heading.querySelector(statusSelector);
+            assert.equal(stale.role, undefined, 'A redraw cannot revive a stale debug link');
+            await stale.onclick(tap({ currentTarget: stale }));
+            assert.equal(focusMessages.length, 2);
+            context.inspectionTabGeneration = 0;
+        } else {
+            assert.equal(repaired.role, undefined);
+        }
+        heading.querySelector(statusSelector).remove();
+        heading.append(label);
+    }
+    context.excludeAdvertisingSignals = true;
+    const candidate = { verdict: 'candidate' };
+    apply(item, candidate, []);
+    context.recorded.set(item.url, candidate);
+    const before = parses;
+    anchor.setAttribute = () => assert.fail('An unchanged link must not be rewritten');
+    assert.equal(collect().length, 0);
+    assert.equal(resultCounts().retained, 1);
+    assert.equal(parses, before, 'An unchanged result is neither reparsed nor requeued');
+    heading.append(label);
     apply(item, unresolved, []);
     assert.equal(heading.querySelector(statusSelector), label, 'Repeated decisions reuse the same label');
     assertCleanTitle();
@@ -2163,11 +2288,6 @@ console.log('Passed: settings changes during fresh or cached work recheck late p
     assert.match(marker, /:is\(#first\):not\(:is\(#shared,\n#second\)\)::before/);
     assert.match(marker, /:is\(#second\):not\(:is\(#shared,\n#first\)\)::before/);
     assert.equal(styles.size, 1, 'Incremental updates replace the previous marker stylesheet');
-    const before = [...styles];
-    await addExclusionSelectors([ [ '#' + 'x'.repeat(presentationLimits.maxExclusionCSSLength), 'Advertising' ] ], true);
-    assert.equal(context.hidingUnavailable, true);
-    assert.deepEqual([...styles], before, 'Oversized marker rules leave the previous stylesheet intact');
-    assert.equal(context.selectorReasons.size, 3);
     await addExclusionSelectors([ [ '#replacement', 'Adult content' ] ], true);
     assert.deepEqual([...context.selectorReasons], [ [ '#replacement', 'Adult content' ] ]);
     assert.match([...styles].join(''), /Adult content/);
@@ -2216,15 +2336,26 @@ console.log('Passed: personal category marker labels escape quotes, backslashes 
     assert.equal(context.selectorReasons.size, entries.length);
     assert.equal(context.hidingUnavailable, false);
 
-    const previous = [...styles];
     const markerOverflow = `#${'x'.repeat(33000)}`;
     assert.ok(markerOverflow.length < presentationLimits.maxExclusionCSSLength);
     assert.ok(exclusionMarkerCSS(new Map([ [ markerOverflow, 'Advertising' ] ])).length >
         presentationLimits.maxExclusionCSSLength);
-    assert.equal(await addExclusionSelectors([ [ markerOverflow, 'Advertising' ] ], true), false);
-    assert.equal(context.hidingUnavailable, true);
-    assert.deepEqual([...styles], previous, 'A genuinely oversized single rule retains the previous rules');
-    assert.equal(context.selectorReasons.size, entries.length);
+    const malware = `#${'y'.repeat(presentationLimits.maxExclusionCSSLength)}`;
+    const replacement = [ [ '#first', 'Advertising' ], [ markerOverflow, 'Advertising' ],
+        [ malware, 'Malware' ], [ '#last', 'Adult content' ] ];
+    await addExclusionSelectors(replacement, true);
+    assert.equal(context.hidingUnavailable, false);
+    assert.deepEqual([...context.selectorReasons], replacement);
+    for ( const [ selector, label ] of replacement ) {
+        assert.ok([...context.exclusionStylesheets].some(([ hidden, marker ]) =>
+            styles.has(hidden) && hidden.includes(selector) && marker.includes(selector) &&
+            marker.includes(`content: "${label}"`)));
+    }
+    assert.ok(entries.every(([ selector ]) => [...styles].every(css => !css.includes(selector))),
+        'Replacing oversized rules still removes obsolete styles');
+    await addExclusionSelectors([ [ '#later', 'Advertising' ] ]);
+    assert.ok([...styles].some(css => css.includes(malware)), 'Later batches keep malware hidden');
+    assert.ok([...styles].some(css => css.includes('#later')));
 
     await addExclusionSelectors([ [ '#short', 'Advertising' ] ], true);
     assert.match([...context.exclusionStylesheets.values()][0], /content: "Advertising"/,
@@ -2243,15 +2374,11 @@ for ( const [ requireSingleDomain, maxSelectors ] of [ [ false, 256 ], [ true, 2
     context.running = true;
     await fixture.refreshCharacteristic();
     assert.deepEqual([...context.recorded.keys()], items.map(item => item.url));
-    if ( requireSingleDomain && maxSelectors === 1 ) {
-        assert.equal(context.hidingUnavailable, true);
-        assert.equal(context.selectorReasons.has('#old'), true);
-        assert.equal(context.exclusionStylesheets.get('old hide'), 'old mark');
-        assert.equal(applied.length, 0, 'A rejected oversized replacement retains tracked rules');
-        continue;
-    }
+    assert.equal(context.hidingUnavailable, false);
+    assert.equal(context.selectorReasons.has('#old'), false);
+    assert.equal(context.exclusionStylesheets.has('old hide'), false);
     assert.equal(context.selectorReasons.has('#excluded'), true);
-    assert.equal(context.selectorReasons.has('#measured'), requireSingleDomain);
+    assert.equal(context.selectorReasons.has(`#${items[0].id}`), requireSingleDomain);
     assert.equal(context.selectorReasons.has('#unknown'), requireSingleDomain,
         'A missing measurement stays hidden while waiting for a busy batch');
     assert.equal(context.processed.has(items[1].anchor), requireSingleDomain === false);
@@ -2443,7 +2570,7 @@ for ( const refreshAlreadyRunning of [ false, true ] ) {
     assert.equal(presentationLimits.maxExcludedSelectors, 256, 'Exercise the real production selector limit');
     const fixture = resultPresentationFixture({
         oldRules: true,
-        // Batching handles 257 ordinary selectors; one oversized selector must still reject atomically.
+        // Exercise both count and size limits in an in-flight replacement.
         names: Array.from({ length: presentationLimits.maxExcludedSelectors + 1 }, (_, i) =>
             `nonmatch-${i}${i === presentationLimits.maxExcludedSelectors
                 ? 'x'.repeat(presentationLimits.maxExclusionCSSLength / 2) : ''}`),
@@ -2456,11 +2583,9 @@ for ( const refreshAlreadyRunning of [ false, true ] ) {
     if ( refreshAlreadyRunning ) {
         context.requireSingleDomain = true;
         refreshing = fixture.refreshCharacteristic();
-        assert.equal(context.hidingUnavailable, true);
-        assert.deepEqual([...context.selectorReasons.keys()], [ '#old' ], 'Rejected replacement keeps tracked selectors synchronously');
-        assert.deepEqual([...context.exclusionStylesheets], [ [ 'old hide', 'old mark' ] ],
-            'Stop must still be able to find old CSS before refresh resumes');
-        assert.equal(applied.length, 0, 'An oversized replacement never queues CSS changes');
+        assert.equal(context.hidingUnavailable, false);
+        assert.equal(context.selectorReasons.size, items.length, 'Replacement tracks every new selector');
+        assert.equal(applied.length, 0, 'Replacement has not reached the native stylesheet API yet');
     }
     onMessage({ what: 'quereeSettingsChanged', enabled: false, requireSingleDomain: true });
     assert.equal(context.enabled, false);
@@ -2479,7 +2604,7 @@ for ( const refreshAlreadyRunning of [ false, true ] ) {
     assert.ok(items.every(item => item.heading.querySelector(statusSelector) === null));
     assert.deepEqual(applied, [ [] ], 'Only the stop cleanup reaches the native stylesheet API');
 }
-console.log('Passed: combined disable and in-flight rejected refresh cannot resurrect CSS or tracked maps at 257 results');
+console.log('Passed: combined disable and in-flight oversized refresh cannot resurrect CSS or tracked maps at 257 results');
 {
     const fixture = resultPresentationFixture({ oldRules: true });
     let release;

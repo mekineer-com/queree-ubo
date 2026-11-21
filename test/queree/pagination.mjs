@@ -1031,7 +1031,7 @@ for ( const engine of [ 'Google', 'Bing', 'Bing News' ] ) {
         assert.equal(f.frames[0].parentElement, null, 'Cancel before the link navigates');
         await pending;
         assert.equal(f.state.paginationAuto, true, 'Navigation is not Stop');
-        assert.equal(f.state.paginationRetry, false, 'Navigation is not a fetch failure');
+        assert.notEqual(f.state.paginationButton.textContent, 'Next page unavailable. Retry', 'Navigation is not a fetch failure');
         assert.equal(f.state.running, true, 'Website inspections keep running');
         const target = f.state.paginationTarget;
         const resumed = f.api.maybeLoadMore();
@@ -1077,6 +1077,25 @@ test('Modified, new-tab, download and cancelled clicks leave pagination running'
     assert.notEqual(f.frames[0].parentElement, null);
     f.state.paginationButton.click({ isTrusted: true });
     await pending;
+});
+
+test('A click that stays on the page can resume without increasing its unfinished target', async () => {
+    const f = readyToPage();
+    const pending = f.api.maybeLoadMore();
+    f.api.onResultClick({ target: f.root.querySelector('a[href]'), isTrusted: true, button: 0 });
+    await pending;
+    assert.equal(f.state.paginationButton.textContent, 'Resume loading');
+    f.state.paginationButton.click({ isTrusted: true });
+    assert.equal(f.state.paginationTarget, 10);
+    assert.equal(f.frames[1].src, f.frames[0].src);
+    f.state.paginationButton.click({ isTrusted: true });
+    await settle();
+});
+
+test('Transparent results do not complete the visible-result target', () => {
+    const f = readyToPage();
+    f.root.children[0].checkVisibility = ({ opacityProperty }) => opacityProperty !== true;
+    assert.equal(f.api.resultCounts().retained, 0);
 });
 
 test('Paging keeps a full queue, stops at ten, and More advances the retained target', async () => {
@@ -1829,6 +1848,34 @@ test('Progress dots stay visible without replacing the announced count every tic
     assert.equal(f.state.status.firstChild, text);
     assert.equal(f.state.status.lastElementChild, dots);
     assert.equal(f.state.status.textContent, '3 of 10 results inspected..');
+});
+
+test('Unrelated redraws cannot postpone an unreadable-page status past its deadline', async () => {
+    const f = fixture();
+    const api = lifecycle(f);
+    let notify, now = 0, next = 0;
+    const timers = new Map();
+    Object.assign(f.state, {
+        enabled: false, emptyStored: false, emptyStartedAt: undefined,
+        sourceSettleDelay: 5000, unknownSourceDeadline: 120000,
+        Date: { now: () => now }, panel: undefined, status: {}, adapter: { name: 'Google' },
+        setTimeout(fn, ms) { timers.set(++next, { fn, due: now + ms }); return next; },
+        clearTimeout(id) { timers.delete(id); },
+        hasResultAnchor: () => false, emptySourceStatus: () => 'unrecognized_markup',
+        ensurePanel() {}, MutationObserver: class { constructor(fn) { notify = fn; } observe() {} },
+    });
+    f.state.scheduleEmptyResult = vm.runInNewContext(helper('scheduleEmptyResult') + ';scheduleEmptyResult', f.state);
+    f.state.scan = f.state.scheduleScan = () => f.state.scheduleEmptyResult();
+    api.start();
+    for (now = 1000; now <= 120000; now += 1000) {
+        if (now % 4000 === 0) { notify([{ target: f.body }]); }
+        for (const [id, timer] of timers) {
+            if (timer.due > now) { continue; }
+            timers.delete(id);
+            await timer.fn();
+        }
+    }
+    assert.equal(f.state.status.textContent, 'Google results could not be read');
 });
 
 test('Empty pages still loading after the deadline cannot schedule a zero-delay retry loop', () => {

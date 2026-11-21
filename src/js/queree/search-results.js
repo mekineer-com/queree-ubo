@@ -232,11 +232,7 @@
                 isRedirectURL: url =>
                     /(^|\.)google\./.test(url.hostname) &&
                     /^\/(?:goto|url)$/.test(url.pathname),
-                resultAnchor(heading) {
-                    const anchor = heading.closest('a[href]');
-                    if ( anchor?.closest(this.containerSelector) === null ) { return; }
-                    return anchor || undefined;
-                },
+                resultAnchor: heading => heading.closest('a[href]'),
                 titlePath: linkSelector => `${linkSelector} :is(h3, [role="heading"])`,
                 exclusionSelectors(titlePaths) {
                     const container = `:is(${this.containerSelector}, .queree-result)`;
@@ -273,7 +269,12 @@
     let sourceSearchIdentity = searchIdentity(location.href, true);
 
     function resultAnchor(heading) {
-        return adapter.resultAnchor(heading) || undefined;
+        const anchor = adapter.resultAnchor(heading);
+        if ( !anchor ) { return; }
+        const container = heading.closest(adapter.containerSelector);
+        if ( container !== null && anchor.closest(adapter.containerSelector) === container ) {
+            return anchor;
+        }
     }
 
     function resultContent(heading, container) {
@@ -292,32 +293,35 @@
     function hrefAttributeSelectors(anchor) {
         const selectors = new Set();
         const hrefs = new Set([ anchor.getAttribute('href'), anchor.href ]);
-        let isRedirect = false;
+        let redirect;
         try {
-            isRedirect = adapter.isRedirectURL(new URL(anchor.href));
+            const url = new URL(anchor.href);
+            if ( adapter.isRedirectURL(url) ) { redirect = url; }
         } catch {
         }
         for ( const href of hrefs ) {
             if ( typeof href !== 'string' || href === '' ) { continue; }
-            if ( isRedirect === false ) {
+            const queryStart = href.indexOf('?');
+            const endpoint = href.slice(0, queryStart);
+            // Only broaden hrefs whose literal prefix identifies the redirect endpoint.
+            // Unusual relative spellings and fragments still match their exact href.
+            if ( redirect === undefined || queryStart === -1 || href.includes('#') ||
+                [ redirect.pathname, `//${redirect.host}${redirect.pathname}`,
+                    redirect.origin + redirect.pathname ].includes(endpoint) === false ) {
                 selectors.add(`[href=${CSS.escape(href)}]`);
                 continue;
             }
+            const start = endpoint + '?';
+            const scope = `[href^=${CSS.escape(start)}]:not([href*="#"])`;
+            const query = href.slice(queryStart);
             for ( const name of adapter.stableLinkParameters ) {
-                const match = href.match(new RegExp(`[?&]${name}=([^&#]*)`));
+                const match = query.match(new RegExp(`(?:^\\?|&)${name}=([^&]*)`));
                 if ( match === null || match[1] === '' ) { continue; }
-                for ( const separator of [ '?', '&' ] ) {
-                    selectors.add(
-                        `[href*=${CSS.escape(
-                            `${separator}${name}=${match[1]}&`
-                        )}]`
-                    );
-                    selectors.add(
-                        `[href$=${CSS.escape(
-                            `${separator}${name}=${match[1]}`
-                        )}]`
-                    );
-                }
+                const parameter = `${name}=${match[1]}`;
+                selectors.add(`[href=${CSS.escape(start + parameter)}]`);
+                selectors.add(`[href^=${CSS.escape(start + parameter + '&')}]:not([href*="#"])`);
+                selectors.add(`${scope}[href*=${CSS.escape('&' + parameter + '&')}]`);
+                selectors.add(`${scope}[href$=${CSS.escape('&' + parameter)}]`);
             }
         }
         return Array.from(selectors);
@@ -400,7 +404,7 @@
             if ( url === undefined ) { continue; }
             const decision = recorded.get(url.href);
             const boundary = resultContent(heading, anchor.closest(adapter.containerSelector));
-            if ( boundary.checkVisibility({ visibilityProperty: true }) === false &&
+            if ( boundary.checkVisibility({ visibilityProperty: true, opacityProperty: true }) === false &&
                 hiddenBySettings(decision) === false ) { continue; }
             if ( decision === undefined ||
                 (needsCharacteristicMeasurement(decision) && decision.cached === true) ) {
@@ -623,6 +627,7 @@
                 if ( event.isTrusted !== true ) { return; }
                 if ( paginationAuto && paginationComplete === false && (running || paginationLoading) ) {
                     paginationAuto = false;
+                    paginationRetry = false;
                     paginationCancel?.();
                 } else {
                     if ( paginationRetry === false ) {
@@ -639,7 +644,7 @@
         paginationButton.disabled = next === null && nativePaging === false && paginationLoading === false;
         const text = paginationButton.disabled ? 'No more results'
             : paginationAuto && paginationComplete === false && (running || paginationLoading) ? 'Stop loading'
-                : paginationRetry ? 'Next page unavailable. Retry' : 'More results';
+                : paginationRetry ? (paginationAuto ? 'Resume loading' : 'Next page unavailable. Retry') : 'More results';
         if ( paginationButton.textContent !== text ) { paginationButton.textContent = text; }
     }
 
@@ -650,6 +655,7 @@
         const counts = resultCounts();
         if ( counts.retained >= paginationTarget ) {
             paginationComplete = true;
+            paginationRetry = false;
             paginationCancel?.();
             renderPagination();
             return;
@@ -669,6 +675,7 @@
         if ( next === null && nativePaging === false ) { renderPagination(); return; }
         const nativeMore = nativePaging ? adapter.getNativeLoadMore() : undefined;
         paginationLoading = true;
+        paginationRetry = false;
         const currentGeneration = generation;
         const currentSearch = paginationSource;
         renderPagination();
@@ -679,7 +686,11 @@
             if ( enabled === false || generation !== currentGeneration ||
                 searchIdentity(location.href, true) !== currentSearch ) { return; }
             // Leaving the page is not a failed fetch or an explicit Stop.
-            if ( doc === null ) { return; }
+            if ( doc === null ) {
+                // If navigation stays here (e.g. a download), resume the same target.
+                paginationRetry = paginationAuto && !paginationComplete;
+                return;
+            }
             if ( doc === undefined || (doc !== document && appendResultPage(doc) === undefined) ) {
                 if ( paginationAuto && paginationComplete === false ) {
                     paginationNext = next;
@@ -788,18 +799,15 @@
         for ( let offset = 0; offset < entries.length; ) {
             let count = Math.min(maxExcludedSelectors, entries.length - offset);
             let chunk, hiddenCSS, markerCSS;
-            while ( count > 0 ) {
+            for (;;) {
                 chunk = new Map(entries.slice(offset, offset + count));
                 hiddenCSS = exclusionCSS(Array.from(chunk.keys()));
-                if ( hiddenCSS.length <= maxExclusionCSSLength ) {
+                // The batch target must not discard a lossless singleton rule.
+                if ( count === 1 || hiddenCSS.length <= maxExclusionCSSLength ) {
                     markerCSS = exclusionMarkerCSS(chunk);
-                    if ( markerCSS.length <= maxExclusionCSSLength ) { break; }
+                    if ( count === 1 || markerCSS.length <= maxExclusionCSSLength ) { break; }
                 }
                 count = Math.floor(count / 2);
-            }
-            if ( count === 0 ) {
-                hidingUnavailable = true;
-                return false;
             }
             sheets.set(hiddenCSS, markerCSS);
             offset += count;
@@ -1100,7 +1108,10 @@
     function resultURL(anchor) {
         let url;
         try {
-            url = new URL(anchor.href);
+            const href = anchor.href;
+            const previous = processed.get(anchor);
+            if ( previous && previous.sourceHref === href ) { return previous.url; }
+            url = new URL(href);
         } catch {
             return;
         }
@@ -1117,16 +1128,29 @@
 
     function collect() {
         const out = [];
+        const seen = new Set();
         for ( const heading of document.querySelectorAll(adapter.headingSelector) ) {
             const anchor = resultAnchor(heading);
-            if ( anchor === undefined ) { continue; }
-            if ( processed.get(anchor) === anchor.href ) { continue; }
+            if ( anchor === undefined || seen.has(anchor) ) { continue; }
+            seen.add(anchor);
+            let sourceHref = anchor.href;
+            const previous = processed.get(anchor);
+            if ( previous?.sourceHref === sourceHref ) {
+                const decision = recorded.get(previous.url.href);
+                if ( (decision?.verdict === 'unresolved' || needsCharacteristicMeasurement(decision, true)) &&
+                    heading.querySelector('.queree-unresolved') === null ) {
+                    // Repair presentation from the stored decision without queuing the result.
+                    apply({ anchor, sourceHref, heading, sourceReasons: adapter.sourceReasons(previous.url) }, decision);
+                }
+                continue;
+            }
             const url = resultURL(anchor);
             if ( url === undefined ) { continue; }
-            if ( adapter.isRedirectURL(new URL(anchor.href)) && url.href !== anchor.href ) {
+            if ( url.href !== sourceHref && adapter.isRedirectURL(new URL(sourceHref)) ) {
                 anchor.setAttribute('href', url.href);
+                sourceHref = anchor.href;
             }
-            processed.set(anchor, anchor.href);
+            processed.set(anchor, { sourceHref, url });
             const wrapper = anchor.closest(adapter.containerSelector);
             const container = resultContent(heading, wrapper);
             if ( container !== wrapper ) { container.classList.add('queree-result'); }
@@ -1134,7 +1158,7 @@
                 id: `${Date.now()}-${out.length}`,
                 url: url.href,
                 anchor,
-                sourceHref: anchor.href,
+                sourceHref,
                 heading,
                 result_title: Array.from(resultTitle(heading)).slice(0, 512).join(''),
                 result_description: Array.from(container?.querySelector(adapter.descriptionSelector)?.textContent?.trim() || '').slice(0, 1024).join(''),
@@ -1285,7 +1309,7 @@
         const personal = decision?.personal_category !== undefined;
         const characteristicMismatch = personal === false && requireSingleDomain && decision?.domain_only !== true &&
             excluded === false && decision?.single_domain !== true;
-        if ( hiddenBySettings(decision) ) {
+        if ( pendingSelectors !== undefined && hiddenBySettings(decision) ) {
             const selectors = selectorsForExcludedResult(item.anchor);
             if ( selectors.length === 0 ) {
                 hidingUnavailable = true;
@@ -1296,9 +1320,7 @@
         }
         // Keep status in the title's orientation when result wrappers are transformed.
         const existing = item.heading.querySelector('.queree-unresolved, .queree-characteristic');
-        const missingChecks = (verdict === 'exclude' ||
-            decision?.inspection_error?.kind === 'tracking_profile_unavailable') &&
-            needsCharacteristicMeasurement(decision);
+        const missingChecks = needsCharacteristicMeasurement(decision, true);
         const incomplete = verdict === 'unresolved' || missingChecks;
         const observedExclusion = excluded === false && (verdict === 'exclude' ||
             (verdict === 'uninspected' && decision.reasons?.some(reason => reason.kind === 'search_advertising') === true));
@@ -1361,13 +1383,14 @@
             ));
     }
 
-    function needsCharacteristicMeasurement(decision) {
-        if ( decision?.domain_only === true || decision?.personal_category !== undefined ||
+    function needsCharacteristicMeasurement(decision, unresolvedLabelOnly = false) {
+        const missingTracking = decision?.inspection_error?.kind === 'tracking_profile_unavailable';
+        if ( (unresolvedLabelOnly && decision?.verdict !== 'exclude' && missingTracking === false) ||
+            decision?.domain_only === true || decision?.personal_category !== undefined ||
             (decision?.verdict !== 'candidate' && decision?.verdict !== 'exclude') ||
             excludedBySettings(decision) ||
             (excludeShoppingSignals && decision.shopping_signals === true) ||
             (requireSingleDomain && decision.single_domain === false) ) { return false; }
-        const missingTracking = decision.inspection_error?.kind === 'tracking_profile_unavailable';
         return (missingTracking && excludeCrossSiteTracking) ||
             (decision.verdict === 'exclude' && (
                 (missingTracking === false && decision.checks_complete !== true &&
@@ -1638,9 +1661,11 @@
             }).catch(() => {});
         observer = new MutationObserver(records => {
             if ( records.every(record => panel?.contains(record.target)) ) { return; }
-            if ( emptyStored === false && recorded.size === 0 ) {
+            // Allow a redraw to settle, but never postpone a pending check beyond its deadline.
+            if ( emptyTimer !== undefined && Date.now() + sourceSettleDelay < emptyStartedAt + unknownSourceDeadline ) {
                 clearTimeout(emptyTimer);
                 emptyTimer = undefined;
+                scheduleEmptyResult();
             }
             scheduleScan();
         });

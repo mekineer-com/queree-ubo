@@ -1685,6 +1685,12 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
         await navigate(endpoint, session, `${origin}/search-ecosia?q=notebook&engine=ecosia`);
         await waitForValue(endpoint, session, stateScript, state => state.good === 10 &&
             state.status === '2 excluded, 1 unresolved' && state.button === 'More results');
+        // The native title can redraw without changing the result's link.
+        await execute(endpoint, session, `document.querySelector('.queree-unresolved').remove();`);
+        await waitForValue(endpoint, session, `return {
+            labels: document.querySelectorAll('.queree-unresolved').length,
+            status: document.querySelector('#queree-results-control [role="status"]')?.textContent
+        };`, state => state.labels === 1 && state.status === '2 excluded, 1 unresolved');
         const visible = await execute(endpoint, session, `return [...document.querySelectorAll('[data-test-id="mainline-result-web"]')]
             .filter(row => row.checkVisibility({ visibilityProperty: true })).map(row => row.querySelector('a').hostname);`);
         if ( visible.length !== 11 || visible.filter(host => host === 'community.localhost').length !== 10 ) {
