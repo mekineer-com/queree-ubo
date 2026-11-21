@@ -115,6 +115,7 @@ function fixture(engine = 'Google', previous) {
         settingsRevision: -1, sourceControls: undefined,
         activeBatches: new Set(),
         paginationTarget: 10, paginationAuto: true, paginationComplete: false, paginationLoading: false,
+        paginationRetry: false,
         paginationNext: undefined, paginationCancel: undefined, paginationButton: undefined,
         paginationSource: undefined, mobileInspection: { mobile: false },
         requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
@@ -1030,7 +1031,7 @@ for ( const engine of [ 'Google', 'Bing', 'Bing News' ] ) {
         assert.equal(f.frames[0].parentElement, null, 'Cancel before the link navigates');
         await pending;
         assert.equal(f.state.paginationAuto, true, 'Navigation is not Stop');
-        assert.equal(f.state.paginationButton.dataset.problem, undefined, 'Navigation is not a fetch failure');
+        assert.equal(f.state.paginationRetry, false, 'Navigation is not a fetch failure');
         assert.equal(f.state.running, true, 'Website inspections keep running');
         const target = f.state.paginationTarget;
         const resumed = f.api.maybeLoadMore();
@@ -1137,7 +1138,7 @@ test('A slow final inspection does not hold idle slots; reaching ten cancels the
     assert.equal(f.frames[1].parentElement, null, 'Reaching the target releases the unneeded search frame');
     assert.equal(f.state.running, true, 'The slow inspection is not canceled');
     assert.equal(f.state.paginationAuto, true, 'Completion is not recorded as a failed fetch or explicit Stop');
-    assert.equal(f.state.paginationButton.dataset.problem, undefined);
+    assert.equal(f.state.paginationRetry, false);
     await f.api.maybeLoadMore();
     assert.equal(f.frames.length, 2, 'A finished cycle does not restart on redraw');
 });
@@ -1238,7 +1239,7 @@ test('Page-specific failures and exclusions keep paging toward ten retained resu
             const pending = f.api.maybeLoadMore();
             assert.equal(f.frames.length, 1, `${engine}: ${kind}`);
             assert.equal(f.state.paginationAuto, true);
-            assert.equal(f.state.paginationButton.dataset.problem, undefined);
+            assert.equal(f.state.paginationRetry, false);
             const page = fixture(engine);
             page.result('https://personal.example/second');
             page.next(`/search?q=pond&${f.api.adapter.offsetParameter}=20`);
@@ -1250,7 +1251,7 @@ test('Page-specific failures and exclusions keep paging toward ten retained resu
             });
             const following = f.api.maybeLoadMore();
             assert.equal(f.frames.length, 2, 'An all-unresolved appended page is not exhaustion');
-            assert.equal(f.state.paginationButton.dataset.problem, undefined);
+            assert.equal(f.state.paginationRetry, false);
             f.state.paginationButton.click({ isTrusted: true });
             await following;
             assert.equal(f.state.paginationAuto, false, 'Explicit Stop still stops loading');
@@ -1266,7 +1267,7 @@ test('Private searches and missing inspection tabs pause without stopping or bla
         assert.equal(f.frames.length, 0);
         assert.equal(f.state.paginationAuto, true);
         assert.equal(f.state.paginationComplete, false);
-        assert.equal(f.state.paginationButton.dataset.problem, undefined);
+        assert.equal(f.state.paginationRetry, false);
         if ( kind === 'private_tab_needed' ) {
             f.state.mobileInspection = { mobile: true, tabsReady: true, ready: false,
                 background: 'paused', needsRefill: true };
@@ -1603,6 +1604,23 @@ test('Challenge and timeout remove the frame and stop automatic requests', async
     }
 });
 
+test('Retry after reinjection keeps the failed page and original target', async () => {
+    const f = readyToPage();
+    const pending = f.api.maybeLoadMore();
+    f.tick(30000);
+    await pending;
+    const fresh = fixture('Google', f);
+    fresh.state.recorded = f.state.recorded;
+    await fresh.api.maybeLoadMore();
+    assert.equal(fresh.frames.length, 0);
+    assert.equal(fresh.state.paginationButton.textContent, 'Next page unavailable. Retry');
+    fresh.state.paginationButton.click({ isTrusted: true });
+    assert.equal(fresh.state.paginationTarget, 10);
+    assert.equal(fresh.frames[0].src, f.frames[0].src);
+    fresh.state.paginationButton.click({ isTrusted: true });
+    await settle();
+});
+
 test('Late navigation, filter or disable replies cannot append; tracking-only changes remain valid', async () => {
     for ( const changed of [ 'generation', 'enabled', 'query', 'offset', 'filter', 'tracking' ] ) {
         const f = readyToPage();
@@ -1641,6 +1659,66 @@ test('A duplicate-only page follows a valid next link without appending or reins
     assert.equal(f.frames[1].src, f.state.paginationNext);
     f.state.paginationCancel();
     await following;
+});
+
+for ( const engine of [ 'Google', 'Bing' ] ) {
+    test(`${engine}: Retry preserves the requested page when the insertion root disappears`, async () => {
+        const f = readyToPage(engine);
+        const pending = f.api.maybeLoadMore();
+        const requested = f.frames[0].src;
+        const page = fixture(engine);
+        page.result('https://personal.example/second');
+        page.next(`/search?q=pond&${f.api.adapter.offsetParameter}=20`);
+        showPage(f, page);
+        f.root.remove();
+        if ( engine === 'Google' ) { f.panelRoot.remove(); }
+        f.body.querySelector(f.api.adapter.nextSelector).remove();
+        f.tick();
+        await pending;
+        assert.equal(f.state.paginationNext, requested);
+        assert.equal(f.state.paginationButton.textContent, 'Next page unavailable. Retry');
+        assert.equal(f.state.scans, 0);
+        assert.equal(f.imports.length, 0, 'Do not append outside the collectible result root');
+
+        if ( engine === 'Google' ) { f.body.append(f.panelRoot); }
+        f.panelRoot.append(f.root);
+        f.state.paginationButton.click({ isTrusted: true });
+        assert.equal(f.state.paginationTarget, 10);
+        assert.equal(f.frames[1].src, requested);
+        showPage(f, page);
+        f.tick();
+        await settle();
+        assert.deepEqual(Array.from(f.api.collect(), item => item.url),
+            [ 'https://personal.example/first', 'https://personal.example/second' ]);
+        assert.equal(f.state.paginationNext, new URL(page.body.querySelector(f.api.adapter.nextSelector).href, requested).href);
+        assert.equal(f.state.scans, 1);
+    });
+}
+
+test('Google waits for collectible cards instead of accepting a loaded result shell', async () => {
+    for ( const arrives of [ true, false ] ) {
+        const f = readyToPage();
+        const pending = f.api.maybeLoadMore();
+        const page = fixture();
+        page.body.append(element('h3', 'Related searches'));
+        page.result('https://www.google.com/settings', 'Not an eligible result');
+        showPage(f, page);
+        f.tick();
+        assert.notEqual(f.frames[0].parentElement, null, 'An unrelated or ineligible heading is not a result');
+        if ( arrives ) {
+            page.result('https://personal.example/second');
+            page.next('/search?q=pond&start=20');
+            f.tick();
+        } else {
+            f.tick(29750);
+        }
+        await pending;
+        assert.equal(f.frames[0].parentElement, null);
+        assert.equal(f.state.paginationNext, arrives
+            ? 'https://www.google.com/search?q=pond&start=20' : f.frames[0].src);
+        assert.equal(f.state.paginationRetry, !arrives);
+        assert.equal(f.api.collect().length, arrives ? 2 : 1);
+    }
 });
 
 test('The following request uses the fetched page next link, not the original page link', async () => {

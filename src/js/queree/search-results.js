@@ -16,7 +16,7 @@
     if ( typeof vAPI !== 'object' ) { return; }
     function isSearchPage() {
         return location.protocol === 'https:' &&
-            /^(?:www\.google\.com(?:\.pe)?\/(?:search$|sorry\/)|www\.bing\.com\/(?:search$|news\/search$|turing\/)|(?:www\.ecosia\.org|search\.brave\.com)\/search$)/.test(`${location.hostname}${location.pathname}`);
+            /^(?:www\.google\.com(?:\.pe)?\/search|www\.bing\.com\/(?:news\/)?search|(?:www\.ecosia\.org|search\.brave\.com)\/search)$/.test(`${location.hostname}${location.pathname}`);
     }
     // Native startup reinjection does not apply the manifest's URL matches.
     if ( isSearchPage() === false ) { return; }
@@ -38,6 +38,7 @@
     let paginationTarget = 10;
     let paginationAuto = true;
     let paginationComplete = false;
+    let paginationRetry = false;
     let paginationLoading = false;
     let paginationNext;
     let paginationCancel;
@@ -148,6 +149,7 @@
                 panelRoot: news ? '#contentid, #coreid' : '#b_content',
                 containerSelector: news ? ':is(.news-card, .newscard)' : '#b_results > li.b_algo',
                 resultRoot: news ? '#algocore, #coreresults' : '#b_results',
+                requiresResultRoot: news === false,
                 hasNativePagination() {
                     if ( news === false || document.querySelector('#infinite-scroll-config') === null ) { return false; }
                     const page = window.wrappedJSObject;
@@ -373,6 +375,7 @@
         paginationTarget = 10;
         paginationAuto = true;
         paginationComplete = false;
+        paginationRetry = false;
         let saved;
         try { saved = JSON.parse(document.documentElement.getAttribute('data-queree-pagination')); } catch { }
         if ( saved?.source !== source || typeof saved.auto !== 'boolean' ||
@@ -384,6 +387,7 @@
             Math.max(10, document.querySelectorAll(adapter.headingSelector).length + 10));
         paginationAuto = saved.auto;
         paginationComplete = saved.complete === true;
+        paginationRetry = saved.retry === true;
     }
 
     function resultCounts() {
@@ -494,10 +498,11 @@
                         if ( searchIdentity(doc.URL, true) !== searchIdentity(url, true) ) {
                             finish(undefined); return;
                         }
-                        const fresh = known === undefined || Array.from(doc.querySelectorAll(adapter.headingSelector))
+                        const fresh = Array.from(doc.querySelectorAll(adapter.headingSelector))
                             .some(heading => {
                                 const link = resultURL(resultAnchor(heading));
-                                return link !== undefined && known.has(link.href) === false;
+                                return link !== undefined && heading.closest(adapter.containerSelector) !== null &&
+                                    (known === undefined || known.has(link.href) === false);
                             });
                         // Native load completion, not a quiet-network requirement.
                         if ( fresh && (doc.readyState === 'complete' || Date.now() >= deadline) ) { finish(doc); return; }
@@ -518,8 +523,10 @@
     }
 
     function appendResultPage(doc) {
-        const root = document.querySelector(adapter.resultRoot) || document.querySelector(adapter.panelRoot);
-        if ( root === null ) { return 0; }
+        const root = document.querySelector(adapter.resultRoot) ??
+            (adapter.requiresResultRoot ? null : document.querySelector(adapter.panelRoot));
+        // No insertion root is retryable; zero new cards is a valid page.
+        if ( root === null ) { return; }
         const urls = new Set();
         for ( const heading of document.querySelectorAll(adapter.headingSelector) ) {
             const anchor = resultAnchor(heading);
@@ -599,7 +606,8 @@
         if ( panel === undefined ) { return; }
         restorePagination();
         const saved = JSON.stringify({ source:paginationSource, next:paginationNext,
-            target:paginationTarget, auto:paginationAuto, complete:paginationComplete });
+            target:paginationTarget, auto:paginationAuto, complete:paginationComplete,
+            retry:paginationRetry });
         if ( document.documentElement.getAttribute('data-queree-pagination') !== saved ) {
             document.documentElement.setAttribute('data-queree-pagination', saved);
         }
@@ -617,11 +625,10 @@
                     paginationAuto = false;
                     paginationCancel?.();
                 } else {
-                    if ( paginationButton.dataset.problem ) {
-                        delete paginationButton.dataset.problem;
-                    } else {
+                    if ( paginationRetry === false ) {
                         paginationTarget = resultCounts().retained + 10;
                     }
+                    paginationRetry = false;
                     paginationAuto = true;
                     paginationComplete = false;
                     maybeLoadMore();
@@ -632,7 +639,7 @@
         paginationButton.disabled = next === null && nativePaging === false && paginationLoading === false;
         const text = paginationButton.disabled ? 'No more results'
             : paginationAuto && paginationComplete === false && (running || paginationLoading) ? 'Stop loading'
-                : paginationButton.dataset.problem || 'More results';
+                : paginationRetry ? 'Next page unavailable. Retry' : 'More results';
         if ( paginationButton.textContent !== text ) { paginationButton.textContent = text; }
     }
 
@@ -673,16 +680,15 @@
                 searchIdentity(location.href, true) !== currentSearch ) { return; }
             // Leaving the page is not a failed fetch or an explicit Stop.
             if ( doc === null ) { return; }
-            if ( doc === undefined ) {
+            if ( doc === undefined || (doc !== document && appendResultPage(doc) === undefined) ) {
                 if ( paginationAuto && paginationComplete === false ) {
-                    paginationButton.dataset.problem = 'Next page unavailable. Retry';
+                    paginationNext = next;
+                    paginationRetry = true;
                 }
                 if ( paginationComplete === false ) { paginationAuto = false; }
                 return;
             }
-            delete paginationButton.dataset.problem;
             paginationNext = nextResultPage(doc, doc.URL);
-            if ( doc !== document ) { appendResultPage(doc); }
             scheduleScan();
         } finally {
             paginationLoading = false;
@@ -1785,6 +1791,7 @@
             paginationTarget = 10;
             paginationAuto = true;
             paginationComplete = false;
+            paginationRetry = false;
             document.documentElement.removeAttribute('data-queree-pagination');
             for ( const row of document.querySelectorAll('.queree-appended-result, .queree-appended-style') ) { row.remove(); }
             syncSearchMode();

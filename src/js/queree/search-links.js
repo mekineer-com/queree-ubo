@@ -73,9 +73,20 @@
 
     function refreshLinks() {
         const source = new URL(location.href);
-        const params = current === 'Quer.ee'
+        let params = current === 'Quer.ee'
             ? new URLSearchParams(source.hash.slice(1)) : source.searchParams;
-        const query = params.get(engines[current]?.param ?? 'q') || '';
+        if ( current === 'Google' && /^\/sorry(?:\/|$)/.test(source.pathname) ) {
+            // The outer q is a verification token, not a search query.
+            const continuation = params.get('continue');
+            params = undefined;
+            if ( continuation && URL.canParse(continuation, source) ) {
+                const target = new URL(continuation, source);
+                if ( target.origin === source.origin && target.pathname === '/search' ) {
+                    params = target.searchParams;
+                }
+            }
+        }
+        const query = params?.get(engines[current]?.param ?? 'q') || '';
         for ( const [ name, link ] of links ) {
             const destination = new URL(engines[name].url);
             if ( query !== '' ) {

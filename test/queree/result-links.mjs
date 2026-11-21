@@ -406,7 +406,7 @@ const manifest=JSON.parse(firefoxManifest);
 for ( const [ href, supported ] of [
     [ 'https://www.google.com/search?q=test', true ],
     [ 'https://www.google.com.pe/search?q=test', true ],
-    [ 'https://www.google.com/sorry/index', true ],
+    [ 'https://www.google.com/sorry/index', false ],
     [ 'https://www.bing.com/search?q=test', true ],
     [ 'https://www.ecosia.org/search?q=test', true ],
     [ 'https://www.ecosia.org/images?q=test', false ],
@@ -417,7 +417,7 @@ for ( const [ href, supported ] of [
     [ 'https://search.brave.com/search/extra?q=test', false ],
     [ 'https://search.brave.com.evil.test/search?q=test', false ],
     [ 'http://search.brave.com/search?q=test', false ],
-    [ 'https://www.bing.com/turing/captcha', true ],
+    [ 'https://www.bing.com/turing/captcha', false ],
     [ 'https://mail.google.com/mail/u/0/', false ],
     [ 'https://docs.google.com/document/d/test', false ],
     [ 'https://www.google.com/maps', false ],
@@ -860,7 +860,7 @@ assert.match(source.match(/#queree-results-control \{[^}]*\}/)[0], /z-index: 1;/
 assert.match(source, /panel\.offsetHeight \* 1\.8/);
 assert.match(source, /const summaryHoldDuration = 2000/);
 console.log('Passed: search pages use ephemeral CSS without persisting results');
-assert.match(firefoxManifest, /https:\/\/www\.google\.com\/sorry\/\*/);
+assert.doesNotMatch(firefoxManifest, /https:\/\/www\.(?:google\.com(?:\.pe)?\/sorry|bing\.com\/turing)\/\*/);
 assert.match(firefoxManifest, /https:\/\/www\.bing\.com\/search\*/);
 assert.match(source, /const unknownSourceDeadline = 120000;/);
 console.log('Passed: delayed Google challenges replace provisional unknown markup');
@@ -6551,6 +6551,24 @@ console.log('Passed: profile deadlines, drain-before-release and native root red
         'https://notduckduckgo.com/?q=test', 'https://www.bing.com.evil.test/search?q=test',
         'https://www.google.evil.example/search?q=test', 'https://yandex.evil.example/?text=test' ] ) {
         assert.equal(searchLinksPage(url).body.children.length, 0, url);
+    }
+    const search = new URL('https://www.google.com.pe/search');
+    search.searchParams.set('q', query);
+    for ( const continuation of [ search.href, null, 'https://[',
+        'https://example.com/search?q=not-the-query',
+        'https://www.google.com.pe/sorry/index?q=another-token' ] ) {
+        const challenge = new URL('/sorry/index?q=verification-token', search);
+        if ( continuation !== null ) { challenge.searchParams.set('continue', continuation); }
+        const f = searchLinksPage(challenge.href);
+        const links = f.body.querySelectorAll('a');
+        assert.equal(links.length, 6);
+        for ( const link of links ) {
+            const target = new URL(link.href);
+            const params = link.textContent === 'Quer.ee'
+                ? new URLSearchParams(target.hash.slice(1)) : target.searchParams;
+            assert.equal(params.get(link.textContent === 'Yandex' ? 'text' : 'q'),
+                continuation === search.href ? query : null);
+        }
     }
     const empty = searchLinksPage('https://duckduckgo.com/');
     assert.ok(empty.body.querySelectorAll('a').every(link => new URL(link.href).search === ''));
