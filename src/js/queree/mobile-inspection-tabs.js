@@ -183,10 +183,8 @@ export function createMobileInspectionTabs({
             const generation = activationGeneration;
             const active = await browser.tabs.query({ active: true });
             if ( generation !== activationGeneration ) { return; }
-            if ( active.length !== 0 ) {
-                if ( active.some(tab => tab.id === activeId) === false ) { return; }
-                if ( shownTabId === activeId && tabs.has(activeId) === false ) { return; }
-            }
+            if ( shownTabId === activeId && (tabs.has(activeId) === false || active.length === 0) ) { return; }
+            if ( active.length !== 0 && active.some(tab => tab.id === activeId) === false ) { return; }
             await browser.tabs.update(source.id, { active: true }).catch(() => {});
             activeId = source.id;
         };
@@ -267,7 +265,9 @@ export function createMobileInspectionTabs({
                         failed('new_tab_lost', { tabId: tab.id, createdActive: tab.active ?? null });
                         break;
                     }
-                    await release(tab.id);
+                    await release(tab.id, restoreSource);
+                    // A failed initialization may have already returned us to the search.
+                    if ( activeId === source.id ) { break; }
                 }
                 if ( creationEnabled === false ) { failed('disabled', { phase: 'creation' }); }
                 else if ( attempts < 0 ) { failed('attempts_exhausted'); }
@@ -387,7 +387,6 @@ export function createMobileInspectionTabs({
                         await refresh();
                         if ( activeTabId !== id ) { return; }
                     }
-                    if ( size() >= Math.min(waitingForVisibility, limit()) ) { waitingForVisibility = 0; }
                     if ( preparing !== undefined || checking !== undefined ) {
                         if ( waitingForVisibility ) { requestTopUp(waitingForVisibility); }
                         return;
@@ -584,7 +583,7 @@ export function createMobileInspectionTabs({
         if ( tabs.delete(id) ) { relinquished.add(id); }
     }
 
-    async function release(id) {
+    async function release(id, beforeClose) {
         const entry = tabs.get(id);
         if ( entry === undefined ) { return true; }
         if ( entry.disposable !== true ) {
@@ -598,6 +597,10 @@ export function createMobileInspectionTabs({
                 // Never close a tab relinquished during cleanup or a diagnostic.
                 if ( tabs.get(id) !== entry ) { return true; }
             }
+        }
+        if ( beforeClose !== undefined ) {
+            await beforeClose().catch(() => {});
+            if ( tabs.get(id) !== entry ) { return true; }
         }
         for ( let attempt = 0; attempt < 2; attempt++ ) {
             try {

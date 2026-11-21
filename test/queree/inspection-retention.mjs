@@ -30,7 +30,7 @@ function fixture({ mobile = false, debug = true, cancelled = false } = {}) {
         µb: { hiddenSettings: { quereeKeepUnresolvedTabs: debug } },
         vAPI: { tabs: { select: async id => { calls.push([ 'select', id ]); } } },
         inspectionTabGeneration: 0, activeJobs: 1, inspectionTabs: new Map([[ 10, job ]]), inspectionPopups: new Set(),
-        restoredDecisions: new Map(), retainedTabs: { add() {}, remove() {}, discard() {}, wait: async () => {} },
+        retainedTabs: { add() {}, remove() {}, discard() {}, wait: async () => {} },
         sourceLocations: new Map(), cancelSource() {},
         pendingJobs: [], dispatchPaused: false, queueTimer: undefined,
         sessionMalware: new Map(), normalizeShareableURL, getMalwareGeneration: () => 0,

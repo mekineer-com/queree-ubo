@@ -1692,6 +1692,11 @@ for ( const background of [ 'unchecked', 'checking', 'paused' ] ) {
     ui.setMobileInspection({mobile:true,tabsReady:true,background:'running',ready:true});
     assert.equal(context.mobileQ.dataset.needed,'false');
     assert.equal(context.mobileHelp.hidden,true,'A successful timer dismisses setup without a confirmation tap');
+    context.vAPI.messaging.send = async () => ({ problem: 'source_unavailable' });
+    await context.mobileQ.click({ isTrusted: true });
+    assert.equal(context.mobileHelp.hidden, false, 'A previous pass cannot hide a failed retest');
+    assert.match(context.mobileHelp.textContent, /Return to your search and tap Q again/);
+    context.vAPI.messaging.send = async () => context.mobileInspection;
     ui.setMobileInspection({mobile:true,tabsReady:true,background:'paused',ready:false});
     context.navigator.clipboard.writeText=async()=>{throw Error('Clipboard unavailable');};
     await context.mobileQ.click({ isTrusted: true });

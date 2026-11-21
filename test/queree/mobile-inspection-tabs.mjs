@@ -19,7 +19,7 @@ const drain = h => run((async () => {
 
 try {
     for (const storageFailure of [undefined, 'get', 'set', 'throw', 'pending']) {
-        const h = harness({slots:1});
+        const h = harness({slots:1, selectNeighbourOnRemove:true});
         if (storageFailure === 'throw') { h.browser.storage.local.get = () => { throw Error('Storage failed'); }; }
         else if (storageFailure === 'pending') { h.browser.storage.local.get = () => new Promise(() => {}); }
         else if (storageFailure) { h.browser.storage.local[storageFailure] = async () => { throw Error('Storage failed'); }; }
@@ -33,14 +33,15 @@ try {
         const result = await run(h.pool.prepare());
         assert.equal(result.problem, 'private_tab_needed');
         assert.equal(result.replenishing, false);
+        assert.equal(h.current.get(1).active, true, 'A failed waiting page restores the source');
         assert.deepEqual(h.calls, [
             ['update', 2, {active:true}], ['create', {active:true, url:'about:blank'}],
-            ['update', 3, {url:idleURL}], ['remove', 3], ['update', 1, {active:true}],
+            ['update', 3, {url:idleURL}], ['update', 1, {active:true}], ['remove', 3],
         ], 'Storage never changes the native tab action sequence or the initialization deadline outcome');
         assert.equal(h.pool.size, 0);
         const records = await failures(h);
         if (storageFailure) { assert.equal(records.length, 0); continue; }
-        assert.deepEqual(records.map(r => r.reason), ['waiting_page_initialization_failed', 'attempts_exhausted']);
+        assert.deepEqual(records.map(r => r.reason), ['waiting_page_initialization_failed']);
         const failed = records[0];
         assert.equal(failed.tabId, 3);
         assert.equal(failed.poolSize, 1, 'Snapshot is taken before the failed new tab is removed');
@@ -50,8 +51,24 @@ try {
         assert.equal(failed.observed.targetMatched, true);
         assert.equal(failed.error.message, 'Inspection tab operation timed out');
         assert.equal(typeof failed.time, 'number');
-        assert.equal(records[1].poolSize, 0);
         assert.doesNotMatch(JSON.stringify(records), /https?:|moz-extension:|example/);
+    }
+    for ( const selection of ['before_close', 'after_fallback'] ) {
+        const h = harness({slots:1, selectNeighbourOnRemove:true});
+        h.current.set(90, {id:90, incognito:false, active:false, url:'https://other.example/'});
+        const create = h.browser.tabs.create;
+        h.browser.tabs.create = async details => {
+            const tab = await create(details);
+            setTimeout(async () => {
+                if (selection === 'before_close') { await h.activate(90); }
+                await h.browser.tabs.remove(tab.id);
+                if (selection === 'after_fallback') { await h.activate(90); }
+            }, 250);
+            return tab;
+        };
+        await run(h.pool.prepare());
+        assert.equal(h.current.get(90).active, true, 'A user selection survives loss of the shown tab');
+        assert.equal(h.calls.some(c => c[0] === 'update' && c[1] === 1), false);
     }
     {
         const h = harness({slots:1});
@@ -73,7 +90,8 @@ try {
         assert.equal(h.calls.length, 0);
     }
     for (const reason of ['source_unavailable', 'disabled', 'new_tab_lost', 'created_tab_not_private', 'setup_exception']) {
-        const h = harness({slots:1, wrongMode:reason === 'created_tab_not_private'});
+        const h = harness({slots:1, wrongMode:reason === 'created_tab_not_private',
+            selectNeighbourOnRemove:reason === 'new_tab_lost'});
         const error = new Error('Native create failed: ' + 'x'.repeat(300));
         if (reason === 'source_unavailable') { h.current.get(1).active = false; }
         if (reason === 'disabled') { h.disable(); }
@@ -91,6 +109,9 @@ try {
         } else { await run(h.pool.prepare()); }
         const record = (await failures(h)).find(r => r.reason === reason);
         assert.ok(record, reason);
+        if (reason === 'new_tab_lost') {
+            assert.equal(h.current.get(2).active, true, 'External loss leaves the selected neighbour alone');
+        }
         if (reason === 'created_tab_not_private') {
             const milestones = ['switchRequestedAt', 'switchResolvedAt', 'waitStartedAt',
                 'waitFinishedAt', 'createRequestedAt', 'createResolvedAt'];
@@ -841,7 +862,7 @@ try {
         assert.equal(h.pool.replenishing, false);
         assert.equal(h.current.size, 2, 'Failed blank-page initialization cleans up new tabs');
         assert.equal(h.current.get(1).active, true, 'Failed setup still restores its source');
-        assert.ok(created(h) <= 2, 'Failed setup has bounded creation attempts');
+        assert.equal(created(h), 1, 'Failed setup stops creating after returning to the source');
         const record = (await failures(h)).find(r => r.reason === 'waiting_page_initialization_failed');
         assert.equal(record.timedOut, false);
         assert.equal(record.error.message, 'Waiting page navigation failed');

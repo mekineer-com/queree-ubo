@@ -26,7 +26,7 @@ function event() {
     };
 }
 
-export function harness({ slots = 2, firstId = 3, os = 'android', allowed = true, privateTab = true, wrongMode = false, backgroundRuns = true, storage = {} } = {}) {
+export function harness({ slots = 2, firstId = 3, os = 'android', allowed = true, privateTab = true, wrongMode = false, backgroundRuns = true, storage = {}, selectNeighbourOnRemove = false } = {}) {
     const current = new Map([[1, { id: 1, incognito: false, active: true, url: 'https://www.google.com/search?q=test' }]]);
     if ( privateTab ) { current.set(2, { id: 2, incognito: true, active: false, url: 'https://personal.example/' }); }
     const calls = [], states = [], takeovers = [], scripts = [];
@@ -108,9 +108,14 @@ export function harness({ slots = 2, firstId = 3, os = 'android', allowed = true
             },
             remove: async id => {
                 calls.push(['remove', id]);
+                const wasActive = current.get(id)?.active;
                 if (!current.delete(id)) { throw Error('Closed'); }
                 unload(id);
                 void browser.tabs.onRemoved.emit(id);
+                if (selectNeighbourOnRemove && wasActive) {
+                    const neighbour = [...current.values()].reverse().find(tab => tab.incognito);
+                    if (neighbour) { void activate(neighbour.id); }
+                }
             },
         },
     };

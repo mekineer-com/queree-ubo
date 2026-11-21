@@ -968,16 +968,20 @@
             const didCopy = await copied;
             if ( button !== mobileQ ) { return; }
             backgroundSettingsCopied = didCopy;
-            if ( mobileInspection.ready ) { help.hidden = true; }
-            else if ( mobileInspection.background === 'paused' ) {
+            help.hidden = false;
+            if ( reply?.problem === 'source_unavailable' ) {
+                help.textContent = 'Return to your search and tap Q again.';
+            } else if ( reply?.problem === 'private_permission_needed' ) {
+                help.textContent = 'In Fennec Extensions, allow uBlock Origin + Quer.ee to run in private browsing. Then tap Q again.';
+            } else if ( mobileInspection.ready ) {
+                help.hidden = true;
+            } else if ( mobileInspection.background === 'paused' ) {
                 showBackgroundSetup();
             } else if ( mobileInspection.tabsReady ) {
                 help.textContent = 'Could not check background execution. Tap Q to retry.';
             } else {
-                help.textContent = reply?.problem === 'private_permission_needed'
-                    ? 'In Fennec Extensions, allow uBlock Origin + Quer.ee to run in private browsing. Then tap Q again.'
-                    : 'Open a private tab and enter about:blank. Quer.ee will prepare its inspection tabs. ' +
-                        'Return to your search and tap Q if it is still amber.';
+                help.textContent = 'Open a private tab and enter about:blank. Quer.ee will prepare its inspection tabs. ' +
+                    'Return to your search and tap Q if it is still amber.';
             }
         } catch {
             help.textContent = 'Could not complete setup. Tap Q to try again.';

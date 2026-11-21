@@ -161,7 +161,7 @@ for ( const eventName of [ 'closed', 'takeover' ] ) {
     let sourceURL = page;
     const selects = [];
     const api = vm.runInNewContext(code + ';({ takeRestoredInspectionDecisions, openInspectionTab })', {
-        retainedTabs: { wait: async () => {} }, restoredDecisions: decisions,
+        retainedTabs: { wait: async () => {}, values: () => decisions.values() },
         inspectionTabs: new Map([[ 2, job ]]), inspectionTabGeneration: 4,
         searchPageURL: value => value,
         browser: { tabs: { get: async () => ({ url: sourceURL, incognito: false }) } },
@@ -185,6 +185,14 @@ for ( const eventName of [ 'closed', 'takeover' ] ) {
     }
     assert.equal(await api.openInspectionTab(1, 2), true);
     assert.deepEqual(selects, [ 2 ]);
+    job.restored = false;
+    assert.equal((await api.takeRestoredInspectionDecisions(1, page)).length, 0,
+        'Freshly retained tabs are not delivered as update recoveries');
+    job.restored = true;
+    delete decisions.get(2).reason;
+    assert.equal((await api.takeRestoredInspectionDecisions(1, page)).length, 0,
+        'A retry retires the restored decision without releasing the evidence tab');
+    decisions.get(2).reason = record.reason;
     job.kept = false;
     assert.equal((await api.takeRestoredInspectionDecisions(1, page)).length, 0,
         'A tab that is no longer retained is not offered on reload');
@@ -193,10 +201,9 @@ for ( const eventName of [ 'closed', 'takeover' ] ) {
     const begin = controller.indexOf('export async function inspectResults(');
     const end = controller.indexOf('// Firefox\'s default extensions.webextensions.restrictedDomains', begin);
     const retries = [];
-    const pending = new Map([[ 2, structuredClone(record) ]]);
     const inspect = vm.runInNewContext(controller.slice(begin, end).replace(/^export /gm, '') + ';inspectResults', {
         inspectionTabs: new Map(), sourceAdmissions: new Map(), sourceStates: new Map(),
-        restoredDecisions: pending, retainedTabs: { retry: (...args) => retries.push(args) },
+        retainedTabs: { retry: (...args) => retries.push(args) },
         recoverInspectionTabs() {}, µb: { isReadyPromise: Promise.resolve() },
         settings: () => ({ enabled: true, personalCategories: [] }),
         mobileTabs: { android: true, initialize: async () => {}, status: async () => {}, topUp() {} },
@@ -206,7 +213,6 @@ for ( const eventName of [ 'closed', 'takeover' ] ) {
         inspectBatch: async () => [], personalDisplayRecord: value => value, releaseIdleProfile() {},
     });
     await inspect(1, [{ id: 'retry', url: record.url }], 'retry', page);
-    assert.equal(pending.size, 0);
     assert.equal(retries[0][0], 1);
     assert.equal(retries[0][1], page);
     assert.equal(retries[0][2].has(record.url), true, 'Real inspection admission retires the prior failure');

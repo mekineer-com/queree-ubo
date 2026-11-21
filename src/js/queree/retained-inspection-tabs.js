@@ -47,6 +47,7 @@ export function createRetainedInspectionTabs({ browser, canRestore, adopt, relea
 
     return {
         wait: () => queue,
+        values: () => records.values(),
         add(record, owned) {
             return enqueue(async () => {
                 if ( owned() === false ) { return; }

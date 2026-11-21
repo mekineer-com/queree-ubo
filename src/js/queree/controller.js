@@ -107,7 +107,6 @@ const mobileTabs = createMobileInspectionTabs({
         if ( job === undefined ) { return; }
         inspectionTabs.delete(tabId);
         if ( job.kept ) {
-            restoredDecisions.delete(tabId);
             retainedTabs.remove(tabId);
         }
         job.cancelled = true;
@@ -197,7 +196,6 @@ const decisionCache = createDecisionCache(cacheStorage, {
 });
 
 const inspectionTabs = new Map();
-const restoredDecisions = new Map();
 const retainedTabs = createRetainedInspectionTabs({
     browser,
     async canRestore() {
@@ -212,14 +210,12 @@ const retainedTabs = createRetainedInspectionTabs({
             url: record.url, mobileTab: true, finished: true, kept: true,
             started: false, requests: new Set(), restored: true,
         });
-        if ( record.reason !== undefined ) { restoredDecisions.set(record.tabId, record); }
     },
     release(tabId) {
         const job = inspectionTabs.get(tabId);
         if ( job?.kept ) { releaseKeptInspection(job); }
     },
     discard(tabId) {
-        restoredDecisions.delete(tabId);
         const job = inspectionTabs.get(tabId);
         if ( job?.kept !== true ) { return; }
         job.kept = false;
@@ -664,7 +660,6 @@ function finish(job, result) {
 function releaseKeptInspection(job) {
     job.kept = false;
     if ( job.mobileTab === true ) {
-        restoredDecisions.delete(job.tabId);
         retainedTabs.remove(job.tabId);
     }
     finalizeJobResources(job).then(cleaned => {
@@ -1267,11 +1262,6 @@ export async function inspectResults(
     const pageURL = searchPageURL(sourceTab.url);
     if ( mobileTabs.android ) {
         const retriedURLs = new Set(items.map(item => item.url));
-        for ( const [ tabId, record ] of restoredDecisions ) {
-            if ( record.sourceTabId === sourceTabId && record.sourcePageURL === pageURL && retriedURLs.has(record.url) ) {
-                restoredDecisions.delete(tabId);
-            }
-        }
         retainedTabs.retry(sourceTabId, pageURL, retriedURLs);
     }
     const previous = sourceStates.get(sourceTabId);
@@ -1704,12 +1694,12 @@ export async function takeRestoredInspectionDecisions(sourceTabId, sourceURL) {
         searchPageURL(source.url) !== searchPageURL(sourceURL) ) { return []; }
     const pageURL = searchPageURL(source.url);
     const decisions = [];
-    for ( const [ tabId, record ] of restoredDecisions ) {
-        if ( record.sourceTabId !== sourceTabId || record.sourcePageURL !== pageURL ) { continue; }
-        const job = inspectionTabs.get(tabId);
-        if ( job?.kept !== true ) { continue; }
+    for ( const record of retainedTabs.values() ) {
+        if ( record.reason === undefined || record.sourceTabId !== sourceTabId || record.sourcePageURL !== pageURL ) { continue; }
+        const job = inspectionTabs.get(record.tabId);
+        if ( job?.kept !== true || !job.restored ) { continue; }
         decisions.push({ url: record.url, verdict: 'unresolved', reasons: [ record.reason ],
-            inspection_tab_id: tabId, inspection_tab_generation: inspectionTabGeneration,
+            inspection_tab_id: record.tabId, inspection_tab_generation: inspectionTabGeneration,
             recheck: job.restoredDecisionDelivered === true });
         job.restoredDecisionDelivered = true;
     }
