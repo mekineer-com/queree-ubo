@@ -1331,6 +1331,8 @@ let sharedCompatibilityPromise;
 async function inspectBatch(sourceTab, allItems, batchId, source, currentSettings) {
     const batchStartedAt = Date.now();
     const sourceTabId = sourceTab.id;
+    // Brave results can reuse and populate the local cache, but never contribute.
+    const allowContribution = new URL(sourceTab.url).hostname !== 'search.brave.com';
     const sourceGeneration = source.generation;
     const expectedPolicyGeneration = policyGeneration;
     const expectedMalwareGeneration = getMalwareGeneration();
@@ -1524,7 +1526,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
                 ? unavailable(item, 'profile_unavailable', adFailure ?? trackingFailure)
                 : unavailable(item, 'malware_profile_unavailable', entry.malwareFailure);
         }
-        const epoch = normalizeShareableURL(item.url) === undefined
+        const epoch = !allowContribution || normalizeShareableURL(item.url) === undefined
             ? undefined
             : getContributionEpoch();
         const pending = enqueue(sourceTabId, sourceTab.windowId, {
@@ -1584,7 +1586,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             decisionCache.put([ visible ], cacheFingerprint).catch(( ) => { });
         }
         // Malware is a text-free index withdrawal, never a reusable saved check.
-        if ( (reusable || malware) && result.cached !== true ) {
+        if ( allowContribution && (reusable || malware) && result.cached !== true ) {
             enqueueObservations([ result ]).catch(( ) => { });
         }
         return report(visible);

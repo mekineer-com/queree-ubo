@@ -866,7 +866,7 @@ const finalize = vm.runInNewContext(
         const index = 0;
         return (${completedResultSource})(result, index);
     }\nfinalize`, {
-    decisionCache: redirectCache, cacheFingerprint: adultFingerprint,
+    decisionCache: redirectCache, cacheFingerprint: adultFingerprint, allowContribution: true,
     sessionMalware: new Map(), normalizeShareableURL, getMalwareGeneration: () => 0,
     staleBatchReason: () => undefined, report: result => result,
     enqueueObservations: async () => {},
@@ -1078,7 +1078,7 @@ for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled
             finished.push(result);
         },
         dispatchPaused: false, dispatch: () => { dispatches += 1; },
-        completed: 0, allItems: [ searchB ], sourceTabId: 1, batchId: 'queued-race',
+        completed: 0, allItems: [ searchB ], sourceTabId: 1, batchId: 'queued-race', allowContribution: true,
         enqueueObservations: async decisions => { uploads.push(...decisions); },
         browser: { tabs: { sendMessage: async (_tabId, message) => { progress.push(message); } } },
     };
@@ -1093,7 +1093,7 @@ for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled
     assert.notEqual(replyCache.serial, beforeRead, 'Metadata read is queued behind suspended storage');
     const cacheCompletedLocal = vm.runInNewContext(
         `(${completedResultSource})`, {
-            decisionCache: replyCache, cacheFingerprint: fingerprint,
+            decisionCache: replyCache, cacheFingerprint: fingerprint, allowContribution: true,
             prepared: [ { item: { url } } ], index: 0,
             staleBatchReason: () => undefined, recheckMalwareResult: result => result,
             report: result => result, enqueueObservations: async () => {},
