@@ -1554,7 +1554,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
     shared.then(async byURL => {
         if ( staleBatchReason() !== undefined ) { return; }
         for ( const job of batchJobs ) {
-            if ( job.finished || job.exclusionReasons?.length ) { continue; }
+            if ( job.finished ) { continue; }
             const address = normalizeShareableURL(job.url);
             if ( address === undefined ||
                 normalizeShareableURL(job.observedURL || job.destinationURL || job.url) !== address ) { continue; }
@@ -1563,14 +1563,20 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             const observation = await sharedObservation(job.url, hit);
             const destination = job.observedURL || job.destinationURL || job.url;
             if ( observation === undefined || staleBatchReason() !== undefined || job.finished ||
-                job.exclusionReasons?.length ||
                 sessionMalwareDecision(job.url) !== undefined ||
-                normalizeShareableURL(destination) !== address ||
-                !reusePreservesCharacteristics(job, destination, observation) ) { continue; }
-            finish(job, {
-                ...record(job, observation.verdict, observation.reasons || []),
-                ...observation,
-            }, true);
+                normalizeShareableURL(destination) !== address ) { continue; }
+            const sharedAd = observation.server_sourced && observation.verdict === 'exclude' &&
+                observation.reasons.some(reason => reason.kind === 'advertising');
+            if ( !sharedAd && (job.exclusionReasons?.length ||
+                !reusePreservesCharacteristics(job, destination, observation)) ) { continue; }
+            const current = record(job, observation.verdict, observation.reasons || []);
+            const result = { ...current, ...observation, reasons: current.reasons };
+            if ( sharedAd ) {
+                // An ad settles the exclusion; keep any additional evidence already seen.
+                if ( job.shoppingSignals === true ) { result.shopping_signals = true; }
+                if ( observedSingleDomain(job, destination) === false ) { result.single_domain = false; }
+            }
+            finish(job, result, true);
         }
     }).catch(( ) => { }).finally(() => {
         for ( const job of batchJobs ) {
