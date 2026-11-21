@@ -2,14 +2,29 @@ import { affiliateSources, storefrontSources } from '../src/js/queree/vendor/web
 import { applyReviewedCategory, reviewed, withoutInvalidOwnershipHosts, withoutSharedHostDeclarations } from './queree-ownership-sources.mjs';
 import commercial from '../src/js/queree/vendor/commercial-domains.js';
 import { communityDomains } from '../src/js/queree/community-domains.js';
+import { createHash } from 'node:crypto';
 import corporate from '../src/js/queree/vendor/corporate-domains.js';
 import institutional from '../src/js/queree/vendor/institutional-domains.js';
 import { loadAdultSources } from './queree-adult-sources.mjs';
 import publicInterest from '../src/js/queree/vendor/public-interest-domains.js';
+import { readFileSync } from 'node:fs';
 import { restrictedSourceNamespaces } from '../src/js/queree/restricted-namespaces.js';
 import wikidataBroad from './vendor/wikidata-broad-domains.js';
 
 const reviewedSources = category => reviewed.filter(source => source.category === category);
+
+const streamingRevision = '9c1420eb3dffce67d2d8e9cbe1f9026ae0d949b6';
+const streamingCompanies = [ 'netflix', 'hulu', 'primevideo' ].map(service => {
+    const input = readFileSync(new URL(`./vendor/v2fly-streaming/${service}`, import.meta.url));
+    // Routing lists also name shared infrastructure. Use only literal service-branded roots.
+    const root = new RegExp(`^${service}\\.[a-z]{2,63}$`);
+    const domains = input.toString('utf8').split(/\r?\n/).map(line => line.split(/\s/, 1)[0])
+        .filter(host => root.test(host));
+    if ( !domains.includes(`${service}.com`) ) { throw Error(`Missing V2Fly service root: ${service}`); }
+    return { name: `v2fly_${service}`, domains, domain_count: domains.length, license: 'MIT',
+        source: `https://github.com/v2fly/domain-list-community/blob/${streamingRevision}/data/${service}`,
+        sha256: createHash('sha256').update(input).digest('hex') };
+});
 
 export const sourceGroups = {
     adult_domain: loadAdultSources(),
@@ -20,7 +35,7 @@ export const sourceGroups = {
         .map(source => applyReviewedCategory(source, 'government_education'))
         .map(withoutSharedHostDeclarations).map(withoutInvalidOwnershipHosts),
     commercial_corporate: [ ...corporate, ...commercial.filter(source => source.name === 'ut1_bank'),
-        ...(wikidataBroad.commercial_corporate || []), ...reviewedSources('commercial_corporate') ]
+        ...(wikidataBroad.commercial_corporate || []), ...reviewedSources('commercial_corporate'), ...streamingCompanies ]
         .map(source => applyReviewedCategory(source, 'commercial_corporate')).map(withoutInvalidOwnershipHosts),
     professional_publication: [ ...institutional, ...reviewedSources('professional_publication') ]
         .map(source => applyReviewedCategory(source, 'professional_publication')).map(withoutInvalidOwnershipHosts),

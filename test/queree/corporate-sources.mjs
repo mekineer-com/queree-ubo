@@ -472,6 +472,16 @@ for ( const category of ownership ) {
 const binary = readFileSync(new URL('../../src/assets/queree/domain-index.bin', import.meta.url));
 loadDomainIndexFromBuffer(binary.buffer.slice(binary.byteOffset, binary.byteOffset + binary.byteLength));
 const bundledCorporate = domainIndexData.categories.commercial_corporate;
+const streaming = bundledCorporate.filter(s => s.name.startsWith('v2fly_'));
+for ( const [ host, service ] of [
+    [ 'www.netflix.com', 'netflix' ], [ 'hulu.jp', 'hulu' ], [ 'www.primevideo.com', 'primevideo' ],
+] ) {
+    assert.equal(listedSourceDomainReasons(`https://${host}/watch`, streaming)[0]?.list, `v2fly_${service}`);
+}
+for ( const host of [ 'netflix.com.example.org', 'netflix.com.edgesuite.net',
+    'd1v5ir2lpwr8os.cloudfront.net', 'fast.com', 'pbs.org' ] ) {
+    assert.equal(listedSourceDomainReasons(`https://${host}/`, streaming).length, 0, host);
+}
 const affiliatePublishers = affiliateSources.find(source => source.name === 'super_seo_affiliate_publishers');
 assert.equal(affiliatePublishers.domains.length, 102);
 assert.equal(new Set(affiliatePublishers.domains).size, 102);
