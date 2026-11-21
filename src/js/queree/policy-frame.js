@@ -46,7 +46,7 @@ export function policyCommand(command, id = 'quereePolicyEngine') {
     const event = frame.document.createEvent('Event');
     event.initEvent('quereePolicyCommand', false, false);
     root.dispatchEvent(event);
-    const response = JSON.parse(root.dataset.quereeResponse || '{}');
+    const response = JSON.parse(root.dataset.quereeResponse);
     if ( response.error ) { throw new Error(response.error); }
     return response;
 }

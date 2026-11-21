@@ -14,9 +14,7 @@ document.documentElement.dataset.quereeBootstrap = 'started';
 import('./engine-frame.js').then(( ) => {
     document.documentElement.dataset.quereeBootstrap = 'ready';
 }).catch(reason => {
-    globalThis.quereePolicyEngineError = reason instanceof Error
-        ? reason.message
-        : String(reason);
+    const error = reason instanceof Error ? reason.message : String(reason);
     document.documentElement.dataset.quereeBootstrap =
-        `error: ${globalThis.quereePolicyEngineError}`;
+        `error: ${error}`;
 });
