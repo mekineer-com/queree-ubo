@@ -23,12 +23,13 @@ function fixture(saved = [ record ]) {
     h.browser.runtime.onStartup = event();
     const adopted = new Map();
     const released = [];
+    const pool = createMobileInspectionTabs({ ...h.options, beforeDiscover: () => manager.beforeDiscover() });
     const manager = createRetainedInspectionTabs({ browser: h.browser, canRestore: async () => true,
-        adopt: item => { adopted.set(item.tabId, item); h.pool.adopt(item.tabId); },
+        adopt: item => { adopted.set(item.tabId, item); pool.adopt(item.tabId); },
         release: id => { released.push(id); adopted.delete(id); },
-        discard: id => { adopted.delete(id); h.pool.forget(id); },
+        discard: id => { adopted.delete(id); pool.forget(id, true); },
     });
-    return { ...h, manager, adopted, released };
+    return { ...h, pool, manager, adopted, released };
 }
 
 {
@@ -76,6 +77,91 @@ for ( const eventName of [ 'closed', 'takeover' ] ) {
     await Promise.all([ update, discard ]);
     assert.equal(f.adopted.size, 0, `${eventName} during discovery removes stale adoption`);
     assert.deepEqual(f.storage[key], [], `${eventName} cannot resurrect a saved record`);
+}
+
+{
+    const f = fixture();
+    await f.browser.runtime.onInstalled.emit({ reason: 'update' });
+    const write = f.browser.storage.local.set;
+    let writes = 0;
+    f.browser.storage.local.set = async values => {
+        if ( ++writes === 1 ) { throw Error('Relinquishment write rejected'); }
+        await write(values);
+    };
+    await f.manager.discard(2);
+    assert.equal(f.current.has(2), true, 'Relinquishment leaves the user tab open');
+    const updated = fixture(f.storage[key]);
+    await updated.browser.runtime.onInstalled.emit({ reason: 'update' });
+    await updated.manager.clear();
+    assert.deepEqual(updated.released, [], 'An update cannot regain ownership after a rejected write');
+}
+
+for ( const failure of [ 'read', 'query' ] ) {
+    const f = fixture();
+    f.current.get(2).url = f.browser.runtime.getURL('queree-inspection.html');
+    f.current.set(3, { ...f.current.get(2), id: 3 });
+    let failures = 0;
+    if ( failure === 'query' ) {
+        const query = f.browser.tabs.query;
+        f.browser.tabs.query = async options => {
+            if ( failures++ === 0 ) { throw Error('Initial recovery query rejected'); }
+            return query(options);
+        };
+    } else {
+        const read = f.browser.storage.local.get;
+        f.browser.storage.local.get = async name => {
+            if ( name === key && failures++ === 0 ) {
+                throw Error('Initial recovery read rejected');
+            }
+            return read(name);
+        };
+    }
+    const update = f.browser.runtime.onInstalled.emit({ reason: 'update' });
+    await f.pool.initialize();
+    assert.equal(f.adopted.has(2), true);
+    assert.equal(f.pool.acquire(), 3, 'Only the non-retained waiting tab can be lent');
+    await update;
+}
+
+for ( const api of [ 'read', 'query' ] ) {
+    const saved = [ record, { ...record, tabId: 3 }, { ...record, tabId: 4 } ];
+    const f = fixture(saved);
+    f.current.get(2).url = f.browser.runtime.getURL('queree-inspection.html');
+    for ( const id of [ 3, 4, 5 ] ) { f.current.set(id, { ...f.current.get(2), id }); }
+    let broken = true;
+    const read = f.browser.storage.local.get;
+    const query = f.browser.tabs.query;
+    f.browser.storage.local.get = async name => {
+        if ( broken && api === 'read' && name === key ) { throw Error('Recovery unavailable'); }
+        return read(name);
+    };
+    f.browser.tabs.query = async options => {
+        if ( broken && api === 'query' ) { throw Error('Recovery unavailable'); }
+        return query(options);
+    };
+    await f.browser.runtime.onInstalled.emit({ reason: 'update' });
+    await assert.rejects(f.pool.initialize(), /Recovery unavailable/);
+    assert.equal(f.pool.acquire(), undefined, 'Unknown ownership blocks lending');
+    assert.deepEqual(f.storage[key], saved, 'Failed recovery does not erase evidence records');
+
+    const begin = controller.indexOf('browser.webNavigation.onCommitted.addListener(');
+    const end = controller.indexOf('browser.webNavigation.onHistoryStateUpdated.addListener(', begin);
+    vm.runInNewContext(controller.slice(begin, end), {
+        browser: f.browser, retainedTabs: f.manager, inspectionTabs: new Map(),
+        observeHistoryCommit() {}, updateSourceLocation() {},
+    });
+    await f.browser.webNavigation.onCommitted.emit({
+        frameId: 0, tabId: 3, url: f.current.get(3).url, transitionType: 'typed',
+    });
+    f.current.delete(4);
+    await f.manager.discard(4);
+    broken = false;
+    await f.pool.initialize();
+    assert.deepEqual([...f.adopted.keys()], [ 2 ], 'Later discovery recovers only still-owned evidence');
+    assert.deepEqual(f.storage[key], [ record ]);
+    assert.equal(f.pool.acquire(), 5, 'Relinquished waiting pages cannot be lent after recovery');
+    await f.manager.clear();
+    assert.deepEqual(f.released, [ 2 ], 'Debug-off does not close the user-owned tab');
 }
 
 {

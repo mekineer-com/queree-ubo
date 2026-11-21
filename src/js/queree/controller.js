@@ -102,7 +102,7 @@ const mobileTabs = createMobileInspectionTabs({
     enabled: () => settings().enabled,
     limit: () => settings().simultaneousInspections,
     wake: () => dispatch(),
-    beforeDiscover: () => retainedTabs.wait(),
+    beforeDiscover: () => retainedTabs.beforeDiscover(),
     takenOver: tabId => {
         const job = inspectionTabs.get(tabId);
         if ( job === undefined ) { return; }
@@ -218,10 +218,11 @@ const retainedTabs = createRetainedInspectionTabs({
     },
     discard(tabId) {
         const job = inspectionTabs.get(tabId);
-        if ( job?.kept !== true ) { return; }
-        job.kept = false;
-        inspectionTabs.delete(tabId);
-        mobileTabs.forget(tabId);
+        if ( job?.kept ) {
+            job.kept = false;
+            inspectionTabs.delete(tabId);
+        }
+        mobileTabs.forget(tabId, true);
     },
 });
 const inspectionPopups = new Set();
@@ -1058,7 +1059,9 @@ async function start(job) {
 }
 
 function dispatch() {
-    if ( pendingJobs.length !== 0 && mobileTabs.android && mobileTabs.size === 0 && mobileTabs.replenishing !== true ) {
+    const emptyMobilePool = mobileTabs.android && mobileTabs.size === 0;
+    if ( pendingJobs.length !== 0 && emptyMobilePool &&
+        mobileTabs.replenishing !== true && mobileTabs.refillDeferred !== true ) {
         const unavailable = [];
         for ( let i = pendingJobs.length - 1; i >= 0; i-- ) {
             if ( pendingJobs[i].finished !== true && pendingJobs[i].sharedLookups.size ) { continue; }
@@ -1077,12 +1080,12 @@ function dispatch() {
         start(job);
     }
     while ( pendingJobs[0]?.finished === true ) { pendingJobs.shift(); }
-    const awaitingPrivateTabs = mobileTabs.android && mobileTabs.size === 0 && mobileTabs.replenishing;
-    if ( activeJobs !== activeBefore || pendingJobs.length === 0 || awaitingPrivateTabs ) {
+    const awaitingPrivateTabs = emptyMobilePool && mobileTabs.replenishing && mobileTabs.refillDeferred !== true;
+    if ( activeJobs !== activeBefore || pendingJobs.length === 0 ) {
         clearTimeout(queueTimer);
         queueTimer = undefined;
     }
-    // Explicit private-tab setup is not a page failure; FIFO bounds other stalled waits.
+    // Active setup alone does not start the timer; visibility deferral still gets a deadline.
     if ( pendingJobs.length !== 0 && awaitingPrivateTabs !== true ) {
         queueTimer ??= setTimeout(( ) => {
             queueTimer = undefined;
@@ -1429,7 +1432,8 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
     const listed = await Promise.all(items.map(rawItem =>
         classifyItem(rawItem, sharedCompatibility, currentSettings)
     ));
-    const privateTabNeeded = mobileTabs.android === true && mobileTabs.size === 0 && mobileTabs.replenishing !== true;
+    const privateTabNeeded = mobileTabs.android === true && mobileTabs.size === 0 &&
+        mobileTabs.replenishing !== true && mobileTabs.refillDeferred !== true;
     const canInspectOrLookup = privateTabNeeded === false || getContributionEpoch() !== undefined;
     let malwareFailure;
     if ( canInspectOrLookup && listed.some(entry => entry.item !== undefined) ) {
@@ -1518,7 +1522,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         for ( const job of batchJobs ) {
             job.sharedLookups.delete(shared);
             if ( mobileTabs.android !== true || mobileTabs.size !== 0 || mobileTabs.replenishing === true ||
-                job.sharedLookups.size !== 0 ) { continue; }
+                mobileTabs.refillDeferred === true || job.sharedLookups.size !== 0 ) { continue; }
             if ( job.finished ) { continue; }
             if ( job.started === false ) { job.cancelled = true; }
             finish(job, unavailable(job, 'private_tab_needed'));

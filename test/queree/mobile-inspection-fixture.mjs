@@ -129,7 +129,7 @@ export function harness({ slots = 2, firstId = 3, os = 'android', allowed = true
         await browser.tabs.onActivated.emit({ tabId: id });
     };
     return { pool, options, browser, current, calls, states, takeovers, activate, storage, scripts, documents,
-        setHidden: value => { hidden = value; visibilityChanged(); },
+        setHidden: (value, notify = true) => { hidden = value; if (notify) { visibilityChanged(); } },
         disable: () => { enabled = false; },
         setSlots: value => { slots = value; },
         get wakes() { return wakes; },

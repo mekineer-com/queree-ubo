@@ -10,43 +10,72 @@ export function createRetainedInspectionTabs({ browser, canRestore, adopt, relea
     const key = 'quereeRetainedInspectionTabs';
     const records = new Map();
     let queue = Promise.resolve();
+    let recoveryDiscards;
 
-    function enqueue(operation) {
+    function reportFailure(reason) {
+        console.error('Quer.ee retained inspection storage failed', reason);
+    }
+
+    function enqueue(operation, propagate = false) {
         const result = queue.then(operation);
-        queue = result.catch(reason => {
-            console.error('Quer.ee retained inspection storage failed', reason);
-        });
-        return queue;
+        queue = result.catch(reportFailure);
+        return propagate ? result : queue;
+    }
+
+    async function retryOnce(operation) {
+        try {
+            return await operation();
+        } catch {
+            return operation();
+        }
     }
 
     function save() {
         return browser.storage.local.set({ [key]: Array.from(records.values()) });
     }
 
+    async function recover() {
+        if ( await canRestore() === false ) {
+            await browser.storage.local.remove(key);
+            recoveryDiscards = undefined;
+            return;
+        }
+        const saved = (await retryOnce(() => browser.storage.local.get(key)))[key] || [];
+        const tabs = saved.length === 0 ? [] : await retryOnce(() => browser.tabs.query({}));
+        for ( const record of saved ) {
+            if ( tabs.some(tab => tab.id === record.tabId && tab.incognito === true) === false ) { continue; }
+            if ( recoveryDiscards.has(record.tabId) ) {
+                discard(record.tabId);
+                continue;
+            }
+            records.set(record.tabId, record);
+            adopt(record);
+        }
+        const relinquished = recoveryDiscards.size !== 0;
+        recoveryDiscards = undefined;
+        // A save failure after adoption does not make ownership unknown.
+        await (relinquished ? retryOnce(save) : save()).catch(reportFailure);
+    }
+
     browser.runtime.onInstalled.addListener(details => {
         if ( details.reason !== 'update' ) { return; }
-        return enqueue(async () => {
-            if ( await canRestore() === false ) {
-                await browser.storage.local.remove(key);
-                return;
-            }
-            const saved = (await browser.storage.local.get(key))[key] || [];
-            const tabs = await browser.tabs.query({});
-            for ( const record of saved ) {
-                if ( tabs.some(tab => tab.id === record.tabId && tab.incognito === true) === false ) { continue; }
-                records.set(record.tabId, record);
-                adopt(record);
-            }
-            await save();
-        });
+        recoveryDiscards ??= new Set();
+        return enqueue(recover);
     });
     browser.runtime.onStartup.addListener(() => enqueue(async () => {
         records.clear();
         await browser.storage.local.remove(key);
+        recoveryDiscards = undefined;
     }));
 
     return {
         wait: () => queue,
+        async beforeDiscover() {
+            await enqueue(async () => {
+                if ( recoveryDiscards === undefined ) { return; }
+                await recover();
+            }, true);
+        },
         values: () => records.values(),
         add(record, owned) {
             return enqueue(async () => {
@@ -57,14 +86,16 @@ export function createRetainedInspectionTabs({ browser, canRestore, adopt, relea
         },
         remove(tabId) {
             return enqueue(async () => {
-                if ( records.delete(tabId) ) { await save(); }
+                if ( records.delete(tabId) ) { await retryOnce(save); }
             });
         },
         discard(tabId) {
+            // Capture events even if recovery has not read the saved IDs yet.
+            recoveryDiscards?.add(tabId);
             return enqueue(async () => {
                 if ( records.delete(tabId) === false ) { return; }
                 discard(tabId);
-                await save();
+                await retryOnce(save);
             });
         },
         decision(tabId, reason) {
@@ -92,6 +123,7 @@ export function createRetainedInspectionTabs({ browser, canRestore, adopt, relea
                 for ( const tabId of records.keys() ) { release(tabId); }
                 records.clear();
                 await browser.storage.local.remove(key);
+                recoveryDiscards = undefined;
             });
         },
     };

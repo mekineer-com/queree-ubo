@@ -31,7 +31,7 @@ function fixture({ mobile = false, debug = true, cancelled = false } = {}) {
         µb: { hiddenSettings: { quereeKeepUnresolvedTabs: debug } },
         vAPI: { tabs: { select: async id => { calls.push([ 'select', id ]); } } },
         inspectionTabGeneration: 0, activeJobs: 1, inspectionTabs: new Map([[ 10, job ]]), inspectionPopups: new Set(),
-        retainedTabs: { add() {}, remove() {}, discard() {}, wait: async () => {} },
+        retainedTabs: { add() {}, remove() {}, discard() {}, wait: async () => {}, beforeDiscover: async () => {} },
         sourceLocations: new Map(), cancelSource() {},
         pendingJobs: [], dispatchPaused: false, queueTimer: undefined,
         sessionMalware: new Map(), normalizeShareableURL, isSearchResultsPage, getMalwareGeneration: () => 0,
@@ -422,6 +422,46 @@ async function integratedMobileFixture(slots = 1) {
 
 mock.timers.enable({ apis: ['setTimeout'] });
 try {
+    for (const resume of ['visible', 'timeout', 'wrong-mode']) {
+        const { f, h, flush } = await integratedMobileFixture();
+        h.setHidden(true);
+        const next = {url:'https://inspection.example/next', started:false, finished:false,
+            sharedLookups:new Set(), resolve: result => f.results.push(result)};
+        f.state.pendingJobs.push(next);
+        f.api.finish(f.job, {verdict:'unresolved', reasons:[{kind:'incomplete_load'}]});
+        await flush();
+        assert.equal(h.pool.size, 0);
+        assert.equal((await h.pool.status()).replenishing, false, 'Q is not busy while creation is deferred');
+        assert.equal(next.finished, false, 'A hidden replacement is not an unavailable pool');
+        assert.equal(f.state.pendingJobs[0], next);
+        const timer = f.state.queueTimer;
+        assert.ok(f.timers.has(timer), 'The existing queue-stall limit still bounds visibility deferral');
+        await run(h.browser.tabs.onUpdated.emit(1, {status:'complete'}));
+        await flush();
+        assert.equal(f.state.queueTimer, timer, 'Dispatch without progress does not restart the deadline');
+        if (resume === 'visible') {
+            h.setHidden(false);
+            await flush();
+            assert.equal(next.started, true, 'Visibility lets the same queued job start');
+            assert.equal(f.state.queueTimer, undefined);
+            f.api.finish(next, {verdict:'candidate'});
+        } else if (resume === 'timeout') {
+            f.timers.get(timer)();
+            await settle();
+            assert.equal(next.finished, true);
+            assert.equal(f.results.at(-1).reasons[0].kind, 'inspection_queue_stalled');
+            assert.equal(h.pool.replenishing, false);
+        } else {
+            const create = h.browser.tabs.create;
+            h.browser.tabs.create = async details => ({...await create(details), incognito:false});
+            h.setHidden(false);
+            await flush();
+            assert.equal(f.results.at(-1).reasons[0].kind, 'private_tab_needed');
+            assert.equal(f.state.queueTimer, undefined, 'An emptied queue cannot retain a stale deadline');
+            assert.equal(f.timers.has(timer), false);
+        }
+        await flush();
+    }
     {
         const { f, h, flush } = await integratedMobileFixture(3);
         await h.browser.tabs.remove(12);

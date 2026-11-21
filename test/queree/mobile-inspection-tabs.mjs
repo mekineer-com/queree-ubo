@@ -70,6 +70,17 @@ try {
         assert.equal(h.current.get(90).active, true, 'A user selection survives loss of the shown tab');
         assert.equal(h.calls.some(c => c[0] === 'update' && c[1] === 1), false);
     }
+    for (const url of [undefined, '']) {
+        const h = harness({slots:1});
+        const create = h.browser.tabs.create;
+        h.browser.tabs.create = async details => ({...await create(details), url});
+        const result = await run(h.pool.prepare(1));
+        assert.equal(result.ready, true, 'A normal active reply does not need initial URL metadata');
+        assert.equal(h.pool.size, 1);
+        assert.equal(h.current.get(3).url, idleURL);
+        assert.equal(probes(h), 1);
+        assert.equal(h.current.get(1).active, true);
+    }
     {
         const h = harness({slots:1});
         const create = h.browser.tabs.create;
@@ -79,6 +90,43 @@ try {
         assert.equal(created(h), 1);
         assert.equal(h.current.has(3), true);
         assert.equal((await failures(h))[0].reason, 'created_tab_not_active');
+    }
+    for (const phase of ['setup', 'probe', 'newer-focus']) {
+        const h = harness({slots:1});
+        if (phase === 'probe') { await run(h.pool.prepare()); }
+        if (phase === 'newer-focus') {
+            h.current.set(90, {id:90, incognito:false, active:false, url:'https://personal.example/'});
+        }
+        const create = h.browser.tabs.create;
+        let id;
+        h.browser.tabs.create = async details => {
+            const tab = await create({...details, active:false});
+            id = tab.id;
+            if (phase === 'newer-focus') { await h.activate(90); }
+            return tab;
+        };
+        await run(h.pool.prepare(1));
+        assert.equal(h.pool.size, phase === 'probe' ? 1 : 0, 'An unseen tab is not working capacity');
+        assert.equal(h.current.get(phase === 'newer-focus' ? 90 : 1).active, true,
+            'Return from the seed to the source only if the user has not switched tabs');
+        assert.deepEqual(h.calls.filter(c => c[1] === id), [['remove', id]], 'Only close the unused blank; never navigate it');
+        assert.equal(h.current.has(id), false);
+        assert.equal(probes(h), 0, 'An unseen probe cannot measure background suspension');
+    }
+    for (const wrongMode of [false, true]) {
+        const h = harness({slots:1, wrongMode});
+        const create = h.browser.tabs.create;
+        let id;
+        h.browser.tabs.create = async details => {
+            const tab = await create(details);
+            id = tab.id;
+            await h.browser.webNavigation.onCommitted.emit({tabId:id, frameId:0, transitionType:'typed'});
+            return tab;
+        };
+        await run(h.pool.prepare(1));
+        assert.equal(h.pool.size, 0);
+        assert.equal(h.current.has(id), true, 'A typed commit before the create reply disqualifies ownership');
+        assert.deepEqual(h.calls.filter(c => c[1] === id), []);
     }
     {
         const h = harness({privateTab:false});
@@ -338,6 +386,122 @@ try {
         assert.equal(h.calls.length, before, `${supersede} clears the deferred refill without a settings-return action`);
         assert.equal((await h.pool.status()).background, 'paused');
     }
+    for (const interruption of ['missing-active', 'new-active-during-query', 'failed-Q', 'ordinary-close', 'wrong-mode-hidden']) {
+        const h = harness({slots:2, firstId:5});
+        for (const id of [3, 4]) { h.current.set(id, {id, incognito:true, active:false, url:idleURL}); }
+        await h.pool.initialize();
+        const kept = h.pool.acquire();
+        const query = h.browser.tabs.query, execute = h.browser.tabs.executeScript;
+        if (interruption === 'missing-active' || interruption === 'new-active-during-query') {
+            h.browser.tabs.query = async options => {
+                h.browser.tabs.query = query;
+                h.current.get(1).active = false;
+                const snapshot = await query(options);
+                if (interruption === 'new-active-during-query') { await h.activate(1); }
+                return snapshot;
+            };
+        } else if (interruption === 'wrong-mode-hidden') {
+            const create = h.browser.tabs.create, remove = h.browser.tabs.remove;
+            h.browser.tabs.create = async details => {
+                h.browser.tabs.create = create;
+                h.setHidden(true);
+                const tab = await create(details);
+                h.current.get(tab.id).incognito = tab.incognito = false;
+                return tab;
+            };
+            h.browser.tabs.remove = async id => {
+                await remove(id);
+                await h.activate(2);
+            };
+        } else {
+            h.setHidden(true);
+        }
+        await run(h.pool.keep(kept));
+        await drain(h);
+        assert.equal(h.pool.replenishing, false, 'A deferred replacement does not hold the lock');
+        const before = created(h);
+        if (interruption === 'missing-active') {
+            assert.equal(before, 0);
+            await run(h.activate(1));
+        } else if (interruption === 'new-active-during-query') {
+            assert.equal(before, 1, 'An activation before the no-active reply is not lost');
+        } else {
+            if (interruption === 'failed-Q') {
+                // The original waiter exists, but its message has not arrived yet.
+                h.setHidden(false, false);
+                h.browser.tabs.executeScript = async (id, details) => {
+                    if (details.code === 'document.hidden === false') { h.setHidden(true); }
+                    return execute(id, details);
+                };
+                assert.equal((await run(h.pool.prepare(1))).problem, 'source_unavailable');
+                assert.equal(created(h), before, 'An unsuccessful Q may not switch tabs');
+            } else if (interruption === 'ordinary-close') {
+                await h.browser.tabs.remove(4);
+            } else {
+                assert.equal(h.current.get(1).active, true, 'The failed attempt returned to its hidden source');
+                assert.equal(before, 1, 'The wrong-mode attempt did not retry while hidden');
+            }
+            h.setHidden(false);
+        }
+        await drain(h);
+        assert.equal(h.pool.size, interruption === 'ordinary-close' ? 1 : 2, interruption);
+        assert.equal(created(h), interruption === 'wrong-mode-hidden' ? 2 : 1, 'Only one private replacement is shown');
+        assert.equal(probes(h), 0);
+        if (interruption === 'ordinary-close') {
+            await run(h.activate(1));
+            assert.equal(created(h), 1, 'Subsequent activation does not replace the ordinary loss');
+            await run(h.pool.prepare(1));
+            assert.equal(h.pool.size, 2, 'Q can still refill the ordinary loss');
+        }
+    }
+    for (const foreground of [true, false]) {
+        const h = harness({slots:2, firstId:5, wrongMode:true});
+        for (const id of [3, 4]) { h.current.set(id, {id, incognito:true, active:false, url:idleURL}); }
+        await h.pool.initialize();
+        const create = h.browser.tabs.create, remove = h.browser.tabs.remove, execute = h.browser.tabs.executeScript;
+        h.browser.tabs.create = async details => {
+            if (!foreground) { h.setHidden(true); }
+            return create(details);
+        };
+        h.browser.tabs.remove = async id => {
+            await remove(id);
+            await h.activate(2);
+        };
+        let signaled = false;
+        h.browser.tabs.executeScript = async (id, details) => {
+            const result = await execute(id, details);
+            if (!signaled && details.code.includes('__quereeRefillVisibility')) {
+                signaled = true;
+                await h.browser.tabs.onUpdated.emit(1, {status:'complete'});
+            }
+            return result;
+        };
+        await run(h.pool.keep(h.pool.acquire()));
+        await drain(h);
+        assert.equal(created(h), 1, 'A wake during a successful visibility check is not another refill request');
+        h.setHidden(false);
+        await drain(h);
+        h.setHidden(false);
+        await run(h.activate(1));
+        await drain(h);
+        assert.equal(created(h), foreground ? 1 : 2, 'Persistent wrong mode cannot start a focus cycle');
+        assert.equal(h.pool.refillDeferred, false);
+    }
+    {
+        const h = harness({slots:3, firstId:6});
+        for (const id of [3, 4]) { h.current.set(id, {id, incognito:true, active:false, url:idleURL}); }
+        await h.pool.initialize();
+        h.setHidden(true);
+        await run(h.pool.keep(h.pool.acquire()));
+        h.current.set(5, {id:5, incognito:true, active:false, url:idleURL});
+        await h.pool.status();
+        assert.equal(h.pool.refillDeferred, false, 'Rediscovery can supply the held slot without creating');
+        await h.browser.tabs.remove(4);
+        h.setHidden(false);
+        await drain(h);
+        assert.equal(h.pool.size, 1);
+        assert.equal(created(h), 0, 'A spent replacement does not pay for a later ordinary loss');
+    }
     {
         const h = harness({slots:1});
         h.current.get(2).url = 'about:config';
@@ -505,6 +669,37 @@ try {
                 `Only an increase during ${phase} restoration gets a follow-up refill`);
         }
     }
+    for (const phase of ['focus-query', 'create-reply']) {
+        const h = harness({slots:2, firstId:5});
+        h.current.set(3, {id:3, incognito:true, active:false, url:idleURL});
+        await h.pool.initialize();
+        const create = h.browser.tabs.create, query = h.browser.tabs.query;
+        const rediscover = async () => {
+            h.current.set(4, {id:4, incognito:true, active:false, url:idleURL});
+            await h.pool.status();
+        };
+        if (phase === 'focus-query') {
+            h.browser.tabs.query = async options => {
+                const snapshot = await query(options);
+                if (options.active && h.current.get(2).active) {
+                    h.browser.tabs.query = query;
+                    await rediscover();
+                }
+                return snapshot;
+            };
+        } else {
+            h.browser.tabs.create = async details => {
+                h.browser.tabs.create = create;
+                const tab = await create(details);
+                await rediscover();
+                return tab;
+            };
+        }
+        await run(h.pool.prepare());
+        assert.equal(h.pool.size, 2, `Discovery during ${phase} must not overfill the unchanged limit`);
+        assert.equal(created(h), phase === 'focus-query' ? 0 : 1, 'Do not show an additional blank once discovery fills the slot');
+        assert.equal(h.current.has(4), true, 'Do not close a rediscovered user-visible waiting tab');
+    }
     {
         const h = harness({slots:2});
         await h.pool.initialize();
@@ -611,6 +806,51 @@ try {
         };
         await run(h.pool.prepare(1));
         assert.equal(h.current.get(1).active, true, 'Removing a wrong-mode fallback returns to the search, not its neighbour');
+    }
+    for (const outcome of ['blank', 'user-page', 'stale-user-page', 'typed-blank', 'relinquished', 'second-rejection']) {
+        const h = harness({slots:1, wrongMode:true});
+        const removeError = Error('Wrong-mode tab could not be removed');
+        const remove = h.browser.tabs.remove, get = h.browser.tabs.get;
+        if (outcome === 'blank') {
+            const create = h.browser.tabs.create;
+            h.browser.tabs.create = async details => ({...await create(details), url:undefined});
+        }
+        const removals = [];
+        h.browser.tabs.remove = async id => {
+            removals.push(id);
+            if (removals.length !== 1) {
+                if (outcome === 'second-rejection') { throw removeError; }
+                return remove(id);
+            }
+            if (outcome === 'user-page') {
+                await h.browser.tabs.update(id, {url:'https://personal.example/'});
+            } else if (outcome === 'stale-user-page' || outcome === 'typed-blank') {
+                // The takeover arrives after the retry query captured the original blank.
+                h.browser.tabs.get = async fetchedId => {
+                    const snapshot = await get(fetchedId);
+                    if (fetchedId !== id) { return snapshot; }
+                    h.browser.tabs.get = get;
+                    if (outcome === 'stale-user-page') {
+                        await h.browser.tabs.update(id, {url:'https://personal.example/'});
+                    } else {
+                        await h.browser.webNavigation.onCommitted.emit({tabId:id, frameId:0, transitionType:'typed'});
+                    }
+                    return snapshot;
+                };
+            } else if (outcome === 'relinquished') {
+                h.pool.forget(id, true);
+            }
+            throw removeError;
+        };
+        if (outcome === 'blank') { await run(h.pool.prepare(1)); }
+        else { await assert.rejects(run(h.pool.prepare(1)), removeError); }
+        const [ id ] = removals;
+        assert.equal(h.pool.size, 0, 'A wrong-mode tab is never admitted, even if removal fails');
+        await run(h.activate(1));
+        const expected = outcome === 'blank' || outcome === 'second-rejection' ? [id, id] : [id];
+        assert.deepEqual(removals, expected, 'Retry only the same blank tab still owned by setup, and only once');
+        assert.equal(h.current.get(id)?.url, outcome.endsWith('user-page') ? 'https://personal.example/' :
+            outcome === 'blank' ? undefined : 'about:blank');
     }
     {
         const h = harness();
@@ -902,6 +1142,32 @@ try {
         assert.ok(h.states.some(s => s.background === 'checking'), 'Publish checking at the start');
     }
     console.log('Passed: probe hangs, redirects, injection failures and foreground timers remain retryable, not falsely paused');
+    {
+        const h = harness({slots:1, selectNeighbourOnRemove:true});
+        await run(h.pool.prepare());
+        const query = h.browser.tabs.query, update = h.browser.tabs.update;
+        let id, rejected = false;
+        h.browser.tabs.update = async (tabId, details) => {
+            if (details.url === 'https://quer.ee/favicon.svg') {
+                id = tabId;
+                throw Error('Probe navigation failed');
+            }
+            return update(tabId, details);
+        };
+        h.browser.tabs.query = async options => {
+            if (options.active && id !== undefined && !rejected) {
+                rejected = true;
+                throw Error('Focus lookup failed during probe cleanup');
+            }
+            return query(options);
+        };
+        const reply = await run(h.pool.prepare(1));
+        assert.equal(rejected, true);
+        assert.equal(reply.problem, 'background_check_failed');
+        assert.equal(h.current.has(id), false, 'A rejected focus query does not skip probe cleanup');
+        assert.equal(h.pool.size, 1);
+        assert.equal(h.pool.replenishing, false);
+    }
 
     for (const background of ['running', 'paused']) {
         const h = harness({slots:1, backgroundRuns:background === 'running'});
@@ -1073,6 +1339,25 @@ try {
             assert.ok(record.queryGeneration < record.activationGeneration);
         }
         assert.equal(probes(h), 0);
+    }
+    for (const persistent of [false, true]) {
+        const h = harness({slots:2});
+        await run(h.pool.prepare());
+        const update = h.browser.tabs.update;
+        let restores = 0;
+        h.browser.tabs.update = async (id, details) => {
+            if (id === 1 && details.active && (++restores === 1 || persistent)) {
+                throw Error('Source activation failed');
+            }
+            return update(id, details);
+        };
+        const before = created(h);
+        await run(h.pool.keep(h.pool.acquire()));
+        await drain(h);
+        assert.equal(restores, 2, 'The existing final restore gets one chance after a rejection');
+        assert.equal(h.current.get(1).active, !persistent);
+        assert.equal(created(h), before + 1, 'A focus failure does not launch another refill');
+        assert.ok((await failures(h)).some(r => r.reason === 'source_restore_failed'));
     }
 
     for ( const failure of ['interrupted', 'no_seed'] ) {
