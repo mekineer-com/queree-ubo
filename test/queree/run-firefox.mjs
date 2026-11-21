@@ -2079,9 +2079,8 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
     const contributionCore = await readFile(contributionCorePath, 'utf8');
     let fixtureContributionCore = contributionCore;
     for ( const [ from, to ] of [
-        [ "hostname === 'localhost' ||", "hostname === 'queree-invalid-fixture' ||" ],
-        [ "localSuffixes.some(suffix => hostname === suffix.slice(1) || hostname.endsWith(suffix)) ||", "localSuffixes.some(suffix => (hostname === suffix.slice(1) || hostname.endsWith(suffix)) && hostname !== 'localhost' && hostname !== 'community.localhost') ||" ],
-        [ "hostname.includes('.') === false ||", "hostname === 'queree-single-label-fixture' ||" ],
+        [ "localSuffixes.some(suffix => hostname.endsWith(suffix)) ||", "(hostname !== 'community.localhost' && localSuffixes.some(suffix => hostname.endsWith(suffix))) ||" ],
+        [ "hostname.includes('.') === false ||", "(hostname !== 'localhost' && hostname.includes('.') === false) ||" ],
     ] ) {
         fixtureContributionCore = replaceOnce(fixtureContributionCore, from, to);
     }

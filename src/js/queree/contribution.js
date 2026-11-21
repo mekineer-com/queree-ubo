@@ -3,6 +3,7 @@
 import {
     contributionObservation,
     enqueue,
+    maxBatchBytes,
     maxBatchEntries,
     nextBatch,
     normalizeShareableURL,
@@ -10,6 +11,7 @@ import {
     sanitizeState,
 } from './contribution-core.js';
 import { decisionPolicyRevision } from './policy.js';
+import { lifetimeDays } from './decision-cache.js';
 import µb from '../background.js';
 
 const endpoint = 'https://api.quer.ee/v1/discoveries';
@@ -155,15 +157,15 @@ export async function lookupSharedObservations(rawURLs, compatibility) {
     const results = [];
     const encoder = new TextEncoder();
     for ( let offset = 0; offset < urls.length; ) {
-        const group = urls.slice(offset, offset + 20);
+        const group = urls.slice(offset, offset + maxBatchEntries);
         const payload = { schema: 1, policy_revision: decisionPolicyRevision, compatibility, urls: group };
         let requestBody = JSON.stringify(payload);
-        while ( group.length > 1 && encoder.encode(requestBody).length > 32 * 1024 ) {
+        while ( group.length > 1 && encoder.encode(requestBody).length > maxBatchBytes ) {
             group.pop();
             requestBody = JSON.stringify(payload);
         }
         offset += group.length;
-        if ( encoder.encode(requestBody).length > 32 * 1024 ) { continue; }
+        if ( encoder.encode(requestBody).length > maxBatchBytes ) { continue; }
         const controller = new AbortController();
         const timeout = setTimeout(( ) => controller.abort(), 1500);
         try {
@@ -176,9 +178,10 @@ export async function lookupSharedObservations(rawURLs, compatibility) {
             }
             if ( response.ok === false ) { continue; }
             const raw = await response.text();
-            if ( encoder.encode(raw).length > 32 * 1024 ) { continue; }
+            if ( encoder.encode(raw).length > maxBatchBytes ) { continue; }
             const body = JSON.parse(raw);
-            if ( body.schema !== 1 || Array.isArray(body.exclusions) === false || body.exclusions.length > 20 ) { continue; }
+            if ( body.schema !== 1 || Array.isArray(body.exclusions) === false ||
+                body.exclusions.length > maxBatchEntries ) { continue; }
             if ( body.truncated === true ) {
                 const returned = new Set(body.exclusions.map(item => item?.url));
                 const omitted = group.filter(url => returned.has(url) === false);
@@ -192,7 +195,7 @@ export async function lookupSharedObservations(rawURLs, compatibility) {
                     stamp > Date.now() + 300e3
                 ) { continue; }
                 if ( item.verdict === 'candidate' ) {
-                    if ( stamp <= Date.now() - 90 * 864e5 ||
+                    if ( stamp <= Date.now() - lifetimeDays.candidate * 864e5 ||
                         typeof item.shopping_signals !== 'boolean' ||
                         (item.single_domain !== undefined && typeof item.single_domain !== 'boolean') ) {
                         continue;
@@ -206,7 +209,7 @@ export async function lookupSharedObservations(rawURLs, compatibility) {
                     continue;
                 }
                 if ( (item.verdict !== undefined && item.verdict !== 'exclude') ||
-                    stamp <= Date.now() - 180 * 864e5 ||
+                    stamp <= Date.now() - lifetimeDays.exclude * 864e5 ||
                     Array.isArray(item.reasons) === false || item.reasons.length > 8 ) { continue; }
                 const reasons = item.reasons.map(normalizeSharedReason).filter(Boolean);
                 if ( reasons.length ) {

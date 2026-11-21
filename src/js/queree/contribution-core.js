@@ -60,8 +60,8 @@ export function normalizeShareableURL(raw) {
     const hostname = url.hostname.toLowerCase().replace(/\.$/, '');
     if (
         validHostname(hostname) === false ||
-        hostname === 'localhost' ||
-        localSuffixes.some(suffix => hostname === suffix.slice(1) || hostname.endsWith(suffix)) ||
+        hostname === 'home.arpa' ||
+        localSuffixes.some(suffix => hostname.endsWith(suffix)) ||
         [ 'routerlogin.net', 'routerlogin.com', 'tplinkwifi.net' ].includes(hostname.replace(/^www\./, '')) ||
         hostname.includes('.') === false ||
         /^\d+(?:\.\d+){3}$/.test(hostname)
@@ -230,7 +230,8 @@ export function contributionObservation(value, producer) {
 
 function currentDocumentProducer(producer) {
     if ( producer.policy_revision !== decisionPolicyRevision ) { return false; }
-    // 2.2.68 shipped both the corporate and HTML-only gates without a policy bump.
+    // 2.2.68 shipped the corporate and HTML-only gates without a policy bump.
+    // An older install can still enqueue just before upgrading, within maxAge.
     const release = /^(\d+)\.(\d+)\.(\d+)\+queree\.1$/.exec(producer.extension_release);
     if ( release === null ) { return false; }
     const [ , major, minor, patch ] = release.map(Number);

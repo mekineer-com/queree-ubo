@@ -1,4 +1,4 @@
-import { adultSourceProfile, canonicalPageURL, isSearchResultsPage, sharedReasonKinds } from '../../src/js/queree/decision-cache.js';
+import { adultSourceProfile, canonicalPageURL, isSearchResultsPage, lifetimeDays, sharedReasonKinds } from '../../src/js/queree/decision-cache.js';
 import { decisionPolicyRevision } from '../../src/js/queree/policy.js';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
@@ -92,6 +92,7 @@ const coreSource = readFileSync(root + '/src/js/queree/contribution-core.js', 'u
 const source = readFileSync(root + '/src/js/queree/contribution.js', 'utf8');
 // Run the real module body, replacing only its browser/background dependencies.
 function loadRuntime(context) {
+    context.lifetimeDays = lifetimeDays;
     context.sharedReasonKinds = sharedReasonKinds;
     vm.createContext(context);
     vm.runInContext(coreSource, context);
