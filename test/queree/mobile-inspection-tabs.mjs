@@ -386,12 +386,14 @@ try {
         assert.equal(h.calls.length, before, `${supersede} clears the deferred refill without a settings-return action`);
         assert.equal((await h.pool.status()).background, 'paused');
     }
-    for (const interruption of ['missing-active', 'new-active-during-query', 'failed-Q', 'ordinary-close', 'wrong-mode-hidden']) {
+    for (const interruption of ['missing-active', 'new-active-during-query', 'failed-Q', 'ordinary-close',
+        'wrong-mode-hidden', 'wrong-mode-switch', 'wrong-mode-reload', 'wrong-mode-unreadable']) {
         const h = harness({slots:2, firstId:5});
         for (const id of [3, 4]) { h.current.set(id, {id, incognito:true, active:false, url:idleURL}); }
         await h.pool.initialize();
         const kept = h.pool.acquire();
         const query = h.browser.tabs.query, execute = h.browser.tabs.executeScript;
+        const wrongMode = interruption.startsWith('wrong-mode-');
         if (interruption === 'missing-active' || interruption === 'new-active-during-query') {
             h.browser.tabs.query = async options => {
                 h.browser.tabs.query = query;
@@ -400,7 +402,7 @@ try {
                 if (interruption === 'new-active-during-query') { await h.activate(1); }
                 return snapshot;
             };
-        } else if (interruption === 'wrong-mode-hidden') {
+        } else if (wrongMode) {
             const create = h.browser.tabs.create, remove = h.browser.tabs.remove;
             h.browser.tabs.create = async details => {
                 h.browser.tabs.create = create;
@@ -413,6 +415,14 @@ try {
                 await remove(id);
                 await h.activate(2);
             };
+            if (interruption === 'wrong-mode-unreadable') {
+                h.browser.tabs.executeScript = async (id, details) => {
+                    if (id === 1 && created(h) === 1 && details.code.includes('__quereeRefillVisibility')) {
+                        throw Error('Cannot read the old page');
+                    }
+                    return execute(id, details);
+                };
+            }
         } else {
             h.setHidden(true);
         }
@@ -440,12 +450,25 @@ try {
             } else {
                 assert.equal(h.current.get(1).active, true, 'The failed attempt returned to its hidden source');
                 assert.equal(before, 1, 'The wrong-mode attempt did not retry while hidden');
+                if (interruption === 'wrong-mode-switch' || interruption === 'wrong-mode-unreadable') {
+                    if (interruption === 'wrong-mode-unreadable') { h.setHidden(false); }
+                    h.current.set(90, {id:90, incognito:false, active:false, url:'https://eligible.example/'});
+                    await run(h.activate(90));
+                    if (interruption === 'wrong-mode-switch') {
+                        assert.equal(created(h), 1, 'A different hidden tab does not permit creation');
+                    }
+                } else if (interruption === 'wrong-mode-reload') {
+                    await h.browser.tabs.update(1, {url:h.current.get(1).url});
+                    await settle();
+                    await drain(h);
+                    assert.equal(created(h), 1, 'A hidden reloaded page does not permit creation');
+                }
             }
             h.setHidden(false);
         }
         await drain(h);
         assert.equal(h.pool.size, interruption === 'ordinary-close' ? 1 : 2, interruption);
-        assert.equal(created(h), interruption === 'wrong-mode-hidden' ? 2 : 1, 'Only one private replacement is shown');
+        assert.equal(created(h), wrongMode ? 2 : 1, 'Only one private replacement is shown');
         assert.equal(probes(h), 0);
         if (interruption === 'ordinary-close') {
             await run(h.activate(1));

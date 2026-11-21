@@ -122,8 +122,7 @@ export function createMobileInspectionTabs({
             // Native executeScript otherwise waits for document_idle, even on a loading page.
             runAt: 'document_start',
         }), 7000).catch(() => []);
-        // A wrong-mode result gets one new visibility edge, not retries on our own focus changes.
-        if ( visibilityWait === wait && (result[0] === true || (onlyVisibility && result[0] !== false)) ) {
+        if ( visibilityWait === wait && result[0] === true ) {
             visibilityWait = undefined;
         }
         return result[0] === true;
@@ -461,6 +460,7 @@ export function createMobileInspectionTabs({
                 listenersRegistered = true;
                 const check = async (id, activated = false) => {
                     if ( discovered === false || enabled() === false ) { return; }
+                    const wait = visibilityWait;
                     const tab = await browser.tabs.get(id).catch(() => undefined);
                     if ( tab?.active !== true ) { return; }
                     if ( activated && tab.incognito &&
@@ -468,7 +468,9 @@ export function createMobileInspectionTabs({
                         await refresh();
                         if ( activeTabId !== id ) { return; }
                     }
-                    if ( visibilityWait !== undefined && visibilityWait.onlyVisibility !== true ) {
+                    // Restoring focus to the same source is not a new chance to retry wrong mode.
+                    if ( visibilityWait !== undefined && (visibilityWait.onlyVisibility !== true ||
+                        (visibilityWait === wait && (id !== wait.id || activated === false))) ) {
                         return wakeDeferredRefill();
                     }
                     if ( preparing !== undefined || checking !== undefined ) { return; }

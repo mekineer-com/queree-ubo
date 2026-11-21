@@ -176,11 +176,13 @@ for ( const api of [ 'read', 'query' ] ) {
 {
     const f = fixture();
     await f.browser.runtime.onInstalled.emit({ reason: 'update' });
-    await f.manager.retry(1, 'https://www.google.com/search?q=other', new Set([ record.url ]));
+    await f.manager.supersede(1, 'https://www.google.com/search?q=other', record.url);
     assert.deepEqual(f.storage[key][0].reason, record.reason, 'Another search cannot invalidate this decision');
-    await f.manager.retry(1, page, new Set([ record.url ]));
-    assert.equal(f.storage[key][0].reason, undefined, 'A fresh inspection retires the old failure for future updates');
-    assert.equal(f.adopted.has(2), true, 'Retrying never closes or surrenders the old evidence');
+    await f.manager.add({ ...record, tabId: 3 }, () => true);
+    await f.manager.supersede(1, page, record.url, 3);
+    assert.equal(f.storage[key][0].reason, undefined, 'Replacement evidence retires the old failure');
+    assert.deepEqual(f.storage[key][1].reason, record.reason, 'Replacement evidence stays recoverable');
+    assert.equal(f.adopted.has(2), true, 'Superseding never closes or surrenders the old evidence');
 }
 
 {
@@ -285,22 +287,46 @@ for ( const api of [ 'read', 'query' ] ) {
 }
 {
     const begin = controller.indexOf('export async function inspectResults(');
-    const end = controller.indexOf('// Firefox\'s default extensions.webextensions.restrictedDomains', begin);
-    const retries = [];
-    const inspect = vm.runInNewContext(controller.slice(begin, end).replace(/^export /gm, '') + ';inspectResults', {
-        inspectionTabs: new Map(), sourceAdmissions: new Map(), sourceStates: new Map(),
-        retainedTabs: { retry: (...args) => retries.push(args) },
-        recoverInspectionTabs() {}, µb: { isReadyPromise: Promise.resolve() },
+    const end = controller.indexOf('async function savedDecision(', begin);
+    const restore = controller.indexOf('function preserveRetainedInspectionLink(');
+    const restoreEnd = controller.indexOf('export async function openInspectionTab(', restore);
+    const f = fixture();
+    await f.browser.runtime.onInstalled.emit({ reason: 'update' });
+    const progress = [];
+    let savedVerdict;
+    const api = vm.runInNewContext((controller.slice(begin, end) + controller.slice(restore, restoreEnd))
+        .replace(/^export /gm, '') + ';({ inspectResults, takeRestoredInspectionDecisions })', {
+        inspectionTabs: new Map([[ 2, { kept: true, restored: true } ]]),
+        inspectionTabGeneration: 4, sourceAdmissions: new Map(), sourceStates: new Map(),
+        retainedTabs: f.manager,
+        recoverInspectionTabs() {}, µb: { isReadyPromise: Promise.resolve(), hiddenSettings: { quereeKeepUnresolvedTabs: true } },
         settings: () => ({ enabled: true, personalCategories: [] }),
-        mobileTabs: { android: true, initialize: async () => {}, status: async () => {}, topUp() {} },
-        browser: { tabs: { get: async () => ({ id: 1, url: page, incognito: false }) } },
+        mobileTabs: { android: true, size: 0, initialize: async () => {}, status: async () => {} },
+        browser: { tabs: { get: async () => ({ id: 1, url: page, incognito: false }),
+            sendMessage: async (_id, message) => progress.push(message.decision) } },
         searchPageURL: value => value, profileRefresh: undefined, setInspectionHistoryEnabled() {},
         policyGeneration: 0, getMalwareGeneration: () => 0, cancelSourceWork() {},
-        inspectBatch: async () => [], personalDisplayRecord: value => value, releaseIdleProfile() {},
+        personalDisplayRecord: value => value, releaseIdleProfile() {},
+        deterministicProfile: {}, decisionPolicyFingerprint: async () => '', decisionCache: {},
+        savedDecision: async item => savedVerdict && { ...item, verdict: savedVerdict },
+        profilePreparationTimeout: 1000, loadDomainIndex: async () => {},
+        URL, setTimeout, clearTimeout, sharedDecisionCompatibility: async () => '',
+        classifyItem: async item => ({ item }), getContributionEpoch: () => undefined,
+        lookupSharedObservations: async () => [], sessionMalwareDecision: () => undefined,
+        rememberMalware: () => false,
+        record: (item, verdict, reasons) => ({ ...item, verdict, reasons }),
     });
-    await inspect(1, [{ id: 'retry', url: record.url }], 'retry', page);
-    assert.equal(retries[0][0], 1);
-    assert.equal(retries[0][1], page);
-    assert.equal(retries[0][2].has(record.url), true, 'Real inspection admission retires the prior failure');
+    await api.takeRestoredInspectionDecisions(1, page);
+    assert.equal((await api.takeRestoredInspectionDecisions(1, page))[0].recheck, true);
+    const items = [{ id: 'retry', url: record.url }];
+    const [ result ] = await api.inspectResults(1, items, 'retry', page);
+    assert.equal(result.reasons[0].kind, 'private_tab_needed', result.reasons[0].detail);
+    assert.equal(result.inspection_tab_id, 2, 'The failed retry reply keeps the evidence link');
+    assert.equal(progress[0].inspection_tab_id, 2, 'Progress also keeps the evidence link');
+    assert.deepEqual(f.storage[key][0].reason, record.reason, 'A future update can still recover the original failure');
+    savedVerdict = 'candidate';
+    await api.inspectResults(1, items, 'resolved', page);
+    await f.manager.wait();
+    assert.equal(f.storage[key][0].reason, undefined, 'A conclusive result retires the old failure');
 }
 console.log('Passed: update-only retained recovery, repeated reloads, private ownership and lifecycle races');

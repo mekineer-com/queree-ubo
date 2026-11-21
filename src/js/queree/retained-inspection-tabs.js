@@ -106,12 +106,13 @@ export function createRetainedInspectionTabs({ browser, canRestore, adopt, relea
                 await save();
             });
         },
-        retry(sourceTabId, sourcePageURL, urls) {
+        supersede(sourceTabId, sourcePageURL, url, replacementTabId) {
             return enqueue(async () => {
                 let changed = false;
                 for ( const record of records.values() ) {
-                    if ( record.sourceTabId !== sourceTabId || record.sourcePageURL !== sourcePageURL ||
-                        record.reason === undefined || urls.has(record.url) === false ) { continue; }
+                    if ( record.tabId === replacementTabId || record.sourceTabId !== sourceTabId ||
+                        record.sourcePageURL !== sourcePageURL || record.url !== url ||
+                        record.reason === undefined ) { continue; }
                     delete record.reason;
                     changed = true;
                 }

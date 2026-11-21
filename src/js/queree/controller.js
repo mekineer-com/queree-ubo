@@ -1318,10 +1318,6 @@ export async function inspectResults(
         }
     }
     const pageURL = searchPageURL(sourceTab.url);
-    if ( mobileTabs.android ) {
-        const retriedURLs = new Set(items.map(item => item.url));
-        retainedTabs.retry(sourceTabId, pageURL, retriedURLs);
-    }
     const previous = sourceStates.get(sourceTabId);
     const sameSearch = previous?.pageURL === pageURL &&
         previous.policyGeneration === policyGeneration &&
@@ -1346,7 +1342,11 @@ export async function inspectResults(
         .catch(reason => items.map(item => record(item, 'unresolved', [ {
             kind: 'inspection_failed', detail: String(reason),
         } ])))
-        .then(results => results.map(result => personalDisplayRecord(result, currentSettings.personalCategories)))
+        .then(results => results.map(result => personalDisplayRecord(
+            mobileTabs.android && µb.hiddenSettings?.quereeKeepUnresolvedTabs === true
+                ? preserveRetainedInspectionLink(sourceTabId, pageURL, result) : result,
+            currentSettings.personalCategories
+        )))
         .finally(( ) => {
             source.batches.delete(batchId);
             source.pending = source.batches.size !== 0;
@@ -1407,6 +1407,13 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
     const report = result => {
         completed += 1;
         if ( source.generation !== sourceGeneration ) { return result; }
+        if ( mobileTabs.android === true && µb.hiddenSettings?.quereeKeepUnresolvedTabs === true ) {
+            if ( staleBatchReason() === undefined &&
+                (result.verdict !== 'unresolved' || result.inspection_tab_id !== undefined) ) {
+                retainedTabs.supersede(sourceTabId, source.pageURL, result.original_url || result.url, result.inspection_tab_id);
+            }
+            result = preserveRetainedInspectionLink(sourceTabId, source.pageURL, result);
+        }
         browser.tabs.sendMessage(sourceTabId, {
             what: 'quereeInspectionProgress',
             batchId,
@@ -1760,6 +1767,19 @@ async function classifyItem(rawItem, sharedCompatibility, currentSettings) {
 
 export function isInspectionTab(tabId) {
     return inspectionTabs.has(tabId) || inspectionPopups.has(tabId);
+}
+
+function preserveRetainedInspectionLink(sourceTabId, pageURL, result) {
+    if ( result.verdict !== 'unresolved' || result.inspection_tab_id !== undefined ) {
+        return result;
+    }
+    for ( const record of retainedTabs.values() ) {
+        if ( record.reason === undefined || record.sourceTabId !== sourceTabId ||
+            record.sourcePageURL !== pageURL || record.url !== (result.original_url || result.url) ||
+            inspectionTabs.get(record.tabId)?.kept !== true ) { continue; }
+        return { ...result, inspection_tab_id: record.tabId, inspection_tab_generation: inspectionTabGeneration };
+    }
+    return result;
 }
 
 export async function takeRestoredInspectionDecisions(sourceTabId, sourceURL) {
