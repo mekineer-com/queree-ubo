@@ -397,18 +397,25 @@
         paginationRetry = saved.retry === true;
     }
 
+    function externallyHidden(heading) {
+        return heading.checkVisibility({ visibilityProperty: true, opacityProperty: true }) === false &&
+            getComputedStyle(heading).getPropertyValue('--queree-hidden') === '';
+    }
+
     function resultCounts() {
         const retained = new Set();
         const pending = new Set();
+        let hasHidden = false;
         for ( const heading of document.querySelectorAll(adapter.headingSelector) ) {
             const anchor = resultAnchor(heading);
             if ( anchor === undefined ) { continue; }
             const url = resultURL(anchor);
             if ( url === undefined ) { continue; }
             const decision = recorded.get(url.href);
-            const boundary = resultContent(heading, anchor.closest(adapter.containerSelector));
-            if ( boundary.checkVisibility({ visibilityProperty: true, opacityProperty: true }) === false &&
-                hiddenBySettings(decision) === false ) { continue; }
+            if ( externallyHidden(heading) ) {
+                hasHidden = true;
+                continue;
+            }
             if ( decision === undefined ||
                 (needsCharacteristicMeasurement(decision) && decision.cached === true) ) {
                 pending.add(url.href);
@@ -420,7 +427,7 @@
             if ( hiddenBySettings(decision) ) { continue; }
             retained.add(url.href);
         }
-        return { retained: retained.size, pending: pending.size };
+        return { retained: retained.size, pending: pending.size, hasHidden };
     }
 
     function loadNativeResultPage(loadMore) {
@@ -654,9 +661,13 @@
     async function maybeLoadMore() {
         if ( pageInHistory ) { return; }
         restorePagination();
-        if ( enabled === false || paginationAuto === false || paginationComplete ||
-            recorded.size === 0 ) { renderPagination(); return; }
+        if ( enabled === false || paginationAuto === false || paginationComplete ) { renderPagination(); return; }
         const counts = resultCounts();
+        if ( recorded.size === 0 ) {
+            if ( !counts.hasHidden || counts.pending !== 0 ) { renderPagination(); return; }
+            // Nothing on this page needs inspection, but Stop and Retry still belong on it.
+            ensurePanel();
+        }
         if ( counts.retained >= paginationTarget ) {
             paginationComplete = true;
             paginationRetry = false;
@@ -714,6 +725,7 @@
     function exclusionCSS(selectors) {
         return `
             :is(${selectors.join(',\n')}) {
+                --queree-hidden: 1 !important;
                 display: none !important;
             }
         `;
@@ -1148,6 +1160,7 @@
                 }
                 continue;
             }
+            if ( externallyHidden(heading) ) { continue; }
             const url = resultURL(anchor);
             if ( url === undefined ) { continue; }
             if ( url.href !== sourceHref && adapter.isRedirectURL(new URL(sourceHref)) ) {

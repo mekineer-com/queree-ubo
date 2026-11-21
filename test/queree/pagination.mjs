@@ -18,7 +18,12 @@ function element(tag, text = '') {
     let textNode = { textContent: text };
     return {
         tagName: tag.toUpperCase(), children: [], style: {}, dataset: {}, attributeValues: {},
-        checkVisibility() { return this.visible !== false; },
+        checkVisibility({ opacityProperty } = {}) {
+            for ( let node = this; node; node = node.parentElement ) {
+                if ( node.visible === false || (opacityProperty && node.style.opacity === '0') ) { return false; }
+            }
+            return true;
+        },
         get sheet() { return tag === 'style' ? { cssRules: [ { cssText: text } ] } : undefined; },
         get attributes() { return Object.entries(this.attributeValues).map(([name, value]) => ({ name, value })); },
         get classList() { return { add: name => { this.className += ` ${name}`; } }; },
@@ -120,6 +125,15 @@ function fixture(engine = 'Google', previous) {
         paginationSource: undefined, mobileInspection: { mobile: false },
         requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
         recorded: new Map(), panel: element('aside'), window: { innerWidth: 1000, innerHeight: 800 },
+        getComputedStyle: node => ({
+            getPropertyValue(name) {
+                for ( let ancestor = node; ancestor; ancestor = ancestor.parentElement ) {
+                    if ( ancestor.style?.[name] !== undefined ) { return ancestor.style[name]; }
+                }
+                return '';
+            },
+        }),
+        ensurePanel() { state.panel ??= element('aside'); },
         setTimeout: callback => { timers.set(++timerId, callback); return timerId; },
         clearTimeout: id => timers.delete(id), scans: 0,
         scheduleScan() { state.scans += 1; },
@@ -144,7 +158,7 @@ function fixture(engine = 'Google', previous) {
     };
     const names = [ 'searchEngineAdapter', 'resultAnchor', 'resultContent', 'resultURL', 'resultTitle',
         'reasonApplies', 'excludedBySettings', 'hiddenBySettings', 'searchIdentity', 'nextResultURL', 'nextResultPage',
-        'restorePagination', 'resultCounts', 'needsCharacteristicMeasurement',
+        'restorePagination', 'externallyHidden', 'resultCounts', 'needsCharacteristicMeasurement',
         'loadNativeResultPage', 'loadNextResultPage', 'appendResultPage', 'renderPagination', 'maybeLoadMore',
         'onResultClick', 'onPageShow', 'onPageHide', 'collect' ];
     const api = vm.runInNewContext(names.map(helper).join('\n') +
@@ -195,6 +209,7 @@ function presentation(f) {
     let id = 0;
     const timers = new Map();
     const swaps = [];
+    const getComputedStyle = f.state.getComputedStyle;
     Object.assign(f.state, f.api, {
         mobileInspection: {}, activeItems: new Map(), activeBatches: new Set(['batch']), shuttingDown: false,
         emptyStored: false, hidingUnavailable: false, excludedVisible: false,
@@ -203,7 +218,7 @@ function presentation(f) {
         progressTimer: undefined, progressCompleted: 0, progressTotal: 0, progressDots: 0,
         selectorsForExcludedResult: anchor => [ anchor.href ],
         matchedExcludedContainers: () => Array.from(f.state.selectorReasons, () => ({})),
-        getComputedStyle: () => ({ display: 'none' }),
+        getComputedStyle: node => ({ ...getComputedStyle(node), display: 'none' }),
         async addExclusionSelectors(selectors, replace = false) {
             if ( replace ) { f.state.selectorReasons.clear(); swaps.push(selectors); }
             for ( const [ selector, label ] of selectors ) { f.state.selectorReasons.set(selector, label); }
@@ -1097,7 +1112,7 @@ test('A click that stays on the page can resume without increasing its unfinishe
 
 test('Transparent results do not complete the visible-result target', () => {
     const f = readyToPage();
-    f.root.children[0].checkVisibility = ({ opacityProperty }) => opacityProperty !== true;
+    f.root.children[0].style.opacity = '0';
     assert.equal(f.api.resultCounts().retained, 0);
 });
 
@@ -1317,6 +1332,51 @@ test('Native hidden results do not satisfy the ten-result target', () => {
     result.row.visible = false;
     f.state.recorded.set(result.anchor.href, { verdict: 'candidate' });
     assert.equal(f.api.resultCounts().retained, 1);
+});
+
+test('A hidden heading inside a visible card is skipped until revealed', () => {
+    const f = fixture();
+    const hidden = f.result('https://personal.example/hidden');
+    const slot = element('div');
+    slot.visible = false;
+    hidden.row.append(slot);
+    slot.append(hidden.anchor);
+
+    assert.equal(f.api.collect().length, 0);
+    assert.equal(f.state.processed.has(hidden.anchor), false);
+    slot.visible = true;
+    assert.equal(f.api.collect()[0]?.url, hidden.anchor.href);
+});
+
+test('Single-domain provisional hiding does not suppress collection or pending counts', () => {
+    const f = fixture();
+    f.state.requireSingleDomain = true;
+    const provisional = f.result('https://personal.example/provisional');
+    provisional.row.style['--queree-hidden'] = '1';
+    provisional.row.visible = false;
+
+    assert.equal(f.api.collect()[0]?.url, provisional.anchor.href);
+    assert.equal(f.api.resultCounts().pending, 1);
+});
+
+test('An all-hidden first page advances but waits for pending visible results', async () => {
+    const f = fixture();
+    f.state.panel = undefined;
+    f.result('https://personal.example/hidden').row.visible = false;
+    f.next('/search?q=pond&start=10');
+
+    const loading = f.api.maybeLoadMore();
+    assert.equal(f.frames[0]?.src, 'https://www.google.com/search?q=pond&start=10');
+    const page = fixture();
+    const { anchor } = page.result('https://personal.example/new');
+    page.next('/search?q=pond&start=20');
+    showPage(f, page);
+    f.tick();
+    await loading;
+    assert.equal(f.api.collect()[0]?.url, anchor.href);
+    const waiting = f.api.maybeLoadMore();
+    assert.equal(f.frames.length, 1, 'Do not prefetch while a visible card awaits its first verdict');
+    await waiting;
 });
 
 test('A forged saved pagination target is bounded by the existing result frontier', () => {

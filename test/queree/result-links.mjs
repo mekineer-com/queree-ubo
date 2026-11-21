@@ -628,6 +628,7 @@ function resultElement(tagName, text = '', selectors = []) {
     let textNode = { textContent: text };
     return {
         tagName: tagName.toUpperCase(), children: [], dataset: {},
+        checkVisibility: () => true,
         get textContent() { return text + this.children.map(child => child.textContent).join(''); },
         set textContent(value) { text = value; textNode = { textContent: value }; this.children = []; },
         get firstChild() { return text ? textNode : this.children[0] || null; },
