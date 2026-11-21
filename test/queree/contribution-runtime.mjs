@@ -637,6 +637,24 @@ const lookupURLs = Array.from({ length: 21 }, (_, index) => `https://example.net
 {
     const fixture = createRuntime();
     await fixture.start();
+    const urls = lookupURLs.slice(0, 5);
+    const [ implicit, explicit, unresolved, invalid, candidate ] = urls;
+    const observed_at = new Date(fixture.now).toISOString();
+    const reasons = [ { kind: 'advertising' } ];
+    fixture.lookupReply = () => ({ schema: 1, exclusions: [
+        { url: implicit, observed_at, reasons },
+        { url: explicit, observed_at, reasons, verdict: 'exclude' },
+        { url: unresolved, observed_at, reasons, verdict: 'unresolved' },
+        { url: invalid, observed_at, reasons, verdict: null },
+        { url: candidate, observed_at, verdict: 'candidate', shopping_signals: false },
+    ] });
+    const hits = await fixture.api.lookupSharedObservations(urls, {});
+    assert.deepEqual(Array.from(hits, hit => [ hit.url, hit.verdict ]),
+        [ [ implicit, 'exclude' ], [ explicit, 'exclude' ], [ candidate, 'candidate' ] ]);
+}
+{
+    const fixture = createRuntime();
+    await fixture.start();
     const longURLs = lookupURLs.map(url => url.padEnd(2048, 'x'));
     await fixture.api.lookupSharedObservations(longURLs, { advertising: `sha256:${'a'.repeat(64)}` });
     assert(fixture.requests.length > 1);
@@ -960,23 +978,24 @@ console.log('Passed: full-inbox retries rotate batches across producers and rest
             indexing_directives: { complete: true, meta_robots: [], x_robots_tag: [ 'queree: noindex' ] } },
     };
     const retryAt = Date.now() + 60e3;
-    const fixture = createRuntime({ outbox: [ legacy ], retryAt, lastError: 'temporary' });
+    const recent = { ...legacy, id: 'recent-noindex', producer: page.producer,
+        result: { url: legacy.result.url } };
+    const fixture = createRuntime({
+        outbox: [ legacy, recent, firstExclusion ], retryAt, lastError: 'temporary',
+    });
     await fixture.start();
     assert.equal(fixture.requests.length, 0);
-    const sanitized = { ...legacy, result: { url: legacy.result.url } };
-    assert.deepEqual(fixture.state.outbox, [ sanitized ], 'Stored snippets are removed even while upload is waiting');
-    assert.equal(fixture.writes, 1, 'The same-length outbox cleanup is persisted only once');
-    assert.equal(fixture.state.discarded, 0);
+    assert.deepEqual(fixture.state.outbox, [ firstExclusion ], 'Blank documents are dropped even while upload is waiting');
+    assert.equal(fixture.writes, 1);
+    assert.equal(fixture.state.discarded, 2);
     const restarted = createRuntime(fixture.state);
     restarted.now = retryAt;
     await restarted.start();
-    assert.deepEqual(restarted.requests[0].payload, {
-        schema: 2, submission_id: legacy.id, producer: legacy.producer,
-        result: sanitized.result, decision: legacy.decision, document: legacy.document,
-    });
+    assert.equal(restarted.requests.length, 1, 'Only the URL exclusion is sent after restart');
+    assert.deepEqual(restarted.requests[0].payload.exclusions.map(entry => entry.result), [ firstExclusion.result ]);
     assert.equal(restarted.state.outbox.length, 0);
 }
-console.log('Passed: old noindex withdrawals keep their identity and lose stored snippets before upload.');
+console.log('Passed: queued noindex withdrawals are discarded without suppressing URL exclusions.');
 
 for ( const [ status, body, invalidJSON = false ] of [
     ...[ 'document', 'credentials', 'hostname', 'ip_literal', 'local_host', 'malformed',

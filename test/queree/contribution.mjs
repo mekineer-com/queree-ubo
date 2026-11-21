@@ -211,14 +211,15 @@ assert.equal(corporateExclusion.document, undefined);
 assert.equal(corporateExclusion.decision.reasons[0].kind, 'advertising',
     'Independent page exclusions remain shareable on company pages');
 const nulText = contributionObservation({ ...capture,
-    result_title: '\0Result\0 title', result_description: 'Result\0 description\0',
+    result_title: '\0Result\0 title \uD800',
+    result_description: 'Result\0 description\0 \uDC00 \u{1f331}',
     document: { ...capture.document, title: '\0Page\0 title', body: '\0Page\0 body\0' },
 }, producer('a'));
 assert.equal(nulText.document.title, 'Page title');
 assert.equal(nulText.document.body, 'Page body');
 assert.equal(nulText.document.truncated, false);
-assert.equal(nulText.result.title, 'Result title');
-assert.equal(nulText.result.description, 'Result description');
+assert.equal(nulText.result.title, 'Result title \uFFFD');
+assert.equal(nulText.result.description, 'Result description \uFFFD \u{1f331}');
 assert.equal(contributionObservation({ ...capture,
     document: { ...capture.document, body: '\0\0' },
 }, producer('a')), undefined, 'NUL-only text cannot become an empty indexed document');
@@ -333,47 +334,19 @@ for ( const directives of [
         ...capture.document, indexing_directives: directives,
     } }, producer('a')), undefined);
 }
-const withdrawalCapture = {
-    ...capture,
-    result_title: 'Search result title',
-    result_description: 'Search result description',
-};
-for ( const directives of [
+for ( const indexing_directives of [
     { complete: true, meta_robots: [ 'noindex, follow' ], x_robots_tag: [] },
     { complete: true, meta_robots: [ '\tnoindex\f' ], x_robots_tag: [] },
     { complete: true, meta_robots: [], x_robots_tag: [ 'queree: noindex' ] },
-] ) {
-    const noindex = contributionObservation({ ...withdrawalCapture, document: {
-        ...capture.document, indexing_directives: directives,
-    } }, producer('a'));
-    assert.equal(noindex.document.body, '');
-    assert.equal(noindex.document.title, '');
-    const queued = enqueue(emptyState(), [{ id: 'noindex', ...noindex }], 5000);
-    const payload = nextBatch(sanitizeState(queued, 5000)).payload;
-    assert.deepEqual(payload.result, { url: capture.original_url },
-        'A noindex upload must not include search-result text');
-}
-for ( const directives of [
-    { complete: false, meta_robots: [ 'noindex, follow' ], x_robots_tag: [] },
+    { complete: true, meta_robots: [], x_robots_tag: [ 'googlebot: index, queree: none' ] },
+    { complete: true, meta_robots: [], x_robots_tag: [ 'max-snippet: 50, noindex' ] },
     { complete: false, meta_robots: [ 'NONE' ], x_robots_tag: [] },
     { complete: false, meta_robots: [], x_robots_tag: [ 'noindex' ] },
-    { complete: false, meta_robots: [], x_robots_tag: [ 'googlebot: index, queree: none' ] },
-    { complete: false, meta_robots: [], x_robots_tag: [ 'max-snippet: 50, noindex' ] },
 ] ) {
-    const source = { ...capture.document, indexing_directives: directives };
-    const observation = contributionObservation({ ...withdrawalCapture, document: source }, producer('a'));
-    assert.equal(observation.document.title, '');
-    assert.equal(observation.document.body, '');
-    assert.deepEqual(observation.document.indexing_directives,
-        { complete: true, meta_robots: [ 'noindex' ], x_robots_tag: [] },
-        'Incomplete captures carry only conclusive withdrawal evidence');
-    assert.equal(source.indexing_directives.complete, false, 'The capture is not relabeled complete');
-    assert.equal(source.body, capture.document.body, 'The original capture is not mutated');
-    const queued = enqueue(emptyState(), [{ id: 'noindex', ...observation }], 5000);
-    const payload = nextBatch(sanitizeState(queued, 5000)).payload;
-    assert.deepEqual(payload.document, observation.document,
-        'The text-free withdrawal survives queue persistence and upload serialization');
-    assert.deepEqual(payload.result, { url: capture.original_url });
+    assert.equal(contributionObservation({ ...capture,
+        result_title: 'Search result title', result_description: 'Search result description',
+        document: { ...capture.document, indexing_directives },
+    }, producer('a')), undefined, 'Noindex skips contribution rather than sending a blank document');
 }
 for ( const separator of [ '\uFEFF', '\x1c', '\x1d', '\x1e', '\x1f' ] ) {
     const document = contributionDocument({ ...capture, document: {

@@ -81,6 +81,13 @@ function hasNoIndex(value) {
 }
 
 function mayIndex(directives) {
+    if (
+        directives?.complete !== true ||
+        Array.isArray(directives.meta_robots) === false ||
+        Array.isArray(directives.x_robots_tag) === false ||
+        directives.meta_robots.some(value => typeof value !== 'string') ||
+        directives.x_robots_tag.some(value => typeof value !== 'string')
+    ) { return false; }
     if ( directives.meta_robots.some(hasNoIndex) ) { return false; }
     const valueDirectives = new Set([
         'max-image-preview', 'max-snippet', 'max-video-preview', 'unavailable_after',
@@ -116,29 +123,18 @@ export function contributionDocument(decision, producer, metadata = {}) {
         typeof source.body !== 'string' ||
         typeof source.extraction_version !== 'string' ||
         typeof source.truncated !== 'boolean' ||
-        typeof source.indexing_directives?.complete !== 'boolean' ||
-        Array.isArray(source.indexing_directives.meta_robots) === false ||
-        Array.isArray(source.indexing_directives.x_robots_tag) === false ||
-        source.indexing_directives.meta_robots.some(value => typeof value !== 'string') ||
-        source.indexing_directives.x_robots_tag.some(value => typeof value !== 'string')
+        mayIndex(source.indexing_directives) === false
     ) { return; }
-    let directives = source.indexing_directives;
-    const indexable = mayIndex(directives);
-    if ( directives.complete === false ) {
-        if ( indexable ) { return; }
-        // Omitted directives cannot undo a retained noindex; send only that evidence.
-        directives = { complete: true, meta_robots: [ 'noindex' ], x_robots_tag: [] };
-    }
     const document = {
         schema: 1,
         url,
-        title: indexable ? decoder.decode(encoder.encode(source.title.replace(/\0/g, ''))) : '',
-        body: indexable ? decoder.decode(encoder.encode(source.body.replace(/\0/g, ''))) : '',
+        title: decoder.decode(encoder.encode(source.title.replace(/\0/g, ''))),
+        body: decoder.decode(encoder.encode(source.body.replace(/\0/g, ''))),
         extraction_version: source.extraction_version,
         truncated: source.truncated,
-        indexing_directives: directives,
+        indexing_directives: source.indexing_directives,
     };
-    if ( indexable && document.body === '' ) { return; }
+    if ( document.body === '' ) { return; }
     const { read } = encoder.encodeInto(
         document.body, new Uint8Array(maxDocumentBodyBytes)
     );
@@ -146,9 +142,6 @@ export function contributionDocument(decision, producer, metadata = {}) {
     document.body = document.body.slice(0, read);
     // Reserve the full ID allowance before the outbox assigns its stable ID.
     const payload = { schema: 2, submission_id: 'x'.repeat(128), producer, ...metadata, document };
-    if ( indexable === false && payload.result !== undefined ) {
-        payload.result = { url: payload.result.url };
-    }
     if ( bytes(payload) <= maxDocumentBytes ) { return document; }
     const characters = Array.from(document.body);
     let low = 0;
@@ -227,15 +220,11 @@ export function contributionObservation(value, producer) {
         [ 'title', 'result_title', 512 ], [ 'description', 'result_description', 1024 ],
     ] ) {
         if ( typeof value[field] === 'string' && value[field] !== '' ) {
-            result[name] = Array.from(value[field].replace(/\0/g, '')).slice(0, limit).join('');
+            result[name] = Array.from(value[field].replace(/\0/g, '').toWellFormed()).slice(0, limit).join('');
         }
     }
     const document = contributionDocument(value, producer, { result, decision });
     if ( document === undefined ) { return; }
-    // Only withdrawals can carry an empty body.
-    if ( document.body === '' ) {
-        return { url: document.url, result: { url: resultURL }, decision, document, producer };
-    }
     return { url: document.url, result, decision, document, producer };
 }
 
@@ -280,8 +269,7 @@ export function sanitizeState(raw, now = Date.now()) {
                         entry.document?.schema === 1 && entry.document.url === entry.url &&
                         typeof entry.document.title === 'string' &&
                         typeof entry.document.body === 'string' &&
-                        ((entry.document.body === '' && entry.document.title === '') ||
-                            currentDocumentProducer(entry.producer))) ||
+                        entry.document.body !== '' && currentDocumentProducer(entry.producer)) ||
                     (entry.decision.verdict === 'exclude' && entry.document === undefined &&
                         Array.isArray(entry.decision.reasons) &&
                         entry.decision.reasons.length > 0 && entry.decision.reasons.length <= 8 &&
@@ -289,14 +277,6 @@ export function sanitizeState(raw, now = Date.now()) {
                 )
             );
             state.discarded += raw.outbox.length - state.outbox.length;
-            state.outbox = state.outbox.map(entry => {
-                // Legacy noindex withdrawals already blanked the captured title and body.
-                if ( entry.document?.body !== '' ||
-                    ('title' in entry.result === false && 'description' in entry.result === false) ) {
-                    return entry;
-                }
-                return { ...entry, result: { url: entry.result.url } };
-            });
         }
     }
     const seen = new Set();

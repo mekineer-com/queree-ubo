@@ -45,8 +45,7 @@ function mutate(task, write = true) {
         const discarded = pendingDiscards;
         state.discarded += discarded;
         const result = await task(state);
-        if ( write || state.outbox.length !== (raw?.outbox?.length || 0) ||
-            state.outbox.some((entry, index) => entry !== raw.outbox[index]) ) {
+        if ( write || state.outbox.length !== (raw?.outbox?.length || 0) ) {
             await browser.storage.local.set({ [storageKey]: state });
             pendingDiscards -= discarded;
         }
@@ -207,7 +206,8 @@ export async function lookupSharedObservations(rawURLs, compatibility) {
                     });
                     continue;
                 }
-                if ( stamp <= Date.now() - 180 * 864e5 ||
+                if ( (item.verdict !== undefined && item.verdict !== 'exclude') ||
+                    stamp <= Date.now() - 180 * 864e5 ||
                     Array.isArray(item.reasons) === false || item.reasons.length > 8 ) { continue; }
                 const reasons = item.reasons.map(normalizeSharedReason).filter(Boolean);
                 if ( reasons.length ) {

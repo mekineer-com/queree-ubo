@@ -77,27 +77,17 @@ assert.equal(splitPair.body, 'x'.repeat(maxDocumentBodyBytes - 1));
 assert.equal(splitPair.truncated, true);
 assert.equal(capture({ title: '\u{1f331}'.repeat(513) }).title, '\u{1f331}'.repeat(512));
 assert.ok(capture({ title: 't'.repeat(600) }).title.length === 512);
-for ( const [ robots, withdraw ] of [
-    [ [ 'noindex', ...Array(8).fill('index, follow') ], true ],
-    [ [ 'none', 'follow,'.repeat(100) ], true ],
-    [ [ `noindex,${'follow,'.repeat(100)}` ], true ],
-    [ Array(8).fill('index, follow').concat('noindex'), false ],
-    [ [ `${'index,'.repeat(100)}noindex` ], false ],
+for ( const robots of [
+    [ 'noindex' ],
+    [ 'noindex', ...Array(8).fill('index, follow') ],
+    Array(8).fill('index, follow').concat('noindex'),
+    [ `${'index,'.repeat(100)}noindex` ],
+    Array(9).fill('index, follow'),
 ] ) {
     const document = capture({ title: 'Private title', body: 'Private text', robots });
-    assert.equal(document.indexing_directives.complete, false);
-    const observation = contributionObservation({
+    assert.equal(contributionObservation({
         verdict: 'candidate', observed_at: new Date(5000).toISOString(), document,
-    }, {});
-    if ( withdraw ) {
-        assert.equal(observation.document.title, '');
-        assert.equal(observation.document.body, '');
-        assert.deepEqual(observation.document.indexing_directives,
-            { complete: true, meta_robots: [ 'noindex' ], x_robots_tag: [] });
-    } else {
-        assert.equal(observation, undefined,
-            'Incomplete captures cannot be admitted or infer noindex from discarded text');
-    }
+    }, {}), undefined, 'Noindex or incomplete capture must not produce a contribution');
 }
 
 console.log('Passed: document capture is normalized and bounded');
