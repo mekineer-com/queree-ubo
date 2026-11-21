@@ -773,22 +773,25 @@ const sourceStatus=(title,text,pathname='/search',noResults=/no results found fo
         document:{
             title,
             body:{textContent:text},
-            querySelector:selector=>selector === '#mixed-main' ? bravePage : null,
+            querySelector:selector=>selector === '#mixed-main' ? bravePage :
+                selector === '.search-snippet-title' && bravePage?.hasTitles ? {} : null,
             querySelectorAll:()=>[],
         },
-        adapter:{name:engine,noResults:value=>noResults.test(value),resultRoot:'#mixed-main'},
+        adapter:{name:engine,noResults:value=>noResults.test(value),resultRoot:'#mixed-main',headingSelector:'.search-snippet-title'},
         location:{pathname},
     }
 );
 assert.equal(sourceStatus('Google','No results found for this query'),'no_results');
 assert.equal(sourceStatus('Google','Our systems detected unusual traffic','/sorry/index'),'challenge');
 assert.equal(sourceStatus('Google','Unexpected page'),'unrecognized_markup');
-for ( const [innerText, expected] of [
-    ['', 'unrecognized_markup'],
-    ['No results found', 'no_results'],
+for ( const [hasTitles, innerText, expected] of [
+    // A result snippet may itself say "No results found".
+    [true, 'Study: No results found in trials', 'unreadable_links'],
+    [false, '', 'unrecognized_markup'],
+    [false, 'No results found', 'no_results'],
 ] ) {
     assert.equal(sourceStatus('Brave', 'script: No results found', '/search', /no results found/i,
-        'Brave', { innerText }), expected);
+        'Brave', { hasTitles, innerText }), expected);
 }
 assert.equal(sourceStatus(
     'Bing', 'There are no results for this query', '/search',
@@ -3175,7 +3178,7 @@ function recoveryFixture(targetURL = url, realScroll = false) {
             matchTrackingRequest: () => ({ result: state.tracking ? 1 : 0 }),
             malwareDecision: () => undefined, recheckMalwareResult: result => result,
             rememberMalware() {},
-            normalizeShareableURL, savedDecision: async () => undefined, cacheFingerprintPromise: undefined,
+            savedDecision: async () => undefined, cacheFingerprintPromise: undefined,
             isLANAddress: () => false,
             browser: {
                 tabs: {
@@ -4398,6 +4401,7 @@ vm.runInNewContext(recoveryHelpersCode + destinationHelpersCode + controller.sli
     settings: () => ({ personalCategories: [] }),
     safetyExclusionReasons: () => [],
     sourceDecision: () => undefined, deterministicExclusionReasons: () => [],
+    savedDecision: async () => undefined, cacheFingerprintPromise: undefined,
     inspectionTabs: new Map([[1, job]]),
     updateSourceLocation: () => {},
     observeHistoryCommit: () => {},
@@ -5288,8 +5292,7 @@ const redirectHooks = vm.runInNewContext(
     ';({ filterInspectionRequest, filterInspectionHeaders, scheduleCompletion, inspectionRequestFinished })', {
         inspectionTabs: redirectTabs, inspectionPopups: new Set(),
         Date, URL, communityDomainFromHostname, firefoxRestrictedHosts, withoutTextDirective,
-        matchPersonalCategory, personalDisplayRecord, needsCharacteristicChecks,
-        normalizeShareableURL, savedDecision: async () => undefined, cacheFingerprintPromise: undefined,
+        matchPersonalCategory, personalDisplayRecord, needsCharacteristicChecks, trackInspectionRedirect() {},
         settings: () => ({ personalCategories: [] }), inspectionPollInterval: 3000,
         matchMalwareRequest: () => ({ result: 0 }),
         matchMalwareHeaders: () => ({ result: 0 }),

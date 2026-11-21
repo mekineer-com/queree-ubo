@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import { communityDomainFromHostname } from '../../src/js/queree/community-domains.js';
 import { domainToASCII } from 'node:url';
 import { needsCharacteristicChecks, withoutTextDirective } from '../../src/js/queree/decision-cache.js';
-import { normalizeShareableURL } from '../../src/js/queree/contribution-core.js';
 import { matchPersonalCategory, personalDisplayRecord } from '../../src/js/queree/personal-categories.js';
 import publicSuffixList from '../../src/lib/publicsuffixlist/publicsuffixlist.js';
 import { readFileSync } from 'node:fs';
@@ -137,8 +136,7 @@ function harness(options = {}) {
             return options.match ? options.match(details, job) : { result: 0 };
         },
         profileId: 'test-profile', safetyExclusionReasons: () => [],
-        sourceDecision: () => undefined,
-        normalizeShareableURL, savedDecision: async () => undefined, cacheFingerprintPromise: undefined,
+        sourceDecision: () => undefined, trackInspectionRedirect() {},
         deterministicExclusionReasons() { state.destinationChecks += 1; return []; },
         clearRecovery() {}, resetScroll() { state.rootResets += 1; }, clearTimeout() {},
         scheduleCompletion() { state.completions += 1; },

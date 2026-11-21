@@ -102,16 +102,6 @@
     },
     {
       "matches": [
-        "https://search.brave.com/go/v1*"
-      ],
-      "js": [
-        "/js/queree/brave-link-check.js"
-      ],
-      "run_at": "document_idle",
-      "all_frames": false
-    },
-    {
-      "matches": [
         "http://*/*",
         "https://*/*"
       ],

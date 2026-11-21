@@ -1919,8 +1919,9 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
         }
     }
     if ( replay === false && fctxt.isRootDocument() ) {
+        // Client-side navigations (Brave's link check) bypass the redirect tracking.
+        trackInspectionRedirect(fctxt.tabId, fctxt.url);
         if ( finishKnownDestination(job, fctxt.url) ) { return { cancel: true }; }
-        finishSavedDestination(job, fctxt.url);
     }
     try {
         const url = replay ? details.url : fctxt.url;
@@ -2130,7 +2131,9 @@ function finishKnownDestination(job, url) {
         finish(job, { ...record(job, 'uninspected', source.reasons), url, final_url: url });
         return true;
     }
-    const personalShow = matchPersonalCategory(job.url, settings().personalCategories)?.enabled === true;
+    // An opaque result link names no site; its destination's show rule applies.
+    const personalShow = [ url, job.url ].some(candidate =>
+        matchPersonalCategory(candidate, settings().personalCategories)?.enabled === true);
     const adultReasons = safetyExclusionReasons(url);
     const reasons = adultReasons.length !== 0 ? adultReasons
         : source?.verdict !== undefined && personalShow === false ? source.reasons
@@ -2144,13 +2147,12 @@ function finishKnownDestination(job, url) {
 }
 
 // Opaque result links (Brave relays, Google /goto) reveal their destination
-// only in the inspection tab; a saved check of that destination still applies.
+// only in the inspection tab; a saved check of the committed page still applies.
 async function finishSavedDestination(job, url) {
-    if ( normalizeShareableURL(url) === normalizeShareableURL(job.url) ) { return; }
-    const routeId = job.routeId;
+    const navigationId = job.navigationId;
     const decision = await savedDecision({ id: job.id, url, original_url: job.url },
         settings(), await cacheFingerprintPromise);
-    if ( decision?.cached !== true || job.finished || job.routeId !== routeId ||
+    if ( decision?.cached !== true || job.finished || job.navigationId !== navigationId ||
         job.exclusionReasons?.length ) { return; }
     finish(job, decision);
 }
@@ -2468,6 +2470,15 @@ browser.webNavigation.onCommitted.addListener(details => {
     resetScroll(job);
     job.committedNavigationId = job.navigationId;
     job.documentId = details.documentId;
+    if ( /^https:\/\/search\.brave\.com\/go\/v1(?:[?#]|$)/.test(details.url) ) {
+        // Brave's link check page is not the result; it must hand off to the destination.
+        recoverBeforeFailure(job, { kind: 'navigation_failed' });
+        browser.tabs.executeScript(job.tabId, { file: '/js/queree/brave-link-check.js' }).catch(reason => {
+            console.error('Quer.ee could not follow a Brave link check', reason);
+        });
+        return;
+    }
+    finishSavedDestination(job, details.url);
     // Optional resources need not finish before the parsed page can be inspected.
     job.loaded = true;
     scheduleCompletion(job);

@@ -6,11 +6,11 @@
 
 */
 
-// Outside the search's own session (private and inspection tabs), Brave's
-// result relay stops at "Check this link before continuing"; follow its
-// "Continue to this site" destination.
+// Injected into inspection tabs only (controller.js). Outside the search's own
+// session, Brave's result relay stops at "Check this link before continuing";
+// follow its "Continue to this site" destination.
 (( ) => {
-    // Startup reinjection does not apply the manifest's URL restrictions.
+    // The tab may have moved on before injection.
     if ( location.origin !== 'https://search.brave.com' || location.pathname !== '/go/v1' ) { return; }
     const follow = ( ) => {
         const link = document.querySelector('main a.destination[href]');
@@ -20,5 +20,5 @@
         return true;
     };
     const observer = new MutationObserver(follow);
-    if ( follow() === false ) { observer.observe(document, { childList: true, subtree: true }); }
+    if ( follow() === false ) { observer.observe(document, { attributeFilter: [ 'href' ], childList: true, subtree: true }); }
 })();

@@ -110,7 +110,7 @@
                 resultAnchor: heading => heading.closest('a[href]'),
                 titlePath: link => `a${link} ${title}`,
                 exclusionSelectors: paths => paths.map(path => `#mixed-main > ${container}:has(${path})`),
-                // Opaque /go/v1 relays resolve in the inspection tab (brave-link-check.js).
+                // Opaque /go/v1 relays resolve in the inspection tab (controller.js).
                 resultURL: url => url,
                 sourceReasons: () => [],
                 noResults: text => /no results found/i.test(text),
@@ -1404,6 +1404,9 @@
         ) {
             return 'challenge';
         }
+        if ( adapter.name === 'Brave' && document.querySelector(adapter.headingSelector) !== null ) {
+            return 'unreadable_links';
+        }
         // Brave embeds its empty-state wording in a script even on pages full of results.
         const text = adapter.name === 'Brave' ? document.querySelector(adapter.resultRoot)?.innerText || ''
             : `${document.title}\n${document.body?.textContent || ''}`;
@@ -1446,7 +1449,8 @@
             ensurePanel();
             status.textContent = sourceStatus === 'no_results'
                 ? `No ${adapter.name} results`
-                : `${adapter.name} results could not be read`;
+                : sourceStatus === 'unreadable_links' ? 'Quer.ee could not read the Brave result links'
+                    : `${adapter.name} results could not be read`;
         }, Math.min(delay, Math.max(sourceSettleDelay, remaining)));
     }
 

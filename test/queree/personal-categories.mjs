@@ -37,8 +37,9 @@ for ( const url of [ 'https://user@example.org/', 'https://:pass@example.org/',
     const result = { url, verdict: 'unresolved' };
     assert.deepEqual(personalDisplayRecord(result, groups), { ...result, personal_category: undefined },
         'An unsupported result address must not reject the whole reply');
-    assert.equal(personalDisplayRecord({ url: 'https://example.org/', original_url: url }, groups)
-        .personal_category, undefined, 'The original search address must also be safe to match');
+    assert.deepEqual(personalDisplayRecord({ url: 'https://example.org/', original_url: url }, groups)
+        .personal_category, { name: 'Favorites', enabled: true },
+        'An unmatched original search address must be safe and fall back to the destination');
 }
 assert.deepEqual(normalize(category('Duplicates', ['example.org/*', 'example.org/*']))[0].entries, ['example.org/*']);
 for ( const [first, second] of [
