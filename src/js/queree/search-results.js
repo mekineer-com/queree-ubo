@@ -40,6 +40,7 @@
     let paginationComplete = false;
     let paginationRetry = false;
     let paginationLoading = false;
+    let pageInHistory = false;
     let paginationNext;
     let paginationCancel;
     let paginationButton;
@@ -649,6 +650,7 @@
     }
 
     async function maybeLoadMore() {
+        if ( pageInHistory ) { return; }
         restorePagination();
         if ( enabled === false || paginationAuto === false || paginationComplete ||
             recorded.size === 0 ) { renderPagination(); return; }
@@ -1734,8 +1736,14 @@
         paginationCancel(true);
     }
 
+    function onPageHide(event) {
+        // Firefox fires visibilitychange after pagehide, while new frames cannot load.
+        pageInHistory = event.isTrusted && event.persisted;
+    }
+
     async function onPageShow(event) {
         if ( event.persisted !== true ) { return; }
+        pageInHistory = false;
         // Cached pages can retain a port whose background reply was lost.
         vAPI.messaging.destroyPort();
         await refreshSettings();
@@ -1824,6 +1832,7 @@
     }
 
     window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('pagehide', onPageHide);
     window.addEventListener('click', onResultClick);
     document.addEventListener('visibilitychange', maybeLoadMore);
     browser.runtime.onMessage.addListener(onMessage);
@@ -1831,6 +1840,7 @@
         shuttingDown = true;
         stop();
         window.removeEventListener('pageshow', onPageShow);
+        window.removeEventListener('pagehide', onPageHide);
         window.removeEventListener('click', onResultClick);
         document.removeEventListener('visibilitychange', maybeLoadMore);
         browser.runtime.onMessage.removeListener(onMessage);

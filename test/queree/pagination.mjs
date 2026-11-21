@@ -115,7 +115,7 @@ function fixture(engine = 'Google', previous) {
         settingsRevision: -1, sourceControls: undefined,
         activeBatches: new Set(),
         paginationTarget: 10, paginationAuto: true, paginationComplete: false, paginationLoading: false,
-        paginationRetry: false,
+        paginationRetry: false, pageInHistory: false,
         paginationNext: undefined, paginationCancel: undefined, paginationButton: undefined,
         paginationSource: undefined, mobileInspection: { mobile: false },
         requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
@@ -146,7 +146,7 @@ function fixture(engine = 'Google', previous) {
         'reasonApplies', 'excludedBySettings', 'hiddenBySettings', 'searchIdentity', 'nextResultURL', 'nextResultPage',
         'restorePagination', 'resultCounts', 'needsCharacteristicMeasurement',
         'loadNativeResultPage', 'loadNextResultPage', 'appendResultPage', 'renderPagination', 'maybeLoadMore',
-        'onResultClick', 'onPageShow', 'collect' ];
+        'onResultClick', 'onPageShow', 'onPageHide', 'collect' ];
     const api = vm.runInNewContext(names.map(helper).join('\n') +
         '\nlet adapter = searchEngineAdapter(location.hostname, location.pathname);' +
         `\n;({ ${names.join(', ')}, get adapter() { return adapter; } })`, state);
@@ -1034,16 +1034,19 @@ for ( const engine of [ 'Google', 'Bing', 'Bing News' ] ) {
         assert.notEqual(f.state.paginationButton.textContent, 'Next page unavailable. Retry', 'Navigation is not a fetch failure');
         assert.equal(f.state.running, true, 'Website inspections keep running');
         const target = f.state.paginationTarget;
-        const resumed = f.api.maybeLoadMore();
-        assert.equal(f.frames.length, 2, 'If navigation leaves this document alive, normal loading can continue');
+        f.api.onPageHide({ isTrusted: true, persisted: true });
+        await f.api.maybeLoadMore();
+        assert.equal(f.frames.length, 1, 'Hiding a page for Back must not start a fetch');
+        let resumed;
         let reconnects = 0;
         Object.assign(f.state, {
             vAPI: { messaging: { destroyPort() { reconnects += 1; } } },
-            refreshSettings() { f.api.maybeLoadMore(); },
+            refreshSettings() { resumed = f.api.maybeLoadMore(); },
         });
         await f.api.onPageShow({ persisted: true });
         assert.equal(reconnects, 1);
-        assert.equal(f.frames.length, 2, 'Back joins the existing fetch rather than duplicating it');
+        await f.api.maybeLoadMore();
+        assert.equal(f.frames.length, 2, 'Back resumes once; other wakeups join that fetch');
         assert.equal(f.frames[1].src, f.frames[0].src, 'Retry the interrupted page, not the first page');
         assert.equal(f.state.paginationTarget, target, 'Back does not request ten extra results');
         f.state.paginationButton.click({ isTrusted: true });
@@ -1513,7 +1516,7 @@ test('Background searches keep loading; tab returns do not duplicate work and sh
     });
     Object.assign(f.state.window, { addEventListener() {}, removeEventListener() {} });
     Object.assign(f.state, {
-        onPageShow() {}, onResultClick: f.api.onResultClick,
+        onPageShow() {}, onPageHide: f.api.onPageHide, onResultClick: f.api.onResultClick,
         browser: { runtime: { onMessage: { addListener() {}, removeListener() {} } } },
         vAPI: { shutdown: { add: callback => { shutdown = callback; } } },
     });
