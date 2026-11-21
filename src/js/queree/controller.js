@@ -103,16 +103,6 @@ const mobileTabs = createMobileInspectionTabs({
     limit: () => settings().simultaneousInspections,
     wake: () => dispatch(),
     beforeDiscover: () => retainedTabs.beforeDiscover(),
-    takenOver: tabId => {
-        const job = inspectionTabs.get(tabId);
-        if ( job === undefined ) { return; }
-        inspectionTabs.delete(tabId);
-        if ( job.kept ) {
-            retainedTabs.remove(tabId);
-        }
-        job.cancelled = true;
-        finish(job, record(job, 'unresolved', [ { kind: 'inspection_taken_over' } ]));
-    },
     changed: state => {
         mobileStateRevision = state.revision;
         queueMicrotask(() => {
@@ -196,6 +186,16 @@ const decisionCache = createDecisionCache(cacheStorage, {
 });
 
 const inspectionTabs = new Map();
+
+function discardRetainedInspection(tabId) {
+    const job = inspectionTabs.get(tabId);
+    if ( job?.kept ) {
+        job.kept = false;
+        inspectionTabs.delete(tabId);
+    }
+    mobileTabs.forget(tabId, true);
+}
+
 const retainedTabs = createRetainedInspectionTabs({
     browser,
     async canRestore() {
@@ -215,14 +215,7 @@ const retainedTabs = createRetainedInspectionTabs({
         const job = inspectionTabs.get(tabId);
         if ( job?.kept ) { releaseKeptInspection(job); }
     },
-    discard(tabId) {
-        const job = inspectionTabs.get(tabId);
-        if ( job?.kept ) {
-            job.kept = false;
-            inspectionTabs.delete(tabId);
-        }
-        mobileTabs.forget(tabId, true);
-    },
+    discard: discardRetainedInspection,
 });
 const inspectionPopups = new Set();
 const pendingJobs = [];
@@ -2578,15 +2571,25 @@ browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
 
 browser.webNavigation.onCommitted.addListener(details => {
     if ( details.frameId !== 0 ) { return; }
-    if ( [ 'typed', 'auto_bookmark', 'keyword' ].includes(details.transitionType) ) {
-        retainedTabs.discard(details.tabId);
+    const { tabId } = details;
+    const explicit = [ 'typed', 'auto_bookmark', 'keyword' ].includes(details.transitionType);
+    if ( explicit ) {
+        const retained = inspectionTabs.get(tabId);
+        // Drop live ownership before queued storage work can race with debug-off.
+        if ( retained?.mobileTab === true && retained.kept ) { discardRetainedInspection(tabId); }
+        retainedTabs.discard(tabId);
     }
     observeHistoryCommit(details);
-    updateSourceLocation(details.tabId, details.url);
-    const job = inspectionTabs.get(details.tabId);
+    updateSourceLocation(tabId, details.url);
+    const job = inspectionTabs.get(tabId);
     if ( job === undefined || job.finished ) { return; }
-    if ( job.mobileTab === true &&
-        [ 'typed', 'auto_bookmark', 'keyword' ].includes(details.transitionType) ) { return; }
+    if ( job.mobileTab === true && explicit ) {
+        // The commit is not the result; leave tab ownership to normal inspection cleanup.
+        job.cancelled = true;
+        const { id, url, result_title, result_description } = job;
+        finish(job, record({ id, url, result_title, result_description }, 'unresolved', [ { kind: 'navigation_failed' } ]));
+        return;
+    }
     if ( /^https?:/.test(details.url) === false ) { return; }
     // History restoration can commit a new document without a network request.
     const requested = job.committedNavigationId === undefined &&

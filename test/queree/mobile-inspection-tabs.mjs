@@ -999,7 +999,6 @@ try {
         await h.browser.tabs.update(id, { url: 'https://fixture.example/progress' });
         await h.activate(id);
         assert.equal(h.pool.size, 2, 'Looking at a busy inspection preserves ownership');
-        assert.deepEqual(h.takeovers, []);
         await h.browser.webNavigation.onCommitted.emit({tabId:id, frameId:0, transitionType:'link'});
         await h.browser.webNavigation.onCommitted.emit({tabId:id, frameId:0, transitionType:'auto_subframe'});
         assert.equal(h.pool.size, 2, 'Ambiguous navigation is not fabricated user intent');
@@ -1008,22 +1007,6 @@ try {
         await h.activate(id);
         assert.notEqual(h.pool.acquire(), id, 'An active idle page is not lent out');
         assert.equal(h.pool.size, 2, 'Looking at idle does not confiscate it');
-    }
-    for ( const transitionType of ['typed', 'auto_bookmark', 'keyword'] ) {
-        const h = harness();
-        await run(h.pool.prepare(1));
-        const id = h.pool.acquire();
-        await h.activate(id);
-        await h.browser.webNavigation.onCommitted.emit({tabId:id, frameId:1, transitionType});
-        assert.deepEqual(h.takeovers, [], 'Child-frame navigation cannot take over the tab');
-        await h.browser.tabs.update(id, { url: 'https://personal.example/user-page' });
-        await h.browser.webNavigation.onCommitted.emit({tabId:id, frameId:0, transitionType});
-        assert.deepEqual(h.takeovers, [id]);
-        assert.equal(h.pool.size, 1);
-        const calls = h.calls.length;
-        await h.pool.release(id);
-        h.pool.keep(id);
-        assert.equal(h.calls.length, calls, 'Cleanup cannot replace or close a taken-over page');
     }
     {
         const h = harness();
@@ -1413,27 +1396,29 @@ try {
     for ( const phase of ['setup', 'probe'] ) {
         const h = harness();
         const create = h.browser.tabs.create, update = h.browser.tabs.update;
+        let id;
         if (phase === 'setup') {
             h.browser.tabs.create = async details => {
                 const tab = await create(details);
                 setTimeout(() => {
+                    id = tab.id;
                     void update(tab.id, {url:'https://personal.example/typed'});
                     void h.browser.webNavigation.onCommitted.emit({tabId:tab.id, frameId:0, transitionType:'typed'});
                 }, 250);
                 return tab;
             };
         } else {
-            h.browser.tabs.update = async (id, details) => {
+            h.browser.tabs.update = async (target, details) => {
                 if (details.url === 'https://quer.ee/favicon.svg') {
+                    id = target;
                     await update(id, {url:'https://personal.example/typed'});
                     await h.browser.webNavigation.onCommitted.emit({tabId:id, frameId:0, transitionType:'typed'});
                     return {...h.current.get(id)};
                 }
-                return update(id, details);
+                return update(target, details);
             };
         }
         await run(h.pool.prepare(1));
-        const id = h.takeovers[0];
         assert.notEqual(id, undefined);
         assert.equal(h.current.get(id).active, true, 'Setup must not restore focus away from a user navigation');
         assert.equal(h.current.get(id).url, 'https://personal.example/typed');
@@ -1467,18 +1452,17 @@ try {
         const h = harness();
         await run(h.pool.prepare(1));
         const id = h.pool.acquire();
-        const update = h.browser.tabs.update;
-        h.browser.tabs.update = async (target, details) => {
-            if (target === id && details.url === idleURL) {
-                await h.browser.webNavigation.onCommitted.emit({tabId:id, frameId:0, transitionType:'typed'});
-                throw Error('User navigated during cleanup');
-            }
-            return update(target, details);
+        h.pool.adopt(id);
+        let attempts = 0;
+        h.browser.tabs.remove = async tabId => {
+            attempts += 1;
+            await h.browser.tabs.update(tabId, {url:'https://personal.example/typed'});
+            await h.browser.webNavigation.onCommitted.emit({tabId, frameId:0, transitionType:'typed'});
+            throw Error('Could not close evidence');
         };
-        const calls = h.calls.length;
         assert.equal(await run(h.pool.release(id)), true);
-        assert.equal(h.calls.slice(calls).some(c => c[0] === 'remove'), false,
-            'A relinquished tab cannot be closed by failed cleanup');
+        assert.equal(attempts, 1, 'Cleanup must not retry closing evidence that has been relinquished');
+        assert.equal(h.current.get(id).url, 'https://personal.example/typed');
     }
     {
         const h = harness();
@@ -1494,7 +1478,7 @@ try {
         }
         assert.equal((await h.pool.status()).revision, h.states.at(-1).revision);
     }
-    console.log('Passed: bounded cleanup retries, takeover during cleanup, deduplicated state revisions and dispatch wakeups');
+    console.log('Passed: bounded cleanup retries, retained evidence protection, deduplicated state revisions and dispatch wakeups');
 } finally {
     mock.timers.reset();
 }

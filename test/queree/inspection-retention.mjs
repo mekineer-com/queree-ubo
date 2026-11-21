@@ -401,10 +401,9 @@ async function integratedMobileFixture(slots = 1) {
     h.browser.tabs.onRemoved.addListener(f.state.onRemoved);
     Object.assign(f.state, {
         observeHistoryCommit() {}, updateSourceLocation() {},
-        resetDestination: () => assert.fail('A user takeover must not become an inspection destination'),
-        finishKnownDestination: () => assert.fail('A user takeover must not be inspected'),
     });
-    vm.runInNewContext(section('browser.webNavigation.onCommitted.addListener(',
+    vm.runInNewContext(section('function discardRetainedInspection(', 'const retainedTabs =') +
+        section('browser.webNavigation.onCommitted.addListener(',
         'browser.webNavigation.onHistoryStateUpdated.addListener('), f.state);
     h.pool = vm.runInNewContext(
         section('const mobileTabs = createMobileInspectionTabs(', 'export async function getMobileInspectionState(') +
@@ -498,18 +497,68 @@ try {
     }
     for ( const transitionType of [ 'typed', 'auto_bookmark', 'keyword' ] ) {
         const { f, h, flush } = await integratedMobileFixture();
-        const probes = h.calls.filter(call => call[0] === 'probe').length;
-        await h.browser.webNavigation.onCommitted.emit({
-            tabId: 10, frameId: 0, transitionType, url: 'https://personal.example/chosen',
+        const original = 'https://inspection.example/original';
+        const target = 'https://personal.example/chosen';
+        const inspected = [];
+        Object.assign(f.job, {
+            id: 'result', url: original, destinationURL: original, observedURL: original,
+            navigationId: 1, committedNavigationId: 1, requests: new Set(), requestHosts: new Set(),
         });
+        Object.assign(f.state, {
+            now: Date.now, deterministicProfile: 'test', withoutTextDirective: url => url,
+            braveRelayURL: /never-match/, contextDetails: request => ({ url: request.url }),
+            trackInspectionRedirect() {}, resetScroll() {},
+            matchMalwareRequest: () => ({ result: 0 }), matchTrackingRequest: () => ({ result: 0 }),
+            policyCommand: () => ({}),
+            finishKnownDestination: (_job, url) => { inspected.push(url); return false; },
+            scheduleCompletion: () => { inspected.push('completion'); },
+        });
+        const requestFilter = vm.runInNewContext(
+            section('function record(', 'function exclusionRecord(') +
+            section('export function filterInspectionRequest(', 'export function filterInspectionHeaders(').replace('export ', '') +
+            section('function resetDestination(', 'function finishPersonalHide(') +
+            section('function requestFromDestination(', 'function cancelAdvertisingRequest(') +
+            ';filterInspectionRequest', f.state);
+        requestFilter({tabId:10, url:target, isRootDocument: () => true}, {requestId:'manual-root'});
+        assert.equal(f.job.destinationURL, target, 'The root request arrives before the transition is known');
+        assert.deepEqual(inspected, [target], 'Existing pre-commit URL checks are unchanged');
+        await h.browser.tabs.update(10, {url:target});
+        const idle = h.browser.runtime.getURL('queree-inspection.html');
+        const update = h.browser.tabs.update;
+        h.browser.tabs.update = async (id, details) => {
+            if ( details.url === idle ) {
+                assert.equal(f.state.inspectionTabs.get(id), f.job, 'Normal cleanup still owns the tab');
+            }
+            return update(id, details);
+        };
+        await h.browser.webNavigation.onCommitted.emit({tabId:10, frameId:0, transitionType, url:target});
         await flush();
-        assert.equal(f.job.finished, true, 'The later pool listener releases the controller job');
-        assert.equal(f.results[0].reasons[0].kind, 'inspection_taken_over');
-        assert.equal(f.state.inspectionTabs.has(10), false);
-        assert.equal(h.current.has(10), true, 'The user keeps the tab');
-        assert.equal(h.calls.filter(call => call[0] === 'probe').length, probes,
-            'No controller scripts are injected into the user-selected destination');
-        assert.equal(h.calls.some(call => call[0] === 'remove' && call[1] === 10), false);
+        assert.equal(f.job.finished, true);
+        assert.equal(f.job.kept, false);
+        const [ result ] = f.results;
+        assert.equal(result.verdict, 'unresolved');
+        assert.equal(result.reasons[0].kind, 'navigation_failed');
+        assert.equal(result.url, original);
+        assert.equal(result.final_url, undefined);
+        assert.equal(result.document, undefined);
+        assert.deepEqual(inspected, [target], 'The committed page never proceeds to inspection or capture');
+        assert.equal(h.current.get(10).url, idle, 'Ordinary cleanup returns the owned tab to waiting');
+        assert.equal(h.pool.acquire(), 10, 'The working pool retains the same tab');
+    }
+    {
+        const { f, h, flush } = await integratedMobileFixture();
+        f.api.finish(f.job, {verdict:'unresolved'});
+        await flush();
+        const discarded = [];
+        f.state.retainedTabs.discard = id => { discarded.push(id); }; // Storage can still be pending.
+        f.state.retainedTabs.remove = () => assert.fail('Do not queue a second retained-record deletion');
+        const url = 'https://personal.example/chosen';
+        await h.browser.tabs.update(10, {url});
+        await h.browser.webNavigation.onCommitted.emit({tabId:10, frameId:0, transitionType:'typed', url});
+        assert.deepEqual(discarded, [10], 'Only the retained-record discard handles storage');
+        assert.equal(f.state.inspectionTabs.has(10), false, 'Retained ownership ends before the storage queue settles');
+        await h.pool.release(10);
+        assert.equal(h.current.get(10).url, url, 'Old debug cleanup cannot close the user-owned page');
     }
     {
         const { f, h, flush } = await integratedMobileFixture();

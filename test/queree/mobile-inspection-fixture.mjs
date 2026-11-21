@@ -29,7 +29,7 @@ function event() {
 export function harness({ slots = 2, firstId = 3, os = 'android', allowed = true, privateTab = true, wrongMode = false, backgroundRuns = true, storage = {}, selectNeighbourOnRemove = false } = {}) {
     const current = new Map([[1, { id: 1, incognito: false, active: true, url: 'https://www.google.com/search?q=test' }]]);
     if ( privateTab ) { current.set(2, { id: 2, incognito: true, active: false, url: 'https://personal.example/' }); }
-    const calls = [], states = [], takeovers = [], scripts = [];
+    const calls = [], states = [], scripts = [];
     const documents = new Map();
     let nextId = firstId, enabled = true, wakes = 0, hidden = false;
     const visibilityChanged = () => {
@@ -120,7 +120,7 @@ export function harness({ slots = 2, firstId = 3, os = 'android', allowed = true
         },
     };
     const options = { browser, enabled: () => enabled, limit: () => slots,
-        changed: state => states.push(state), takenOver: id => takeovers.push(id),
+        changed: state => states.push(state),
         wake: () => { wakes++; } };
     const pool = createMobileInspectionTabs(options);
     const activate = async id => {
@@ -128,7 +128,7 @@ export function harness({ slots = 2, firstId = 3, os = 'android', allowed = true
         visibilityChanged();
         await browser.tabs.onActivated.emit({ tabId: id });
     };
-    return { pool, options, browser, current, calls, states, takeovers, activate, storage, scripts, documents,
+    return { pool, options, browser, current, calls, states, activate, storage, scripts, documents,
         setHidden: (value, notify = true) => { hidden = value; if (notify) { visibilityChanged(); } },
         disable: () => { enabled = false; },
         setSlots: value => { slots = value; },

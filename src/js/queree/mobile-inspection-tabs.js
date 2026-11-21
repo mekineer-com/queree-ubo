@@ -8,7 +8,7 @@
 
 export function createMobileInspectionTabs({
     browser, enabled, limit, changed, wake = () => {},
-    takenOver = () => {}, beforeDiscover = () => {},
+    beforeDiscover = () => {},
 }) {
     const idleURL = browser.runtime.getURL('queree-inspection.html');
     const tabs = new Map();
@@ -515,16 +515,15 @@ export function createMobileInspectionTabs({
                     }
                 });
                 browser.webNavigation.onCommitted.addListener(details => {
-                    // Activation is observation. Only explicit address-bar/bookmark navigation
-                    // is distinguishable here; links and redirects are ambiguous on Android.
                     if ( details.frameId !== 0 ||
                         [ 'typed', 'auto_bookmark', 'keyword' ].includes(details.transitionType) === false ) { return; }
                     explicitNavigationGeneration += 1;
-                    if ( tabs.has(details.tabId) === false ) { return; }
+                    const entry = tabs.get(details.tabId);
+                    // Protect temporary setup/probe tabs and evidence during a pending close.
+                    if ( entry?.initializing !== true && entry?.disposable !== true ) { return; }
                     forget(details.tabId);
                     navigationGeneration += 1;
                     publish();
-                    takenOver(details.tabId);
                     wake();
                 });
             }
