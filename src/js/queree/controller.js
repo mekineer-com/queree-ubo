@@ -350,7 +350,6 @@ function record(job, verdict, reasons = []) {
     const finalURL = incomplete ? job.observedURL || (job.destinationURL === job.url.split('#', 1)[0]
         ? job.url : job.destinationURL) : job.observedURL;
     return {
-        schema: 1,
         id: job.id,
         url: finalURL || job.url,
         original_url: job.url,
@@ -383,7 +382,6 @@ function exclusionRecord(job, reasons) {
 
 function cachedRecord(item, observation) {
     return {
-        schema: 1,
         id: item.id,
         url: item.url,
         original_url: item.original_url || item.url,

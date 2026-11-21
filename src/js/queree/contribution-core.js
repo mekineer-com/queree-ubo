@@ -38,7 +38,6 @@ function validReasonHost(host) {
 
 export function emptyState() {
     return {
-        schema: 1,
         consent: false,
         key: '',
         outbox: [],

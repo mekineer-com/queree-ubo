@@ -123,7 +123,6 @@ export async function enqueueObservations(decisions) {
     const entries = [];
     for ( const decision of decisions ) {
         if ( decision.contribution_epoch !== generation ) { continue; }
-        if ( decision.cached || decision.server_sourced ) { continue; }
         const details = await producer(decision);
         if ( details === undefined ) { continue; }
         const observation = contributionObservation(decision, details);

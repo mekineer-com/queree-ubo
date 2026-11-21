@@ -1092,6 +1092,7 @@ console.log('Passed: persisted retry deadlines re-arm on startup; read-only stat
     assert.equal(state.queued, 1);
     assert.equal(state.discarded, 5);
     const cleaned = { ...before, outbox: [ fresh ], discarded: 5 };
+    delete cleaned.schema; // Old state loads normally; new writes omit the unused local marker.
     assert.deepEqual(fixture.state, cleaned, 'A read persists expired-text removal without changing key, consent or retry state');
     assert.equal(fixture.writes, 1, 'Expired cleanup is persisted even through read-only access');
     for ( let i = 0; i < 3; i++ ) {
