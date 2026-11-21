@@ -1403,8 +1403,7 @@ for ( const decision of [ {}, { reasons: [] }, { reasons: [ { kind: 'source_cate
     assert.equal(exclusionLabel(decision, false, {}), 'Excluded by Quer.ee');
 }
 assert.equal(exclusionLabel({ single_domain: false }, true, {}), 'Not single-domain');
-assert.equal(exclusionLabel(undefined, true, {}), 'Single-domain unconfirmed');
-console.log('Passed: exclusion explanations use fixed labels and distinguish settings, ads and provisional results');
+console.log('Passed: exclusion explanations distinguish settings and observed reasons');
 {
     let text = '';
     let writes = 0;
@@ -1919,7 +1918,7 @@ for ( const finalVerdict of [ 'unresolved', 'uninspected' ] ) {
     }
     resolve([ { id: 'changed', verdict: finalVerdict } ]);
     await scanning;
-    assert.equal(fixture.styles.size, 0, 'A nonexcluded result removes a provisional exclusion');
+    assert.equal(fixture.styles.size, 0, 'A nonexcluded result removes the earlier exclusion');
     assert.equal(fixture.context.selectorReasons.size, 0);
     if ( finalVerdict === 'uninspected' ) {
         assert.equal(fixture.items[0].heading.querySelector(statusSelector), null,
@@ -2393,7 +2392,7 @@ for ( const [ requireSingleDomain, maxSelectors ] of [ [ false, 256 ], [ true, 2
     });
     const { context, items, applied } = fixture;
     for ( const [ index, decision ] of [
-        { verdict: 'candidate', single_domain: false }, { verdict: 'candidate' }, { verdict: 'exclude' },
+        { verdict: 'candidate', cached: true, single_domain: false }, { verdict: 'candidate' }, { verdict: 'exclude' },
     ].entries() ) { context.recorded.set(items[index].url, { shopping_signals: false, ...decision }); }
     context.running = true;
     await fixture.refreshCharacteristic();
@@ -2403,8 +2402,9 @@ for ( const [ requireSingleDomain, maxSelectors ] of [ [ false, 256 ], [ true, 2
     assert.equal(context.exclusionStylesheets.has('old hide'), false);
     assert.equal(context.selectorReasons.has('#excluded'), true);
     assert.equal(context.selectorReasons.has(`#${items[0].id}`), requireSingleDomain);
-    assert.equal(context.selectorReasons.has('#unknown'), requireSingleDomain,
-        'A missing measurement stays hidden while waiting for a busy batch');
+    assert.equal(context.selectorReasons.has('#unknown'), false,
+        'A cached result with no known mismatch stays visible during remeasurement');
+    assert.equal(items[1].heading.querySelector(statusSelector), null);
     assert.equal(context.processed.has(items[1].anchor), requireSingleDomain === false);
     assert.equal(context.processed.has(items[0].anchor), true,
         'Measured observations need no new inspection during presentation rebuilding');
@@ -2425,12 +2425,15 @@ for ( const refresh of [ false, true ] ) {
     assert.equal(f.replies.length, 1);
     assert.deepEqual(Array.from(f.replies[0].request.items, item => item.id), [ 'ordinary' ],
         'Only ordinary candidates lacking single-domain are remeasured');
+    assert.equal(f.context.selectorReasons.size, 0);
+    assert.equal(f.items[1].heading.querySelector(statusSelector), null);
     assert.equal(f.context.recorded.get(f.items[0].url), personal);
     assert.equal(f.context.processed.has(f.items[0].anchor), true);
     assert.equal(f.context.selectorReasons.has('#personal'), false);
     assert.equal(f.items[0].heading.querySelector(statusSelector), null);
-    f.replies[0].resolve([ { id: 'ordinary', verdict: 'candidate', single_domain: true } ]);
+    f.replies[0].resolve([ { id: 'ordinary', verdict: 'candidate', single_domain: false } ]);
     await scanning;
+    assert.equal(f.context.selectorReasons.get('#ordinary'), 'Not single-domain');
 }
 console.log('Passed: scan and characteristic refresh never remeasure personally shown candidates for missing single-domain');
 for ( const initiallyRequired of [ false, true ] ) {
@@ -2458,25 +2461,25 @@ for ( const initiallyRequired of [ false, true ] ) {
         await flush();
         assert.equal(replies.length, 1);
         assert.equal(context.running, true, 'Inspection is deliberately still pending');
-        assertHidden(initiallyRequired ? items.map(item => item.id) : []);
+        assertHidden([]);
         if ( initiallyRequired === false ) {
             settings(true);
             await flush();
         }
-        assertHidden(items.map(item => item.id));
-        assert.equal(context.recorded.size, 0, 'Provisional hiding is not an intrinsic/cache decision');
+        assertHidden([]);
+        assert.ok(items.every(item => item.heading.querySelector(statusSelector) === null));
+        assert.equal(context.recorded.size, 0);
         assert.deepEqual(Array.from(replies[0].request.items, item => item.id), items.map(item => item.id));
         assert.ok(replies[0].request.items.every(item => item.verdict === undefined && item.cached === undefined));
 
         settings(false);
         await flush();
         assertHidden([]);
-        assert.equal(context.recorded.size, 0, 'Turning off pending presentation creates no exclusions');
         await fixture.scan();
         assert.equal(replies.length, 1, 'Turning off during a batch starts no new inspection');
         settings(true);
         await flush();
-        assertHidden(items.map(item => item.id));
+        assertHidden([]);
 
         const decisions = [
             { id: 'match', verdict: 'candidate', single_domain: true, shopping_signals: false },
@@ -2489,17 +2492,21 @@ for ( const initiallyRequired of [ false, true ] ) {
                 onMessage({ what: 'quereeInspectionProgress', batchId: Array.from(context.activeBatches).at(-1),
                     completed: index + 1, total: decisions.length, decision });
                 await flush();
-                assertHidden([ 'nonmatch', 'unknown' ]);
+                assertHidden(decisions.slice(0, index + 1)
+                    .filter(item => item.single_domain === false).map(item => item.id));
             }
-            assert.equal(context.running, true, 'Confirmed matches reveal before the batch finishes');
+            assert.equal(context.running, true, 'Live decisions apply before the batch finishes');
         }
         replies[0].resolve(decisions);
         await scanning;
         await flush();
-        assertHidden([ 'nonmatch', 'unknown' ]);
-        assert.equal(items[0].heading.querySelector(statusSelector), null, 'Confirmation removes the provisional label');
+        assertHidden([ 'nonmatch' ]);
+        assert.equal(items[0].heading.querySelector(statusSelector), null);
         assert.equal(items[1].heading.querySelector(statusSelector).textContent, 'Not single-domain');
-        assert.equal(items[2].heading.querySelector(statusSelector).textContent, 'Single-domain unconfirmed');
+        assert.equal(context.recorded.get(items[2].url).cached, true,
+            'An incomplete decision from before the settings change still needs measurement');
+        assert.equal(context.processed.has(items[2].anchor), false);
+        assert.equal(items[2].heading.querySelector(statusSelector), null);
 
         settings(false);
         await flush();
@@ -2517,31 +2524,10 @@ for ( const initiallyRequired of [ false, true ] ) {
         assert.equal(JSON.stringify(decisions), unchanged, 'Presentation never mutates cached/intrinsic observations');
     }
 }
-console.log('Passed: delayed inspections hide pending results, reveal only confirmed matches and restore without reinspection');
-{
-    const fixture = resultPresentationFixture({ requireSingleDomain: true, names: [ 'pending' ] });
-    const { context, styles, replies, onMessage } = fixture;
-    context.excludedVisible = true;
-    const scanning = fixture.scan();
-    await new Promise(resolve => setTimeout(resolve, 0));
-    assert.match([...styles].join(''), /Single-domain unconfirmed/);
-    const decision = { id: 'pending', verdict: 'exclude', reasons: [ { kind: 'advertising' } ] };
-    onMessage({ what: 'quereeInspectionProgress', batchId: Array.from(context.activeBatches).at(-1),
-        completed: 1, total: 1, decision });
-    await context.stylesheetOperation;
-    assert.match([...styles].join(''), /content: "Advertising"/);
-    assert.doesNotMatch([...styles].join(''), /Single-domain unconfirmed/);
-    replies[0].resolve([ decision ]);
-    await scanning;
-    onMessage({ what: 'quereeSettingsChanged', enabled: false, requireSingleDomain: true });
-    await context.stylesheetOperation;
-    assert.equal(styles.size, 0);
-    assert.equal(context.selectorReasons.size, 0);
-}
-console.log('Passed: a provisional marker becomes the completed exclusion reason and is cleaned up');
+console.log('Passed: delayed inspections apply only actual decisions and can reveal results without reinspection');
 {
     const fixture = resultPresentationFixture({ requireSingleDomain: true, names: [ 'first' ] });
-    const { context, items, styles, replies } = fixture;
+    const { context, items, replies } = fixture;
     const flush = async () => {
         await new Promise(resolve => setTimeout(resolve, 0));
         await context.stylesheetOperation;
@@ -2556,40 +2542,22 @@ console.log('Passed: a provisional marker becomes the completed exclusion reason
     items.push(later);
     const laterScan = fixture.scan();
     await flush();
-    assert.equal(context.selectorReasons.has('#later'), true,
-        'A result inserted during another inspection is hidden immediately');
-    assert.equal(later.heading.querySelector(statusSelector).textContent, 'Single-domain unconfirmed');
+    assert.equal(context.selectorReasons.has('#later'), false);
+    assert.equal(later.heading.querySelector(statusSelector), null);
     assert.equal(context.processed.has(later.anchor), true, 'The later result enters the existing queue immediately');
     assert.equal(context.recorded.size, 0);
     assert.equal(replies.length, 2, 'The new batch joins without waiting for or replacing the earlier one');
-    let labelWrites = 0;
-    const label = later.heading.querySelector(statusSelector);
-    let text = label.textContent;
-    Object.defineProperty(label, 'textContent', {
-        get: () => text, set: value => { text = value; labelWrites += 1; },
-    });
-    await fixture.scan();
-    assert.equal(labelWrites, 0, 'Unchanged pending labels must not cause repeated DOM-mutation rescans');
     replies[0].resolve([{ id: 'first', verdict: 'candidate', single_domain: true }]);
     await firstScan;
     await flush();
     assert.equal(context.running, true, 'Finishing the older batch does not stop the new one');
     assert.equal(replies.length, 2);
     assert.deepEqual(Array.from(replies[1].request.items, item => item.id), [ 'later' ]);
-    fixture.onMessage({ what: 'quereeSettingsChanged', enabled: true, requireSingleDomain: false });
-    await flush();
-    assert.equal(styles.size, 0, 'Turning off restores the deferred result while its inspection continues');
-    fixture.onMessage({ what: 'quereeSettingsChanged', enabled: true, requireSingleDomain: true });
-    await flush();
-    assert.equal(context.selectorReasons.has('#later'), true);
     replies[1].resolve([{ id: 'later', verdict: 'candidate', single_domain: true }]);
     await laterScan;
-    await flush();
-    assert.equal(styles.size, 0, 'Confirmation restores the dynamically inserted result');
-    assert.equal(later.heading.querySelector(statusSelector), null);
     assert.equal(replies.length, 2);
 }
-console.log('Passed: results inserted during a batch hide immediately without replacing inspection or mutating unchanged labels');
+console.log('Passed: results inserted during a batch are queued without hiding or replacing the earlier inspection');
 for ( const refreshAlreadyRunning of [ false, true ] ) {
     assert.equal(presentationLimits.maxExcludedSelectors, 256, 'Exercise the real production selector limit');
     const fixture = resultPresentationFixture({
@@ -2643,32 +2611,6 @@ console.log('Passed: combined disable and in-flight oversized refresh cannot res
     assert.equal(fixture.styles.size, 0, 'Queued work cannot touch a destroyed native API or restore hiding');
 }
 console.log('Passed: shutdown clears retired applied styles and prevents queued replacement CSS');
-for ( const single_domain of [ false, true ] ) {
-    let onMessage;
-    const refreshes = [];
-    const item = { id: 'measured', url: 'https://personal.example/' };
-    const context = {
-        running: true, requireSingleDomain: true, activeBatches: new Set(['measurement']), shuttingDown: false,
-        excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
-        mobileInspection: { mobile: false, ready: false },
-        activeItems: new Map([[item.id, item]]),
-        recorded: new Map([[item.url, { verdict: 'candidate', cached: true }]]),
-        refreshCharacteristic: remeasure => { refreshes.push(remeasure); },
-        updateProgress() {}, maybeLoadMore() {}, apply() {}, addExclusionSelectors: async () => {},
-        browser: { runtime: { onMessage: { addListener: listener => { onMessage = listener; } } } },
-    };
-    vm.runInNewContext(source.slice(source.indexOf('    function reasonApplies('),
-        source.indexOf('    function hiddenBySettings(')) + source.slice(source.indexOf('    function rememberDecision('),
-        source.indexOf('    async function refreshCharacteristic(')) +
-        source.slice(source.indexOf('    function onMessage('),
-            source.indexOf("    window.addEventListener('pageshow', onPageShow);")) +
-        'browser.runtime.onMessage.addListener(onMessage);', context);
-    onMessage({ what: 'quereeInspectionProgress', batchId: 'measurement', completed: 1, total: 1,
-        decision: { id: item.id, verdict: 'candidate', single_domain },
-    });
-    assert.deepEqual(refreshes, [ false ], 'New measurement replaces the old unconfirmed hiding/label');
-    assert.equal(context.recorded.get(item.url).single_domain, single_domain);
-}
 const inspectionBatch = controllerSection('export async function inspectResults(', 'export function isInspectionTab(');
 assert.match(inspectionBatch, /source\.generation !== sourceGeneration/);
 assert.match(inspectionBatch, /policyGeneration !== expectedPolicyGeneration/);

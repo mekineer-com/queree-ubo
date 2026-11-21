@@ -190,7 +190,7 @@ const server = createServer((request, response) => {
         const key = `${request.headers.host}${request.url}`;
         singleDomainVisits.set(key, (singleDomainVisits.get(key) || 0) + 1);
         if ( request.url.startsWith('/single-domain/resource.js?') ) {
-            // Hold actual resources until the browser has asserted pending hiding.
+            // Hold these inspections until the browser has checked the results on screen.
             response.setHeader('content-type', 'application/javascript');
             singleDomainResources.add(response);
             response.on('close', () => singleDomainResources.delete(response));
@@ -2448,7 +2448,7 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
     `;
     const pending = await waitForValue(endpoint, session, stateScript, state =>
         state.status.includes('of 4 results inspected') &&
-        state.results.every(result => result.hidden && result.label === 'Single-domain unconfirmed')
+        state.results.filter(result => result.kind !== 'unknown').every(result => !result.hidden && result.label === '')
     );
     if ( singleDomainResources.size !== 3 ) {
         // Wait for all three real resource requests, without releasing any early.
@@ -2477,7 +2477,7 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         state.status === '2 excluded, 1 unresolved' &&
         state.results.every(result => result.hidden === ['external', 'unknown'].includes(result.kind)) &&
         state.results[2].label === 'Not single-domain' &&
-        state.results[3].label === 'Single-domain unconfirmed' &&
+        state.results[3].label === 'Site verification did not finish' &&
         state.results[3].reason === 'challenge_page'
     );
     for ( let attempt = 0; contributionRequests.length < contributionsBefore + 3 && attempt < 100; attempt++ ) {
@@ -2501,7 +2501,7 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
     const shown = await waitForValue(endpoint, session, stateScript, state =>
         state.results.every(result => result.hidden === false) &&
         state.results[2].label === 'Not single-domain' &&
-        state.results[3].label === 'Single-domain unconfirmed'
+        state.results[3].label === completed.results[3].label
     );
     await clickElement(endpoint, session, '#queree-results-control button');
     await waitForValue(endpoint, session, stateScript, state =>

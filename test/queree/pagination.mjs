@@ -340,7 +340,7 @@ test('Shopping negatives avoid rebuilds; changed exclusions preserve labels with
     p.stopProgress();
 });
 
-test('Finished single-domain measurements replace provisional hiding labels', async () => {
+test('Single-domain filtering starts with a decision', () => {
     for ( const single_domain of [ false, true ] ) {
         const f = fixture();
         const p = presentation(f);
@@ -349,15 +349,11 @@ test('Finished single-domain measurements replace provisional hiding labels', as
         const [ item ] = f.api.collect();
         const selectors = [];
         p.apply(item, undefined, selectors);
-        await f.state.addExclusionSelectors(selectors);
+        assert.equal(selectors.length, 0);
+        assert.equal(item.heading.querySelector('.queree-characteristic'), null);
         const decision = { verdict: 'candidate', single_domain };
-        assert.equal(p.rememberDecision(item, decision), true);
-        p.apply(item, decision, []);
-        await p.refreshCharacteristic(false);
-        assert.equal(f.state.selectorReasons.size, single_domain ? 0 : 1);
-        if ( single_domain === false ) {
-            assert.equal(f.state.selectorReasons.get(item.url), 'Not single-domain');
-        }
+        p.apply(item, decision, selectors);
+        assert.deepEqual(selectors.map(([, label]) => label), single_domain ? [] : [ 'Not single-domain' ]);
     }
 });
 
@@ -1346,17 +1342,6 @@ test('A hidden heading inside a visible card is skipped until revealed', () => {
     assert.equal(f.state.processed.has(hidden.anchor), false);
     slot.visible = true;
     assert.equal(f.api.collect()[0]?.url, hidden.anchor.href);
-});
-
-test('Single-domain provisional hiding does not suppress collection or pending counts', () => {
-    const f = fixture();
-    f.state.requireSingleDomain = true;
-    const provisional = f.result('https://personal.example/provisional');
-    provisional.row.style['--queree-hidden'] = '1';
-    provisional.row.visible = false;
-
-    assert.equal(f.api.collect()[0]?.url, provisional.anchor.href);
-    assert.equal(f.api.resultCounts().pending, 1);
 });
 
 test('An all-hidden first page advances but waits for pending visible results', async () => {

@@ -1216,9 +1216,10 @@
     }
 
     function hiddenBySettings(decision) {
-        return excludedBySettings(decision) || (decision?.personal_category === undefined && (
-            (requireSingleDomain && decision?.domain_only !== true && decision?.single_domain !== true) ||
-            (excludeShoppingSignals && decision?.shopping_signals === true)
+        return excludedBySettings(decision) || (decision !== undefined && decision.personal_category === undefined && (
+            (excludeShoppingSignals && decision.shopping_signals === true) ||
+            (requireSingleDomain && decision.domain_only !== true && decision.single_domain !== true &&
+                !(decision.cached && needsCharacteristicMeasurement(decision)))
         ));
     }
 
@@ -1323,10 +1324,10 @@
         if ( item.anchor.href !== item.sourceHref ) { return; }
         const verdict = decision?.verdict;
         const excluded = excludedBySettings(decision);
-        const personal = decision?.personal_category !== undefined;
-        const characteristicMismatch = personal === false && requireSingleDomain && decision?.domain_only !== true &&
-            excluded === false && decision?.single_domain !== true;
-        if ( pendingSelectors !== undefined && hiddenBySettings(decision) ) {
+        const hidden = hiddenBySettings(decision);
+        const characteristicMismatch = hidden && !excluded && requireSingleDomain &&
+            decision.domain_only !== true && decision.single_domain !== true;
+        if ( pendingSelectors !== undefined && hidden ) {
             const selectors = selectorsForExcludedResult(item.anchor);
             if ( selectors.length === 0 ) {
                 hidingUnavailable = true;
@@ -1392,9 +1393,8 @@
         recorded.set(item.url, decision);
         return (previous?.verdict === 'exclude' && decision.verdict !== 'exclude') ||
             (previous?.verdict !== 'exclude' && (
-                (requireSingleDomain && (decision.verdict === 'exclude' ||
-                    previous?.single_domain !== decision.single_domain ||
-                    previous?.domain_only !== decision.domain_only)) ||
+                (requireSingleDomain && previous !== undefined && (decision.verdict === 'exclude' ||
+                    previous.single_domain !== decision.single_domain || previous.domain_only !== decision.domain_only)) ||
                 (excludeShoppingSignals &&
                     (previous?.shopping_signals === true) !== (decision.shopping_signals === true))
             ));
@@ -1597,7 +1597,7 @@
                     reasons: [ { kind: 'inspection_reply_unavailable', detail: replyError } ],
                 };
                 refresh = rememberDecision(item, decision) || refresh;
-                apply(item, decision, pendingSelectors);
+                apply(item, recorded.get(item.url) ?? decision, pendingSelectors);
             }
             if ( refresh ) { await refreshCharacteristic(false); }
             else { await addExclusionSelectors(pendingSelectors); }
@@ -1786,7 +1786,7 @@
                         return;
                     }
                     const pendingSelectors = [];
-                    apply(item, decision, pendingSelectors);
+                    apply(item, recorded.get(item.url) ?? decision, pendingSelectors);
                     addExclusionSelectors(pendingSelectors).catch(( ) => { });
                 }
                 updateProgress();
