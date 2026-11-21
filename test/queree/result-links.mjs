@@ -2922,7 +2922,7 @@ const candidateRecordCode = controller.slice(
 const challengePatterns = vm.runInNewContext(controller.slice(
     controller.indexOf('const challengeTitle'),
     controller.indexOf('const shoppingDomainLists')
-) + ';({ challengeTitle, challengeURL })');
+) + ';({ challengeTitle })');
 const captureCandidate = vm.runInNewContext(candidateRecordCode + ';candidateRecord', {
     ...challengePatterns, isSearchResultsPage,
     malwareDecision: () => undefined, recheckMalwareResult: result => result,
@@ -4581,7 +4581,6 @@ const checkCompletion = vm.runInNewContext('(' + completionCode + ')', {
     inspectionPollInterval: 3000,
     observationPeriod: 20000,
     challengeTitle: /never-matches/,
-    challengeURL: /never-matches/,
     scheduleCompletion: () => {},
     record: (_job, outcome) => outcome,
     finish: (_job, outcome) => { verdict = outcome; },
@@ -4671,7 +4670,7 @@ for ( const probe of [ 'scroll', 'readiness' ] ) {
                 executeScript: () => new Promise((_resolve, no) => { reject = no; }),
             } },
             safetyExclusionReasons: () => [], withoutTextDirective,
-            challengeTitle: /never-matches/, challengeURL: /never-matches/,
+            challengeTitle: /never-matches/,
             record: (_job, verdict, reasons) => ({ verdict, reasons }),
             finish: (job, result) => { job.finished = true; outcome = result; },
         });
@@ -4998,7 +4997,7 @@ for ( const phase of [ 'readiness', 'commerce', 'candidate' ] ) {
 console.log('Passed: late readiness, commerce and candidate completions cannot bypass recovery');
 
 for ( const phase of [ 'commerce', 'capture' ] ) {
-    for ( const signal of [ 'title', 'url', 'header' ] ) {
+    for ( const signal of [ 'title', 'header' ] ) {
         const { clock, hooks, job, results, request, state } = recoveryFixture();
         job.captureDocument = phase === 'capture' || signal === 'header';
         const gate = Promise.withResolvers();
@@ -5009,7 +5008,6 @@ for ( const phase of [ 'commerce', 'capture' ] ) {
         await entered.promise;
         assert.equal(job.recovery, undefined, 'There has been no earlier recovery event');
         if ( signal === 'title' ) { state.tab.title = 'Verify you are human'; }
-        else if ( signal === 'url' ) { state.tab.url = `${url}?challenge=1`; }
         else {
             const requestId = job.rootRequestId = 'verification';
             job.requests.add(requestId);
@@ -5126,19 +5124,23 @@ for ( const outcome of [ 'exclude', 'cancel' ] ) {
 }
 console.log('Passed: immediate exclusions and cancellation clear timers and finalize once');
 
-{
-    const { clock, hooks, job, results, state } = recoveryFixture();
+for ( const [ address, title ] of [
+    [ url, 'Attention required for the budget vote' ],
+    [ `${url}?challenge=30-days&captcha=settings`, 'Training calendar' ],
+] ) {
+    const { clock, hooks, job, results, state } = recoveryFixture(address);
+    state.tab.title = title;
     await hooks.completed(job, 1);
     await clock.advance(0);
+    assert.equal(job.recovery?.reason, undefined, 'Article titles and query parameters are not verification screens');
     assert.equal(results[0].verdict, 'candidate', 'Clean pages do not acquire an extra twenty-second delay');
     assert.equal(state.reloads.length, 0, 'Ordinary responses do not cause a second page load');
     assert.equal(clock.timers.size, 0);
     assert.equal(state.cleanups, 1);
 }
-for ( const signal of [ 'title', 'url' ] ) {
+for ( const title of [ 'Just a moment...', 'Attention Required! | Cloudflare' ] ) {
     const { clock, hooks, job, results, state } = recoveryFixture();
-    if ( signal === 'title' ) { state.tab.title = 'Just a moment...'; }
-    else { state.tab.url = job.destinationURL = `${url}?challenge=1`; }
+    state.tab.title = title;
     await hooks.completed(job, 1);
     const recovery = job.recovery;
     const timer = job.recovery.timer;
@@ -5162,7 +5164,7 @@ for ( const signal of [ 'title', 'url' ] ) {
     assert.equal(results[0].verdict, 'candidate');
     assert.equal(clock.timers.size, 0);
 }
-console.log('Passed: challenge-only title/URL recovery resumes scrolling and normal observation without a grace penalty');
+console.log('Passed: verification clearing in place resumes scrolling and normal observation');
 
 for ( const failure of [ 'http', 'navigation' ] ) {
     const { clock, hooks, job, results, state, fail } = recoveryFixture();

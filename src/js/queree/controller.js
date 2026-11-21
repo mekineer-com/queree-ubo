@@ -144,8 +144,7 @@ export async function prepareMobileInspections(sourceId) {
     return mobileTabs.prepare(sourceId);
 }
 const commerceConfidence = 50;
-const challengeTitle = /(?:just a moment|attention required|verify you are human|prove your humanity)/i;
-const challengeURL = /[?&](?:captcha|challenge)=/i;
+const challengeTitle = /^\s*(?:just a moment|attention required|verify you are human|prove your humanity)[.!\u2026]*(?:\s*\|\s*Cloudflare)?\s*$/i;
 const shoppingDomainLists = domainIndexData.categories.shopping_domain;
 const scamDomainLists = domainIndexData.categories.scam_domain;
 const adultDomainLists = domainIndexData.categories.adult_domain;
@@ -445,7 +444,7 @@ async function candidateRecord(job, navigationId, url) {
         job.finished || job.navigationId !== navigationId || job.recovery !== recovery ||
         job.loaded !== true
     ) { return; }
-    if ( challengeTitle.test(tab.title || '') || challengeURL.test(tab.url) ) {
+    if ( challengeTitle.test(tab.title || '') ) {
         recoverBeforeFailure(job, { kind: 'challenge_page' });
         scheduleCompletion(job);
         return;
@@ -652,8 +651,7 @@ function recoverBeforeFailure(job, reason) {
             if ( recovery.reason?.kind === 'challenge_page' && tab?.status === 'complete' &&
                 Number(job.statusCode) < 400 &&
                 job.rootHeaders?.['cf-mitigated'] !== 'challenge' &&
-                challengeTitle.test(tab.title || '') === false &&
-                challengeURL.test(tab.url) === false ) {
+                challengeTitle.test(tab.title || '') === false ) {
                 resumeAfterChallenge(job);
                 scheduleCompletion(job, 0);
                 return;
@@ -900,7 +898,7 @@ async function completed(job, navigationId) {
         recoverBeforeFailure(job, { kind: 'challenge_page' });
         return;
     }
-    if ( challengeTitle.test(tab.title || '') || challengeURL.test(url) ) {
+    if ( challengeTitle.test(tab.title || '') ) {
         recoverBeforeFailure(job, { kind: 'challenge_page' });
         scheduleCompletion(job);
         return;
