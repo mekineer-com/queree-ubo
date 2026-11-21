@@ -1,6 +1,7 @@
 import { harness, run } from './mobile-inspection-fixture.mjs';
 import assert from 'node:assert/strict';
 import { createMobileInspectionTabs } from '../../src/js/queree/mobile-inspection-tabs.js';
+import { isSearchResultsPage } from '../../src/js/queree/decision-cache.js';
 import { mock } from 'node:test';
 import { normalizeShareableURL } from '../../src/js/queree/contribution-core.js';
 import { readFileSync } from 'node:fs';
@@ -33,7 +34,7 @@ function fixture({ mobile = false, debug = true, cancelled = false } = {}) {
         retainedTabs: { add() {}, remove() {}, discard() {}, wait: async () => {} },
         sourceLocations: new Map(), cancelSource() {},
         pendingJobs: [], dispatchPaused: false, queueTimer: undefined,
-        sessionMalware: new Map(), normalizeShareableURL, getMalwareGeneration: () => 0,
+        sessionMalware: new Map(), normalizeShareableURL, isSearchResultsPage, getMalwareGeneration: () => 0,
         queueStallTimeout: 100000, resourceCleanupTimeout: 5000,
         settings: () => ({ simultaneousInspections: 1 }),
         setTimeout: callback => { timers.set(++nextTimer, callback); return nextTimer; },

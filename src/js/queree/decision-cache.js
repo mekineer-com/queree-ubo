@@ -93,6 +93,15 @@ export function isSearchRelay(url) {
         braveRelayURL.test(url.origin + url.pathname);
 }
 
+export function isSearchResultsPage(input) {
+    const url = typeof input === 'string' ? URL.parse(input) : input;
+    if ( !url || !/^\/(?:news\/)?search\/?$/.test(url.pathname) ) { return false; }
+    const host = url.hostname.replace(/\.$/, '');
+    if ( /^(?:www\.)?bing\.com$/.test(host) ) { return true; }
+    return !url.pathname.startsWith('/news/') &&
+        (/^(?:www\.)?(?:google\.com(?:\.pe)?|ecosia\.org)$/.test(host) || host === 'search.brave.com');
+}
+
 export function canonicalPageURL(rawURL) {
     let url;
     try {
@@ -100,7 +109,7 @@ export function canonicalPageURL(rawURL) {
     } catch {
         return;
     }
-    if ( /^https?:$/.test(url.protocol) === false || isSearchRelay(url) ) { return; }
+    if ( /^https?:$/.test(url.protocol) === false || isSearchRelay(url) || isSearchResultsPage(url) ) { return; }
     if ( url.search === '' ) { return url.href; }
     const parts = url.search.slice(1).split('&');
     const kept = parts.filter(part => {

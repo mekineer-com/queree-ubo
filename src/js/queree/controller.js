@@ -26,6 +26,7 @@ import {
     canonicalPageURL,
     createDecisionCache,
     decisionPolicyFingerprint,
+    isSearchResultsPage,
     needsCharacteristicChecks,
     sharedDecisionCompatibility,
     withoutTextDirective,
@@ -398,6 +399,7 @@ async function candidateRecord(job, navigationId, url) {
     let document;
     let documentError;
     const capture = job.captureDocument === true && job.trackingFailure === undefined &&
+        !isSearchResultsPage(url) &&
         !job.exclusionReasons?.length &&
         job.sourceCategories?.includes('commercial_corporate') !== true;
     if ( capture && job.localConnection ) {
@@ -1842,6 +1844,7 @@ function malwareReason(url, match, type = 'main_frame') {
 
 function rememberMalware(result) {
     if ( result.reasons?.some(reason => reason.kind === 'malware') !== true ) { return false; }
+    if ( isSearchResultsPage(result.url) ) { return true; } // Still exclude it for this inspection.
     sessionMalware.set(normalizeShareableURL(result.url) || result.url, {
         generation: getMalwareGeneration(),
         decision: { verdict: 'exclude', reasons: result.reasons, observed_at: result.observed_at },

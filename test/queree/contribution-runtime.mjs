@@ -1,4 +1,4 @@
-import { adultSourceProfile, canonicalPageURL, sharedReasonKinds } from '../../src/js/queree/decision-cache.js';
+import { adultSourceProfile, canonicalPageURL, isSearchResultsPage, sharedReasonKinds } from '../../src/js/queree/decision-cache.js';
 import { decisionPolicyRevision } from '../../src/js/queree/policy.js';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
@@ -24,7 +24,7 @@ let uploadReply;
 let holdUpload = false;
 let uploadSignal;
 const ctx = {
-    URL, TextEncoder, TextDecoder, AbortController, setTimeout, clearTimeout, canonicalPageURL, adultSourceProfile,
+    URL, TextEncoder, TextDecoder, AbortController, setTimeout, clearTimeout, canonicalPageURL, adultSourceProfile, isSearchResultsPage,
     decisionPolicyRevision,
     crypto: {
         randomUUID: () => `temporary-id-${++nextId}`,
@@ -148,14 +148,15 @@ assert.equal(sent.length, 3);
 assert.equal(sent[2].document.url, 'https://example.net/later');
 assert.equal(JSON.parse(stored).discarded, 1);
 console.log('Passed: queue recovery: one rejected document does not block later pages.');
-const relays = [
+const unshareable = [
     'https://search.brave.com/go/v1/example',
     'https://search.brave.com/go/v1#example',
+    'https://www.bing.com/news/search?q=example',
 ];
-assert.equal((await ctx.api.lookupSharedObservations(relays, {})).length, 0);
-assert.equal(lookupRequests.length, 0, 'Relay-only lookup must not send a request');
+assert.equal((await ctx.api.lookupSharedObservations(unshareable, {})).length, 0);
+assert.equal(lookupRequests.length, 0, 'Neither relays nor search pages should trigger a lookup');
 const hits = await ctx.api.lookupSharedObservations(
-    [ ...relays, 'https://example.net/shared?id=4#/part' ],
+    [ ...unshareable, 'https://example.net/shared?id=4#/part' ],
     { advertising: `sha256:${'a'.repeat(64)}` }
 );
 assert.equal(hits.length, 1);
@@ -394,7 +395,7 @@ function createRuntime(initialState = {}) {
     };
     const context = {
         URL, TextEncoder, TextDecoder, AbortController, setTimeout, clearTimeout,
-        canonicalPageURL, adultSourceProfile, decisionPolicyRevision,
+        canonicalPageURL, adultSourceProfile, isSearchResultsPage, decisionPolicyRevision,
         Date: class extends Date { static now() { return fixture.now; } },
         console: { error: (...args) => fixture.errors.push(args) },
         crypto: {

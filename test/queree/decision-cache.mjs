@@ -4,6 +4,7 @@ import {
     canonicalPageURL,
     createDecisionCache,
     decisionPolicyFingerprint,
+    isSearchResultsPage,
     needsCharacteristicChecks,
     sharedDecisionCompatibility,
 } from '../../src/js/queree/decision-cache.js';
@@ -262,9 +263,20 @@ for ( const url of relayURLs ) {
 }
 await cache.put(relayURLs.map(url => ({ url, verdict: 'candidate' })), fingerprint);
 assert.equal(storage.setCalls, writesAfterPut, 'Relay addresses must not produce cache writes');
+const searchPages = [
+    'https://www.google.com/search?q=example', 'https://google.com.pe/search/?q=example',
+    'https://bing.com/search?q=example', 'https://WWW.BING.COM./news/search?q=example',
+    'http://ecosia.org/search?q=example', 'https://search.brave.com/search?q=example',
+];
+for ( const url of searchPages ) {
+    assert.equal(canonicalPageURL(url), undefined, url);
+}
+await cache.put(searchPages.map(url => ({ url, verdict: 'exclude' })), fingerprint);
+assert.equal(storage.setCalls, writesAfterPut, 'Search result pages must not produce cache writes');
 for ( const url of [
     'https://search.brave.com/go/v10/example',
-    'https://search.brave.com/search?q=example',
+    'https://search.brave.com/help?q=example', 'https://example.com/search?q=example',
+    'https://bing.com.example/news/search?q=example', 'https://www.google.com/search/about',
     'https://search.brave.com.example/go/v1/example',
     'https://example.com/#https://search.brave.com/go/v1/example',
 ] ) {
@@ -890,7 +902,7 @@ const finalize = vm.runInNewContext(
         return (${completedResultSource})(result, index);
     }\nfinalize`, {
     decisionCache: redirectCache, cacheFingerprint: adultFingerprint, allowContribution: true,
-    sessionMalware: new Map(), normalizeShareableURL, getMalwareGeneration: () => 0,
+    sessionMalware: new Map(), normalizeShareableURL, isSearchResultsPage, getMalwareGeneration: () => 0,
     staleBatchReason: () => undefined, report: result => result,
     enqueueObservations: async () => {},
     record: (item, verdict, reasons) => ({ ...item, verdict, reasons }),

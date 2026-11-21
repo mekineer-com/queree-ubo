@@ -609,7 +609,13 @@ assert.equal(state.outbox[0].id, 'newer-pass', 'Older exclusions cannot replace 
 
 const persisted = { ...captured, id: 'captured', addedAt: observationTime };
 const persistedExclusion = { ...adult, id: 'adult', addedAt: observationTime };
+const searchPage = 'https://www.bing.com/search?q=private';
+assert.equal(contributionObservation({ ...redirectExclusion, original_url: searchPage }, producer('a')), undefined);
+assert.equal(contributionObservation({ ...redirectExclusion, final_url: searchPage }, producer('a')), undefined);
+assert.equal(contributionObservation({ ...capture, document: { ...capture.document, url: searchPage } }, producer('a')), undefined);
 const malformed = [
+    { ...persisted, result: { url: searchPage } },
+    { ...persistedExclusion, url: searchPage, decision: { ...persistedExclusion.decision, final_url: searchPage } },
     null, {},
     { id: 'retired', url: captured.url, producer: producer('a'), addedAt: observationTime },
     { ...persisted, id: '' },

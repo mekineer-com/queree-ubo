@@ -1,4 +1,4 @@
-import { adultSourceProfile, canonicalPageURL, sharedReasonKinds } from './decision-cache.js';
+import { adultSourceProfile, canonicalPageURL, isSearchResultsPage, sharedReasonKinds } from './decision-cache.js';
 import { decisionPolicyRevision } from './policy.js';
 
 const encoder = new TextEncoder();
@@ -178,6 +178,7 @@ export function normalizeSharedReason(reason) {
 
 export function contributionObservation(value, producer) {
     if ( value.cached || value.server_sourced ) { return; }
+    if ( isSearchResultsPage(value.original_url) || isSearchResultsPage(value.final_url || value.document?.url || value.url) ) { return; }
     const observed = Date.parse(value.observed_at);
     if ( Number.isFinite(observed) === false ) { return; }
     const finalURL = normalizeShareableURL(value.verdict === 'exclude'
@@ -259,6 +260,7 @@ export function sanitizeState(raw, now = Date.now()) {
                 ((entry.producer.ad_profile_digest === null && entry.decision?.verdict === 'exclude') ||
                     (typeof entry.producer.ad_profile_digest === 'string' && entry.producer.ad_profile_digest !== '')) &&
                 typeof entry.result?.url === 'string' && entry.result.url !== '' &&
+                !isSearchResultsPage(entry.result.url) && !isSearchResultsPage(entry.url) &&
                 typeof entry.decision?.observed_at === 'string' &&
                 Number.isFinite(Date.parse(entry.decision.observed_at)) &&
                 [ 'single_domain', 'shopping_signals', 'checks_complete' ].every(field =>

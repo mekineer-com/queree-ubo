@@ -7,7 +7,7 @@ import {
     loadDomainIndexFromBuffer,
 } from '../../src/js/queree/domain-index.js';
 import { matchPersonalCategory, personalDisplayRecord, validatePersonalCategories } from '../../src/js/queree/personal-categories.js';
-import { braveRelayURL, canonicalPageURL, createDecisionCache, needsCharacteristicChecks, withoutTextDirective } from '../../src/js/queree/decision-cache.js';
+import { braveRelayURL, canonicalPageURL, createDecisionCache, isSearchResultsPage, needsCharacteristicChecks, withoutTextDirective } from '../../src/js/queree/decision-cache.js';
 import { affiliateLinkSources, promotionSources, storefrontSources } from '../../src/js/queree/vendor/website-lists.js';
 import { Buffer } from 'node:buffer';
 import assert from 'node:assert/strict';
@@ -2833,7 +2833,7 @@ const challengePatterns = vm.runInNewContext(controller.slice(
     controller.indexOf('const shoppingDomainLists')
 ) + ';({ challengeTitle, challengeURL })');
 const captureCandidate = vm.runInNewContext('(' + candidateRecordCode + ')', {
-    ...challengePatterns,
+    ...challengePatterns, isSearchResultsPage,
     malwareDecision: () => undefined, recheckMalwareResult: result => result,
     browser: { tabs: {
         executeScript: async () => {
@@ -2878,6 +2878,12 @@ assert.deepEqual(
 );
 assert.equal(captureResult.document.indexing_directives.complete, true);
 const beforeCorporateCapture = captureCalls;
+captureTabURL = 'https://bing.com/news/search?q=example';
+const searchResult = await captureCandidate({ ...captureJob, destinationURL: captureTabURL }, 1, captureTabURL);
+assert.equal(searchResult.verdict, 'candidate');
+assert.equal(searchResult.document, undefined);
+assert.equal(captureCalls, beforeCorporateCapture, 'A redirect to search results does not run document capture');
+captureTabURL = url;
 for ( const sourceCategories of [ [ 'commercial_corporate' ], [ 'government_education' ], [] ] ) {
     const result = await captureCandidate({ ...captureJob, sourceCategories }, 1, url);
     assert.equal(result.verdict, 'candidate', 'Index admission must not hide external company results');
@@ -3173,7 +3179,7 @@ function recoveryFixture(targetURL = url, realScroll = false) {
         (realScroll ? controller.slice(controller.indexOf('async function advanceScroll('),
             controller.indexOf('async function commerceDecision(')) : '') +
         ';({ clearRecovery, resumeAfterChallenge, recoverBeforeFailure, candidateRecord, finish, completed, scheduleCompletion, advanceScroll, cancelJobs, filterInspectionRequest, filterInspectionHeaders, inspectionRequestFinished })', {
-            ...clock, URL, braveRelayURL, canonicalPageURL, withoutTextDirective, domainFromHostname, communityDomainFromHostname,
+            ...clock, URL, braveRelayURL, canonicalPageURL, isSearchResultsPage, withoutTextDirective, domainFromHostname, communityDomainFromHostname,
             needsCharacteristicChecks, personalDisplayRecord,
             firefoxRestrictedHosts,
             matchPersonalCategory, settings: () => ({ personalCategories: [], ...state.settings }),

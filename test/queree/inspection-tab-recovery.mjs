@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { isSearchResultsPage } from '../../src/js/queree/decision-cache.js';
 import { normalizeShareableURL } from '../../src/js/queree/contribution-core.js';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -120,7 +121,7 @@ const lifecycle = vm.createContext({
     retainedTabs: { discard() {}, add() {}, remove() {} },
     inspectionTabs: ownedTabs, inspectionPopups: new Set(),
     sourceLocations,
-    sessionMalware: new Map(), normalizeShareableURL, getMalwareGeneration: () => 0,
+    sessionMalware: new Map(), normalizeShareableURL, isSearchResultsPage, getMalwareGeneration: () => 0,
     browser: { tabs: {
         remove: async id => {
             if ( closeFails ) { throw new Error('close failed'); }
