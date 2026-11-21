@@ -1382,15 +1382,20 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         }).catch(( ) => { });
         return result;
     };
-    const saved = await Promise.all(allItems.map(item =>
-        savedDecision(item, currentSettings, cacheFingerprint)
-    ));
     const unavailable = (item, kind, detail) => record(item, 'unresolved',
         [ detail === undefined ? { kind } : { kind, detail } ]);
-    if ( settings().enabled === false || source.generation !== sourceGeneration ) {
-        const kind = settings().enabled === false ? 'filtering_disabled' : 'source_changed';
-        return allItems.map(item => unavailable(item, kind));
-    }
+    // A write or clear during a slower sibling read can invalidate the batch's saved answers.
+    let saved, readGeneration;
+    do {
+        readGeneration = decisionCache.writeGeneration;
+        saved = await Promise.all(allItems.map(item =>
+            savedDecision(item, currentSettings, cacheFingerprint)
+        ));
+        if ( settings().enabled === false || source.generation !== sourceGeneration ) {
+            const kind = settings().enabled === false ? 'filtering_disabled' : 'source_changed';
+            return allItems.map(item => unavailable(item, kind));
+        }
+    } while ( readGeneration !== decisionCache.writeGeneration );
     for ( const [ i, decision ] of saved.entries() ) {
         if ( decision === undefined ) { continue; }
         // A sibling lookup can outlast an inspection that found malware.
@@ -1598,7 +1603,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             visible.reasons?.some(reason => reason.kind === 'malware') !== true;
         // Loaded rules stay fixed for the batch. Publish each checked completion
         // before cleanup or sibling pages can delay newer local evidence.
-        if ( reusable ) {
+        if ( reusable && (visible.cached !== true || visible.server_sourced === true) ) {
             decisionCache.put([ visible ], cacheFingerprint).catch(( ) => { });
         }
         // Malware is a text-free index withdrawal, never a reusable saved check.

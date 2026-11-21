@@ -190,10 +190,12 @@ const cacheStorage = (( ) => {
         },
 
         remove(...args) {
-            cacheAPIs[fastCache].remove(...args);
-            return extensionStorage.remove(...args).catch(reason => {
-                ubolog(reason);
-            });
+            return Promise.all([
+                cacheAPIs[fastCache].remove(...args),
+                extensionStorage.remove(...args).catch(reason => {
+                    ubolog(reason);
+                }),
+            ]);
         },
 
         clear(...args) {
@@ -571,8 +573,9 @@ const idbStorage = (( ) => {
             req.onsuccess = ev => {
                 const cursor = ev.target && ev.target.result;
                 if ( !cursor ) { return; }
-                if ( regex && regex.test(cursor.key) === false ) { return; }
-                keys.push(cursor.key);
+                if ( !regex || regex.test(cursor.key) ) {
+                    keys.push(cursor.key);
+                }
                 cursor.continue();
             };
         }).catch(reason => {

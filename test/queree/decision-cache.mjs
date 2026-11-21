@@ -18,6 +18,7 @@ import { loadAdultSources } from '../../tools/queree-adult-sources.mjs';
 import { normalizeShareableURL } from '../../src/js/queree/contribution-core.js';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import './cachestorage.mjs';
 
 async function cachedVerdict(cache, url, policy) {
     return (await cache.getObservation(url, policy))?.verdict;
@@ -1034,8 +1035,7 @@ for ( const scenario of [ 'completed', 'local-excluded', 'pending-write', 'no-ca
 }
 console.log('Passed: actual shared-reply callback preserves cross-search freshness and rechecks async races');
 
-const reportSource = controller.slice(controller.indexOf('const report = result => {'),
-    controller.indexOf('    const saved = await Promise.all('));
+const reportSource = controller.match(/const report = result => \{[\s\S]*?\n    \};/)[0];
 for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled' ] ) {
     const storage = new MemoryStorage();
     const replyCache = createDecisionCache(storage, { now: () => freshnessTime });
