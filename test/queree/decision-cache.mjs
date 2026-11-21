@@ -1,5 +1,6 @@
 import {
     adultSourceProfile,
+    braveRelayURL,
     canonicalPageURL,
     createDecisionCache,
     decisionPolicyFingerprint,
@@ -248,6 +249,27 @@ await cache.put([ {
     verdict: 'candidate',
 } ], fingerprint);
 const writesAfterPut = storage.setCalls;
+const relayURLs = [
+    'https://search.brave.com/go/v1/example',
+    'https://search.brave.com/go/v1#example',
+    'http://search.brave.com:8080/go/v1?example',
+    'https://SEARCH.BRAVE.COM./go/v1/example',
+];
+for ( const url of relayURLs ) {
+    assert.equal(braveRelayURL.test(new URL(url).href), true, url);
+    assert.equal(await cache.getObservation(url, fingerprint), undefined, url);
+}
+await cache.put(relayURLs.map(url => ({ url, verdict: 'candidate' })), fingerprint);
+assert.equal(storage.setCalls, writesAfterPut, 'Relay addresses must not produce cache writes');
+for ( const url of [
+    'https://search.brave.com/go/v10/example',
+    'https://search.brave.com/search?q=example',
+    'https://search.brave.com.example/go/v1/example',
+    'https://example.com/#https://search.brave.com/go/v1/example',
+] ) {
+    assert.equal(braveRelayURL.test(url), false, url);
+    assert.equal(canonicalPageURL(url), url);
+}
 assert.equal(
     await cachedVerdict(cache, 'https://example.com/article?fbclid=tracking', fingerprint),
     'candidate'

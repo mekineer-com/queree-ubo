@@ -521,6 +521,20 @@ const redirectExclusion = {
     observed_at: new Date(5000).toISOString(),
     reasons: [ { kind: 'advertising' } ],
 };
+for ( const url of [
+    'https://search.brave.com/go/v1/example',
+    'https://search.brave.com/go/v1#example',
+] ) {
+    assert.equal(normalizeShareableURL(url), undefined);
+    const observation = contributionObservation({
+        ...redirectExclusion, original_url: url, final_url: redirectExclusion.url,
+    }, producer('a'));
+    assert.deepEqual(observation.result, { url: redirectExclusion.url });
+    assert.equal(observation.decision.final_url, redirectExclusion.url);
+    assert.equal(contributionObservation({
+        ...redirectExclusion, final_url: url,
+    }, producer('a')), undefined);
+}
 for ( const final_url of [
     'https://destination.example/%GG',
     `https://destination.example/${'x'.repeat(2100)}`,

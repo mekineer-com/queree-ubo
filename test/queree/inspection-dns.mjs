@@ -3,7 +3,7 @@ import { FilteringContext } from '../../src/js/filtering-context.js';
 import assert from 'node:assert/strict';
 import { communityDomainFromHostname } from '../../src/js/queree/community-domains.js';
 import { domainToASCII } from 'node:url';
-import { needsCharacteristicChecks, withoutTextDirective } from '../../src/js/queree/decision-cache.js';
+import { braveRelayURL, needsCharacteristicChecks, withoutTextDirective } from '../../src/js/queree/decision-cache.js';
 import { matchPersonalCategory, personalDisplayRecord } from '../../src/js/queree/personal-categories.js';
 import publicSuffixList from '../../src/lib/publicsuffixlist/publicsuffixlist.js';
 import { readFileSync } from 'node:fs';
@@ -109,7 +109,7 @@ function harness(options = {}) {
         'net.setSuspendableListener(onBeforeRequest);',
         '({ net, inspectionRequestFinished });',
     ].join('\n').replace(/^export /gm, ''), {
-        FilteringContext, URL, Promise, domainFromHostname, hostnameFromURI,
+        FilteringContext, URL, Promise, braveRelayURL, domainFromHostname, hostnameFromURI,
         needsCharacteristicChecks, matchPersonalCategory, personalDisplayRecord, withoutTextDirective,
         settings: () => ({ personalCategories: [] }),
         hostnameFromNetworkURL, originFromURI, communityDomainFromHostname,

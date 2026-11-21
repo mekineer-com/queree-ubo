@@ -21,14 +21,16 @@ import {
     setInspectionHistoryEnabled,
     trackInspectionRedirect,
 } from './inspection-history.js';
-import commerceFingerprints, { commerceEngineSource, commerceFingerprintsSHA256, commerceFingerprintsSource } from './vendor/commerce-fingerprints.js';
 import {
+    braveRelayURL,
+    canonicalPageURL,
     createDecisionCache,
     decisionPolicyFingerprint,
     needsCharacteristicChecks,
     sharedDecisionCompatibility,
     withoutTextDirective,
 } from './decision-cache.js';
+import commerceFingerprints, { commerceEngineSource, commerceFingerprintsSHA256, commerceFingerprintsSource } from './vendor/commerce-fingerprints.js';
 import {
     createInspectionCookieStore,
     removeInspectionCookieStore,
@@ -881,6 +883,12 @@ async function completed(job, navigationId) {
         return;
     }
     if ( job.recovery?.reason !== undefined ) { return; }
+    if ( job.destinationCacheNavigationId === navigationId &&
+        job.rootHeaders?.['cf-mitigated'] !== 'challenge' ) {
+        job.destinationCacheNavigationId = undefined;
+        await finishSavedDestination(job, tab.url);
+        if ( job.finished || job.navigationId !== navigationId || job.recovery !== recovery ) { return; }
+    }
     // Skip the DOM walk between moves, but confirm the page is readable before
     // treating a stalled scroll as the bottom.
     if ( job.scrollDone !== true && job.scrollEndAt === undefined && job.readyNavigationId === navigationId ) {
@@ -1095,6 +1103,7 @@ function enqueue(sourceTabId, sourceWindowId, item, batchJobs, sharedLookup) {
     const job = {
         id: item.id,
         url: item.url,
+        nextURL: item.url,
         result_title: item.result_title,
         result_description: item.result_description,
         sourceTabId,
@@ -1905,11 +1914,13 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
         job.rootRequestId = requestId;
     }
     if ( replay === false ) { details.quereeRoute = job.routeId || 0; }
-    const current = requestFromDestination(job, fctxt, details);
-    if ( replay && current && details.aliasURL !== undefined ) {
+    const belongs = requestFromDestination(job, fctxt, details);
+    // Block requests on Brave's confirmation page, but don't judge the result by them.
+    const current = belongs && !job.braveLinkCheck;
+    if ( replay && belongs && details.aliasURL !== undefined ) {
         (job.requestAliases ??= new Map()).set(requestId, details.url);
     }
-    if ( replay === false && current ) {
+    if ( replay === false && belongs ) {
         job.requests.add(requestId);
     }
     if ( replay === false && current ) {
@@ -1919,9 +1930,13 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
         }
     }
     if ( replay === false && fctxt.isRootDocument() ) {
-        // Client-side navigations (Brave's link check) bypass the redirect tracking.
-        trackInspectionRedirect(fctxt.tabId, fctxt.url);
-        if ( finishKnownDestination(job, fctxt.url) ) { return { cancel: true }; }
+        // The network request omits the fragment from the link that started it.
+        const url = job.nextURL?.split('#', 1)[0] === job.destinationURL
+            ? withoutTextDirective(job.nextURL) : fctxt.url;
+        job.nextURL = undefined;
+        if ( url !== fctxt.url ) { job.observedURL = url; }
+        trackInspectionRedirect(fctxt.tabId, url);
+        if ( !job.braveLinkCheck && finishKnownDestination(job, url) ) { return { cancel: true }; }
     }
     try {
         const url = replay ? details.url : fctxt.url;
@@ -1989,7 +2004,8 @@ export function filterInspectionHeaders(
     const job = inspectionTabs.get(fctxt.tabId);
     if ( job === undefined ) { return; }
     if ( job.finished ) { return job.kept ? {} : { cancel: true }; }
-    const current = requestFromDestination(job, fctxt, details) && job.requests.has(requestId);
+    const belongs = requestFromDestination(job, fctxt, details) && job.requests.has(requestId);
+    const current = belongs && !job.braveLinkCheck;
     const request = { ...contextDetails(fctxt), url: job.requestAliases?.get(requestId) || fctxt.url };
     try {
         const match = job.exclusionReasons?.length ? { result: 0 }
@@ -2017,7 +2033,7 @@ export function filterInspectionHeaders(
             return name === 'content-type' && fctxt.isRootDocument() && value !== '' &&
                 /^(?:(?:text|image|audio|video)\/|application\/(?:[^/]+\+(?:json|xml)|json|xml|pdf|ogg|(?:x-)?javascript)$)/.test(value) === false;
         });
-    if ( current && fctxt.isRootDocument() ) {
+    if ( belongs && fctxt.isRootDocument() ) {
         job.statusCode = statusCode;
         job.localConnection = (!proxyInfo || proxyInfo.type === 'direct') && fctxt.getIPAddress().toLowerCase().split(/\s+/).some(address =>
             isLANAddress(address) || /^fe[89ab][0-9a-f]:/.test(address)
@@ -2087,6 +2103,7 @@ function resetDestination(job, url) {
     job.routeId = (job.routeId || 0) + 1;
     clearRecovery(job);
     job.destinationURL = url.split('#', 1)[0];
+    job.braveLinkCheck = braveRelayURL.test(url);
     if ( job.observedURL?.split('#', 1)[0] !== job.destinationURL ) {
         job.observedURL = undefined;
     }
@@ -2149,11 +2166,15 @@ function finishKnownDestination(job, url) {
 // Opaque result links (Brave relays, Google /goto) reveal their destination
 // only in the inspection tab; a saved check of the committed page still applies.
 async function finishSavedDestination(job, url) {
+    const destination = canonicalPageURL(url);
+    if ( destination === undefined || destination === canonicalPageURL(job.url) ) { return; }
     const navigationId = job.navigationId;
+    const recovery = job.recovery;
     const decision = await savedDecision({ id: job.id, url, original_url: job.url },
         settings(), await cacheFingerprintPromise);
     if ( decision?.cached !== true || job.finished || job.navigationId !== navigationId ||
-        job.exclusionReasons?.length ) { return; }
+        job.recovery !== recovery || job.statusCode >= 400 ||
+        job.rootHeaders?.['cf-mitigated'] === 'challenge' || job.exclusionReasons?.length ) { return; }
     finish(job, decision);
 }
 
@@ -2190,8 +2211,10 @@ export function inspectionRequestFinished(details) {
     if ( details.type === 'main_frame' && details.redirectUrl ) {
         trackInspectionRedirect(details.tabId, details.redirectUrl);
         // The redirect target can include a fragment absent from the next request URL.
-        if ( job.finished === false && details.requestId === job.rootRequestId &&
-            finishPersonalHide(job, details.redirectUrl) ) { return; }
+        if ( job.finished === false && details.requestId === job.rootRequestId ) {
+            job.nextURL = details.redirectUrl;
+            if ( finishPersonalHide(job, details.redirectUrl) ) { return; }
+        }
     }
     // A failed background request isn't proof the page is incomplete.
     if ( details.type === 'main_frame' && (details.error || details.statusCode >= 400) ) {
@@ -2464,13 +2487,13 @@ browser.webNavigation.onCommitted.addListener(details => {
         resetDestination(job, details.url);
     }
     job.observedURL = withoutTextDirective(details.url);
-    if ( finishKnownDestination(job, details.url) ) { return; }
+    if ( !job.braveLinkCheck && finishKnownDestination(job, details.url) ) { return; }
     job.navigationId += 1;
     job.contentReadyAt = undefined;
     resetScroll(job);
     job.committedNavigationId = job.navigationId;
     job.documentId = details.documentId;
-    if ( /^https:\/\/search\.brave\.com\/go\/v1(?:[?#]|$)/.test(details.url) ) {
+    if ( job.braveLinkCheck ) {
         // Brave's link check page is not the result; it must hand off to the destination.
         recoverBeforeFailure(job, { kind: 'navigation_failed' });
         browser.tabs.executeScript(job.tabId, { file: '/js/queree/brave-link-check.js' }).catch(reason => {
@@ -2478,7 +2501,7 @@ browser.webNavigation.onCommitted.addListener(details => {
         });
         return;
     }
-    finishSavedDestination(job, details.url);
+    job.destinationCacheNavigationId = job.navigationId;
     // Optional resources need not finish before the parsed page can be inspected.
     job.loaded = true;
     scheduleCompletion(job);
@@ -2576,3 +2599,18 @@ const recoverInspectionTabs = typeof browser.tabs.hide === 'function'
         return job?.finished === false || job?.kept === true;
     })
     : () => {};
+
+browser.runtime.onMessage.addListener((message, sender) => {
+    if ( message?.what !== 'quereeBraveDestination' ) { return; }
+    const job = inspectionTabs.get(sender.tab?.id);
+    if ( !job?.braveLinkCheck || job.finished || sender.frameId !== 0 ||
+        job.committedNavigationId !== job.navigationId ||
+        (sender.documentId && job.documentId && sender.documentId !== job.documentId) ||
+        withoutTextDirective(sender.url) !== job.observedURL || !/^https?:\/\//.test(message.url) ) { return; }
+    const navigationId = job.navigationId;
+    return Promise.resolve(trackInspectionRedirect(job.tabId, message.url)).then(() => {
+        if ( job.finished || job.navigationId !== navigationId ) { return false; }
+        job.nextURL = message.url;
+        return true;
+    });
+});

@@ -7,7 +7,7 @@ import {
     loadDomainIndexFromBuffer,
 } from '../../src/js/queree/domain-index.js';
 import { matchPersonalCategory, personalDisplayRecord, validatePersonalCategories } from '../../src/js/queree/personal-categories.js';
-import { createDecisionCache, needsCharacteristicChecks, withoutTextDirective } from '../../src/js/queree/decision-cache.js';
+import { braveRelayURL, canonicalPageURL, createDecisionCache, needsCharacteristicChecks, withoutTextDirective } from '../../src/js/queree/decision-cache.js';
 import { affiliateLinkSources, promotionSources, storefrontSources } from '../../src/js/queree/vendor/website-lists.js';
 import { Buffer } from 'node:buffer';
 import assert from 'node:assert/strict';
@@ -3168,7 +3168,7 @@ function recoveryFixture(targetURL = url, realScroll = false) {
         (realScroll ? controller.slice(controller.indexOf('async function advanceScroll('),
             controller.indexOf('async function commerceDecision(')) : '') +
         ';({ clearRecovery, resumeAfterChallenge, recoverBeforeFailure, candidateRecord, finish, completed, scheduleCompletion, advanceScroll, cancelJobs, filterInspectionRequest, filterInspectionHeaders, inspectionRequestFinished })', {
-            ...clock, URL, withoutTextDirective, domainFromHostname, communityDomainFromHostname,
+            ...clock, URL, braveRelayURL, canonicalPageURL, withoutTextDirective, domainFromHostname, communityDomainFromHostname,
             needsCharacteristicChecks, personalDisplayRecord,
             firefoxRestrictedHosts,
             matchPersonalCategory, settings: () => ({ personalCategories: [], ...state.settings }),
@@ -4396,6 +4396,7 @@ vm.runInNewContext(recoveryHelpersCode + destinationHelpersCode + controller.sli
 ), {
     browser,
     URL,
+    braveRelayURL,
     firefoxRestrictedHosts,
     matchPersonalCategory,
     settings: () => ({ personalCategories: [] }),
@@ -5291,7 +5292,7 @@ const redirectHooks = vm.runInNewContext(
         controller.indexOf('function cancelJobs(')).replace(/^export /gm, '') +
     ';({ filterInspectionRequest, filterInspectionHeaders, scheduleCompletion, inspectionRequestFinished })', {
         inspectionTabs: redirectTabs, inspectionPopups: new Set(),
-        Date, URL, communityDomainFromHostname, firefoxRestrictedHosts, withoutTextDirective,
+        Date, URL, braveRelayURL, communityDomainFromHostname, firefoxRestrictedHosts, withoutTextDirective,
         matchPersonalCategory, personalDisplayRecord, needsCharacteristicChecks, trackInspectionRedirect() {},
         settings: () => ({ personalCategories: [] }), inspectionPollInterval: 3000,
         matchMalwareRequest: () => ({ result: 0 }),

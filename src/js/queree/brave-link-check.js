@@ -6,17 +6,22 @@
 
 */
 
+/* globals browser */
+
 // Injected into inspection tabs only (controller.js). Outside the search's own
 // session, Brave's result relay stops at "Check this link before continuing";
 // follow its "Continue to this site" destination.
 (( ) => {
     // The tab may have moved on before injection.
-    if ( location.origin !== 'https://search.brave.com' || location.pathname !== '/go/v1' ) { return; }
+    if ( location.origin !== 'https://search.brave.com' || !/^\/go\/v1(?:\/|$)/.test(location.pathname) ) { return; }
     const follow = ( ) => {
         const link = document.querySelector('main a.destination[href]');
         if ( link === null || /^https?:$/.test(link.protocol) === false ) { return false; }
         observer.disconnect();
-        location.replace(link.href);
+        const url = link.href;
+        browser.runtime.sendMessage({ what: 'quereeBraveDestination', url }).then(active => {
+            if ( active === true ) { location.replace(url); }
+        });
         return true;
     };
     const observer = new MutationObserver(follow);

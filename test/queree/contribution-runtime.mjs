@@ -148,10 +148,19 @@ assert.equal(sent.length, 3);
 assert.equal(sent[2].document.url, 'https://example.net/later');
 assert.equal(JSON.parse(stored).discarded, 1);
 console.log('Passed: queue recovery: one rejected document does not block later pages.');
-const hits = await ctx.api.lookupSharedObservations(['https://example.net/shared?id=4#/part'], { advertising: `sha256:${'a'.repeat(64)}` });
+const relays = [
+    'https://search.brave.com/go/v1/example',
+    'https://search.brave.com/go/v1#example',
+];
+assert.equal((await ctx.api.lookupSharedObservations(relays, {})).length, 0);
+assert.equal(lookupRequests.length, 0, 'Relay-only lookup must not send a request');
+const hits = await ctx.api.lookupSharedObservations(
+    [ ...relays, 'https://example.net/shared?id=4#/part' ],
+    { advertising: `sha256:${'a'.repeat(64)}` }
+);
 assert.equal(hits.length, 1);
 assert.equal(hits[0].observed_at, sharedStamp);
-assert.equal(lookupRequests[0].urls[0], 'https://example.net/shared?id=4#/part');
+assert.deepEqual(lookupRequests[0].urls, ['https://example.net/shared?id=4#/part']);
 const adultDecision = {
     ...decision, verdict: 'exclude', original_url: 'https://example.net/clean',
     profile: undefined,

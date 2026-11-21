@@ -12,6 +12,9 @@
 
 import { decisionPolicyRevision } from './policy.js';
 
+// Test against a parsed HTTP(S) URL's href, not a relative or raw input URL.
+export const braveRelayURL = /^https?:\/\/search\.brave\.com\.?(?::\d+)?\/go\/v1(?:[/?#]|$)/;
+
 const trackingParameter = /^(?:utm_.+|gclid|dclid|gbraid|wbraid|fbclid|msclkid|mc_cid|mc_eid|srsltid|_ga|_gl)$/i;
 const cacheKeyPrefix = 'quereeDecision/1/';
 const currentKeyPattern = /^quereeDecision\/1\/([0-9a-f]{64})\/([0-9a-f]{64})$/;
@@ -99,7 +102,7 @@ export function canonicalPageURL(rawURL) {
         ) || (
             url.hostname === 'www.bing.com' && url.pathname === '/ck/a'
         ) || (
-            url.hostname === 'search.brave.com' && url.pathname === '/go/v1'
+            braveRelayURL.test(url.origin + url.pathname)
         )
     ) {
         return;
