@@ -16,7 +16,7 @@
     if ( typeof vAPI !== 'object' ) { return; }
     function isSearchPage() {
         return location.protocol === 'https:' &&
-            /^(?:www\.google\.com(?:\.pe)?\/(?:search$|sorry\/)|www\.bing\.com\/(?:search$|news\/search$|turing\/)|www\.ecosia\.org\/search$)/.test(`${location.hostname}${location.pathname}`);
+            /^(?:www\.google\.com(?:\.pe)?\/(?:search$|sorry\/)|www\.bing\.com\/(?:search$|news\/search$|turing\/)|(?:www\.ecosia\.org|search\.brave\.com)\/search$)/.test(`${location.hostname}${location.pathname}`);
     }
     // Native startup reinjection does not apply the manifest's URL matches.
     if ( isSearchPage() === false ) { return; }
@@ -92,6 +92,32 @@
     }
 
     function searchEngineAdapter(hostname, pathname) {
+        if ( hostname === 'search.brave.com' && pathname === '/search' ) {
+            const container = '.snippet[data-type="web"]';
+            const title = '.search-snippet-title';
+            return {
+                name: 'Brave',
+                headingSelector: `#mixed-main > ${container} ${title}`,
+                panelRoot: '#mixed-main',
+                containerSelector: container,
+                resultRoot: '#mixed-main',
+                nextSelector: '#pagination-snippet a[href]',
+                paginationFooter: ':scope > #pagination-snippet',
+                offsetParameter: 'offset',
+                searchParameters: [ 'q', 'tf', 'goggles_id', 'country', 'search_lang', 'safesearch', 'show_local' ],
+                descriptionSelector: '.generic-snippet .content',
+                isRedirectURL: () => false,
+                resultAnchor: heading => heading.closest('a[href]'),
+                titlePath: link => `a${link} ${title}`,
+                exclusionSelectors: paths => paths.map(path => `#mixed-main > ${container}:has(${path})`),
+                // A Brave relay identifies the click, not the site to inspect.
+                // The existing href observer picks up a destination if Brave supplies it.
+                resultURL: url => url.hostname === 'search.brave.com' && /^\/go\/v1(?:\/|$)/.test(url.pathname)
+                    ? undefined : url,
+                sourceReasons: () => [],
+                noResults: text => /no results found/i.test(text),
+            };
+        }
         if ( hostname === 'www.ecosia.org' && pathname === '/search' ) {
             const container = '[data-test-id="mainline-result-web"]';
             const title = '[data-test-id="result-title"]';
@@ -547,7 +573,7 @@
                     }
                 }
             }
-            root.insertBefore(row, root.querySelector(':scope > .b_pag'));
+            root.insertBefore(row, root.querySelector(adapter.paginationFooter || ':scope > .b_pag'));
             added += 1;
         }
         if ( added !== 0 ) {

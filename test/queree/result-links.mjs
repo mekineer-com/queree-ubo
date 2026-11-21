@@ -411,6 +411,12 @@ for ( const [ href, supported ] of [
     [ 'https://www.ecosia.org/search?q=test', true ],
     [ 'https://www.ecosia.org/images?q=test', false ],
     [ 'https://www.ecosia.org.evil.test/search?q=test', false ],
+    [ 'https://search.brave.com/search?q=test', true ],
+    [ 'https://search.brave.com/search?q=test&offset=1', true ],
+    [ 'https://search.brave.com/images?q=test', false ],
+    [ 'https://search.brave.com/search/extra?q=test', false ],
+    [ 'https://search.brave.com.evil.test/search?q=test', false ],
+    [ 'http://search.brave.com/search?q=test', false ],
     [ 'https://www.bing.com/turing/captcha', true ],
     [ 'https://mail.google.com/mail/u/0/', false ],
     [ 'https://docs.google.com/document/d/test', false ],
@@ -712,6 +718,18 @@ for ( const [ href, expected ] of [
     assert.equal(hasAnchor, expected, href);
 }
 console.log('Passed: unusable heading links cannot suppress the empty-search status');
+{
+    const container = { querySelector: () => null, querySelectorAll: () => [ heading ] };
+    const anchor = { href: 'https://search.brave.com/go/v1/example', closest: () => container };
+    const heading = Object.assign(resultElement('div', 'Brave web result'), { closest: () => anchor });
+    const collect = vm.runInNewContext('(function(){' + collectCode + ';return collect;})()', {
+        document: { querySelectorAll: () => [ heading ] },
+        location: new URL('https://search.brave.com/search?q=test'), processed: new WeakMap(), URL, Date,
+    });
+    assert.equal(collect().length, 0, 'A relay is not the result destination');
+    anchor.href = 'https://example.org/article';
+    assert.deepEqual(Array.from(collect(), item => item.url), [ anchor.href ]);
+}
 const bingURLs=[
     'https://example.org/birding',
     'https://www.nps.gov/articles/birding-for-beginners.htm',

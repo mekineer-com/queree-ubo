@@ -45,7 +45,8 @@ const sharedOnly = process.argv.includes('--shared-only');
 const retentionOnly = process.argv.includes('--retention-only');
 const personalOnly = process.argv.includes('--personal-only');
 const paginationStayOnly = process.argv.includes('--pagination-stay-only');
-const paginationOnly = process.argv.includes('--pagination-only') || paginationStayOnly;
+const braveOnly = process.argv.includes('--brave-only');
+const paginationOnly = process.argv.includes('--pagination-only') || paginationStayOnly || braveOnly;
 const routesOnly = process.argv.includes('--routes-only');
 const startupSettings = {
     ...(startupOnly ? { quereeEnabled: false } : {}),
@@ -607,6 +608,38 @@ const server = createServer((request, response) => {
             <section data-test-id="mainline"><div data-test-id="mainline-content"><div>${rows}</div></div>
             <a data-test-id="next-button" href="${url.pathname}${url.search}">Next</a></section>`, 'Ecosia fixture'));
         return;
+    }
+    if ( request.url?.startsWith('/search?') ) {
+        const url = new URL(request.url, `http://localhost:${server.address().port}`);
+        if ( url.searchParams.get('engine') === 'brave' ) {
+            const offset = Number(url.searchParams.get('offset'));
+            paginationVisits.push({ engine: 'Brave', index: offset });
+            response.setHeader('X-Frame-Options', 'SAMEORIGIN');
+            const body = (host, path, title) => `<div class="result-body"><div class="result-wrapper"><div class="result-content">
+                <a href="http://${host}.localhost:${url.port}/entry/${path}"><div class="title search-snippet-title line-clamp-1">${title}</div></a>
+                <div class="generic-snippet"><div class="content">Bicycle repair</div></div>
+            </div></div></div>`;
+            const web = (pos, host, path, title) =>
+                `<div class="snippet" data-pos="${pos}" data-type="web" data-keynav="true">${body(host, path, title)}</div>`;
+            const rows = offset === 0 ? [
+                web(0, 'community', 'brave-first', 'First shop'),
+                web(2, 'blocked', 'brave-blocked', 'Excluded shop'),
+                web(3, 'blocked', 'brave-blocked', 'Same excluded URL'),
+                `<div class="snippet" id="locations">${body('blocked', 'brave-map', 'Map listing')}</div>`,
+            ] : [
+                web(0, 'community', 'brave-first', 'Page-two duplicate'),
+                web(1, 'community', 'brave-next', 'Second shop'),
+                web(2, 'blocked', 'brave-next-blocked', 'Excluded second shop'),
+            ];
+            rows.splice(1, 0, `<div class="snippet" data-pos="1" data-type="cluster" data-keynav="true">
+                <header>Related results</header>${body('blocked', 'brave-cluster', 'Cluster item')}</div>`);
+            url.searchParams.set('offset', offset === 0 ? '1' : '0');
+            response.end(page(`<main id="search-page"><main class="main-column"><section id="mixed-main">
+                ${rows.join('')}<div class="snippet" id="pagination-snippet"><div class="pagination">
+                <a href="${url.pathname}${url.search.replaceAll('&', '&amp;')}">${offset === 0 ? 'Next' : 'Previous'}</a>
+                </div></div></section></main></main>`, 'Brave fixture'));
+            return;
+        }
     }
     if ( request.url?.startsWith('/search-pagination') ) {
         const url = new URL(request.url, `http://localhost:${server.address().port}`);
@@ -1593,6 +1626,43 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
     // First-install UI can select another tab; this test exercises the visible search.
     await execute(endpoint, session,
         `return browser.tabs.getCurrent().then(tab => browser.tabs.update(tab.id, {active:true}));`);
+    if ( braveOnly ) {
+        const searchURL = `${origin}/search?q=bicycle+repair&engine=brave&spellcheck=0`;
+        await navigate(endpoint, session, searchURL);
+        const state = await waitForValue(endpoint, session, `
+            const root = document.querySelector('#mixed-main');
+            const rows = [...root.querySelectorAll('.snippet[data-type="web"]')];
+            const appended = [...document.querySelectorAll('.queree-appended-result')];
+            const next = root.querySelector('#pagination-snippet a[href]');
+            const visible = node => node.checkVisibility({ visibilityProperty: true });
+            const title = row => row.querySelector('.search-snippet-title').textContent;
+            return {
+                url: location.href,
+                status: root.querySelector('#queree-results-control [role="status"]')?.textContent,
+                shown: rows.filter(visible).map(title),
+                hidden: rows.filter(row => !visible(row)).map(title),
+                verticals: [...root.querySelectorAll('[data-type="cluster"], #locations')].filter(visible).map(title),
+                appended: appended.map(title),
+                nextOffset: new URL(next.href).searchParams.get('offset'),
+                nextBelow: appended.length > 0 && appended.every(row =>
+                    row.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING),
+                frames: document.querySelectorAll('iframe').length,
+                more: root.querySelector('.queree-more-results')?.textContent,
+            };
+        `, value => value.status === '3 excluded, 0 unresolved' &&
+            value.more === 'No more results' && value.frames === 0, 30000);
+        if ( state.url !== searchURL || state.shown.join('|') !== 'First shop|Second shop' ||
+            state.hidden.join('|') !== 'Excluded shop|Same excluded URL|Excluded second shop' ||
+            state.verticals.join('|') !== 'Cluster item|Map listing' ||
+            state.appended.join('|') !== 'Second shop|Excluded second shop' ||
+            state.nextOffset !== '1' || state.nextBelow === false ||
+            paginationVisits.map(visit => visit.index).join(',') !== '0,1' ||
+            communityVisits !== 0 ) {
+            throw Error(`Wrong Brave results: ${JSON.stringify({ state, paginationVisits, communityVisits })}`);
+        }
+        console.log('Firefox Brave: organic-only append, grouped exclusions, and native Next preserved');
+        return;
+    }
     const stateScript = `return {
         status:document.querySelector('#queree-results-control span')?.textContent || '',
         button:document.querySelector('.queree-more-results')?.textContent || '',
@@ -1813,7 +1883,7 @@ try {
     );
     let fixtureResults = replaceOnce(fixtureScope,
         'function searchEngineAdapter(hostname, pathname) {',
-        "function searchEngineAdapter(hostname, pathname) {\n        if (['localhost', '127.0.0.1'].includes(hostname)) { const engine = new URL(location.href).searchParams.get('engine'); hostname = engine?.startsWith('bing') ? 'www.bing.com' : engine === 'ecosia' ? 'www.ecosia.org' : 'www.google.com'; if (engine === 'bing-news') { pathname = '/news/search'; } if (engine === 'ecosia') { pathname = '/search'; } }"
+        "function searchEngineAdapter(hostname, pathname) {\n        if (['localhost', '127.0.0.1'].includes(hostname)) { const engine = new URL(location.href).searchParams.get('engine'); hostname = engine?.startsWith('bing') ? 'www.bing.com' : engine === 'ecosia' ? 'www.ecosia.org' : engine === 'brave' ? 'search.brave.com' : 'www.google.com'; if (engine === 'bing-news') { pathname = '/news/search'; } if (engine === 'ecosia') { pathname = '/search'; } }"
     );
     fixtureResults = replaceOnce(fixtureResults,
         "    window.addEventListener('pageshow', onPageShow);",
