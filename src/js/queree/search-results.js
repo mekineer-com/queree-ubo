@@ -877,6 +877,9 @@
                 width: 100%; z-index: 1;
             }
             #queree-results-control button { flex: none; margin-left: auto; }
+            #mixed-main > #queree-results-control button:not(.queree-mobile-q) {
+                border: revert; background: revert; color: revert; padding: revert;
+            }
             #queree-results-control strong { cursor: pointer; user-select: none; touch-action: manipulation; }
             #queree-results-control .queree-more-results { margin-left: 0; }
             #queree-results-control .queree-mobile-q {

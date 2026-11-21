@@ -634,7 +634,8 @@ const server = createServer((request, response) => {
             rows.splice(1, 0, `<div class="snippet" data-pos="1" data-type="cluster" data-keynav="true">
                 <header>Related results</header>${body('blocked', 'brave-cluster', 'Cluster item')}</div>`);
             url.searchParams.set('offset', offset === 0 ? '1' : '0');
-            response.end(page(`<main id="search-page"><main class="main-column"><section id="mixed-main">
+            response.end(page(`<style>button{border:0;background:transparent;color:inherit;padding:0}</style>
+                <main id="search-page"><main class="main-column"><section id="mixed-main">
                 ${rows.join('')}<div class="snippet" id="pagination-snippet"><div class="pagination">
                 <a href="${url.pathname}${url.search.replaceAll('&', '&amp;')}">${offset === 0 ? 'Next' : 'Previous'}</a>
                 </div></div></section></main></main>`, 'Brave fixture'));
@@ -1660,7 +1661,13 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
             communityVisits !== 0 ) {
             throw Error(`Wrong Brave results: ${JSON.stringify({ state, paginationVisits, communityVisits })}`);
         }
-        console.log('Firefox Brave: organic-only append, grouped exclusions, and native Next preserved');
+        const buttons = await execute(endpoint, session, `return Array.from(
+            document.querySelectorAll('#queree-results-control button:not(.queree-mobile-q)'), button => {
+                const css = getComputedStyle(button);
+                return parseFloat(css.borderTopWidth) > 0 && parseFloat(css.paddingInlineStart) > 0;
+            });`);
+        if ( buttons.length !== 2 || buttons.includes(false) ) { throw Error('Brave stripped the panel button styling'); }
+        console.log('Firefox Brave: organic-only append, grouped exclusions, native Next and panel buttons preserved');
         return;
     }
     const stateScript = `return {
