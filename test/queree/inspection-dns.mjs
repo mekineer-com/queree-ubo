@@ -137,7 +137,7 @@ function harness(options = {}) {
         },
         profileId: 'test-profile', safetyExclusionReasons: () => [],
         sourceDecision: () => undefined, trackInspectionRedirect() {},
-        deterministicExclusionReasons() { state.destinationChecks += 1; return []; },
+        listedPromotionalURLReasons() { state.destinationChecks += 1; return []; },
         clearRecovery() {}, resetScroll() { state.rootResets += 1; }, clearTimeout() {},
         scheduleCompletion() { state.completions += 1; },
         record: (_job, verdict, reasons) => ({ verdict, reasons }),

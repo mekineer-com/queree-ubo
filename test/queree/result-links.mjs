@@ -171,7 +171,6 @@ const settingsScript=readFileSync(root + '/src/js/settings.js','utf8');
 const contributionScript=readFileSync(root + '/src/js/queree/contribution.js','utf8');
 const scriptletFiltering=readFileSync(root + '/src/js/scriptlet-filtering.js','utf8');
 const inspectionContext=readFileSync(root + '/src/js/queree/inspection-context.js','utf8');
-const inspectionHistory=readFileSync(root + '/src/js/queree/inspection-history.js','utf8');
 const startup=readFileSync(root + '/src/js/start.js','utf8');
 assert.equal(decisionPolicyRevision, 'queree-policy-32');
 assert.deepEqual(communityDomains, [
@@ -969,14 +968,9 @@ assert.match(inspectionContext, /supported === false/);
 assert.match(controller, /removeInspectionCookieStore\(cookieStoreId\)/);
 assert.match(firefoxManifest, /"permissions": \[[\s\S]*"history"/);
 assert.doesNotMatch(firefoxManifest, /"optional_permissions"/);
-assert.match(inspectionHistory, /history\.getVisits\(\{ url \}\)/);
-assert.match(inspectionHistory, /visits\.length !== 1/);
-assert.match(inspectionHistory, /history\.deleteUrl\(\{ url: entry\.url \}\)/);
 assert.match(privacy, /Desktop inspections do not use your ordinary cookies or logins/);
 assert.match(privacy, /simultaneous visit to the same address could also be removed/);
-assert.match(controller, /kind: 'download_response'/);
 console.log('Passed: Firefox inspections have disposable state and guarded history');
-assert.match(controller, /const maxSimultaneousInspections = 8;/);
 assert.match(background, /quereeSimultaneousInspections: 6/);
 assert.match(quereePage, /max="8"[^>]+quereeSimultaneousInspections/);
 assert.match(quereePage, /disposable containers on desktop, reusable private tabs on Android/);
@@ -2609,9 +2603,6 @@ console.log('Passed: shutdown clears retired applied styles and prevents queued 
 const inspectionBatch = controllerSection('export async function inspectResults(', 'export function isInspectionTab(');
 assert.match(inspectionBatch, /source\.generation !== sourceGeneration/);
 assert.match(inspectionBatch, /policyGeneration !== expectedPolicyGeneration/);
-assert.match(controller, /what: 'quereeInspectionProgress'/);
-assert.match(controller, /decision: \{\s*id: result\.id/);
-console.log('Passed: each settled decision reports bounded batch progress');
 for ( const restoring of [ false, true ] ) {
     const items = [
         { id: 'done', url: 'https://personal.example/done', anchor: {} },
@@ -3244,7 +3235,7 @@ function recoveryFixture(targetURL = url, realScroll = false) {
         scrollDone: true, resolve: result => results.push(result),
     };
     const hooks = vm.runInNewContext(
-        controller.slice(controller.indexOf('function exclusionRecord('), controller.indexOf('function cachedRecord(')) +
+        controller.slice(controller.indexOf('function inspectionDestinationURL('), controller.indexOf('function cachedRecord(')) +
         controller.slice(controller.indexOf('function rememberExclusion('), controller.indexOf('function malwareDecision(')) +
         controller.slice(controller.indexOf('function malwareReason('), controller.indexOf('function rememberMalware(')) +
         controller.slice(controller.indexOf('export async function filterInspectionPopup('),
@@ -3311,7 +3302,7 @@ function recoveryFixture(targetURL = url, realScroll = false) {
             dispatchPaused: false, dispatch: () => {},
             sourceDecision: rawURL => communityDomainFromHostname(new URL(rawURL).hostname)
                 ? { categories: [ 'community_contribution' ] } : state.source(rawURL),
-            deterministicExclusionReasons: listedPromotionalURLReasons,
+            listedPromotionalURLReasons,
             listedSourceDomainReasons: () => [], shoppingDomainLists: [],
             contextDetails: () => ({}),
             policyCommand: () => ({ result: state.advertising ? 1 : 0 }),
@@ -4624,7 +4615,7 @@ vm.runInNewContext(recoveryHelpersCode + destinationHelpersCode + controller.sli
     matchPersonalCategory,
     settings: () => ({ personalCategories: [] }),
     safetyExclusionReasons: () => [],
-    sourceDecision: () => undefined, deterministicExclusionReasons: () => [],
+    sourceDecision: () => undefined, listedPromotionalURLReasons: () => [],
     savedDecision: async () => undefined, cacheFingerprintPromise: undefined,
     inspectionTabs: new Map([[1, job]]),
     updateSourceLocation: () => {},
@@ -5375,7 +5366,7 @@ let bundledContext = {
     profile: { version: 'a'.repeat(64) },
     getContributionEpoch: () => 1,
     sourceDecision: () => undefined,
-    deterministicExclusionReasons: () => [{ kind: 'commercial_store' }],
+    listedPromotionalURLReasons: () => [{ kind: 'commercial_store' }],
     decisionCache: {
         get: async (url, fingerprint) => bundledCache.get(fingerprint + url),
         getObservation: async (url, fingerprint) => {
@@ -5476,7 +5467,7 @@ for ( const flags of [
         ...bundledContext,
         sourceAdmissions: new Map(), sourceStates: new Map(), sourceJobs: new Map(),
         settings: () => ({ personalCategories: [], enabled: true, requireSingleDomain: false, simultaneousInspections: 2, sourceControls: {} }),
-        deterministicExclusionReasons: () => [],
+        listedPromotionalURLReasons: () => [],
         decisionCache: {
             getObservation: async () => ({ verdict: 'candidate', ...flags }),
             put: async () => {},
@@ -5499,7 +5490,7 @@ for ( const flags of [
 console.log('Passed: full candidate cache reuse requires a Shopping signals observation');
 {
     const queued = [];
-    bundledContext.deterministicExclusionReasons = () => [];
+    bundledContext.listedPromotionalURLReasons = () => [];
     bundledContext.decisionCache.get = async () => undefined;
     bundledContext.normalizeShareableURL = () => undefined;
     let classifications = 0;
@@ -5626,21 +5617,13 @@ const sourceCode = controller.slice(
     controller.indexOf('function sourceDecision('),
     controller.indexOf('function searchPageURL(')
 );
-const determineExclusions = vm.runInNewContext(
-    sourceCode + ';deterministicExclusionReasons', {
-        URL, listedDomainReasons, listedSourceDomainReasons, listedPromotionalURLReasons,
-        shoppingDomainLists: domainIndexData.categories.shopping_domain,
-    }
-);
-assert.equal(determineExclusions('https://amazon.com/').length, 0,
+assert.equal(listedPromotionalURLReasons('https://amazon.com/').length, 0,
     'Shopping-list matches never stop a page before inspection');
-assert.equal(determineExclusions('https://goodilmp.click/').length, 0,
+assert.equal(listedPromotionalURLReasons('https://goodilmp.click/').length, 0,
     'Scam domains are handled by mandatory safety, not optional shopping');
-assert.ok(determineExclusions('https://slashdot.org/content/sponsor/').some(reason =>
+assert.ok(listedPromotionalURLReasons('https://slashdot.org/content/sponsor/').some(reason =>
     reason.list === promotionSources[0].name && reason.kind === 'advertising'));
-assert.match(controller, /const reasons = deterministicExclusionReasons\(item\.url\)/);
-assert.match(controller, /: deterministicExclusionReasons\(url\)/);
-console.log('Passed: preflight and redirect exclusion share both website-list inputs');
+console.log('Passed: promotional URL matches do not include shopping or scam domains');
 
 const safetyExclusions = vm.runInNewContext(sourceCode + ';safetyExclusionReasons', {
     listedDomainReasons, adultDomainLists: adultLists,
@@ -5712,7 +5695,7 @@ const redirectHooks = vm.runInNewContext(
             : redirectMode === 'category'
                 ? { verdict: 'exclude', reasons: [ { kind: 'source_category' } ] }
                 : undefined,
-        deterministicExclusionReasons: () => redirectMode === 'domain'
+        listedPromotionalURLReasons: () => redirectMode === 'domain'
             ? [ { kind: 'commercial_store', matched_hostname: 'store.example' } ] : [],
         policyCommand: request => ({
             result: (

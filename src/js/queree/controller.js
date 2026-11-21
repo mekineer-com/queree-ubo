@@ -337,8 +337,7 @@ function record(job, verdict, reasons = []) {
     const known = job.exclusionReasons || [];
     // A failed display check cannot undo an observed index exclusion.
     const incomplete = verdict === 'unresolved' && known.length !== 0 && job.cancelled !== true;
-    const finalURL = incomplete ? job.observedURL || (job.destinationURL === job.url.split('#', 1)[0]
-        ? job.url : job.destinationURL) : job.observedURL;
+    const finalURL = incomplete ? inspectionDestinationURL(job) : job.observedURL;
     return {
         id: job.id,
         url: finalURL || job.url,
@@ -364,9 +363,13 @@ function record(job, verdict, reasons = []) {
     };
 }
 
-function exclusionRecord(job, reasons) {
-    const url = job.observedURL || (job.destinationURL === job.url.split('#', 1)[0]
+function inspectionDestinationURL(job) {
+    return job.observedURL || (job.destinationURL === job.url.split('#', 1)[0]
         ? job.url : job.destinationURL);
+}
+
+function exclusionRecord(job, reasons) {
+    const url = inspectionDestinationURL(job);
     return { ...record(job, 'exclude', reasons), url: url || job.url, final_url: url };
 }
 
@@ -1227,11 +1230,6 @@ function sourceDecision(rawURL, controls) {
     }
 }
 
-// Hunk-port of single_domain_search/research/website_categories.mjs.
-function deterministicExclusionReasons(rawURL) {
-    return listedPromotionalURLReasons(rawURL);
-}
-
 function safetyExclusionReasons(rawURL) {
     return [
         ...listedDomainReasons(rawURL, adultDomainLists, 'adult_domain'),
@@ -1739,7 +1737,7 @@ async function classifyItem(rawItem, sharedCompatibility, currentSettings) {
         // An ad result is uninspected, but known destination controls still apply.
         const reasons = [ ...item.sourceReasons ];
         if ( source?.verdict !== undefined ) { reasons.push(...source.reasons); }
-        const intrinsicReasons = deterministicExclusionReasons(item.url);
+        const intrinsicReasons = listedPromotionalURLReasons(item.url);
         reasons.push(...intrinsicReasons);
         if ( listedSourceDomainReasons(item.url, shoppingDomainLists).length !== 0 ) {
             categorizedItem.shoppingSignals = true;
@@ -1751,7 +1749,7 @@ async function classifyItem(rawItem, sharedCompatibility, currentSettings) {
     if ( source?.verdict !== undefined && personalShow === false ) {
         return { decision: record(categorizedItem, source.verdict, source.reasons) };
     }
-    const reasons = deterministicExclusionReasons(item.url);
+    const reasons = listedPromotionalURLReasons(item.url);
     if ( reasons.length !== 0 ) {
         const decision = record(categorizedItem, 'exclude', reasons);
         if ( needsCharacteristicChecks(personalDisplayRecord(decision, currentSettings.personalCategories),
@@ -2260,7 +2258,7 @@ function finishKnownDestination(job, url) {
     const adultReasons = safetyExclusionReasons(url);
     const reasons = adultReasons.length !== 0 ? adultReasons
         : source?.verdict !== undefined && personalShow === false ? source.reasons
-            : deterministicExclusionReasons(url);
+            : listedPromotionalURLReasons(url);
     if ( reasons.length !== 0 ) { return observeExclusion(job, reasons); }
     if ( personalShow && job.sourceCategories.includes('commercial_corporate') ) {
         finish(job, { ...record(job, 'uninspected', source.reasons), url, final_url: url });
@@ -2521,7 +2519,7 @@ async function updateInspectionRoute(job, url) {
             return;
         }
     }
-    const previousReasons = deterministicExclusionReasons(previousURL);
+    const previousReasons = listedPromotionalURLReasons(previousURL);
     job.exclusionReasons = job.exclusionReasons?.filter(reason => reason.request_type !== undefined ||
         ([ 'affiliate_link', 'affiliate_tracked_link', 'commercial_store' ].includes(reason.kind) === false &&
         previousReasons.some(previous => previous.kind === reason.kind && previous.list === reason.list &&
