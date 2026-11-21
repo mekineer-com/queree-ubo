@@ -98,6 +98,8 @@ export function canonicalPageURL(rawURL) {
             /^\/(?:goto|url)$/.test(url.pathname)
         ) || (
             url.hostname === 'www.bing.com' && url.pathname === '/ck/a'
+        ) || (
+            url.hostname === 'search.brave.com' && url.pathname === '/go/v1'
         )
     ) {
         return;

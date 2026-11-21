@@ -720,15 +720,14 @@ for ( const [ href, expected ] of [
 console.log('Passed: unusable heading links cannot suppress the empty-search status');
 {
     const container = { querySelector: () => null, querySelectorAll: () => [ heading ] };
-    const anchor = { href: 'https://search.brave.com/go/v1/example', closest: () => container };
+    const anchor = { href: 'https://search.brave.com/go/v1#token', closest: () => container };
     const heading = Object.assign(resultElement('div', 'Brave web result'), { closest: () => anchor });
     const collect = vm.runInNewContext('(function(){' + collectCode + ';return collect;})()', {
         document: { querySelectorAll: () => [ heading ] },
         location: new URL('https://search.brave.com/search?q=test'), processed: new WeakMap(), URL, Date,
     });
-    assert.equal(collect().length, 0, 'A relay is not the result destination');
-    anchor.href = 'https://example.org/article';
-    assert.deepEqual(Array.from(collect(), item => item.url), [ anchor.href ]);
+    assert.deepEqual(Array.from(collect(), item => item.url), [ anchor.href ],
+        'A Brave relay resolves in the inspection tab');
 }
 const bingURLs=[
     'https://example.org/birding',
@@ -774,24 +773,22 @@ const sourceStatus=(title,text,pathname='/search',noResults=/no results found fo
         document:{
             title,
             body:{textContent:text},
-            querySelector:selector=>selector === '#mixed-main' ? bravePage :
-                selector === '.search-snippet-title' && bravePage?.hasTitles ? {} : null,
+            querySelector:selector=>selector === '#mixed-main' ? bravePage : null,
             querySelectorAll:()=>[],
         },
-        adapter:{name:engine,noResults:value=>noResults.test(value),resultRoot:'#mixed-main',headingSelector:'.search-snippet-title'},
+        adapter:{name:engine,noResults:value=>noResults.test(value),resultRoot:'#mixed-main'},
         location:{pathname},
     }
 );
 assert.equal(sourceStatus('Google','No results found for this query'),'no_results');
 assert.equal(sourceStatus('Google','Our systems detected unusual traffic','/sorry/index'),'challenge');
 assert.equal(sourceStatus('Google','Unexpected page'),'unrecognized_markup');
-for ( const [hasTitles, innerText, expected] of [
-    [true, 'Example result', 'unreadable_links'],
-    [false, '', 'unrecognized_markup'],
-    [false, 'No results found', 'no_results'],
+for ( const [innerText, expected] of [
+    ['', 'unrecognized_markup'],
+    ['No results found', 'no_results'],
 ] ) {
     assert.equal(sourceStatus('Brave', 'script: No results found', '/search', /no results found/i,
-        'Brave', { hasTitles, innerText }), expected);
+        'Brave', { innerText }), expected);
 }
 assert.equal(sourceStatus(
     'Bing', 'There are no results for this query', '/search',
@@ -3178,6 +3175,7 @@ function recoveryFixture(targetURL = url, realScroll = false) {
             matchTrackingRequest: () => ({ result: state.tracking ? 1 : 0 }),
             malwareDecision: () => undefined, recheckMalwareResult: result => result,
             rememberMalware() {},
+            normalizeShareableURL, savedDecision: async () => undefined, cacheFingerprintPromise: undefined,
             isLANAddress: () => false,
             browser: {
                 tabs: {
@@ -5291,6 +5289,7 @@ const redirectHooks = vm.runInNewContext(
         inspectionTabs: redirectTabs, inspectionPopups: new Set(),
         Date, URL, communityDomainFromHostname, firefoxRestrictedHosts, withoutTextDirective,
         matchPersonalCategory, personalDisplayRecord, needsCharacteristicChecks,
+        normalizeShareableURL, savedDecision: async () => undefined, cacheFingerprintPromise: undefined,
         settings: () => ({ personalCategories: [] }), inspectionPollInterval: 3000,
         matchMalwareRequest: () => ({ result: 0 }),
         matchMalwareHeaders: () => ({ result: 0 }),

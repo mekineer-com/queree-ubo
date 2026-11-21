@@ -110,10 +110,8 @@
                 resultAnchor: heading => heading.closest('a[href]'),
                 titlePath: link => `a${link} ${title}`,
                 exclusionSelectors: paths => paths.map(path => `#mixed-main > ${container}:has(${path})`),
-                // A Brave relay identifies the click, not the site to inspect.
-                // The existing href observer picks up a destination if Brave supplies it.
-                resultURL: url => url.hostname === 'search.brave.com' && /^\/go\/v1(?:\/|$)/.test(url.pathname)
-                    ? undefined : url,
+                // Opaque /go/v1 relays resolve in the inspection tab (brave-link-check.js).
+                resultURL: url => url,
                 sourceReasons: () => [],
                 noResults: text => /no results found/i.test(text),
             };
@@ -1406,9 +1404,6 @@
         ) {
             return 'challenge';
         }
-        if ( adapter.name === 'Brave' && document.querySelector(adapter.headingSelector) !== null ) {
-            return 'unreadable_links';
-        }
         // Brave embeds its empty-state wording in a script even on pages full of results.
         const text = adapter.name === 'Brave' ? document.querySelector(adapter.resultRoot)?.innerText || ''
             : `${document.title}\n${document.body?.textContent || ''}`;
@@ -1451,8 +1446,7 @@
             ensurePanel();
             status.textContent = sourceStatus === 'no_results'
                 ? `No ${adapter.name} results`
-                : sourceStatus === 'unreadable_links' ? 'Quer.ee could not read the Brave result links'
-                    : `${adapter.name} results could not be read`;
+                : `${adapter.name} results could not be read`;
         }, Math.min(delay, Math.max(sourceSettleDelay, remaining)));
     }
 

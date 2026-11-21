@@ -1918,8 +1918,9 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
         } catch {
         }
     }
-    if ( replay === false && fctxt.isRootDocument() && finishKnownDestination(job, fctxt.url) ) {
-        return { cancel: true };
+    if ( replay === false && fctxt.isRootDocument() ) {
+        if ( finishKnownDestination(job, fctxt.url) ) { return { cancel: true }; }
+        finishSavedDestination(job, fctxt.url);
     }
     try {
         const url = replay ? details.url : fctxt.url;
@@ -2140,6 +2141,18 @@ function finishKnownDestination(job, url) {
         return true;
     }
     return false;
+}
+
+// Opaque result links (Brave relays, Google /goto) reveal their destination
+// only in the inspection tab; a saved check of that destination still applies.
+async function finishSavedDestination(job, url) {
+    if ( normalizeShareableURL(url) === normalizeShareableURL(job.url) ) { return; }
+    const routeId = job.routeId;
+    const decision = await savedDecision({ id: job.id, url, original_url: job.url },
+        settings(), await cacheFingerprintPromise);
+    if ( decision?.cached !== true || job.finished || job.routeId !== routeId ||
+        job.exclusionReasons?.length ) { return; }
+    finish(job, decision);
 }
 
 function requestFromDestination(job, fctxt, details) {
