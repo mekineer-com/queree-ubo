@@ -153,6 +153,7 @@ const unshareable = [
     'https://search.brave.com/go/v1/example',
     'https://search.brave.com/go/v1#example',
     'https://www.bing.com/news/search?q=example',
+    'https://bing.com/images/search?q=example', 'https://www.bing.com/videos/search/?q=example',
 ];
 assert.equal((await ctx.api.lookupSharedObservations(unshareable, {})).length, 0);
 assert.equal(lookupRequests.length, 0, 'Neither relays nor search pages should trigger a lookup');

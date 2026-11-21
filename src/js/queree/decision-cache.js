@@ -95,10 +95,10 @@ export function isSearchRelay(url) {
 
 export function isSearchResultsPage(input) {
     const url = typeof input === 'string' ? URL.parse(input) : input;
-    if ( !url || !/^\/(?:news\/)?search\/?$/.test(url.pathname) ) { return false; }
+    if ( !url ) { return false; }
     const host = url.hostname.replace(/\.$/, '');
-    if ( /^(?:www\.)?bing\.com$/.test(host) ) { return true; }
-    return !url.pathname.startsWith('/news/') &&
+    if ( /^(?:www\.)?bing\.com$/.test(host) ) { return /^\/(?:(?:news|images|videos)\/)?search\/?$/.test(url.pathname); }
+    return /^\/search\/?$/.test(url.pathname) &&
         (/^(?:www\.)?(?:google\.com(?:\.pe)?|ecosia\.org)$/.test(host) || host === 'search.brave.com');
 }
 

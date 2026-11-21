@@ -271,6 +271,7 @@ assert.equal(storage.setCalls, writesAfterPut, 'Relay addresses must not produce
 const searchPages = [
     'https://www.google.com/search?q=example', 'https://google.com.pe/search/?q=example',
     'https://bing.com/search?q=example', 'https://WWW.BING.COM./news/search?q=example',
+    'https://bing.com/images/search?q=example', 'https://www.bing.com/videos/search/?q=example',
     'http://ecosia.org/search?q=example', 'https://search.brave.com/search?q=example',
 ];
 for ( const url of searchPages ) {
@@ -282,6 +283,7 @@ for ( const url of [
     'https://search.brave.com/go/v10/example',
     'https://search.brave.com/help?q=example', 'https://example.com/search?q=example',
     'https://bing.com.example/news/search?q=example', 'https://www.google.com/search/about',
+    'https://example.com/images/search?q=example', 'https://www.bing.com/videos/search/help',
     'https://search.brave.com.example/go/v1/example',
     'https://example.com/#https://search.brave.com/go/v1/example',
 ] ) {
