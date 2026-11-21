@@ -515,8 +515,7 @@
                         const fresh = Array.from(doc.querySelectorAll(adapter.headingSelector))
                             .some(heading => {
                                 const link = resultURL(resultAnchor(heading));
-                                return link !== undefined && heading.closest(adapter.containerSelector) !== null &&
-                                    (known === undefined || known.has(link.href) === false);
+                                return link !== undefined && (known === undefined || known.has(link.href) === false);
                             });
                         // Native load completion, not a quiet-network requirement.
                         if ( fresh && (doc.readyState === 'complete' || Date.now() >= deadline) ) { finish(doc); return; }
@@ -556,7 +555,6 @@
             if ( url === undefined ) { continue; }
             if ( urls.has(url.href) ) { continue; }
             const original = heading.closest(adapter.containerSelector);
-            if ( original === null ) { continue; }
             urls.add(url.href);
             // Keep native favicon, address, typography and spacing under the source page's CSS.
             // Import into this page's realm so Firefox recognizes links in native context menus.
