@@ -2950,14 +2950,14 @@ const capturedDocument = {
     indexing_directives: { complete: true, meta_robots: [], x_robots_tag: [] },
 };
 const candidateRecordCode = controller.slice(
-    controller.indexOf('async function candidateRecord('),
+    controller.indexOf('function observedSingleDomain('),
     controller.indexOf('function detachFromSource(')
 );
 const challengePatterns = vm.runInNewContext(controller.slice(
     controller.indexOf('const challengeTitle'),
     controller.indexOf('const shoppingDomainLists')
 ) + ';({ challengeTitle, challengeURL })');
-const captureCandidate = vm.runInNewContext('(' + candidateRecordCode + ')', {
+const captureCandidate = vm.runInNewContext(candidateRecordCode + ';candidateRecord', {
     ...challengePatterns, isSearchResultsPage,
     malwareDecision: () => undefined, recheckMalwareResult: result => result,
     browser: { tabs: {
@@ -3236,12 +3236,13 @@ for ( const stalled of [ false, true ] ) {
 }
 console.log('Passed: overlapping searches get full per-page deadlines; stalled queues still finish');
 
+const inspectionDeadlineCode = controller.match(/job\.timeout = setTimeout\(\( \) => \{[\s\S]*?\}, inspectionTimeout\);/)[0];
 for ( const reason of [ { kind: 'http_error', detail: '429', retry_after: '120' },
     { kind: 'challenge_page', challenge_provider: 'cloudflare' }, { kind: 'navigation_failed' } ] ) {
     const clock = recoveryClock();
     const job = { recovery: { reason } };
     let result;
-    vm.runInNewContext(controller.match(/job\.timeout = setTimeout\(\( \) => \{[\s\S]*?\}, inspectionTimeout\);/)[0], {
+    vm.runInNewContext(inspectionDeadlineCode, {
         ...clock, job,
         inspectionTimeout: Number(controller.match(/const inspectionTimeout = (\d+);/)[1]),
         record: (_job, verdict, reasons) => ({ verdict, reasons }), finish: (_job, recorded) => { result = recorded; },
@@ -3267,6 +3268,7 @@ function recoveryFixture(targetURL = url, realScroll = false) {
         source: () => undefined,
         record: (_job, verdict, reasons = []) => ({ verdict, reasons: [ ...(_job.exclusionReasons || []), ...reasons ] }),
         scripts: [], scrolls: 0, reloads: [], cleanups: 0, detachments: 0, advertising: false,
+        frame: async () => undefined, malware: false,
         tracking: false, settings: {},
         sectionIDs: new Set(),
         sectionCheck: code => [ vm.runInNewContext(code, {
@@ -3288,6 +3290,9 @@ function recoveryFixture(targetURL = url, realScroll = false) {
     const hooks = vm.runInNewContext(
         controller.slice(controller.indexOf('function exclusionRecord('), controller.indexOf('function cachedRecord(')) +
         controller.slice(controller.indexOf('function rememberExclusion('), controller.indexOf('function malwareDecision(')) +
+        controller.slice(controller.indexOf('function malwareReason('), controller.indexOf('function rememberMalware(')) +
+        controller.slice(controller.indexOf('export async function filterInspectionPopup('),
+            controller.indexOf('export async function getDecisionCacheState(')).replace(/^export /gm, '') +
         controller.slice(controller.indexOf('const inspectionPollInterval'), controller.indexOf('const queueStallTimeout')) +
         controller.slice(controller.indexOf('const challengeTitle'), controller.indexOf('const shoppingDomainLists')) +
         controller.slice(controller.indexOf('function clearRecovery('), controller.indexOf('async function advanceScroll(')) +
@@ -3303,14 +3308,14 @@ function recoveryFixture(targetURL = url, realScroll = false) {
             controller.indexOf('browser.tabs.onRemoved.addListener(')) +
         (realScroll ? controller.slice(controller.indexOf('async function advanceScroll('),
             controller.indexOf('async function commerceDecision(')) : '') +
-        ';({ clearRecovery, resumeAfterChallenge, recoverBeforeFailure, candidateRecord, finish, completed, scheduleCompletion, advanceScroll, cancelJobs, filterInspectionRequest, filterInspectionHeaders, inspectionRequestFinished })', {
+        ';({ clearRecovery, resumeAfterChallenge, recoverBeforeFailure, candidateRecord, finish, completed, scheduleCompletion, advanceScroll, cancelJobs, filterInspectionRequest, filterInspectionHeaders, filterInspectionPopup, inspectionRequestFinished })', {
             ...clock, URL, braveRelayURL, canonicalPageURL, isSearchResultsPage, withoutTextDirective, domainFromHostname, communityDomainFromHostname,
             needsCharacteristicChecks, personalDisplayRecord,
             firefoxRestrictedHosts,
             matchPersonalCategory, settings: () => ({ personalCategories: [], ...state.settings }),
             µb: { hiddenSettings: {} },
-            matchMalwareRequest: () => ({ result: 0 }),
-            matchMalwareHeaders: () => ({ result: 0 }),
+            matchMalwareRequest: () => ({ result: state.malware ? 1 : 0 }),
+            matchMalwareHeaders: () => ({ result: state.malware ? 1 : 0 }),
             matchTrackingRequest: () => ({ result: state.tracking ? 1 : 0 }),
             malwareDecision: () => undefined, recheckMalwareResult: result => result,
             rememberMalware() {},
@@ -3336,6 +3341,7 @@ function recoveryFixture(targetURL = url, realScroll = false) {
                     sendMessage: async () => {},
                 },
                 webNavigation: {
+                    getFrame: () => state.frame(),
                     onCommitted: { addListener: callback => { handlers.committed = callback; } },
                     onHistoryStateUpdated: { addListener: callback => { handlers.history = callback; } },
                 },
@@ -4187,6 +4193,7 @@ for ( const [ type, download, status = 200, attachment = false, verdict ] of [
     [ 'text/html', false, 302, true ],
     [ 'application/octet-stream', false, 307, true ],
     [ 'text/html', true, 404, true ],
+    [ 'application/octet-stream', true, 429, true ],
     [ 'text/plain', true, 200, false, 'uninspected' ],
     [ 'image/svg+xml', true, 200, false, 'uninspected' ],
     [ 'video/webm', true, 200, false, 'uninspected' ],
@@ -4207,6 +4214,7 @@ for ( const [ type, download, status = 200, attachment = false, verdict ] of [
     hooks.filterInspectionRequest(root, details);
     const headers = [ { name: 'Content-Type', value: type } ];
     if ( attachment ) { headers.push({ name: 'Content-Disposition', value: 'attachment' }); }
+    if ( status === 429 ) { headers.push({ name: 'Retry-After', value: '120' }); }
     const reply = hooks.filterInspectionHeaders(root, headers, [], status, undefined, details);
     assert.equal(reply.cancel === true, download, type);
     assert.equal(job.finished, download, type);
@@ -4216,12 +4224,17 @@ for ( const [ type, download, status = 200, attachment = false, verdict ] of [
         if ( verdict ) {
             assert.equal(results[0].domain_only, true);
             assert.deepEqual(state.scripts, []);
+        } else if ( status >= 400 ) {
+            const [ reason ] = results[0].reasons;
+            assert.equal(reason.kind, 'http_error');
+            assert.equal(reason.detail, String(status));
+            assert.equal(reason.retry_after, status === 429 ? '120' : undefined);
         } else {
             assert.equal(results[0].reasons[0].kind, 'download_response');
         }
     }
 }
-console.log('Passed: successful non-HTML responses finish without probes; errors and HTML attachments retain download handling');
+console.log('Passed: download cancellation retains HTTP errors and Retry-After without changing successful file handling');
 
 {
     const relay = 'https://search.brave.com/go/v1/token';
@@ -4837,6 +4850,135 @@ for ( const [ headers, status, evidence ] of [
     }, 'Response evidence clarifies the failure without changing its kind or deadline');
 }
 
+for ( const response of [ 'html', 'pdf', 'attachment', 'late' ] ) {
+    const { clock, handlers, hooks, job, results, request, state } = recoveryFixture();
+    job.captureDocument = true;
+    vm.runInNewContext(inspectionDeadlineCode, {
+        ...clock, job, inspectionTimeout: 80000, record: state.record, finish: hooks.finish,
+    });
+    if ( response === 'late' ) { await clock.advance(75000); }
+    const details = { requestId: 'verification' };
+    const root = { ...request('main_frame'), getIPAddress: () => '' };
+    hooks.filterInspectionRequest(root, details);
+    const cancelled = response === 'pdf' || response === 'attachment';
+    const headers = [
+        { name: 'CF-Mitigated', value: 'challenge' },
+        { name: 'Content-Type', value: response === 'pdf' ? 'application/pdf' : 'text/html' },
+    ];
+    if ( response === 'attachment' ) { headers.push({ name: 'Content-Disposition', value: 'attachment' }); }
+    assert.equal(hooks.filterInspectionHeaders(root, headers, [], 200, undefined, details).cancel === true,
+        cancelled, response);
+    const recovery = job.recovery;
+    assert.equal(recovery.reason.kind, 'challenge_page', response);
+    if ( cancelled ) {
+        hooks.inspectionRequestFinished({ ...details, tabId: 1, type: 'main_frame', error: 'NS_ERROR_ABORT' });
+    } else {
+        await clock.advance(1000);
+        handlers.committed({ tabId: 1, frameId: 0, url });
+        assert.equal(job.recovery, recovery, 'Committing marked content cannot restart recovery');
+        await hooks.completed(job, job.navigationId);
+        await hooks.candidateRecord(job, job.navigationId, url);
+    }
+    assert.deepEqual(state.scripts, [], 'Marked content must not be probed or captured');
+    const remaining = response === 'late' ? 4000 : cancelled ? 30000 : 29000;
+    await clock.advance(remaining - 1);
+    assert.equal(results.length, 0, 'Marked content waits only within the original deadlines');
+    await clock.advance(1);
+    assert.equal(results[0].verdict, 'unresolved');
+    assert.equal(results[0].reasons[0].kind, 'challenge_page');
+    assert.equal(results[0].reasons[0].challenge_provider, 'cloudflare');
+    assert.equal(results[0].document, undefined);
+}
+console.log('Passed: explicitly marked responses cannot pass or capture, including files and at the overall deadline');
+
+for ( const signal of [ 'header', 'title' ] ) {
+    const { hooks, handlers, job, results, request, state } = recoveryFixture();
+    const root = { ...request('main_frame'), getIPAddress: () => '' };
+    const resource = { ...request(), url: 'https://transit.example/resource' };
+    const evidence = (id, documentId = 'verification') => ({ requestId: id, frameId: 0, documentId });
+    const mark = { name: 'CF-Mitigated', value: 'challenge' };
+    const open = (id, headers, documentId) => {
+        const details = { requestId: id };
+        hooks.filterInspectionRequest(root, details);
+        hooks.filterInspectionHeaders(root, headers, [], 200, undefined, details);
+        if ( documentId ) { handlers.committed({ tabId: 1, frameId: 0, url, documentId }); }
+    };
+    open('first', signal === 'header' ? [ mark ] : [], signal === 'title' ? 'verification' : undefined);
+    if ( signal === 'title' ) {
+        state.settings.excludeCrossSiteTracking = false;
+        state.tracking = true;
+        assert.equal(hooks.filterInspectionRequest(resource, evidence('early-tracker')).cancel, true);
+        assert.equal(job.exclusionReasons[0].kind, 'cross_site_tracking');
+        state.settings.excludeCrossSiteTracking = true;
+        state.tab.title = 'Verify you are human';
+        await hooks.completed(job, job.navigationId);
+    }
+    const attribution = details => signal === 'header' ? { requestId: details.requestId } : details;
+    state.tracking = true;
+    assert.equal(hooks.filterInspectionRequest(resource, attribution(evidence('tracker'))).cancel, true);
+    state.tracking = false;
+    state.advertising = true;
+    assert.equal(hooks.filterInspectionRequest(resource, attribution(evidence('advertising'))).cancel, true);
+    assert.equal(await hooks.filterInspectionPopup(1, 10, 'https://transit.example/popup'), true);
+    assert.equal(hooks.filterInspectionRequest({ tabId: 10 }, {}).cancel, true, 'The popup remains blocked');
+    assert.equal(results.length, 0, 'Known verification traffic does not decide the article');
+    assert.equal(job.exclusionReasons?.length ?? 0, 0, 'Earlier transit tracking is not retained');
+    assert.equal(job.requestHosts.size, 0, 'Transit hosts are not part of the article sample');
+    state.advertising = false;
+    const headerRequest = attribution(evidence('header-match'));
+    hooks.filterInspectionRequest(resource, headerRequest);
+    state.advertising = true;
+    assert.equal(hooks.filterInspectionHeaders(resource, [], [], 200, undefined, headerRequest).cancel, true);
+    assert.equal(results.length, 0, 'A blocked verification response header also leaves the article undecided');
+    state.advertising = false;
+    const delayed = attribution(evidence('delayed'));
+    hooks.filterInspectionRequest(resource, delayed);
+    const frame = Promise.withResolvers();
+    state.frame = () => frame.promise;
+    const popup = hooks.filterInspectionPopup(1, 11, 'https://transit.example/popup', 3);
+    if ( signal === 'header' ) {
+        handlers.committed({ tabId: 1, frameId: 0, url, documentId: 'verification' });
+        open('article-root', [], 'article');
+    } else {
+        state.tab.title = 'Personal article';
+        await hooks.completed(job, job.navigationId);
+    }
+    state.advertising = true;
+    frame.resolve({ url });
+    assert.equal(await popup, true, 'A delayed verification popup is still closed');
+    assert.equal(hooks.filterInspectionRequest(resource, delayed, true).cancel, true);
+    assert.equal(hooks.filterInspectionHeaders(resource, [], [], 200, undefined, delayed).cancel, true);
+    assert.equal(results.length, 0, 'Delayed transit callbacks cannot decide the article');
+    assert.equal(job.requestHosts.has('transit.example'), false);
+    const article = { ...resource, url: 'https://article.example/advertising' };
+    assert.equal(hooks.filterInspectionRequest(article, evidence('article-ad',
+        signal === 'header' ? 'article' : 'verification')).cancel, true);
+    assert.equal(results[0].reasons[0].kind, 'advertising', 'Article requests retain normal filtering and attribution');
+}
+
+for ( const kind of [ 'request', 'headers', 'popup' ] ) {
+    const { hooks, results, request, state } = recoveryFixture();
+    const details = { requestId: 'verification' };
+    const root = { ...request('main_frame'), getIPAddress: () => '' };
+    hooks.filterInspectionRequest(root, details);
+    hooks.filterInspectionHeaders(root, [ { name: 'CF-Mitigated', value: 'challenge' } ],
+        [], 200, undefined, details);
+    const resource = { ...request(), url: 'https://resource.example/script' };
+    const sub = { requestId: 'resource' };
+    if ( kind === 'headers' ) { hooks.filterInspectionRequest(resource, sub); }
+    state.malware = true;
+    if ( kind === 'popup' ) {
+        assert.equal(await hooks.filterInspectionPopup(1, 10, resource.url), true);
+    } else {
+        const reply = kind === 'headers'
+            ? hooks.filterInspectionHeaders(resource, [], [], 200, undefined, sub)
+            : hooks.filterInspectionRequest(resource, sub);
+        assert.equal(reply.cancel, true);
+    }
+    assert.equal(results[0].reasons[0].kind, 'malware', 'Verification does not change malware precedence');
+}
+console.log('Passed: verification traffic is blocked without article attribution; stale traffic and malware keep their boundaries');
+
 {
     const { clock, hooks, job, results, fail } = recoveryFixture();
     fail({ type: 'main_frame' });
@@ -4890,9 +5032,9 @@ for ( const phase of [ 'readiness', 'commerce', 'candidate' ] ) {
 console.log('Passed: late readiness, commerce and candidate completions cannot bypass recovery');
 
 for ( const phase of [ 'commerce', 'capture' ] ) {
-    for ( const signal of [ 'title', 'url' ] ) {
-        const { clock, hooks, job, results, state } = recoveryFixture();
-        job.captureDocument = phase === 'capture';
+    for ( const signal of [ 'title', 'url', 'header' ] ) {
+        const { clock, hooks, job, results, request, state } = recoveryFixture();
+        job.captureDocument = phase === 'capture' || signal === 'header';
         const gate = Promise.withResolvers();
         const entered = Promise.withResolvers();
         const value = state[phase]();
@@ -4901,7 +5043,14 @@ for ( const phase of [ 'commerce', 'capture' ] ) {
         await entered.promise;
         assert.equal(job.recovery, undefined, 'There has been no earlier recovery event');
         if ( signal === 'title' ) { state.tab.title = 'Verify you are human'; }
-        else { state.tab.url = `${url}?challenge=1`; }
+        else if ( signal === 'url' ) { state.tab.url = `${url}?challenge=1`; }
+        else {
+            const requestId = job.rootRequestId = 'verification';
+            job.requests.add(requestId);
+            const root = { ...request('main_frame'), getIPAddress: () => '' };
+            hooks.filterInspectionHeaders(root, [ { name: 'CF-Mitigated', value: 'challenge' } ],
+                [], 200, undefined, { requestId });
+        }
         gate.resolve(await value);
         await pending;
         assert.equal(job.finished, false, `${phase}/${signal}: the final tab lookup must not pass a new challenge`);
@@ -4911,9 +5060,13 @@ for ( const phase of [ 'commerce', 'capture' ] ) {
         await clock.advance(30000);
         assert.equal(results[0].verdict, 'unresolved');
         assert.equal(results[0].reasons[0].kind, 'challenge_page');
+        assert.equal(results[0].document, undefined);
+        if ( signal === 'header' && phase === 'commerce' ) {
+            assert.ok(state.scripts.every(file => !file.endsWith('document-capture.js')));
+        }
     }
 }
-console.log('Passed: final candidate lookup detects title/URL challenges first appearing during commerce or capture');
+console.log('Passed: challenges first detected during commerce or capture cannot yield candidates');
 
 for ( const navigation of [ 'request', 'commit' ] ) {
     const { clock, hooks, handlers, job, results, request, fail } = recoveryFixture();

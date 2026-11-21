@@ -944,8 +944,9 @@ const callbackStart = controller.indexOf('.then(', lookupStart) + '.then('.lengt
 const callbackEnd = controller.indexOf(').catch(( ) => { })', callbackStart);
 assert(lookupStart !== -1 && callbackStart > lookupStart && callbackEnd > callbackStart);
 const sharedReplySource = controller.slice(callbackStart, callbackEnd);
-const sharedSelectionSource = controller.slice(controller.indexOf('    const sharedObservation ='),
-    controller.indexOf('    let adFailure;'));
+const sharedSelectionSource = controller.slice(controller.indexOf('function observedSingleDomain('),
+    controller.indexOf('async function candidateRecord(')) +
+    controller.slice(controller.indexOf('    const sharedObservation ='), controller.indexOf('    let adFailure;'));
 for ( const scenario of [ 'completed', 'local-excluded', 'pending-write', 'no-cache', 'finished', 'stale', 'disabled', 'write-during-lookup', 'write-after-read', 'clear-after-read', 'measured', 'measurement-needed' ] ) {
     const replyCache = createDecisionCache(new MemoryStorage(), { now: () => freshnessTime });
     const url = 'https://simultaneous.example/page';

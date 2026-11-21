@@ -392,6 +392,22 @@ function cachedRecord(item, observation) {
     };
 }
 
+function observedSingleDomain(job, url) {
+    if ( !job.requestHosts?.size ) { return; }
+    const hostname = new URL(url).hostname;
+    const domain = domainFromHostname(hostname) || hostname;
+    for ( const host of job.requestHosts ) {
+        if ( (domainFromHostname(host) || host) !== domain ) { return false; }
+    }
+    if ( job.requestHosts.has(hostname) ) { return true; }
+}
+
+function reusePreservesCharacteristics(job, url, observation) {
+    // Display overrides can reveal a positive finding, but cannot erase it.
+    return (job.shoppingSignals !== true || observation.shopping_signals === true) &&
+        (observation.single_domain === false || observedSingleDomain(job, url) !== false);
+}
+
 async function candidateRecord(job, navigationId, url) {
     if ( job.recovery?.reason !== undefined ) { return; }
     const recovery = job.recovery;
@@ -451,14 +467,8 @@ async function candidateRecord(job, navigationId, url) {
     }
     result.shopping_signals = job.shoppingSignals === true;
     result.url = result.final_url = withoutTextDirective(tab.url);
-    const hostname = new URL(tab.url).hostname;
-    const domain = domainFromHostname(hostname) || hostname;
-    const external = Array.from(job.requestHosts).some(host =>
-        (domainFromHostname(host) || host) !== domain
-    );
-    if ( external || job.requestHosts.has(hostname) ) {
-        result.single_domain = external === false;
-    }
+    const singleDomain = observedSingleDomain(job, tab.url);
+    if ( singleDomain !== undefined ) { result.single_domain = singleDomain; }
     if ( documentError !== undefined ) { result.document_error = documentError; }
     if ( document === undefined ) { return result; }
     document.indexing_directives.complete =
@@ -582,21 +592,48 @@ function clearRecovery(job) {
 function resumeAfterChallenge(job) {
     clearTimeout(job.recovery.timer);
     job.recovery = { deadline: job.recovery.deadline };
+    job.verificationDocument = false;
+    // Late DNS, header and popup callbacks still belong to verification.
+    job.routeId = (job.routeId || 0) + 1;
+    job.requests.clear();
+    job.requestAliases?.clear();
+    job.requestHosts.add(new URL(job.destinationURL).hostname);
     job.contentReadyAt = undefined;
     resetScroll(job);
 }
 
-function recoverBeforeFailure(job, reason) {
-    if ( job.finished ) { return; }
+function failureDetails(job, reason) {
     if ( job.rootHeaders?.['cf-mitigated'] === 'challenge' ) {
         reason = { ...reason, challenge_provider: 'cloudflare' };
     }
-    if ( reason.kind === 'http_error' && reason.detail === '429' && job.rootHeaders?.['retry-after'] ) {
+    if ( reason.kind === 'http_error' && job.rootHeaders?.['retry-after'] ) {
         reason = { ...reason, retry_after: job.rootHeaders['retry-after'] };
     }
+    return reason;
+}
+
+function recoverBeforeFailure(job, reason) {
+    if ( job.finished ) { return; }
+    const markedChallenge = job.rootHeaders?.['cf-mitigated'] === 'challenge';
+    if ( reason.kind === 'challenge_page' ) {
+        if ( !job.verificationDocument ) {
+            job.verificationDocument = true;
+            job.requestHosts.clear();
+            job.shoppingSignals = undefined;
+            job.shoppingEvidence = undefined;
+            job.exclusionReasons = job.exclusionReasons?.filter(item =>
+                item.request_type === undefined ||
+                (item.kind !== 'advertising' && item.kind !== 'cross_site_tracking'));
+        }
+        if ( markedChallenge && job.statusCode >= 400 ) {
+            reason = { kind: 'http_error', detail: String(job.statusCode) };
+        }
+    }
+    reason = failureDetails(job, reason);
     if ( job.recovery?.reason !== undefined ) {
         // Keep actual failure evidence; a challenge or relay handoff can be provisional.
-        if ( job.recovery.reason.kind === 'challenge_page' ||
+        if ( (job.recovery.reason.kind === 'challenge_page' &&
+                (!markedChallenge || reason.kind === 'http_error')) ||
             (job.braveLinkCheck && job.recovery.reason.kind === 'navigation_failed' &&
                 !job.recovery.reason.detail && reason.kind === 'http_error') ) {
             job.recovery.reason = reason;
@@ -614,6 +651,7 @@ function recoverBeforeFailure(job, reason) {
             if ( job.finished || job.recovery !== recovery || recovery.reason === undefined ) { return; }
             if ( recovery.reason?.kind === 'challenge_page' && tab?.status === 'complete' &&
                 Number(job.statusCode) < 400 &&
+                job.rootHeaders?.['cf-mitigated'] !== 'challenge' &&
                 challengeTitle.test(tab.title || '') === false &&
                 challengeURL.test(tab.url) === false ) {
                 resumeAfterChallenge(job);
@@ -625,9 +663,12 @@ function recoverBeforeFailure(job, reason) {
     }, Math.max(0, recovery.deadline - Date.now()));
 }
 
-function finish(job, result) {
+function finish(job, result, sharedReuse = false) {
     if ( job.finished ) { return; }
-    if ( result.verdict === 'candidate' && job.recovery?.reason !== undefined ) { return; }
+    const failure = job.recovery?.reason;
+    if ( result.verdict === 'candidate' && failure !== undefined &&
+        !(sharedReuse && result.cached === true &&
+            (failure.kind === 'http_error' || failure.kind === 'challenge_page' || job.verificationDocument)) ) { return; }
     job.finished = true;
     rememberMalware(result);
     job.kept = result.verdict === 'unresolved' && job.cancelled !== true &&
@@ -638,7 +679,7 @@ function finish(job, result) {
             const reason = result.reasons?.[0] || { kind: 'unresolved' };
             const savedReason = { kind: reason.kind };
             if ( reason.kind === 'http_error' && /^\d{3}$/.test(reason.detail) ) { savedReason.detail = reason.detail; }
-            if ( reason.kind === 'http_error' && reason.detail === '429' && reason.retry_after ) {
+            if ( savedReason.detail && reason.retry_after ) {
                 savedReason.retry_after = reason.retry_after;
             }
             if ( reason.challenge_provider === 'cloudflare' ) { savedReason.challenge_provider = 'cloudflare'; }
@@ -855,6 +896,10 @@ async function completed(job, navigationId) {
     const url = withoutTextDirective(tab.url);
     // A tab snapshot can see a new fragment before its navigation notification.
     if ( job.observedURL !== undefined && url !== job.observedURL && finishPersonalHide(job, url) ) { return; }
+    if ( job.rootHeaders?.['cf-mitigated'] === 'challenge' ) {
+        recoverBeforeFailure(job, { kind: 'challenge_page' });
+        return;
+    }
     if ( challengeTitle.test(tab.title || '') || challengeURL.test(url) ) {
         recoverBeforeFailure(job, { kind: 'challenge_page' });
         scheduleCompletion(job);
@@ -890,8 +935,7 @@ async function completed(job, navigationId) {
         return;
     }
     if ( job.recovery?.reason !== undefined ) { return; }
-    if ( job.destinationCacheNavigationId === navigationId &&
-        job.rootHeaders?.['cf-mitigated'] !== 'challenge' ) {
+    if ( job.destinationCacheNavigationId === navigationId ) {
         job.destinationCacheNavigationId = undefined;
         await finishSavedDestination(job, tab.url);
         if ( job.finished || job.navigationId !== navigationId || job.recovery !== recovery ) { return; }
@@ -1504,19 +1548,22 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         if ( staleBatchReason() !== undefined ) { return; }
         for ( const job of batchJobs ) {
             if ( job.finished || job.exclusionReasons?.length ) { continue; }
-            const destination = job.observedURL || job.destinationURL || job.url;
-            if ( normalizeShareableURL(destination) !== normalizeShareableURL(job.url) ) { continue; }
-            const hit = byURL.get(normalizeShareableURL(job.url));
+            const address = normalizeShareableURL(job.url);
+            if ( address === undefined ||
+                normalizeShareableURL(job.observedURL || job.destinationURL || job.url) !== address ) { continue; }
+            const hit = byURL.get(address);
             if ( hit === undefined ) { continue; }
             const observation = await sharedObservation(job.url, hit);
-            if ( observation === undefined || job.finished || job.exclusionReasons?.length ||
+            const destination = job.observedURL || job.destinationURL || job.url;
+            if ( observation === undefined || staleBatchReason() !== undefined || job.finished ||
+                job.exclusionReasons?.length ||
                 sessionMalwareDecision(job.url) !== undefined ||
-                normalizeShareableURL(job.observedURL || job.destinationURL || job.url) !==
-                    normalizeShareableURL(job.url) ) { continue; }
+                normalizeShareableURL(destination) !== address ||
+                !reusePreservesCharacteristics(job, destination, observation) ) { continue; }
             finish(job, {
                 ...record(job, observation.verdict, observation.reasons || []),
                 ...observation,
-            });
+            }, true);
         }
     }).catch(( ) => { }).finally(() => {
         for ( const job of batchJobs ) {
@@ -1758,12 +1805,13 @@ export async function filterInspectionPopup(sourceTabId, tabId, url, sourceFrame
     inspectionPopups.add(tabId);
     if ( job === undefined || job.finished || !url ) { return true; }
     const navigationId = job.navigationId;
+    const routeId = job.routeId;
     let openerURL = job.observedURL || job.destinationURL || job.url;
     const tabOrigin = new URL(openerURL).origin;
     if ( sourceFrameId !== 0 ) {
         const frame = await browser.webNavigation.getFrame({ tabId: sourceTabId, frameId: sourceFrameId })
             .catch(() => undefined);
-        if ( job.finished || job.navigationId !== navigationId ) { return true; }
+        if ( job.finished || job.navigationId !== navigationId || job.routeId !== routeId ) { return true; }
         // A missing opening frame cannot be replaced by the top frame's origin.
         if ( frame === undefined ) { return true; }
         openerURL = frame.url;
@@ -1771,6 +1819,7 @@ export async function filterInspectionPopup(sourceTabId, tabId, url, sourceFrame
     const origin = new URL(openerURL).origin;
     const details = { url, type: 'popup', method: 'GET', ipaddress: '',
         originURL: origin, tabOriginURL: tabOrigin };
+    const attribute = !job.braveLinkCheck && !job.verificationDocument;
     try {
         // The target is a new document; advertising uses native popup semantics.
         const malware = job.exclusionReasons?.length || /^https?:/.test(url) === false ? { result: 0 }
@@ -1780,6 +1829,7 @@ export async function filterInspectionPopup(sourceTabId, tabId, url, sourceFrame
             finish(job, exclusionRecord(job, [ malwareReason(url, malware, 'popup') ]));
             return true;
         }
+        if ( !attribute ) { return true; } // All inspection popups are already blocked.
         const tracking = job.trackingFailure === undefined ? matchTrackingRequest(details) : undefined;
         const match = policyCommand({ what: 'matchRequest', details });
         if ( tracking?.result === 1 ) {
@@ -1934,15 +1984,16 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
     }
     if ( replay === false ) { details.quereeRoute = job.routeId || 0; }
     const belongs = requestFromDestination(job, fctxt, details);
-    // Block requests on Brave's confirmation page, but don't judge the result by them.
     const current = belongs && !job.braveLinkCheck;
+    // Block transit-page requests without taking ad or tracker evidence from them.
+    const attribute = current && !job.verificationDocument;
     if ( replay && belongs && details.aliasURL !== undefined ) {
         (job.requestAliases ??= new Map()).set(requestId, details.url);
     }
     if ( replay === false && belongs ) {
         job.requests.add(requestId);
     }
-    if ( replay === false && current ) {
+    if ( replay === false && attribute ) {
         try {
             job.requestHosts.add(new URL(fctxt.url).hostname);
         } catch {
@@ -1985,7 +2036,7 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
             details: request,
         });
     } catch (reason) {
-        if ( current === false ) { return { cancel: true }; }
+        if ( attribute === false ) { return { cancel: true }; }
         finish(job, record(job, 'unresolved', [ {
             kind: 'policy_engine_error',
             detail: reason instanceof Error ? reason.message : String(reason),
@@ -1993,7 +2044,7 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
         return { cancel: true };
     }
     if ( tracking?.result === 1 ) {
-        if ( current ) {
+        if ( attribute ) {
             const url = replay ? details.url : fctxt.url;
             const reasons = [ trackingReason(fctxt, tracking, url) ];
             if ( match?.result === 1 ) { reasons.push(advertisingReason(fctxt, match, url)); }
@@ -2002,7 +2053,7 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
         return { cancel: true };
     }
     if ( match?.result === 1 ) {
-        if ( current === false ) { return { cancel: true }; }
+        if ( attribute === false ) { return { cancel: true }; }
         return cancelAdvertisingRequest(job, fctxt, match, replay ? details.url : fctxt.url);
     }
     if ( details.aliasURL === undefined && match?.redirectURL !== undefined ) {
@@ -2074,14 +2125,18 @@ export function filterInspectionHeaders(
                 ? `${job.rootHeaders[name]}, ${value}`
                 : value;
         }
+        if ( job.rootHeaders['cf-mitigated'] === 'challenge' ) {
+            recoverBeforeFailure(job, { kind: 'challenge_page' });
+        }
     }
+    const attribute = current && !job.verificationDocument;
     const contentType = responseHeaders.find(header =>
         header.name.toLowerCase() === 'content-type'
     )?.value?.split(';', 1)[0].trim().toLowerCase();
     if ( fctxt.isRootDocument() && statusCode >= 200 && statusCode < 300 && statusCode !== 204 && statusCode !== 205 &&
         /^[^\s/;,]+\/[^\s/;,]+$/.test(contentType || '') &&
         contentType !== 'text/html' && contentType !== 'application/xhtml+xml' ) {
-        if ( current ) {
+        if ( attribute ) {
             const url = job.observedURL || fctxt.url;
             job.shoppingSignals = listedSourceDomainReasons(fctxt.url, shoppingDomainLists).length !== 0;
             const result = { ...record(job, job.exclusionReasons?.length ? 'exclude' : 'uninspected'),
@@ -2099,7 +2154,7 @@ export function filterInspectionHeaders(
             requestHeaders,
         });
     } catch (reason) {
-        if ( current === false ) { return { cancel: true }; }
+        if ( attribute === false ) { return { cancel: true }; }
         finish(job, record(job, 'unresolved', [ {
             kind: 'policy_engine_error',
             detail: reason instanceof Error ? reason.message : String(reason),
@@ -2107,12 +2162,21 @@ export function filterInspectionHeaders(
         return { cancel: true };
     }
     if ( match?.result === 1 ) {
-        if ( current === false ) { return { cancel: true }; }
+        if ( attribute === false ) { return { cancel: true }; }
         return cancelAdvertisingRequest(job, fctxt, match, request.url);
     }
     if ( downloadable ) {
-        if ( current && fctxt.isRootDocument() ) {
-            finish(job, record(job, 'unresolved', [ { kind: 'download_response' } ]));
+        if ( belongs && fctxt.isRootDocument() ) {
+            if ( statusCode >= 400 ) {
+                const reason = { kind: 'http_error', detail: String(statusCode) };
+                if ( current ) {
+                    finish(job, record(job, 'unresolved', [ failureDetails(job, reason) ]));
+                } else {
+                    recoverBeforeFailure(job, reason);
+                }
+            } else if ( attribute ) {
+                finish(job, record(job, 'unresolved', [ { kind: 'download_response' } ]));
+            }
         }
         return { cancel: true };
     }
@@ -2124,6 +2188,7 @@ function resetDestination(job, url) {
     clearRecovery(job);
     job.destinationURL = url.split('#', 1)[0];
     job.braveLinkCheck = braveRelayURL.test(url);
+    job.verificationDocument = false;
     if ( job.observedURL?.split('#', 1)[0] !== job.destinationURL ) {
         job.observedURL = undefined;
     }
@@ -2194,7 +2259,8 @@ async function finishSavedDestination(job, url) {
         settings(), await cacheFingerprintPromise);
     if ( decision?.cached !== true || job.finished || job.navigationId !== navigationId ||
         job.recovery !== recovery || job.statusCode >= 400 ||
-        job.rootHeaders?.['cf-mitigated'] === 'challenge' || job.exclusionReasons?.length ) { return; }
+        job.rootHeaders?.['cf-mitigated'] === 'challenge' || job.exclusionReasons?.length ||
+        !reusePreservesCharacteristics(job, url, decision) ) { return; }
     finish(job, decision);
 }
 
@@ -2505,7 +2571,8 @@ browser.webNavigation.onCommitted.addListener(details => {
     if ( requested === false ) {
         // Knowing the restored URL does not supply a response status or headers.
         resetDestination(job, details.url);
-    } else if ( !job.braveLinkCheck || job.recovery?.reason?.kind !== 'http_error' ) {
+    } else if ( job.rootHeaders?.['cf-mitigated'] !== 'challenge' &&
+        (!job.braveLinkCheck || job.recovery?.reason?.kind !== 'http_error') ) {
         clearRecovery(job);
     }
     job.observedURL = withoutTextDirective(details.url);
