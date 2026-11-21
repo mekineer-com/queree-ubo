@@ -2108,15 +2108,15 @@ export function filterInspectionHeaders(
         }
         return { cancel: true };
     }
-    const downloadable = (statusCode < 300 || statusCode >= 400) &&
-        responseHeaders.some(header => {
-            const name = header.name.toLowerCase();
+    const attachment = responseHeaders.some(header => header.name.toLowerCase() === 'content-disposition' &&
+        /^\s*attachment\s*(?:;|$)/i.test(header.value));
+    // Even stale roots must not reach Firefox's external/download handler.
+    const downloadable = (statusCode < 300 || statusCode >= 400) && (attachment ||
+        (fctxt.isRootDocument() && responseHeaders.some(header => {
+            if ( header.name.toLowerCase() !== 'content-type' ) { return false; }
             const value = String(header.value || '').split(';', 1)[0].trim().toLowerCase();
-            if ( name === 'content-disposition' && value === 'attachment' ) { return true; }
-            // Even stale roots must not reach Firefox's external/download handler.
-            return name === 'content-type' && fctxt.isRootDocument() && value !== '' &&
-                /^(?:(?:text|image|audio|video)\/|application\/(?:[^/]+\+(?:json|xml)|json|xml|pdf|ogg|(?:x-)?javascript)$)/.test(value) === false;
-        });
+            return value !== '' && /^(?:(?:text|image|audio|video)\/|application\/(?:[^/]+\+(?:json|xml)|json|xml|pdf|ogg|(?:x-)?javascript)$)/.test(value) === false;
+        })));
     if ( belongs && fctxt.isRootDocument() ) {
         job.statusCode = statusCode;
         job.localConnection = (!proxyInfo || proxyInfo.type === 'direct') && fctxt.getIPAddress().toLowerCase().split(/\s+/).some(address =>
@@ -2148,8 +2148,8 @@ export function filterInspectionHeaders(
         header.name.toLowerCase() === 'content-type'
     )?.value?.split(';', 1)[0].trim().toLowerCase();
     if ( fctxt.isRootDocument() && statusCode >= 200 && statusCode < 300 && statusCode !== 204 && statusCode !== 205 &&
-        /^[^\s/;,]+\/[^\s/;,]+$/.test(contentType || '') &&
-        contentType !== 'text/html' && contentType !== 'application/xhtml+xml' ) {
+        (attachment || (/^[^\s/;,]+\/[^\s/;,]+$/.test(contentType || '') &&
+            contentType !== 'text/html' && contentType !== 'application/xhtml+xml')) ) {
         if ( attribute ) {
             const url = job.observedURL || fctxt.url;
             job.shoppingSignals = listedSourceDomainReasons(fctxt.url, shoppingDomainLists).length !== 0;
