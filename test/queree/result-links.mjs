@@ -681,6 +681,10 @@ const rawURLs=[
  'https://www.google.com/search?q=other',
  'https://sites.google.com/view/personal-page',
  'https://example.org/direct',
+ 'https://google.com.pe/url?q=https%3A%2F%2Fexample.net%2Fprimary&url=https%3A%2F%2Fexample.net%2Fsecondary',
+ 'https://www.google.com.pe/goto?q=CAESopaque',
+ 'https://google.example/url?q=birding',
+ 'https://www.google.com.example/goto?url=birding',
 ];
 const headings=rawURLs.map(href=>{
     const container={querySelector:()=>({textContent:'Search description'}),querySelectorAll:()=>[{}]};
@@ -698,8 +702,12 @@ vm.createContext(context);
 const results=vm.runInContext('(function(){'+collectCode+';return collect()})()',context);
 assert.deepEqual(Array.from(results,x=>x.url),[
  rawURLs[0], 'https://example.net/page',rawURLs[3],rawURLs[4],
+ 'https://example.net/primary', ...rawURLs.slice(6),
 ]);
 assert.equal(results[1].anchor.href,'https://example.net/page');
+assert.deepEqual(Array.from(results.slice(4), item => item.anchor.href), [
+    'https://example.net/primary', ...rawURLs.slice(6),
+], 'Decode supported Google relay hosts, but do not rewrite ordinary external addresses');
 assert.equal(results[1].result_title,'Search title');
 assert.equal(results[1].result_description,'Search description');
 console.log('Passed: only links inside Google result containers are collected');
@@ -873,10 +881,8 @@ assert.deepEqual(
     ),
     [ '[href="https://different.example/find?q=lamp"]' ]
 );
-for ( const [ host, path, param ] of [
-    [ 'www.google.com', '/goto', 'q=token' ],
-    [ 'www.bing.com', '/ck/a', 'u=a1TARGET' ],
-] ) {
+{
+    const [ host, path, param ] = [ 'www.bing.com', '/ck/a', 'u=a1TARGET' ];
     const origin = `https://${host}`;
     const raw = `${path}?p=volatile&${param}&x=1`;
     const selectors = linkSelectors(host, origin + raw, raw);
@@ -891,13 +897,30 @@ for ( const [ host, path, param ] of [
         ];
     }));
 }
-assert.deepEqual(
-    linkSelectors(
-        'www.google.com', 'https://www.google.com/url?q=&source=web'
-    ),
-    []
-);
-console.log('Passed: redirect selectors are scoped, terminated and non-empty');
+for ( const raw of [ '/ck/a?p=missing-target', '/ck/a?u=&p=empty-target' ] ) {
+    const href = 'https://www.bing.com' + raw;
+    assert.deepEqual(linkSelectors('www.bing.com', href, raw), [ raw, href ].map(value => `[href="${value}"]`));
+}
+{
+    const host = 'www.google.com';
+    const googleSelectors = raw => linkSelectors(host, `https://${host}${raw}`, raw);
+    for ( const prefix of [ '/goto?q=first', '/goto?source=web&q=first' ] ) {
+        const selectors = googleSelectors(prefix + '&url=shared&tracking=old');
+        assert.deepEqual(selectors, [ prefix, `https://${host}${prefix}` ].flatMap(base => [
+            `[href="${base}"]`, `[href^="${base}&"]:not([href*="#"])`,
+        ]));
+        assert.deepEqual(googleSelectors(prefix + '&url=shared&tracking=new'), selectors,
+            'Changes after the primary q preserve hiding');
+        for ( const other of [ '/goto?q=second&url=shared', '/goto?q=second&q=first&url=shared' ] ) {
+            assert.ok(googleSelectors(other).every(selector => !selectors.includes(selector)),
+                'A secondary url or a later q must not hide a different result');
+        }
+    }
+    for ( const raw of [ '/goto?url=opaque', '/goto?q=&url=opaque', '/goto?q=first&url=shared#section' ] ) {
+        assert.deepEqual(googleSelectors(raw), [ raw, `https://${host}${raw}` ].map(value => `[href="${value}"]`));
+    }
+}
+console.log('Passed: relay selectors preserve safe tracking changes and fall back to exact links without a primary parameter');
 assert.doesNotMatch(source, /quereeLastResults|setInterval/);
 assert.match(source, /function scheduleScan\(\)/);
 assert.doesNotMatch(source, /container\.hidden|const excluded = new Set/);

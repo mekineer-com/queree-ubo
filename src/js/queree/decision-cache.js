@@ -88,7 +88,7 @@ export function withoutTextDirective(rawURL) {
 }
 
 export function isSearchRelay(url) {
-    return (/(^|\.)google\./.test(url.hostname) && /^\/(?:goto|url)$/.test(url.pathname)) ||
+    return (/^(?:www\.)?google\.com(?:\.pe)?\.?$/.test(url.hostname) && /^\/(?:goto|url)$/.test(url.pathname)) ||
         (url.hostname === 'www.bing.com' && url.pathname === '/ck/a') ||
         braveRelayURL.test(url.origin + url.pathname);
 }

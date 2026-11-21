@@ -81,6 +81,10 @@ for ( const original_url of [ 'https://search.brave.com/go/v1#token',
     assert.equal(personalDisplayRecord({ url: original_url, original_url,
         final_url: 'https://example.org/file.pdf#chapter' }, categories).personal_category.name, 'Destination');
 }
+const relayLookalike = 'https://google.example/url?q=birds';
+const lookalikeRules = normalize(category('Hidden site', [ 'google.example/*' ], false));
+assert.equal(matchPersonalCategory(relayLookalike, lookalikeRules).enabled, false);
+assert.equal(personalDisplayRecord({ url: relayLookalike }, lookalikeRules).personal_category.enabled, false);
 assert.deepEqual(personalDisplayRecord({ ...observation, original_url: observation.url,
     final_url: 'https://other.test/secret', reasons: [ localHide ] }, groups).personal_category,
 { name: 'Hidden', enabled: false }, 'A destination Hide overrides the original Show');

@@ -68,10 +68,15 @@ for ( const [ tracked, clean ] of [
 ] ) {
     assert.equal(canonicalPageURL(tracked), canonicalPageURL(clean));
 }
-assert.equal(
-    canonicalPageURL('https://www.google.com/goto?url=opaque'),
-    undefined
-);
+for ( const host of [ 'google.com', 'www.google.com', 'google.com.pe', 'www.google.com.pe.' ] ) {
+    for ( const path of [ 'url', 'goto' ] ) {
+        const url = `https://${host}/${path}?url=opaque`;
+        assert.equal(canonicalPageURL(url), undefined, url);
+    }
+}
+for ( const url of [ 'https://google.example/url?q=birds', 'https://www.google.com.example/goto?url=birds' ] ) {
+    assert.equal(canonicalPageURL(url), url, 'Unrelated addresses remain eligible for a saved decision');
+}
 assert.equal(
     canonicalPageURL('https://www.bing.com/ck/a?u=opaque'),
     undefined
@@ -1114,6 +1119,7 @@ for ( const scenario of [ 'candidate', 'exclude', 'finished', 'stale', 'disabled
         },
         dispatchPaused: false, dispatch: () => { dispatches += 1; },
         completed: 0, allItems: [ searchB ], sourceTabId: 1, batchId: 'queued-race', allowContribution: true,
+        mobileTabs: { android: false },
         enqueueObservations: async decisions => { uploads.push(...decisions); },
         browser: { tabs: { sendMessage: async (_tabId, message) => { progress.push(message); } } },
     };

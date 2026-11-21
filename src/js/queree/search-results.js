@@ -168,7 +168,7 @@
                 offsetParameter: 'first',
                 searchParameters: [ 'q', 'filters', 'qft', 'scope', 'cc', 'setlang', 'mkt', 'adlt' ],
                 descriptionSelector: news ? '.snippet' : '.b_caption p',
-                stableLinkParameters: [ 'u' ],
+                stableLinkParameter: 'u',
                 isRedirectURL: url =>
                     url.hostname === 'www.bing.com' && url.pathname === '/ck/a',
                 resultAnchor: heading => news ? heading : heading.querySelector('a[href]'),
@@ -218,6 +218,9 @@
             };
         }
         if ( /(^|\.)google\./.test(hostname) ) {
+            const isRedirectURL = url =>
+                /^(?:www\.)?google\.com(?:\.pe)?\.?$/.test(url.hostname) &&
+                /^\/(?:goto|url)$/.test(url.pathname);
             return {
                 name: 'Google',
                 headingSelector: 'h3, [role="heading"]',
@@ -229,10 +232,8 @@
                 searchParameters: [ 'q', 'tbs', 'tbm', 'udm', 'safe', 'filter', 'nfpr', 'lr', 'cr', 'gl', 'hl',
                     'as_q', 'as_epq', 'as_oq', 'as_eq', 'as_sitesearch', 'as_occt', 'as_filetype', 'as_rights' ],
                 descriptionSelector: '[data-sncf], .VwiC3b, .UqSP2b',
-                stableLinkParameters: [ 'q', 'url' ],
-                isRedirectURL: url =>
-                    /(^|\.)google\./.test(url.hostname) &&
-                    /^\/(?:goto|url)$/.test(url.pathname),
+                stableLinkParameter: 'q',
+                isRedirectURL,
                 resultAnchor: heading => heading.closest('a[href]'),
                 titlePath: linkSelector => `${linkSelector} :is(h3, [role="heading"])`,
                 exclusionSelectors(titlePaths) {
@@ -242,11 +243,7 @@
                     );
                 },
                 resultURL(url) {
-                    if ( /(^|\.)google\./.test(url.hostname) === false ) { return url; }
-                    if ( /^\/(?:goto|url)$/.test(url.pathname) === false ) {
-                        if ( url.hostname !== hostname ) { return url; }
-                        return;
-                    }
+                    if ( isRedirectURL(url) === false ) { return url.hostname !== hostname ? url : undefined; }
                     const target = url.searchParams.get('q') ||
                         url.searchParams.get('url');
                     if ( target === null ) { return; }
@@ -294,6 +291,7 @@
     function hrefAttributeSelectors(anchor) {
         const selectors = new Set();
         const hrefs = new Set([ anchor.getAttribute('href'), anchor.href ]);
+        const name = adapter.stableLinkParameter;
         let redirect;
         try {
             const url = new URL(anchor.href);
@@ -304,26 +302,30 @@
             if ( typeof href !== 'string' || href === '' ) { continue; }
             const queryStart = href.indexOf('?');
             const endpoint = href.slice(0, queryStart);
-            // Only broaden hrefs whose literal prefix identifies the redirect endpoint.
-            // Unusual relative spellings and fragments still match their exact href.
-            if ( redirect === undefined || queryStart === -1 || href.includes('#') ||
-                [ redirect.pathname, `//${redirect.host}${redirect.pathname}`,
-                    redirect.origin + redirect.pathname ].includes(endpoint) === false ) {
+            // Only broaden unfragmented hrefs whose prefix identifies the redirect endpoint.
+            const match = name !== undefined && redirect !== undefined && queryStart !== -1 &&
+                !href.includes('#') && [ redirect.pathname, `//${redirect.host}${redirect.pathname}`,
+                    redirect.origin + redirect.pathname ].includes(endpoint)
+                ? href.slice(queryStart).match(new RegExp(`(?:^\\?|&)${name}=([^&]*)`))
+                : null;
+            if ( !match?.[1] ) {
                 selectors.add(`[href=${CSS.escape(href)}]`);
+                continue;
+            }
+            if ( name === 'q' ) {
+                // Keep everything through q: a loose match could select a later, ignored q.
+                const prefix = href.slice(0, queryStart + match.index + match[0].length);
+                selectors.add(`[href=${CSS.escape(prefix)}]`);
+                selectors.add(`[href^=${CSS.escape(prefix + '&')}]:not([href*="#"])`);
                 continue;
             }
             const start = endpoint + '?';
             const scope = `[href^=${CSS.escape(start)}]:not([href*="#"])`;
-            const query = href.slice(queryStart);
-            for ( const name of adapter.stableLinkParameters ) {
-                const match = query.match(new RegExp(`(?:^\\?|&)${name}=([^&]*)`));
-                if ( match === null || match[1] === '' ) { continue; }
-                const parameter = `${name}=${match[1]}`;
-                selectors.add(`[href=${CSS.escape(start + parameter)}]`);
-                selectors.add(`[href^=${CSS.escape(start + parameter + '&')}]:not([href*="#"])`);
-                selectors.add(`${scope}[href*=${CSS.escape('&' + parameter + '&')}]`);
-                selectors.add(`${scope}[href$=${CSS.escape('&' + parameter)}]`);
-            }
+            const parameter = `${name}=${match[1]}`;
+            selectors.add(`[href=${CSS.escape(start + parameter)}]`);
+            selectors.add(`[href^=${CSS.escape(start + parameter + '&')}]:not([href*="#"])`);
+            selectors.add(`${scope}[href*=${CSS.escape('&' + parameter + '&')}]`);
+            selectors.add(`${scope}[href$=${CSS.escape('&' + parameter)}]`);
         }
         return Array.from(selectors);
     }
