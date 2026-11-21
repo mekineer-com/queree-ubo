@@ -6287,6 +6287,7 @@ console.log('Passed: profile deadlines, drain-before-release and native root red
     assert.equal(registration.run_at, 'document_idle');
     assert.deepEqual(registration.include_globs, [
         '*://www.google.*/*', '*://www.bing.com/*', '*://www.ecosia.org/search*', '*://duckduckgo.com/*',
+        '*://search.brave.com/search*', '*://kagi.com/search*',
         '*://yandex.*/*', '*://www.mojeek.com/*', '*://quer.ee/*',
     ]);
     function searchLinksPage(url) {
@@ -6319,6 +6320,8 @@ console.log('Passed: profile deadlines, drain-before-release and native root red
         [ 'Bing', 'https://www.bing.com/search', 'q' ],
         [ 'Ecosia', 'https://www.ecosia.org/search', 'q' ],
         [ 'DuckGo', 'https://duckduckgo.com/', 'q' ],
+        [ 'Brave', 'https://search.brave.com/search', 'q' ],
+        [ 'Kagi', 'https://kagi.com/search', 'q' ],
         [ 'Yandex', 'https://yandex.ru/search/', 'text' ],
         [ 'Mojeek', 'https://www.mojeek.com/search', 'q' ],
         [ 'Quer.ee', 'https://quer.ee/', 'q' ],
@@ -6330,9 +6333,8 @@ console.log('Passed: profile deadlines, drain-before-release and native root red
         const f = searchLinksPage(url.href);
         const box = f.body.children[0];
         const links = box.querySelectorAll('a');
-        assert.equal(links.length, 6, current);
-        assert.equal(links.some(link => link.textContent === current), false);
-        assert.equal(links.some(link => link.textContent === 'DuckDuckGo'), false);
+        assert.deepEqual(links.map(link => link.textContent),
+            [ 'Google', 'Bing', 'Brave', 'Kagi', 'Yandex', 'Mojeek', 'Quer.ee' ].filter(name => name !== current));
         assert.equal(box.style.position, 'fixed');
         assert.equal(box.style.top, '2px');
         assert.equal(box.style.right, '10px');
@@ -6340,6 +6342,8 @@ console.log('Passed: profile deadlines, drain-before-release and native root red
         assert.equal(box.style.pointerEvents, 'none');
         for ( const link of links ) {
             const target = new URL(link.href);
+            if ( link.textContent === 'Brave' ) { assert.equal(target.origin + target.pathname, 'https://search.brave.com/search'); }
+            if ( link.textContent === 'Kagi' ) { assert.equal(target.origin + target.pathname, 'https://kagi.com/search'); }
             const params = link.textContent === 'Quer.ee'
                 ? new URLSearchParams(target.hash.slice(1)) : target.searchParams;
             assert.equal(params.get(link.textContent === 'Yandex' ? 'text' : 'q'), query);
@@ -6368,5 +6372,5 @@ console.log('Passed: profile deadlines, drain-before-release and native root red
     }
     const empty = searchLinksPage('https://duckduckgo.com/');
     assert.ok(empty.body.querySelectorAll('a').every(link => new URL(link.href).search === ''));
-    console.log('Passed: floating search links preserve queries, native link actions, transparent placement and reinjection across seven engines');
+    console.log('Passed: floating search links preserve queries, native link actions, transparent placement and reinjection');
 }

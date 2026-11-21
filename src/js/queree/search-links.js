@@ -15,8 +15,8 @@
     const engines = {
         Google: { url: 'https://www.google.com/search', param: 'q' },
         Bing: { url: 'https://www.bing.com/search', param: 'q' },
-        Ecosia: { url: 'https://www.ecosia.org/search', param: 'q' },
-        DuckGo: { url: 'https://duckduckgo.com/', param: 'q' },
+        Brave: { url: 'https://search.brave.com/search', param: 'q' },
+        Kagi: { url: 'https://kagi.com/search', param: 'q' },
         Yandex: { url: 'https://yandex.com/search/', param: 'text' },
         Mojeek: { url: 'https://www.mojeek.com/search', param: 'q' },
         'Quer.ee': { url: 'https://quer.ee/', param: 'q' },
@@ -28,6 +28,8 @@
         if ( host === 'www.bing.com' ) { return 'Bing'; }
         if ( host === 'www.ecosia.org' && location.pathname === '/search' ) { return 'Ecosia'; }
         if ( host === 'duckduckgo.com' ) { return 'DuckGo'; }
+        if ( host === 'search.brave.com' && location.pathname === '/search' ) { return 'Brave'; }
+        if ( host === 'kagi.com' && location.pathname === '/search' ) { return 'Kagi'; }
         if ( /^yandex\.(?:com|ru|by|kz|uz|com\.tr)$/.test(host) ) { return 'Yandex'; }
         if ( host === 'www.mojeek.com' ) { return 'Mojeek'; }
         if ( host === 'quer.ee' && location.pathname === '/' ) { return 'Quer.ee'; }
@@ -73,7 +75,7 @@
         const source = new URL(location.href);
         const params = current === 'Quer.ee'
             ? new URLSearchParams(source.hash.slice(1)) : source.searchParams;
-        const query = params.get(engines[current].param) || '';
+        const query = params.get(engines[current]?.param ?? 'q') || '';
         for ( const [ name, link ] of links ) {
             const destination = new URL(engines[name].url);
             if ( query !== '' ) {

@@ -110,6 +110,8 @@
         "*://www.bing.com/*",
         "*://www.ecosia.org/search*",
         "*://duckduckgo.com/*",
+        "*://search.brave.com/search*",
+        "*://kagi.com/search*",
         "*://yandex.*/*",
         "*://www.mojeek.com/*",
         "*://quer.ee/*"
