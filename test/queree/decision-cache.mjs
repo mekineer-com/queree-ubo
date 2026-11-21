@@ -735,15 +735,48 @@ console.log('Passed: policy 24 exclusions round-trip optional flags, reject old 
     const complete = await createDecisionCache(storage, { now: () => freshnessTime }).getObservation(url, fingerprint);
     assert.equal(complete.checks_complete, true);
     assert.equal(needsCharacteristicChecks(complete, { excludeCrossSiteTracking: false }), false);
-    await restored.put([ { url, ...partial } ], fingerprint);
-    assert.equal((await restored.getObservation(url, fingerprint)).checks_complete, true,
-        'An equal-time partial observation cannot erase completed checks');
+    await restored.put([ { url, verdict: 'exclude', observed_at: stamp,
+        reasons: [ { kind: 'advertising' } ] } ], fingerprint);
+    const merged = await restored.getObservation(url, fingerprint);
+    assert.deepEqual(merged, { ...complete,
+        reasons: [ { kind: 'cross_site_tracking' }, { kind: 'advertising' } ],
+    }, 'An equal-time partial observation cannot erase completed checks or known measurements');
     const [ key ] = storage.data.keys();
     storage.data.set(key, [ ...storage.data.get(key).slice(0, 6), false ]);
     assert.equal(await createDecisionCache(storage, { now: () => freshnessTime }).getObservation(url, fingerprint), undefined,
         'The optional completion slot accepts only true');
 }
 console.log('Passed: six-field exclusions survive and only fully checked rows gain a trailing completion marker');
+
+for ( const [ reasons, verdict, days ] of [
+    [ [], 'uninspected', 90 ],
+    [ [ { kind: 'affiliate_publisher', request_url: 'https://file.example/private' } ], 'exclude', 180 ],
+    [ [ { kind: 'source_category', category: 'commercial_corporate' } ], 'uninspected', 90 ],
+] ) {
+    const storage = new MemoryStorage();
+    const original = 'https://redirect.example/export';
+    const destination = 'https://file.example/report.pdf#page=2';
+    const stamp = new Date(freshnessTime).toISOString();
+    let now = freshnessTime;
+    const cache = createDecisionCache(storage, { now: () => now });
+    await cache.put([ { url: original, final_url: destination, domain_only: true,
+        verdict: reasons.length ? 'exclude' : 'uninspected', reasons, observed_at: stamp,
+        document: { body: 'Must not persist' }, shopping_signals: true, single_domain: true,
+    } ], fingerprint);
+    const restored = createDecisionCache(storage, { now: () => now });
+    assert.equal(await restored.getObservation(original, fingerprint), undefined, 'Do not cache the redirect source');
+    assert.equal(await restored.getObservation(destination.split('#')[0], fingerprint), undefined,
+        'A file hit follows the same address normalization as other saved decisions');
+    assert.deepEqual(await restored.getObservation(destination, fingerprint), {
+        verdict, domain_only: true, observed_at: stamp,
+        ...(verdict === 'exclude' ? { reasons: [ { kind: 'affiliate_publisher' } ] } : {}),
+    });
+    assert.equal(JSON.stringify([...storage.data]).includes('file.example'), false);
+    assert.equal(JSON.stringify([...storage.data]).includes('Must not persist'), false);
+    now = (day + days) * 864e5;
+    assert.equal(await restored.getObservation(destination, fingerprint), undefined, 'Normal cache expiry');
+}
+console.log('Passed: local file facts survive reload and expire without storing documents, overrides or redirect sources');
 
 for ( const verdict of [ 'candidate', 'exclude' ] ) {
     for ( const kinds of [ [ 'malware' ], [ 'advertising', 'malware' ],

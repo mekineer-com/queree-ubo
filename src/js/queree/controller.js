@@ -1509,6 +1509,8 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             cached = await decisionCache.getObservation(url, cacheFingerprint);
             if ( staleBatchReason() !== undefined ) { return; }
         } while ( generation !== decisionCache.writeGeneration );
+        // File facts are reused by savedDecision with current domain controls, not shared checks.
+        if ( cached?.domain_only === true ) { return; }
         // Work completed during this batch wins even if the server clock is ahead.
         const local = cached !== undefined && (hit === undefined ||
             Date.parse(cached.observed_at) >= batchStartedAt ||
@@ -1647,10 +1649,11 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         delete visible.document;
         delete visible.document_error;
         delete visible.contribution_epoch;
+        const file = visible.domain_only === true;
         // Genuine exclusions are evidence even when a clean check was impossible.
-        const reusable = staleReason === undefined && personalHide === false && visible.domain_only !== true &&
+        const reusable = staleReason === undefined && personalHide === false &&
             ((visible.verdict === 'candidate' && visible.inspection_error === undefined) ||
-                visible.verdict === 'exclude') &&
+                visible.verdict === 'exclude' || (file && visible.verdict === 'uninspected')) &&
             (prepared[index].item !== undefined || prepared[index].cacheDecision === true) &&
             visible.reasons?.some(reason => reason.kind === 'malware') !== true;
         // Loaded rules stay fixed for the batch. Publish each checked completion
@@ -1659,7 +1662,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             decisionCache.put([ visible ], cacheFingerprint).catch(( ) => { });
         }
         // Malware is a text-free index withdrawal, never a reusable saved check.
-        if ( allowContribution && (reusable || malware) && result.cached !== true ) {
+        if ( allowContribution && file === false && (reusable || malware) && result.cached !== true ) {
             enqueueObservations([ result ]).catch(( ) => { });
         }
         return report(visible);
@@ -1687,10 +1690,10 @@ async function savedDecision(item, currentSettings, cacheFingerprint) {
     if ( item.sourceReasons?.length ) { return; }
     let malware = sessionMalwareDecision(item.url);
     if ( malware !== undefined ) { return cachedRecord(item, malware); }
-    const observation = await decisionCache.getObservation(item.url, cacheFingerprint);
+    let observation = await decisionCache.getObservation(item.url, cacheFingerprint);
     malware = sessionMalwareDecision(item.url);
     if ( malware !== undefined ) { return cachedRecord(item, malware); }
-    if ( (observation?.verdict === 'exclude' ||
+    if ( (observation?.domain_only === true || observation?.verdict === 'exclude' ||
         (observation?.verdict === 'candidate' && typeof observation.shopping_signals === 'boolean')) &&
         needsCharacteristicChecks({ ...observation, personal_category: personal }, currentSettings) === false ) {
         if ( personal === undefined ) {
@@ -1701,6 +1704,10 @@ async function savedDecision(item, currentSettings, cacheFingerprint) {
             }
             malware = sessionMalwareDecision(item.url);
             if ( malware !== undefined ) { return cachedRecord(item, malware); }
+            if ( observation.domain_only === true ) {
+                observation = { ...observation,
+                    shopping_signals: listedSourceDomainReasons(item.url, shoppingDomainLists).length !== 0 };
+            }
             const source = sourceDecision(item.url, currentSettings.sourceControls);
             if ( source?.verdict !== undefined ) {
                 return cachedRecord(item, {

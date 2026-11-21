@@ -20,7 +20,7 @@ const cacheKeyPrefix = 'quereeDecision/1/';
 const currentKeyPattern = /^quereeDecision\/1\/([0-9a-f]{64})\/([0-9a-f]{64})$/;
 const allKeyPattern = /^quereeDecision\//;
 const millisecondsPerDay = 24 * 60 * 60 * 1000;
-const lifetimeDays = {
+export const lifetimeDays = {
     candidate: 90,
     exclude: 180,
 };
@@ -30,7 +30,7 @@ export const sharedReasonKinds = new Set([
 ]);
 
 export function needsCharacteristicChecks(decision, settings) {
-    if ( decision?.personal_category !== undefined ||
+    if ( decision?.domain_only === true || decision?.personal_category !== undefined ||
         (decision?.verdict !== 'candidate' && decision?.verdict !== 'exclude') ) { return false; }
     const advertising = settings.excludeAdvertisingSignals !== false;
     const tracking = settings.excludeCrossSiteTracking !== false;
@@ -132,15 +132,19 @@ export function canonicalPageURL(rawURL) {
         : `${base.href}?${kept.join('&')}${url.hash}`;
 }
 
+function validReasonCodes(codes) {
+    return Array.isArray(codes) && codes.length <= sharedReasonKinds.size &&
+        new Set(codes).size === codes.length &&
+        Array.from(codes).every(code => cachedReason(code) !== undefined);
+}
+
 function liveEntry(value, now) {
     return Array.isArray(value) &&
         ((value[0] === 'p' && value.length === 5 &&
             [ value[3], value[4] ].every(item => item === null || typeof item === 'boolean')) ||
+            (value[0] === 'f' && value.length === 4 && validReasonCodes(value[3])) ||
             (value[0] === 'x' && (value.length === 6 || (value.length === 7 && value[6] === true)) &&
-                Array.isArray(value[3]) &&
-                value[3].length <= sharedReasonKinds.size &&
-                new Set(value[3]).size === value[3].length &&
-                Array.from(value[3]).every(code => cachedReason(code) !== undefined) &&
+                validReasonCodes(value[3]) &&
                 value.slice(4).every(item => item === null || typeof item === 'boolean'))) &&
         Number.isInteger(value[1]) &&
         value[1] > Math.floor(now / millisecondsPerDay) &&
@@ -276,6 +280,15 @@ class DecisionCache {
                     await this.storage.remove(key);
                     return;
                 }
+                if ( value[0] === 'f' ) {
+                    const reasons = value[3].map(cachedReason);
+                    return {
+                        verdict: reasons.length === 0 ? 'uninspected' : 'exclude',
+                        domain_only: true,
+                        observed_at: new Date(value[2]).toISOString(),
+                        ...(reasons.length !== 0 ? { reasons } : {}),
+                    };
+                }
                 return {
                     verdict: value[0] === 'p' ? 'candidate' : 'exclude',
                     observed_at: new Date(value[2]).toISOString(),
@@ -302,27 +315,31 @@ class DecisionCache {
             const additions = {};
             for ( const decision of decisions ) {
                 if ( decision.reasons?.some(reason => reason.kind === 'malware') ) { continue; }
+                const file = decision.domain_only === true;
+                if ( file && decision.verdict !== 'uninspected' && decision.verdict !== 'exclude' ) { continue; }
                 // Category checkboxes choose a view; they are not page observations.
-                if ( decision.reasons?.length && decision.reasons.every(reason =>
+                if ( file === false && decision.reasons?.length && decision.reasons.every(reason =>
                     reason.kind === 'source_category'
                 ) ) { continue; }
-                const lifetime = lifetimeDays[decision.verdict];
+                const codes = decision.verdict === 'exclude' ? reasonCodes(decision.reasons) : [];
+                const outcome = file ? (codes.length === 0 ? 'candidate' : 'exclude') : decision.verdict;
+                const lifetime = lifetimeDays[outcome];
                 if ( lifetime === undefined ) { continue; }
-                const key = await decisionKey(decision.url, policyFingerprint);
+                const key = await decisionKey(file ? decision.final_url || decision.url : decision.url, policyFingerprint);
                 if ( key === undefined ) { continue; }
                 const parsed = Date.parse(decision.observed_at);
                 const observed = Math.min(Number.isFinite(parsed) ? parsed : writtenAt, writtenAt, this.now());
                 const value = [
-                    decision.verdict === 'candidate' ? 'p' : 'x',
+                    file ? 'f' : decision.verdict === 'candidate' ? 'p' : 'x',
                     Math.min(day, Math.floor(observed / millisecondsPerDay)) + lifetime,
                     observed,
                 ];
-                if ( decision.verdict === 'exclude' ) {
-                    value.push(reasonCodes(decision.reasons));
+                if ( file || decision.verdict === 'exclude' ) { value.push(codes); }
+                if ( file === false ) {
+                    value.push(...[ 'single_domain', 'shopping_signals' ]
+                        .map(field => typeof decision[field] === 'boolean' ? decision[field] : null));
+                    if ( decision.verdict === 'exclude' && decision.checks_complete === true ) { value.push(true); }
                 }
-                value.push(...[ 'single_domain', 'shopping_signals' ]
-                    .map(field => typeof decision[field] === 'boolean' ? decision[field] : null));
-                if ( decision.verdict === 'exclude' && decision.checks_complete === true ) { value.push(true); }
                 if ( value[1] <= day ) { continue; }
                 const stored = entries.get(key);
                 const previous = liveEntry(stored, this.now()) ? stored : undefined;
@@ -331,6 +348,8 @@ class DecisionCache {
                     value[0] === 'x' && previous[0] === 'x' ) {
                     value[3] = Array.from(new Set([ ...previous[3], ...value[3] ]));
                     // Equal-time partial reports cannot erase completed checks.
+                    value[4] ??= previous[4];
+                    value[5] ??= previous[5];
                     if ( previous[6] === true && value.length === 6 ) { value.push(true); }
                 }
                 entries.set(key, value);
