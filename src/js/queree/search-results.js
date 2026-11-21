@@ -1176,7 +1176,7 @@
                 sourceHref,
                 heading,
                 result_title: Array.from(resultTitle(heading)).slice(0, 512).join(''),
-                result_description: Array.from(container?.querySelector(adapter.descriptionSelector)?.textContent?.trim() || '').slice(0, 1024).join(''),
+                result_description: Array.from(container.querySelector(adapter.descriptionSelector)?.textContent?.trim() || '').slice(0, 1024).join(''),
                 sourceReasons: adapter.sourceReasons(url),
             });
         }
@@ -1389,12 +1389,13 @@
         }
         const previous = recorded.get(item.url);
         recorded.set(item.url, decision);
-        return (previous?.verdict === 'exclude' && decision.verdict !== 'exclude') ||
-            (previous?.verdict !== 'exclude' && (
-                (requireSingleDomain && previous !== undefined && (decision.verdict === 'exclude' ||
+        if ( previous === undefined ) { return false; }
+        return (previous.verdict === 'exclude' && decision.verdict !== 'exclude') ||
+            (previous.verdict !== 'exclude' && (
+                (requireSingleDomain && (decision.verdict === 'exclude' ||
                     previous.single_domain !== decision.single_domain || previous.domain_only !== decision.domain_only)) ||
                 (excludeShoppingSignals &&
-                    (previous?.shopping_signals === true) !== (decision.shopping_signals === true))
+                    (previous.shopping_signals === true) !== (decision.shopping_signals === true))
             ));
     }
 

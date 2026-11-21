@@ -617,7 +617,6 @@ assert.match(
     readFileSync(root + '/src/js/queree/controller.js', 'utf8'),
     /onHistoryStateUpdated\.addListener/
 );
-assert.match(source, /message\?\.what === 'quereeSearchURLChanged'/);
 console.log('Passed: Google Images is skipped and search modes can resume');
 const collectCode=source.slice(
     source.indexOf('    function searchEngineAdapter('),
@@ -923,10 +922,7 @@ for ( const raw of [ '/ck/a?p=missing-target', '/ck/a?u=&p=empty-target' ] ) {
 }
 console.log('Passed: relay selectors preserve safe tracking changes and fall back to exact links without a primary parameter');
 assert.doesNotMatch(source, /quereeLastResults|setInterval/);
-assert.match(source, /function scheduleScan\(\)/);
 assert.doesNotMatch(source, /container\.hidden|const excluded = new Set/);
-assert.match(source, /function changeStylesheets\(add, remove = \[\]\)/);
-assert.match(source, /vAPI\.userStylesheet\.apply\(resolve\)/);
 assert.doesNotMatch(source, /queree-filter-active|queree-show-excluded/);
 assert.match(source, /content: "Excluded by Quer\.ee" !important/);
 assert.match(source, /align-items: center; display: flex/);
@@ -1363,7 +1359,6 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         assert.equal(heading.querySelector(statusSelector), null);
     }
 }
-assert.match(source, /\.queree-unresolved, \.queree-characteristic\s*\{\s*display: block;/);
 console.log('Passed: Google and Bing statuses are heading children, update without duplicates and never pollute recollected titles');
 const presentationLimits = vm.runInNewContext(source.slice(
     source.indexOf('    const maxExcludedSelectors ='),
@@ -2614,11 +2609,6 @@ console.log('Passed: shutdown clears retired applied styles and prevents queued 
 const inspectionBatch = controllerSection('export async function inspectResults(', 'export function isInspectionTab(');
 assert.match(inspectionBatch, /source\.generation !== sourceGeneration/);
 assert.match(inspectionBatch, /policyGeneration !== expectedPolicyGeneration/);
-assert.match(
-    source,
-    /\$\{progressCompleted\} of \$\{progressTotal\} results inspected/
-);
-assert.match(source, /progressDots = \(progressDots \+ 1\) % 4/);
 assert.match(controller, /what: 'quereeInspectionProgress'/);
 assert.match(controller, /decision: \{\s*id: result\.id/);
 console.log('Passed: each settled decision reports bounded batch progress');

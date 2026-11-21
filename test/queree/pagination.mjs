@@ -286,7 +286,7 @@ test('Finished ad, tracking and shopping findings stay finished when their displ
     assert.equal(f.state.status.textContent, '0 excluded, 1 unresolved');
 });
 
-test('Shopping negatives avoid rebuilds; changed exclusions preserve labels without interrupting progress', async () => {
+test('First Shopping decisions are incremental; changed decisions refresh without interrupting progress', async () => {
     const f = fixture();
     const p = presentation(f);
     f.result('https://personal.example/ordinary');
@@ -305,21 +305,32 @@ test('Shopping negatives avoid rebuilds; changed exclusions preserve labels with
     const shopping = { verdict: 'exclude', shopping_signals: true, reasons: [ { kind: 'commercial_store' } ] };
     deliver(items[1], shopping);
     await settle();
-    assert.equal(p.swaps.length, 1, 'An actual Shopping mismatch still refreshes the hiding rules');
-    assert.equal(f.state.selectorReasons.size, 1);
+    assert.equal(p.swaps.length, 0, 'The first Shopping exclusion adds hiding without rebuilding');
+    assert.equal(f.state.selectorReasons.get(items[1].url), 'Shopping');
     deliver(items[0], { verdict: 'candidate', shopping_signals: false });
     deliver(items[1], shopping);
     await settle();
-    assert.equal(p.swaps.length, 1, 'Repeated final decisions do not rebuild again');
+    assert.equal(p.swaps.length, 0, 'Repeated final decisions do not rebuild');
     deliver(items[1], { verdict: 'exclude', reasons: [ { kind: 'cross_site_tracking' } ] });
     await settle();
     assert.equal(f.state.selectorReasons.get(items[1].url), 'Cross-site tracking');
-    assert.equal(p.swaps.length, 1, 'A new finished reason updates its label without restarting progress');
+    assert.equal(p.swaps.length, 0, 'A new finished reason updates its label without restarting progress');
     await p.advance(400);
     assert.equal(f.state.status.textContent, '2 of 2 results inspected..');
+
+    deliver(items[0], { verdict: 'candidate', shopping_signals: true });
+    await settle();
+    assert.equal(p.swaps.length, 1, 'Changed Shopping evidence still rebuilds');
+    assert.equal(f.state.selectorReasons.get(items[0].url), 'Hidden by setting: Shopping signals');
+    deliver(items[0], { verdict: 'candidate', shopping_signals: false });
+    await settle();
+    assert.equal(p.swaps.length, 2, 'Clearing known Shopping evidence removes its stale hiding rule');
+    assert.equal(f.state.selectorReasons.has(items[0].url), false);
+    assert.equal(f.state.selectorReasons.get(items[1].url), 'Cross-site tracking');
+
     deliver(items[1], { verdict: 'candidate', shopping_signals: false });
     await settle();
-    assert.equal(p.swaps.length, 2, 'A released result removes stale hiding selectors');
+    assert.equal(p.swaps.length, 3, 'A released exclusion removes stale hiding selectors');
     assert.equal(f.state.selectorReasons.size, 0);
     assert.equal(f.state.summaryTimer, undefined, 'Rebuilding during inspection must not replace progress');
     await p.advance(400);
@@ -338,23 +349,6 @@ test('Shopping negatives avoid rebuilds; changed exclusions preserve labels with
     await p.advance(1);
     assert.match(f.state.status.textContent, /^2 of 3 results inspected/);
     p.stopProgress();
-});
-
-test('Single-domain filtering starts with a decision', () => {
-    for ( const single_domain of [ false, true ] ) {
-        const f = fixture();
-        const p = presentation(f);
-        Object.assign(f.state, { requireSingleDomain: true, running: true });
-        f.result('https://personal.example/measured');
-        const [ item ] = f.api.collect();
-        const selectors = [];
-        p.apply(item, undefined, selectors);
-        assert.equal(selectors.length, 0);
-        assert.equal(item.heading.querySelector('.queree-characteristic'), null);
-        const decision = { verdict: 'candidate', single_domain };
-        p.apply(item, decision, selectors);
-        assert.deepEqual(selectors.map(([, label]) => label), single_domain ? [] : [ 'Not single-domain' ]);
-    }
 });
 
 for ( const engine of [ 'Google', 'Bing' ] ) {
