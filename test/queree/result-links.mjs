@@ -768,22 +768,31 @@ const emptyStatusCode=source.slice(
     source.indexOf('    function emptySourceStatus('),
     source.indexOf('    function scheduleEmptyResult(')
 );
-const sourceStatus=(title,text,pathname='/search',noResults=/no results found for/i,engine)=>vm.runInNewContext(
+const sourceStatus=(title,text,pathname='/search',noResults=/no results found for/i,engine,bravePage)=>vm.runInNewContext(
     emptyStatusCode+';emptySourceStatus()',
     {
         document:{
             title,
             body:{textContent:text},
-            querySelector:()=>null,
+            querySelector:selector=>selector === '#mixed-main' ? bravePage :
+                selector === '.search-snippet-title' && bravePage?.hasTitles ? {} : null,
             querySelectorAll:()=>[],
         },
-        adapter:{name:engine,noResults:value=>noResults.test(value)},
+        adapter:{name:engine,noResults:value=>noResults.test(value),resultRoot:'#mixed-main',headingSelector:'.search-snippet-title'},
         location:{pathname},
     }
 );
 assert.equal(sourceStatus('Google','No results found for this query'),'no_results');
 assert.equal(sourceStatus('Google','Our systems detected unusual traffic','/sorry/index'),'challenge');
 assert.equal(sourceStatus('Google','Unexpected page'),'unrecognized_markup');
+for ( const [hasTitles, innerText, expected] of [
+    [true, 'Example result', 'unreadable_links'],
+    [false, '', 'unrecognized_markup'],
+    [false, 'No results found', 'no_results'],
+] ) {
+    assert.equal(sourceStatus('Brave', 'script: No results found', '/search', /no results found/i,
+        'Brave', { hasTitles, innerText }), expected);
+}
 assert.equal(sourceStatus(
     'Bing', 'There are no results for this query', '/search',
     /there are no results for/i

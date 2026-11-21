@@ -1397,7 +1397,6 @@
     }
 
     function emptySourceStatus() {
-        const text = `${document.title}\n${document.body?.textContent || ''}`;
         if (
             (adapter.name === 'Ecosia' && /^(?:Ecosia Firewall|Just a moment\.\.\.)$/.test(document.title)) ||
             /\/(?:sorry|turing\/captcha)(?:\/|$)/.test(location.pathname) ||
@@ -1407,6 +1406,12 @@
         ) {
             return 'challenge';
         }
+        if ( adapter.name === 'Brave' && document.querySelector(adapter.headingSelector) !== null ) {
+            return 'unreadable_links';
+        }
+        // Brave embeds its empty-state wording in a script even on pages full of results.
+        const text = adapter.name === 'Brave' ? document.querySelector(adapter.resultRoot)?.innerText || ''
+            : `${document.title}\n${document.body?.textContent || ''}`;
         if ( adapter.noResults(text) ) {
             return 'no_results';
         }
@@ -1446,7 +1451,8 @@
             ensurePanel();
             status.textContent = sourceStatus === 'no_results'
                 ? `No ${adapter.name} results`
-                : `${adapter.name} results could not be read`;
+                : sourceStatus === 'unreadable_links' ? 'Quer.ee could not read the Brave result links'
+                    : `${adapter.name} results could not be read`;
         }, Math.min(delay, Math.max(sourceSettleDelay, remaining)));
     }
 
