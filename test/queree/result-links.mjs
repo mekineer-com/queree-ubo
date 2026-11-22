@@ -1078,6 +1078,9 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
     assert.equal(label.title, '');
     for ( const [ reason, text, detail = '' ] of [
         [ { kind: 'challenge_page' }, 'Site verification did not finish' ],
+        [ { kind: 'challenge_page', challenge_provider: 'aws' }, 'AWS verification did not finish' ],
+        [ { kind: 'http_error', detail: '405', challenge_provider: 'aws' },
+            'AWS verification did not finish', '405' ],
         [ { kind: 'http_error', detail: '403', challenge_provider: 'cloudflare' },
             'Cloudflare verification did not finish', '403' ],
         [ { kind: 'http_error', detail: '429', retry_after: '60' },
@@ -3813,6 +3816,7 @@ console.log('Passed: native section IDs preserve scrolling/observation, refresh 
 for ( const restoredURL of [ url, 'https://reddit.com/restored' ] ) {
     const { clock, handlers, hooks, job, results, state } = recoveryFixture();
     job.rootHeaders = { server: 'old-document' };
+    job.challengeProvider = 'aws';
     job.xRobotsTags = [ 'noindex' ];
     job.shoppingSignals = true;
     job.shoppingEvidence = { software: true, product_offer: true, purchase: true };
@@ -3830,6 +3834,7 @@ for ( const restoredURL of [ url, 'https://reddit.com/restored' ] ) {
     assert.equal(job.committedNavigationId, job.navigationId);
     assert.equal(job.statusCode, undefined, 'A request-less commit must not fabricate a response');
     assert.deepEqual(Object.keys(job.rootHeaders), []);
+    assert.equal(Boolean(job.challengeProvider), false, 'A new destination cannot inherit AWS verification');
     assert.equal(job.xRobotsTags.length, 0);
     assert.equal(job.shoppingSignals, undefined);
     assert.equal(job.shoppingEvidence, undefined, 'A new document cannot inherit a previous store observation');
@@ -4791,6 +4796,7 @@ for ( const [ headers, status, evidence ] of [
 ] ) {
     const { clock, job, results, fail } = recoveryFixture();
     job.rootHeaders = headers;
+    job.challengeProvider = evidence.challenge_provider;
     fail({ statusCode: status });
     await clock.advance(30000);
     assert.deepEqual(JSON.parse(JSON.stringify(results[0].reasons[0])), {
@@ -4798,7 +4804,12 @@ for ( const [ headers, status, evidence ] of [
     }, 'Response evidence clarifies the failure without changing its kind or deadline');
 }
 
-for ( const response of [ 'html', 'pdf', 'attachment', 'late' ] ) {
+for ( const [ response, status, marker, provider ] of [
+    ...[ 'html', 'pdf', 'attachment', 'late' ].map(response =>
+        [ response, 200, { name: 'CF-Mitigated', value: 'challenge' }, 'cloudflare' ]),
+    [ 'AWS challenge', 202, { name: 'X-Amzn-Waf-Action', value: 'challenge' }, 'aws' ],
+    [ 'AWS captcha', 405, { name: 'X-Amzn-Waf-Action', value: 'captcha' }, 'aws' ],
+] ) {
     const { clock, handlers, hooks, job, results, request, state } = recoveryFixture();
     job.captureDocument = true;
     vm.runInNewContext(inspectionDeadlineCode, {
@@ -4810,14 +4821,15 @@ for ( const response of [ 'html', 'pdf', 'attachment', 'late' ] ) {
     hooks.filterInspectionRequest(root, details);
     const cancelled = response === 'pdf' || response === 'attachment';
     const headers = [
-        { name: 'CF-Mitigated', value: 'challenge' },
+        marker,
         { name: 'Content-Type', value: response === 'pdf' ? 'application/pdf' : 'text/html' },
     ];
     if ( response === 'attachment' ) { headers.push({ name: 'Content-Disposition', value: 'attachment' }); }
-    assert.equal(hooks.filterInspectionHeaders(root, headers, [], 200, undefined, details).cancel === true,
+    assert.equal(hooks.filterInspectionHeaders(root, headers, [], status, undefined, details).cancel === true,
         cancelled, response);
     const recovery = job.recovery;
-    assert.equal(recovery.reason.kind, 'challenge_page', response);
+    const reasonKind = status === 405 ? 'http_error' : 'challenge_page';
+    assert.equal(recovery?.reason.kind, reasonKind, response);
     if ( cancelled ) {
         hooks.inspectionRequestFinished({ ...details, tabId: 1, type: 'main_frame', error: 'NS_ERROR_ABORT' });
     } else {
@@ -4833,11 +4845,23 @@ for ( const response of [ 'html', 'pdf', 'attachment', 'late' ] ) {
     assert.equal(results.length, 0, 'Marked content waits only within the original deadlines');
     await clock.advance(1);
     assert.equal(results[0].verdict, 'unresolved');
-    assert.equal(results[0].reasons[0].kind, 'challenge_page');
-    assert.equal(results[0].reasons[0].challenge_provider, 'cloudflare');
+    assert.equal(results[0].reasons[0].kind, reasonKind, response);
+    assert.equal(results[0].reasons[0].challenge_provider, provider, response);
+    if ( status === 405 ) { assert.equal(results[0].reasons[0].detail, '405', response); }
     assert.equal(results[0].document, undefined);
 }
 console.log('Passed: explicitly marked responses cannot pass or capture, including files and at the overall deadline');
+
+for ( const [ type, value ] of [ [ 'sub_frame', 'challenge' ], [ 'main_frame', 'unknown' ] ] ) {
+    const { hooks, job, request } = recoveryFixture();
+    const context = { ...request(type), getIPAddress: () => '' };
+    const details = { requestId: 'ignored-marker' };
+    hooks.filterInspectionRequest(context, details);
+    hooks.filterInspectionHeaders(context, [ { name: 'X-Amzn-Waf-Action', value } ],
+        [], 202, undefined, details);
+    assert.equal(job.recovery, undefined, `${type}/${value}: must not start verification recovery`);
+    assert.equal(Boolean(job.challengeProvider), false, `${type}/${value}: must not set a provider`);
+}
 
 for ( const signal of [ 'header', 'title' ] ) {
     const { hooks, handlers, job, results, request, state } = recoveryFixture();

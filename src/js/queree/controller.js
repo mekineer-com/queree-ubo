@@ -594,8 +594,8 @@ function resumeAfterChallenge(job) {
 }
 
 function failureDetails(job, reason) {
-    if ( job.rootHeaders?.['cf-mitigated'] === 'challenge' ) {
-        reason = { ...reason, challenge_provider: 'cloudflare' };
+    if ( job.challengeProvider !== undefined ) {
+        reason = { ...reason, challenge_provider: job.challengeProvider };
     }
     if ( reason.kind === 'http_error' && job.rootHeaders?.['retry-after'] ) {
         reason = { ...reason, retry_after: job.rootHeaders['retry-after'] };
@@ -605,7 +605,7 @@ function failureDetails(job, reason) {
 
 function recoverBeforeFailure(job, reason) {
     if ( job.finished ) { return; }
-    const markedChallenge = job.rootHeaders?.['cf-mitigated'] === 'challenge';
+    const markedChallenge = job.challengeProvider !== undefined;
     if ( reason.kind === 'challenge_page' ) {
         if ( !job.verificationDocument ) {
             job.verificationDocument = true;
@@ -642,7 +642,7 @@ function recoverBeforeFailure(job, reason) {
             if ( job.finished || job.recovery !== recovery || recovery.reason === undefined ) { return; }
             if ( recovery.reason?.kind === 'challenge_page' && tab?.status === 'complete' &&
                 Number(job.statusCode) < 400 &&
-                job.rootHeaders?.['cf-mitigated'] !== 'challenge' &&
+                job.challengeProvider === undefined &&
                 challengeTitle.test(tab.title || '') === false ) {
                 resumeAfterChallenge(job);
                 scheduleCompletion(job, 0);
@@ -673,7 +673,7 @@ function finish(job, result, sharedReuse = false) {
             if ( savedReason.detail && reason.retry_after ) {
                 savedReason.retry_after = reason.retry_after;
             }
-            if ( reason.challenge_provider === 'cloudflare' ) { savedReason.challenge_provider = 'cloudflare'; }
+            if ( reason.challenge_provider ) { savedReason.challenge_provider = reason.challenge_provider; }
             retainedTabs.add({ tabId: job.tabId, sourceTabId: job.sourceTabId,
                 sourcePageURL: job.sourcePageURL, url: job.url, reason: savedReason },
             () => job.kept === true && inspectionTabs.get(job.tabId) === job);
@@ -887,7 +887,7 @@ async function completed(job, navigationId) {
     const url = withoutTextDirective(tab.url);
     // A tab snapshot can see a new fragment before its navigation notification.
     if ( job.observedURL !== undefined && url !== job.observedURL && finishPersonalHide(job, url) ) { return; }
-    if ( job.rootHeaders?.['cf-mitigated'] === 'challenge' ) {
+    if ( job.challengeProvider !== undefined ) {
         recoverBeforeFailure(job, { kind: 'challenge_page' });
         return;
     }
@@ -2143,7 +2143,10 @@ export function filterInspectionHeaders(
                 ? `${job.rootHeaders[name]}, ${value}`
                 : value;
         }
-        if ( job.rootHeaders['cf-mitigated'] === 'challenge' ) {
+        const wafAction = job.rootHeaders['x-amzn-waf-action'];
+        job.challengeProvider = job.rootHeaders['cf-mitigated'] === 'challenge' ? 'cloudflare'
+            : wafAction === 'challenge' || wafAction === 'captcha' ? 'aws' : undefined;
+        if ( job.challengeProvider !== undefined ) {
             recoverBeforeFailure(job, { kind: 'challenge_page' });
         }
     }
@@ -2207,6 +2210,7 @@ function resetDestination(job, url) {
     job.destinationURL = url.split('#', 1)[0];
     job.braveLinkCheck = braveRelayURL.test(url);
     job.verificationDocument = false;
+    job.challengeProvider = undefined;
     if ( job.observedURL?.split('#', 1)[0] !== job.destinationURL ) {
         job.observedURL = undefined;
     }
@@ -2277,7 +2281,7 @@ async function finishSavedDestination(job, url) {
         settings(), await cacheFingerprintPromise);
     if ( decision?.cached !== true || job.finished || job.navigationId !== navigationId ||
         job.recovery !== recovery || job.statusCode >= 400 ||
-        job.rootHeaders?.['cf-mitigated'] === 'challenge' || job.exclusionReasons?.length ||
+        job.challengeProvider !== undefined || job.exclusionReasons?.length ||
         !reusePreservesCharacteristics(job, url, decision) ) { return; }
     finish(job, decision);
 }
@@ -2593,7 +2597,7 @@ browser.webNavigation.onCommitted.addListener(details => {
     if ( requested === false ) {
         // Knowing the restored URL does not supply a response status or headers.
         resetDestination(job, details.url);
-    } else if ( job.rootHeaders?.['cf-mitigated'] !== 'challenge' &&
+    } else if ( job.challengeProvider === undefined &&
         (!job.braveLinkCheck || job.recovery?.reason?.kind !== 'http_error') ) {
         clearRecovery(job);
     }

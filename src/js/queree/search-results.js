@@ -1280,6 +1280,9 @@
         if ( reason?.challenge_provider === 'cloudflare' ) {
             return 'Cloudflare verification did not finish';
         }
+        if ( reason?.challenge_provider === 'aws' ) {
+            return 'AWS verification did not finish';
+        }
         const labels = {
             challenge_page: 'Site verification did not finish',
             incomplete_load: 'Page inspection timed out',
