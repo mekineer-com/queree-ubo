@@ -157,8 +157,6 @@ export function contributionDocument(decision, producer, metadata = {}) {
     return document;
 }
 
-export { sharedReasonKinds };
-
 function normalizeContributionReason(reason) {
     if ( contributionReasonKinds.has(reason?.kind) === false ) { return; }
     const clean = { kind: reason.kind };
