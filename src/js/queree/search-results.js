@@ -943,7 +943,7 @@
         `;
         document.documentElement.append(style);
         (document.querySelector(adapter.panelRoot) || document.body).prepend(panel);
-        panel.style.top = `${panel.offsetHeight * 1.8}px`;
+        panel.style.top = adapter.name === 'Brave' ? '0px' : `${panel.offsetHeight * 1.8}px`;
         renderMobileInspection();
     }
 
