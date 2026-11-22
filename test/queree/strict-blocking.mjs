@@ -93,12 +93,17 @@ for ( const filter of filters ) {
 compiler.finish(writer);
 parser.finish();
 publicSuffixList.parse('example\ncom\nblogspot.com\n', domainToASCII);
-receiveMessage({ source: parent, data: {
+let loadResult;
+receiveMessage({ source: parent, ports: [{
+    postMessage(result) { loadResult = result; },
+    close() {},
+}], data: {
     what: 'load',
     pslSelfie: publicSuffixList.toSelfie(),
     compiledLists: [ writer.toString() ],
 } });
-assert.equal(root.dataset.quereeLoadState, 'ready', root.dataset.quereeLoadResult);
+assert.equal(root.dataset.quereeLoadState, 'ready', loadResult?.error);
+assert.ok(loadResult.filterCount > 0);
 
 function match(url, type = 'main_frame', originURL = url) {
     root.dataset.quereeCommand = JSON.stringify({

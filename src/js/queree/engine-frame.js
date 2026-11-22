@@ -100,6 +100,8 @@ addEventListener('message', event => {
         return;
     }
     if ( details?.what !== 'load' ) { return; }
+    const [ reply ] = event.ports;
+    let result;
     try {
         ready = false;
         root.dataset.quereeLoadState = 'loading';
@@ -111,14 +113,15 @@ addEventListener('message', event => {
         staticNetFilteringEngine.freeze();
         staticNetFilteringEngine.optimize();
         ready = true;
-        root.dataset.quereeLoadResult = JSON.stringify({
-            filterCount: staticNetFilteringEngine.getFilterCount(),
-        });
+        result = { filterCount: staticNetFilteringEngine.getFilterCount() };
         root.dataset.quereeLoadState = 'ready';
     } catch (reason) {
-        root.dataset.quereeLoadResult = JSON.stringify({
+        result = {
             error: reason instanceof Error ? reason.message : String(reason),
-        });
+        };
         root.dataset.quereeLoadState = 'error';
     }
+    root.dataset.quereeLoadResult = JSON.stringify(result);
+    reply.postMessage(result);
+    reply.close();
 });

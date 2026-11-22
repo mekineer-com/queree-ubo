@@ -3308,7 +3308,10 @@ function recoveryFixture(targetURL = url, realScroll = false) {
             listedPromotionalURLReasons,
             listedSourceDomainReasons: () => [], shoppingDomainLists: [],
             contextDetails: () => ({}),
-            policyCommand: () => ({ result: state.advertising ? 1 : 0 }),
+            policyCommand: ({ what }) => {
+                if ( what === 'matchHeaders' && state.failAdHeaders ) { throw new Error('Ad header check failed'); }
+                return { result: state.advertising ? 1 : 0 };
+            },
             advertisingReason: fctxt => ({ kind: 'advertising', request_type: fctxt.type }),
             trackingReason: fctxt => ({ kind: 'cross_site_tracking', request_type: fctxt.type }),
             observeHistoryCommit: () => {}, updateSourceLocation: () => {}, trackInspectionRedirect: () => {},
@@ -4190,6 +4193,31 @@ for ( const [ type, download, status = 200, attachment = false, verdict ] of [
 }
 console.log('Passed: download cancellation retains HTTP errors and Retry-After without changing successful file handling');
 
+for ( const adHeaders of [ 'clear', 'match', 'throw' ] ) {
+    const { hooks, job, request, results, state } = recoveryFixture();
+    state.record = vm.runInNewContext(controllerSection('function record(', 'function cachedRecord(') +
+        ';record', { deterministicProfile: {}, now: Date.now });
+    const root = { ...request('main_frame'), getIPAddress: () => '' };
+    const details = { requestId: 'redirected-download' };
+    hooks.filterInspectionRequest(root, details);
+    const target = 'https://files.example/missing';
+    hooks.inspectionRequestFinished({ ...details, tabId: job.tabId, type: 'main_frame', statusCode: 302, redirectUrl: target });
+    root.url = target;
+    hooks.filterInspectionRequest(root, details);
+    state.advertising = adHeaders === 'match';
+    state.failAdHeaders = adHeaders === 'throw';
+    assert.equal(hooks.filterInspectionHeaders(root, [{ name: 'Content-Disposition', value: 'attachment' }],
+        [], 404, undefined, details).cancel, true);
+    const [result] = results;
+    assert.ok(result, `${adHeaders}: a canceled download must resolve immediately`);
+    assert.equal(result.original_url, job.url);
+    assert.equal(result.final_url, target, 'Record the address that actually returned the error');
+    assert.equal(result.url, target);
+    assert.equal(result.verdict, 'unresolved');
+    assert.equal(result.reasons[0].kind, 'http_error');
+    assert.equal(result.reasons[0].detail, '404');
+}
+
 {
     const relay = 'https://search.brave.com/go/v1/token';
     const file = 'https://files.example/guide.pdf';
@@ -4532,15 +4560,48 @@ for ( const category of [ 'public_interest_organization', 'government_education'
         }
     }
 }
-for ( const kind of [ 'scam', 'adult_domain' ] ) {
-    const { clock, hooks, job, state, results } = recoveryFixture('https://personal.example/article');
-    state.safety = () => [ { kind } ];
-    state.commerce = async () => { throw new Error('Excluded pages need no commerce processing'); };
-    await hooks.completed(job, 1);
-    await clock.advance(0);
-    assert.equal(results[0].verdict, 'exclude');
-    assert.equal(results[0].reasons[0].kind, kind);
-    assert.equal(state.scripts.length, 0, 'Mandatory safety stops before page probes');
+const checkSafetyDestination = vm.runInNewContext(
+    controllerSection('function safetyExclusionReasons(', 'function searchPageURL(') + ';safetyExclusionReasons', {
+        listedDomainReasons, adultDomainLists: adultLists, scamDomainLists: domainIndexData.categories.scam_domain,
+    }
+);
+for ( const [ kind, destination ] of [
+    [ 'scam', `https://${storefrontSources[0].domains[0]}/` ],
+    [ 'adult_domain', 'https://i.4cdn.org/article' ],
+] ) {
+    for ( const path of [ 'redirect', 'commit without request' ] ) {
+        for ( const advertising of [ false, true ] ) {
+            const original = 'https://personal.example/article';
+            const { clock, hooks, handlers, job, state, results, request, fail } = recoveryFixture(original);
+            const label = `${kind}, ${path}, advertising=${advertising}`;
+            state.settings = {
+                excludeAdvertisingSignals: advertising, excludeCrossSiteTracking: !advertising,
+                excludeShoppingSignals: !advertising, requireSingleDomain: true,
+            };
+            state.safety = checkSafetyDestination;
+            state.record = vm.runInNewContext(controllerSection('function record(', 'function cachedRecord(') +
+                ';record', { deterministicProfile: {}, now: Date.now });
+            state.commerce = async () => assert.fail('Excluded pages need no commerce processing');
+            if ( path === 'redirect' ) {
+                const details = { requestId: 'safety-redirect' };
+                assert.notEqual(hooks.filterInspectionRequest(request('main_frame'), details)?.cancel, true);
+                fail({ ...details, statusCode: 302, redirectUrl: destination });
+                assert.equal(results.length, 0, 'A redirect hint alone must not settle the job');
+                assert.equal(hooks.filterInspectionRequest({ ...request('main_frame'), url: destination }, details).cancel,
+                    true, label);
+            } else {
+                handlers.committed({ frameId: 0, tabId: job.tabId, url: destination });
+            }
+            assert.equal(results.length, 1, label);
+            const [ decision ] = results;
+            assert.equal(decision.verdict, 'exclude', label);
+            assert.equal(decision.reasons[0].kind, kind, label);
+            assert.equal(decision.original_url, original, label);
+            assert.equal(decision.final_url, destination, label);
+            await clock.advance(0);
+            assert.deepEqual(state.scripts, [], `${label}: mandatory safety stops before page probes`);
+        }
+    }
 }
 console.log('Passed: informational categories cannot exempt product-plus-purchase; evidence survives contribution and ordinary index exclusions precede page probes');
 
@@ -4756,6 +4817,74 @@ for ( const failure of [ 'http', 'navigation', 'completion' ] ) {
     assert.equal(state.cleanups, 1);
 }
 console.log('Passed: HTTP and navigation failures wait thirty seconds without passing');
+
+for ( const [ status, outcome ] of [
+    [ 404, 'expire' ], [ 503, 'expire' ], [ 404, 'abort' ], [ 503, 'replace' ], [ 200, 'healthy' ],
+] ) {
+    const { clock, handlers, hooks, job, request, results, state } = recoveryFixture();
+    const root = { ...request('main_frame'), getIPAddress: () => '' };
+    const resource = { ...request(), url: 'https://resource.example/script' };
+    const openRoot = (requestId, statusCode) => {
+        const details = { requestId };
+        hooks.filterInspectionRequest(root, details);
+        state.advertising = outcome === 'abort';
+        const { cancel } = hooks.filterInspectionHeaders(root, [], [], statusCode, undefined, details);
+        state.advertising = false;
+        assert.equal(cancel === true, outcome === 'abort', outcome);
+        if ( !cancel ) { handlers.committed({ tabId: 1, frameId: 0, url: root.url }); }
+    };
+    const finishRoot = details => hooks.inspectionRequestFinished({
+        tabId: 1, requestId: 'error-root', type: 'main_frame', ...details,
+    });
+    const expectNormalAdEvidence = () => {
+        state.advertising = true;
+        assert.equal(hooks.filterInspectionRequest(resource, { requestId: 'article-ad' }).cancel, true);
+        assert.equal(results[0].verdict, 'exclude');
+        assert.equal(results[0].reasons[0].kind, 'advertising');
+    };
+    openRoot('error-root', status);
+    if ( outcome === 'healthy' ) {
+        hooks.filterInspectionRequest(resource, { requestId: 'failed-resource' });
+        hooks.inspectionRequestFinished({ tabId: 1, type: 'script', requestId: 'failed-resource', statusCode: 404 });
+        assert.equal(job.recovery, undefined);
+        expectNormalAdEvidence();
+        continue;
+    }
+    if ( outcome === 'abort' ) {
+        finishRoot({ error: 'NS_ERROR_ABORT' });
+    } else {
+        state.tracking = true;
+        assert.equal(hooks.filterInspectionRequest(resource, { requestId: 'tracker' }).cancel, true);
+        state.tracking = false;
+        const headerAd = { requestId: 'header-ad' };
+        hooks.filterInspectionRequest(resource, headerAd);
+        state.advertising = true;
+        assert.equal(hooks.filterInspectionHeaders(resource, [], [], 200, undefined, headerAd).cancel, true);
+        assert.equal(hooks.filterInspectionRequest(resource, { requestId: 'request-ad' }).cancel, true);
+        assert.equal(await hooks.filterInspectionPopup(1, 10, 'https://resource.example/popup'), true);
+        assert.equal(hooks.filterInspectionRequest({ tabId: 10 }, {}).cancel, true);
+        state.advertising = false;
+        finishRoot({ statusCode: status });
+    }
+    assert.equal(job.exclusionReasons?.length ?? 0, 0, `${status}/${outcome}: no ad or tracker labels`);
+    assert.equal(results.length, 0);
+    if ( outcome === 'replace' ) {
+        state.tab.url = root.url = 'https://article.example/replacement';
+        openRoot('good-root', 200);
+        expectNormalAdEvidence();
+        continue;
+    }
+    await clock.advance(1000);
+    await hooks.completed(job, job.navigationId);
+    await clock.advance(28999);
+    assert.equal(results.length, 0, `${status}/${outcome}: wait until the original recovery deadline`);
+    await clock.advance(1);
+    assert.equal(results.length, 1, `${status}/${outcome}: completion must not extend recovery`);
+    assert.equal(results[0].verdict, 'unresolved');
+    assert.deepEqual(results[0].reasons.map(({ kind, detail }) => [ kind, detail ]),
+        [ [ 'http_error', String(status) ] ]);
+}
+console.log('Passed: HTTP error documents block traffic without labeling it and retain their original status and deadline');
 
 for ( const order of [ 'before-commit', 'at-commit', 'after-commit' ] ) {
     const relay = 'https://search.brave.com/go/v1?url=example';
