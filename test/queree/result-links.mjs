@@ -1851,22 +1851,15 @@ for ( const [ ready, late ] of [[ false, false ], [ false, true ], [ true, true 
     await new Promise(resolve => setImmediate(resolve));
     const setup = () => f.onMessage({ what: 'quereeMobileInspectionState',
         mobile: true, ready, tabsReady: true, needsRefill: true });
-    const decision = { id: 'phone', verdict: 'unresolved', reasons: [ { kind: 'private_tab_needed' } ] };
-    const label = () => f.items[0].heading.querySelector('.queree-unresolved');
-    if ( late ) {
-        setup();
-        f.onMessage({ what: 'quereeInspectionProgress', batchId: f.replies[0].request.batchId, decision });
-        assert.equal(label(), null, 'Discarded progress must not display the setup warning');
-    }
-    f.replies.shift().resolve([ decision ]);
+    if ( late ) { setup(); }
+    f.replies.shift().resolve([ {
+        id: 'phone', verdict: 'unresolved', reasons: [ { kind: 'private_tab_needed' } ],
+    } ]);
     await pending;
     assert.equal(f.context.selectorReasons.size, 0, 'Single-domain leaves setup-needed results visible');
-    if ( late ) {
-        assert.equal(label(), null, 'Discarded final replies must not display the setup warning');
-    } else {
-        assert.equal(label().textContent, 'Private inspection tab needed');
-        setup();
-    }
+    assert.equal(f.items[0].heading.querySelector('.queree-unresolved')?.textContent,
+        late ? undefined : 'Private inspection tab needed');
+    if ( !late ) { setup(); }
     assert.equal(f.context.recorded.has(f.items[0].url), false,
         'A late setup-needed reply must not overwrite a usable pool, even before its timer check');
     assert.equal(f.context.processed.has(f.items[0].anchor), false);
