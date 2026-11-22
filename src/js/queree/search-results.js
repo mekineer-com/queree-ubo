@@ -1606,7 +1606,7 @@
                     reasons: [ { kind: 'inspection_reply_unavailable', detail: replyError } ],
                 };
                 refresh = rememberDecision(item, decision) || refresh;
-                apply(item, recorded.get(item.url) ?? decision, pendingSelectors);
+                apply(item, recorded.get(item.url), pendingSelectors);
             }
             if ( refresh ) { await refreshCharacteristic(false); }
             else { await addExclusionSelectors(pendingSelectors); }
@@ -1795,7 +1795,7 @@
                         return;
                     }
                     const pendingSelectors = [];
-                    apply(item, recorded.get(item.url) ?? decision, pendingSelectors);
+                    apply(item, recorded.get(item.url), pendingSelectors);
                     addExclusionSelectors(pendingSelectors).catch(( ) => { });
                 }
                 updateProgress();
