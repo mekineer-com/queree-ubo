@@ -842,6 +842,11 @@ test('Copied results retain missing native styles without restyling the original
     for ( const suffix of [ 'first', 'second' ] ) {
         const page = fixture();
         page.body.append(element('style', shared.textContent));
+        const protectedStyle = element('style');
+        Object.defineProperty(protectedStyle, 'sheet', { value: {
+            get cssRules() { throw new DOMException('Cross-origin stylesheet', 'SecurityError'); },
+        } });
+        page.body.append(protectedStyle);
         const result = page.result(`https://video.example/${suffix}`);
         const nativeStyle = element('style', css);
         result.row.append(nativeStyle);

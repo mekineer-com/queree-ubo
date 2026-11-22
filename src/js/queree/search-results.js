@@ -599,7 +599,13 @@
             const styles = new Set(Array.from(document.querySelectorAll('style'), node => node.textContent));
             for ( const original of doc.querySelectorAll('style') ) {
                 // Use the browser's parsed rules; raw text can close the scope early.
-                const rules = Array.from(original.sheet?.cssRules || [], rule => rule.cssText).join('\n');
+                let sheetRules;
+                try { sheetRules = original.sheet?.cssRules; }
+                catch (error) {
+                    if ( error.name === 'SecurityError' ) { continue; }
+                    throw error;
+                }
+                const rules = Array.from(sheetRules || [], rule => rule.cssText).join('\n');
                 if ( rules === '' ) { continue; }
                 // Native nesting works on our Firefox 140 minimum; @scope does not.
                 const css = `:where(.queree-appended-result) {\n${rules}\n}`;
