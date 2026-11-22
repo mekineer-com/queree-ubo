@@ -15,7 +15,7 @@ const event = () => {
     let listener;
     return { addListener(fn) { listener = fn; }, emit(value) { return listener(value); } };
 };
-function fixture(saved = [ record ]) {
+function fixture(saved = [ record ], canRestore = async () => true, onRelease = () => {}) {
     const h = harness();
     h.storage[key] = structuredClone(saved);
     h.browser.storage.local.remove = async name => { delete h.storage[name]; };
@@ -24,9 +24,9 @@ function fixture(saved = [ record ]) {
     const adopted = new Map();
     const released = [];
     const pool = createMobileInspectionTabs({ ...h.options, beforeDiscover: () => manager.beforeDiscover() });
-    const manager = createRetainedInspectionTabs({ browser: h.browser, canRestore: async () => true,
+    const manager = createRetainedInspectionTabs({ browser: h.browser, canRestore,
         adopt: item => { adopted.set(item.tabId, item); pool.adopt(item.tabId); },
-        release: id => { released.push(id); adopted.delete(id); },
+        release: id => { released.push(id); adopted.delete(id); onRelease(pool, id); },
         discard: id => { adopted.delete(id); pool.forget(id, true); },
     });
     return { ...h, pool, manager, adopted, released };
@@ -219,6 +219,38 @@ for ( const api of [ 'read', 'query' ] ) {
 }
 
 {
+    let resolveRestore;
+    const restore = new Promise(resolve => { resolveRestore = resolve; });
+    let releasing;
+    const f = fixture([ record, ...[ 1, 3, 4 ].map(tabId => ({ ...record, tabId })) ],
+        () => restore, (pool, id) => { releasing = pool.release(id); });
+    const waiting = { ...f.current.get(2), url: f.browser.runtime.getURL('queree-inspection.html') };
+    for ( const id of [ 2, 3, 5 ] ) { f.current.set(id, { ...waiting, id }); }
+    let finishRemove;
+    const remove = f.browser.tabs.remove;
+    f.browser.tabs.remove = async id => {
+        await new Promise(resolve => { finishRemove = resolve; });
+        await remove(id);
+    };
+    const update = f.browser.runtime.onInstalled.emit({ reason: 'update' });
+    await setImmediate();
+    const clear = f.manager.clear();
+    const discard = f.manager.discard(3);
+    const discover = f.pool.initialize();
+    resolveRestore(false);
+    await Promise.all([ update, clear, discard, discover ]);
+    assert.deepEqual(f.released, [ 2 ], 'Only validated, still-owned evidence is released');
+    assert.equal(f.pool.acquire(), 5, 'Only unrelated waiting tabs can be lent during cleanup');
+    assert.equal(f.pool.acquire(), undefined);
+    finishRemove();
+    await releasing;
+    assert.deepEqual(f.calls.filter(([ name ]) => name === 'remove'), [[ 'remove', 2 ]],
+        'Queued clear uses the normal pool release');
+    assert.equal(f.adopted.size, 0);
+    assert.equal(f.storage[key], undefined);
+}
+
+{
     const f = fixture();
     f.current.get(2).incognito = false;
     await f.browser.runtime.onInstalled.emit({ reason: 'update' });
@@ -302,6 +334,7 @@ for ( const api of [ 'read', 'query' ] ) {
         recoverInspectionTabs() {}, µb: { isReadyPromise: Promise.resolve(), hiddenSettings: { quereeKeepUnresolvedTabs: true } },
         settings: () => ({ enabled: true, personalCategories: [] }),
         mobileTabs: { android: true, size: 0, initialize: async () => {}, status: async () => {} },
+        mobilePoolUnavailable: () => true,
         browser: { tabs: { get: async () => ({ id: 1, url: page, incognito: false }),
             sendMessage: async (_id, message) => progress.push(message.decision) } },
         searchPageURL: value => value, profileRefresh: undefined, setInspectionHistoryEnabled() {},

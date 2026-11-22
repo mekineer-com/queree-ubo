@@ -18,6 +18,25 @@ const drain = h => run((async () => {
 })());
 
 try {
+    for (const [disposable, omitted] of [[false, true], [true, true], [false, false], [true, false]]) {
+        const h = harness({slots:1});
+        await run(h.pool.prepare());
+        const id = h.pool.acquire();
+        const articleURL = 'https://fixture.example/article';
+        await h.browser.tabs.update(id, {url:articleURL});
+        if (disposable) { h.pool.adopt(id); }
+        const query = h.browser.tabs.query;
+        if (omitted) {
+            h.browser.tabs.query = async options => (await query(options)).filter(tab => tab.id !== id);
+        } else {
+            h.current.get(id).incognito = false;
+        }
+        await h.pool.status();
+        assert.equal(h.pool.size, omitted && !disposable ? 1 : 0);
+        assert.equal(await run(h.pool.release(id)), true);
+        assert.equal(h.current.get(id)?.url, omitted ? (disposable ? undefined : idleURL) : articleURL,
+            omitted ? 'An omitted tab still gets cleaned up' : 'A known non-private tab is left untouched');
+    }
     for (const storageFailure of [undefined, 'get', 'set', 'throw', 'pending']) {
         const h = harness({slots:1, selectNeighbourOnRemove:true});
         if (storageFailure === 'throw') { h.browser.storage.local.get = () => { throw Error('Storage failed'); }; }
@@ -835,6 +854,28 @@ try {
         };
         await run(h.pool.prepare(1));
         assert.equal(h.current.get(1).active, true, 'Removing a wrong-mode fallback returns to the search, not its neighbour');
+    }
+    for (const takeover of [false, true]) {
+        const h = harness({slots:1, wrongMode:true});
+        const get = h.browser.tabs.get;
+        let interrupted = false;
+        h.browser.tabs.get = async id => {
+            const snapshot = await get(id);
+            if (id === 3 && !interrupted) {
+                interrupted = true;
+                if (takeover) {
+                    await h.browser.tabs.update(id, {url:'https://personal.example/'});
+                } else {
+                    await h.activate(1);
+                }
+            }
+            return snapshot;
+        };
+        await run(h.pool.prepare());
+        assert.equal(interrupted, true);
+        assert.equal(h.current.get(3)?.url, takeover ? 'https://personal.example/' : undefined,
+            'A fresh lookup closes only the untouched blank');
+        assert.equal(h.current.get(takeover ? 3 : 1).active, true);
     }
     for (const outcome of ['blank', 'user-page', 'stale-user-page', 'typed-blank', 'relinquished', 'second-rejection']) {
         const h = harness({slots:1, wrongMode:true});

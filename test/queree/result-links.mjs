@@ -5386,7 +5386,8 @@ let bundledContext = {
     setTimeout: () => 1, clearTimeout() {},
     profilePreparationTimeout: 90000,
 };
-const bundledControllerCode = controllerSection('export async function inspectResults(',
+const bundledControllerCode = controllerSection('function mobilePoolUnavailable(', 'function enqueue(') +
+    controllerSection('export async function inspectResults(',
     'export function isInspectionTab(').slice('export '.length) + ';inspectResults';
 let inspectBundled = vm.runInNewContext(bundledControllerCode, bundledContext);
 const bundledItem = { id: 'bundled', url: 'https://store.example/item' };
@@ -5815,6 +5816,7 @@ console.log('Passed: an ordinary redirect to a listed Social destination ends in
     redirectMode = 'socket';
     const job = {
         id: 1, url: redirectSource, observedURL: redirectSource,
+        documentURLs: new Set([ redirectSource ]),
         requests: new Set(), requestHosts: new Set(), navigationId: 1,
         loaded: true, finished: false, sourceCategories: [],
     };

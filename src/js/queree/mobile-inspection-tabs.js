@@ -69,8 +69,11 @@ export function createMobileInspectionTabs({
             // Entry identity changes on every loan/return, even idle -> busy -> idle.
             for ( const [ id, entry ] of knownTabs ) {
                 if ( tabs.get(id) !== entry ) { continue; }
-                const tab = current.find(tab => tab.id === id && tab.incognito);
+                const tab = current.find(tab => tab.id === id);
                 if ( tab === undefined ) {
+                    // A partial Android query does not end a loan or release evidence.
+                    if ( entry.busy === false ) { tabs.delete(id); }
+                } else if ( !tab.incognito ) {
                     tabs.delete(id);
                 } else if ( entry.busy === false && !entry.resetUnconfirmed && tab.url !== idleURL ) {
                     forget(id);
@@ -147,7 +150,8 @@ export function createMobileInspectionTabs({
         for ( let attempt = 0; attempt < 2 && isOwnedBlank(blank, blank.tab, true); attempt++ ) {
             const generation = navigationGeneration;
             const current = await browser.tabs.get(id).catch(() => undefined);
-            if ( generation !== navigationGeneration || !isOwnedBlank(blank, current) ||
+            if ( generation !== navigationGeneration ) { continue; }
+            if ( !isOwnedBlank(blank, current) ||
                 (inactiveOnly && current.active !== false) ) { break; }
             try {
                 await browser.tabs.remove(id);

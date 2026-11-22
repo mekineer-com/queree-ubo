@@ -128,7 +128,7 @@ export async function prepareMobileInspections(sourceId) {
     await µb.isReadyPromise;
     const tab = await browser.tabs.get(sourceId).catch(() => undefined);
     if ( tab?.incognito !== false || tab.active !== true ||
-        /^https:\/\/(?:(?:www\.google\.com(?:\.pe)?|www\.bing\.com|www\.ecosia\.org)\/|search\.brave\.com\/search(?:[?#]|$))/.test(tab.url) === false ) {
+        /^https:\/\/(?:www\.google\.com(?:\.pe)?|www\.bing\.com(?:\/news)?|www\.ecosia\.org|search\.brave\.com)\/search(?:[?#]|$)/.test(tab.url) === false ) {
         return { problem: 'source_unavailable' };
     }
     return mobileTabs.prepare(sourceId);
@@ -1090,9 +1090,7 @@ async function start(job) {
 }
 
 function dispatch() {
-    const emptyMobilePool = mobileTabs.android && mobileTabs.size === 0;
-    if ( pendingJobs.length !== 0 && emptyMobilePool &&
-        mobileTabs.replenishing !== true && mobileTabs.refillDeferred !== true ) {
+    if ( pendingJobs.length !== 0 && mobilePoolUnavailable() ) {
         const unavailable = [];
         for ( let i = pendingJobs.length - 1; i >= 0; i-- ) {
             if ( pendingJobs[i].finished !== true && pendingJobs[i].sharedLookups.size ) { continue; }
@@ -1111,7 +1109,8 @@ function dispatch() {
         start(job);
     }
     while ( pendingJobs[0]?.finished === true ) { pendingJobs.shift(); }
-    const awaitingPrivateTabs = emptyMobilePool && mobileTabs.replenishing && mobileTabs.refillDeferred !== true;
+    const awaitingPrivateTabs = mobileTabs.android && mobileTabs.size === 0 &&
+        mobileTabs.replenishing && mobileTabs.refillDeferred !== true;
     if ( activeJobs !== activeBefore || pendingJobs.length === 0 ) {
         clearTimeout(queueTimer);
         queueTimer = undefined;
@@ -1123,6 +1122,11 @@ function dispatch() {
             cancelJobs(pendingJobs.splice(0), 'inspection_queue_stalled');
         }, queueStallTimeout);
     }
+}
+
+function mobilePoolUnavailable() {
+    return mobileTabs.android === true && mobileTabs.size === 0 &&
+        mobileTabs.replenishing !== true && mobileTabs.refillDeferred !== true;
 }
 
 function enqueue(sourceTabId, sourceWindowId, item, batchJobs, sharedLookup) {
@@ -1465,8 +1469,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
     const listed = await Promise.all(items.map(rawItem =>
         classifyItem(rawItem, sharedCompatibility, currentSettings)
     ));
-    const privateTabNeeded = mobileTabs.android === true && mobileTabs.size === 0 &&
-        mobileTabs.replenishing !== true && mobileTabs.refillDeferred !== true;
+    const privateTabNeeded = mobilePoolUnavailable();
     const canInspectOrLookup = privateTabNeeded === false || getContributionEpoch() !== undefined;
     let malwareFailure;
     if ( canInspectOrLookup && listed.some(entry => entry.item !== undefined) ) {
@@ -1565,8 +1568,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
     }).catch(( ) => { }).finally(() => {
         for ( const job of batchJobs ) {
             job.sharedLookups.delete(shared);
-            if ( mobileTabs.android !== true || mobileTabs.size !== 0 || mobileTabs.replenishing === true ||
-                mobileTabs.refillDeferred === true || job.sharedLookups.size !== 0 ) { continue; }
+            if ( !mobilePoolUnavailable() || job.sharedLookups.size !== 0 ) { continue; }
             if ( job.finished ) { continue; }
             if ( job.started === false ) { job.cancelled = true; }
             finish(job, unavailable(job, 'private_tab_needed'));
@@ -1616,6 +1618,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             ? result : unavailable(result, finalStaleReason)));
 
     function publishResult(result, index) {
+        if ( result.reasons?.[0]?.kind === 'manual_navigation' ) { return report(result); }
         const retainedId = result.inspection_tab_id;
         const staleReason = staleBatchReason();
         if ( staleReason !== undefined && result.verdict !== 'unresolved' ) {
@@ -1638,7 +1641,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         const visible = { ...result };
         if ( retainedId !== undefined && inspectionTabs.get(retainedId)?.mobileTab === true &&
             (visible.verdict !== 'unresolved' || visible.inspection_tab_id !== retainedId) ) {
-            retainedTabs.decision(retainedId, undefined);
+            retainedTabs.decision(retainedId);
         }
         delete visible.document;
         delete visible.document_error;
@@ -2280,6 +2283,7 @@ async function finishSavedDestination(job, url) {
 }
 
 function requestFromDestination(job, fctxt, details) {
+    if ( job.documentURLs === undefined ) { return false; } // No destination request yet.
     if ( details.quereeRoute !== undefined && details.quereeRoute !== (job.routeId || 0) ) { return false; }
     if ( fctxt.isRootDocument() ) {
         return details.requestId === job.rootRequestId &&
@@ -2575,7 +2579,12 @@ browser.webNavigation.onCommitted.addListener(details => {
     updateSourceLocation(details.tabId, details.url);
     const job = inspectionTabs.get(details.tabId);
     if ( job === undefined || job.finished ) { return; }
-    if ( job.mobileTab === true && explicit ) { return; }
+    if ( job.mobileTab === true && explicit ) {
+        job.cancelled = true;
+        // The user-chosen page is not evidence about the search result.
+        finish(job, record({ id: job.id, url: job.url }, 'unresolved', [ { kind: 'manual_navigation' } ]));
+        return;
+    }
     if ( /^https?:/.test(details.url) === false ) { return; }
     // History restoration can commit a new document without a network request.
     const requested = job.committedNavigationId === undefined &&

@@ -498,13 +498,32 @@ try {
     }
     for ( const transitionType of [ 'typed', 'auto_bookmark', 'keyword' ] ) {
         const { f, h, flush } = await integratedMobileFixture();
+        const tabId = f.job.tabId;
+        const old = 'https://search-result.example/article';
+        const chosen = 'https://personal.example/chosen';
+        Object.assign(f.job, { url: old, destinationURL: chosen, observedURL: chosen,
+            exclusionReasons: [{ kind:'advertising' }], contributionEpoch:1 });
+        Object.assign(f.state, { now:Date.now, deterministicProfile:{} });
+        vm.runInNewContext(section('function record(', 'function cachedRecord('), f.state);
+        await h.activate(tabId);
+        assert.equal(f.job.finished, false, 'Watching is not manual navigation');
+        const before = h.calls.length;
         await h.browser.webNavigation.onCommitted.emit({
-            tabId: 10, frameId: 0, transitionType, url: 'https://personal.example/chosen',
+            tabId, frameId: 0, transitionType, url: chosen,
         });
+        assert.equal(f.job.finished, true);
+        await h.browser.webNavigation.onCommitted.emit({ tabId, frameId:0, transitionType:'link', url:chosen + '/more' });
         await flush();
-        assert.equal(f.job.finished, false);
-        assert.equal(f.state.inspectionTabs.get(10), f.job);
-        assert.equal(h.pool.size, 1);
+        const [result] = f.results;
+        assert.equal(f.results.length, 1);
+        assert.equal(result.url, old);
+        assert.equal(result.verdict, 'unresolved');
+        assert.equal(result.reasons[0].kind, 'manual_navigation');
+        assert.equal(result.inspection_tab_id, undefined, 'Not retained even in debug mode');
+        assert.equal(h.calls.slice(before).filter(c => c[0] === 'update' && c[1] === tabId && c[2].url).length, 1);
+        assert.equal(h.current.get(tabId).url, h.browser.runtime.getURL('queree-inspection.html'));
+        await h.activate(1);
+        assert.equal(h.pool.acquire(), tabId);
     }
     {
         const { f, h, flush } = await integratedMobileFixture();

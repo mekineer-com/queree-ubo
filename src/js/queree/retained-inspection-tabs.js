@@ -11,6 +11,7 @@ export function createRetainedInspectionTabs({ browser, canRestore, adopt, relea
     const records = new Map();
     let queue = Promise.resolve();
     let recoveryDiscards;
+    let clearPending = false;
 
     function reportFailure(reason) {
         console.error('Quer.ee retained inspection storage failed', reason);
@@ -35,7 +36,9 @@ export function createRetainedInspectionTabs({ browser, canRestore, adopt, relea
     }
 
     async function recover() {
-        if ( await canRestore() === false ) {
+        const restore = await canRestore();
+        // A queued debug-off clear still needs validated ownership to release the tabs.
+        if ( restore === false && clearPending === false ) {
             await browser.storage.local.remove(key);
             recoveryDiscards = undefined;
             return;
@@ -53,6 +56,7 @@ export function createRetainedInspectionTabs({ browser, canRestore, adopt, relea
         }
         const relinquished = recoveryDiscards.size !== 0;
         recoveryDiscards = undefined;
+        if ( restore === false ) { return; } // The queued clear removes the metadata.
         // A save failure after adoption does not make ownership unknown.
         await (relinquished ? retryOnce(save) : save()).catch(reportFailure);
     }
@@ -98,11 +102,11 @@ export function createRetainedInspectionTabs({ browser, canRestore, adopt, relea
                 await retryOnce(save);
             });
         },
-        decision(tabId, reason) {
+        decision(tabId) {
             return enqueue(async () => {
                 const record = records.get(tabId);
                 if ( record === undefined ) { return; }
-                record.reason = reason;
+                delete record.reason;
                 await save();
             });
         },
@@ -120,7 +124,9 @@ export function createRetainedInspectionTabs({ browser, canRestore, adopt, relea
             });
         },
         clear() {
+            clearPending = true;
             return enqueue(async () => {
+                clearPending = false;
                 for ( const tabId of records.keys() ) { release(tabId); }
                 records.clear();
                 await browser.storage.local.remove(key);
