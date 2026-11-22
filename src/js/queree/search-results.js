@@ -35,7 +35,7 @@
     let sourceControls;
     let settingsRevision = -1;
     let simultaneousInspections = 6;
-    let paginationTarget = 10;
+    let paginationTarget = 8;
     let paginationAuto = true;
     let paginationComplete = false;
     let paginationRetry = false;
@@ -379,19 +379,19 @@
         if ( source === paginationSource ) { return; }
         paginationSource = source;
         paginationNext = undefined;
-        paginationTarget = 10;
+        paginationTarget = 8;
         paginationAuto = true;
         paginationComplete = false;
         paginationRetry = false;
         let saved;
         try { saved = JSON.parse(document.documentElement.getAttribute('data-queree-pagination')); } catch { }
         if ( saved?.source !== source || typeof saved.auto !== 'boolean' ||
-            Number.isSafeInteger(saved.target) === false || saved.target < 10 ) { return; }
+            Number.isSafeInteger(saved.target) === false || saved.target < 8 ) { return; }
         if ( saved.next !== undefined && saved.next !== null &&
             nextResultURL(saved.next, location.href) === null ) { return; }
         paginationNext = saved.next;
         paginationTarget = Math.min(saved.target,
-            Math.max(10, document.querySelectorAll(adapter.headingSelector).length + 10));
+            document.querySelectorAll(adapter.headingSelector).length + 10);
         paginationAuto = saved.auto;
         paginationComplete = saved.complete === true;
         paginationRetry = saved.retry === true;
@@ -1841,7 +1841,7 @@
             adapter = searchEngineAdapter(location.hostname, location.pathname);
             paginationSource = undefined;
             paginationNext = undefined;
-            paginationTarget = 10;
+            paginationTarget = 8;
             paginationAuto = true;
             paginationComplete = false;
             paginationRetry = false;
