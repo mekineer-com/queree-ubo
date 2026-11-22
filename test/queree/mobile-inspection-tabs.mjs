@@ -18,8 +18,11 @@ const drain = h => run((async () => {
 })());
 
 try {
-    {
-        const h = harness({slots:1});
+    for (const storageFailure of [undefined, 'get', 'set', 'throw', 'pending']) {
+        const h = harness({slots:1, selectNeighbourOnRemove:true});
+        if (storageFailure === 'throw') { h.browser.storage.local.get = () => { throw Error('Storage failed'); }; }
+        else if (storageFailure === 'pending') { h.browser.storage.local.get = () => new Promise(() => {}); }
+        else if (storageFailure) { h.browser.storage.local[storageFailure] = async () => { throw Error('Storage failed'); }; }
         const update = h.browser.tabs.update;
         h.browser.tabs.update = async (id, details) => {
             if (details.url !== idleURL) { return update(id, details); }
@@ -28,14 +31,27 @@ try {
             return {...h.current.get(id)};
         };
         const result = await run(h.pool.prepare());
-        assert.equal(result.tabsReady, true);
+        assert.equal(result.problem, 'private_tab_needed');
         assert.equal(result.replenishing, false);
-        assert.equal(h.current.get(1).active, true);
-        const id = h.pool.acquire();
-        await update(id, {url:'https://fixture.example/inspected'});
-        assert.equal(await run(h.pool.release(id)), true);
-        mock.timers.tick(6000);
-        assert.equal(h.pool.acquire(), id, 'A still-loading waiting page is reusable, not disposable');
+        assert.equal(h.current.get(1).active, true, 'A failed waiting page restores the source');
+        assert.deepEqual(h.calls, [
+            ['update', 2, {active:true}], ['create', {active:true, url:'about:blank'}],
+            ['update', 3, {url:idleURL}], ['update', 1, {active:true}], ['remove', 3],
+        ], 'Storage never changes the native tab action sequence or the initialization deadline outcome');
+        assert.equal(h.pool.size, 0);
+        const records = await failures(h);
+        if (storageFailure) { assert.equal(records.length, 0); continue; }
+        assert.deepEqual(records.map(r => r.reason), ['waiting_page_initialization_failed']);
+        const failed = records[0];
+        assert.equal(failed.tabId, 3);
+        assert.equal(failed.poolSize, 1, 'Snapshot is taken before the failed new tab is removed');
+        assert.equal(failed.owned, true);
+        assert.equal(failed.timedOut, true);
+        assert.equal(failed.observed.status, 'loading');
+        assert.equal(failed.observed.targetMatched, true);
+        assert.equal(failed.error.message, 'Inspection tab operation timed out');
+        assert.equal(typeof failed.time, 'number');
+        assert.doesNotMatch(JSON.stringify(records), /https?:|moz-extension:|example/);
     }
     for ( const selection of ['before_close', 'after_fallback'] ) {
         const h = harness({slots:1, selectNeighbourOnRemove:true});
@@ -1085,11 +1101,8 @@ try {
     }
     console.log('Passed: stale snapshots cannot erase reassigned entries; failed discovery retries without duplicate listeners');
 
-    for (const storageFailure of [undefined, 'get', 'set', 'throw', 'pending']) {
+    {
         const h = harness();
-        if (storageFailure === 'throw') { h.browser.storage.local.get = () => { throw Error('Storage failed'); }; }
-        else if (storageFailure === 'pending') { h.browser.storage.local.get = () => new Promise(() => {}); }
-        else if (storageFailure) { h.browser.storage.local[storageFailure] = async () => { throw Error('Storage failed'); }; }
         const update = h.browser.tabs.update;
         h.browser.tabs.update = async (id, details) => {
             if (details.url) { throw Error('Waiting page navigation failed'); }
@@ -1099,11 +1112,11 @@ try {
         assert.equal(state.problem, 'private_tab_needed');
         assert.equal(h.pool.size, 0);
         assert.equal(h.pool.replenishing, false);
-        assert.equal(h.current.size, 3, 'Rejected setup leaves the private tab open');
+        assert.equal(h.current.size, 2, 'Failed blank-page initialization cleans up new tabs');
         assert.equal(h.current.get(1).active, true, 'Failed setup still restores its source');
         assert.equal(created(h), 1, 'Failed setup stops creating after returning to the source');
         const record = (await failures(h)).find(r => r.reason === 'waiting_page_initialization_failed');
-        if (storageFailure) { assert.equal(record, undefined); continue; }
+        assert.equal(record.timedOut, false);
         assert.equal(record.error.message, 'Waiting page navigation failed');
     }
 
@@ -1422,27 +1435,24 @@ try {
         const h = harness();
         await run(h.pool.prepare(1));
         const id = h.pool.acquire();
-        await h.browser.tabs.update(id, {url:'https://fixture.example/inspected'});
-        const update = h.browser.tabs.update;
-        h.browser.tabs.update = async () => ({...h.current.get(id)});
-        await run(h.pool.release(id));
-        await h.pool.status();
-        assert.equal(h.pool.size, 2, 'A stale URL in an accepted reply does not lose the slot');
-        assert.equal(h.pool.available, 1, 'Do not lend the old article to the next inspection');
-        await update(id, {url:idleURL});
-        assert.equal(h.pool.acquire(), id, 'Reuse the same ID when Fennec reports the waiting URL');
+        const update = h.browser.tabs.update, remove = h.browser.tabs.remove;
+        h.browser.tabs.update = async (id, details) => {
+            if (details.url) { throw Error('Cannot blank'); }
+            return update(id, details);
+        };
+        let attempts = 0;
+        h.browser.tabs.remove = async id => { if (++attempts === 1) { throw Error('Transient close failure'); } return remove(id); };
+        assert.equal(await run(h.pool.release(id)), true);
+        assert.equal(attempts, 2, 'Retry close once after failed blanking');
     }
     {
         const h = harness();
         await run(h.pool.prepare(1));
         const id = h.pool.acquire();
         h.browser.tabs.update = async () => { throw Error('Cannot blank'); };
+        h.browser.tabs.remove = async () => { throw Error('Cannot close'); };
         assert.equal(await run(h.pool.release(id)), false, 'Report permanent cleanup failure');
-        assert.equal(h.current.has(id), true, 'A rejected reset must not close a working tab');
-        const missing = h.pool.acquire();
-        h.current.delete(missing);
-        await run(h.pool.release(missing));
-        assert.equal(h.pool.size, 0, 'Forget a missing ID even without a removal event');
+        assert.equal(h.pool.size, 1, 'A failed cleanup is not usable capacity');
     }
     {
         const h = harness();
