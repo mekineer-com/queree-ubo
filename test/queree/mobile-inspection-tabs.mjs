@@ -562,7 +562,7 @@ try {
         assert.equal(h.current.has(busy), true);
     }
     for (const loss of ['close', 'takeover']) {
-        const h = harness({slots:2});
+        const h = harness({slots:6});
         await run(h.pool.prepare(1));
         const id = h.pool.acquire();
         await run(h.pool.release(id));
@@ -570,7 +570,7 @@ try {
         if (loss === 'close') { await h.browser.tabs.remove(id); }
         else { await h.browser.tabs.update(id, {url:'https://personal.example/taken'}); }
         await drain(h);
-        assert.equal(h.pool.size, 1, `${loss} leaves surviving capacity intact`);
+        assert.equal(h.pool.size, 5, `${loss} leaves surviving capacity intact`);
         assert.equal(created(h), before, 'Ordinary loss does not create a replacement or diagnostic');
         const state = await h.pool.status();
         assert.equal(state.tabsReady, true);
@@ -582,8 +582,14 @@ try {
             await h.pool.status();
             assert.notEqual(h.pool.acquire(), id, 'A user-owned tab is not recaptured');
         }
+        const start = h.calls.length;
+        const diagnostic = probes(h);
         await run(h.pool.prepare(1));
-        assert.equal(h.pool.size, 2, 'Explicit Q fills the missing slot');
+        assert.equal(h.pool.size, 6, 'Explicit Q fills the missing slot');
+        assert.equal(probes(h), diagnostic + 1);
+        const returns = h.calls.slice(start).filter(([op, id, details]) =>
+            op === 'update' && id === 1 && details.active);
+        assert.equal(returns.length, 1, 'Refill and check return to the search just once');
         assert.equal(h.states.at(-1).needsRefill, false);
     }
     {

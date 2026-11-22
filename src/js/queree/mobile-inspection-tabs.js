@@ -335,7 +335,9 @@ export function createMobileInspectionTabs({
                 if ( creationEnabled === false ) { failed('disabled', { phase: 'creation' }); }
                 else if ( attempts < 0 ) { failed('attempts_exhausted'); }
             }
-            if ( await restoreSource() === false ) {
+            const probeFromNewTab = checkBackground && !wrongMode &&
+                activeId === shownTabId && tabs.has(activeId);
+            if ( !probeFromNewTab && await restoreSource() === false ) {
                 problem = 'source_unavailable';
                 return;
             }
@@ -350,7 +352,7 @@ export function createMobileInspectionTabs({
             }
             wake();
             if ( checkBackground && enabled() && size() !== 0 ) {
-                if ( await stillActive() === false || activeId !== source.id ) {
+                if ( await stillActive() === false || (!probeFromNewTab && activeId !== source.id) ) {
                     problem = 'source_unavailable';
                     failed(problem, { phase: 'background_check_return' });
                     return;
@@ -363,9 +365,11 @@ export function createMobileInspectionTabs({
                 let probeId, probeTimer;
                 try {
                     if ( await stillActive() === false ) { throw new Error('Source no longer active'); }
-                    const seedProblem = await selectPrivateSeed(await refresh());
-                    if ( seedProblem !== undefined ) { throw new Error(seedProblem); }
-                    await delay(1000);
+                    if ( !probeFromNewTab ) {
+                        const seedProblem = await selectPrivateSeed(await refresh());
+                        if ( seedProblem !== undefined ) { throw new Error(seedProblem); }
+                        await delay(1000);
+                    }
                     if ( await stillActive() === false ) { throw new Error('Source no longer active'); }
                     const blank = await createBlank();
                     const { tab } = blank;
