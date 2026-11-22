@@ -72,7 +72,7 @@ export function createMobileInspectionTabs({
                 const tab = current.find(tab => tab.id === id && tab.incognito);
                 if ( tab === undefined ) {
                     tabs.delete(id);
-                } else if ( entry.busy === false && tab.url !== idleURL ) {
+                } else if ( entry.busy === false && !entry.resetUnconfirmed && tab.url !== idleURL ) {
                     forget(id);
                 }
             }
@@ -499,7 +499,8 @@ export function createMobileInspectionTabs({
                 browser.tabs.onUpdated.addListener((id, changes) => {
                     if ( typeof changes.url === 'string' ) {
                         navigationGeneration += 1;
-                        if ( tabs.get(id)?.busy === false && changes.url !== idleURL ) {
+                        const entry = tabs.get(id);
+                        if ( entry?.busy === false && !entry.resetUnconfirmed && changes.url !== idleURL ) {
                             forget(id);
                             publish();
                             wake();
@@ -714,6 +715,13 @@ export function createMobileInspectionTabs({
             } catch {
                 // Never close a tab relinquished during cleanup or a diagnostic.
                 if ( tabs.get(id) !== entry ) { return true; }
+                if ( !entry.initializing ) {
+                    // A failed reset is not a closed tab. Its next loan navigates it anew.
+                    tabs.set(id, { busy: false, resetUnconfirmed: true });
+                    wake();
+                    publish();
+                    return true;
+                }
             }
         }
         if ( beforeClose !== undefined ) {

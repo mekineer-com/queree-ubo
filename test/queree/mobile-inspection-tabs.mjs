@@ -1431,28 +1431,23 @@ try {
         if (phase === 'setup') { assert.equal(created(h), 1, 'User navigation interrupts the fill loop'); }
     }
 
-    {
+    for (const reset of ['rejected', 'silent']) {
         const h = harness();
         await run(h.pool.prepare(1));
         const id = h.pool.acquire();
-        const update = h.browser.tabs.update, remove = h.browser.tabs.remove;
-        h.browser.tabs.update = async (id, details) => {
-            if (details.url) { throw Error('Cannot blank'); }
-            return update(id, details);
+        await h.browser.tabs.update(id, {url:'https://fixture.example/article'});
+        const before = h.calls.length;
+        h.browser.tabs.update = async () => {
+            if (reset === 'rejected') { throw Error('Cannot blank'); }
+            return new Promise(() => {});
         };
-        let attempts = 0;
-        h.browser.tabs.remove = async id => { if (++attempts === 1) { throw Error('Transient close failure'); } return remove(id); };
         assert.equal(await run(h.pool.release(id)), true);
-        assert.equal(attempts, 2, 'Retry close once after failed blanking');
-    }
-    {
-        const h = harness();
-        await run(h.pool.prepare(1));
-        const id = h.pool.acquire();
-        h.browser.tabs.update = async () => { throw Error('Cannot blank'); };
-        h.browser.tabs.remove = async () => { throw Error('Cannot close'); };
-        assert.equal(await run(h.pool.release(id)), false, 'Report permanent cleanup failure');
-        assert.equal(h.pool.size, 1, 'A failed cleanup is not usable capacity');
+        assert.equal(h.current.has(id), true, 'Keep the working private tab open');
+        await h.browser.tabs.onUpdated.emit(id, {url:h.current.get(id).url});
+        await h.pool.status();
+        assert.equal(h.calls.slice(before).some(c => c[0] === 'remove'), false);
+        assert.equal(h.pool.available, 2);
+        assert.equal(h.pool.acquire(), id, 'The next inspection can use the same tab');
     }
     {
         const h = harness();
