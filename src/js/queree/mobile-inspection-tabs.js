@@ -72,6 +72,8 @@ export function createMobileInspectionTabs({
                 const tab = current.find(tab => tab.id === id && tab.incognito);
                 if ( tab === undefined ) {
                     tabs.delete(id);
+                } else if ( entry.returning && tab.url === idleURL ) {
+                    tabs.set(id, { busy: false });
                 } else if ( entry.busy === false && tab.url !== idleURL ) {
                     forget(id);
                 }
@@ -386,7 +388,7 @@ export function createMobileInspectionTabs({
                     tabs.set(probeId, { busy: true, disposable: true });
                     activeId = probeId;
                     shownTabId = probeId;
-                    await navigate(probeId, 'https://quer.ee/favicon.svg', 15000);
+                    await loadProbe(probeId);
                     await delay(500);
                     if ( await restoreSource() === false ) { throw new Error('Source could not be restored'); }
                     await delay(1000);
@@ -504,7 +506,7 @@ export function createMobileInspectionTabs({
                             publish();
                             wake();
                         } else if ( discovered && changes.url === idleURL &&
-                            tabs.has(id) === false && relinquished.has(id) === false ) {
+                            (tabs.get(id)?.returning || (!tabs.has(id) && !relinquished.has(id))) ) {
                             return refresh().then(() => check(id));
                         }
                     }
@@ -566,16 +568,14 @@ export function createMobileInspectionTabs({
         } finally { clearTimeout(timer); }
     }
 
-    async function navigate(id, url, timeout = 5000) {
+    async function loadProbe(id) {
+        const url = 'https://quer.ee/favicon.svg';
         const entry = tabs.get(id);
-        let finish, observed;
+        let finish;
         const settled = new Promise(resolve => { finish = resolve; });
         const check = async tabId => {
             if ( tabId !== id ) { return; }
             const tab = await browser.tabs.get(id).catch(() => undefined);
-            observed = { exists: tab !== undefined, status: tab?.status ?? null,
-                active: tab?.active ?? null, incognito: tab?.incognito ?? null,
-                targetMatched: tab?.url === url };
             if ( tabs.get(id) !== entry ) { finish(false); return; }
             if ( tab?.url === url && tab.status === 'complete' ) { finish(true); }
         };
@@ -587,15 +587,7 @@ export function createMobileInspectionTabs({
                 await browser.tabs.update(id, { url });
                 await check(id);
                 if ( await settled === false ) { throw new Error('Inspection tab did not finish navigation'); }
-            })(), timeout);
-        } catch (reason) {
-            if ( entry?.initializing === true ) {
-                recordFailure('waiting_page_initialization_failed', { tabId: id,
-                    observed: observed ?? null, owned: tabs.get(id) === entry,
-                    timedOut: reason?.message === 'Inspection tab operation timed out',
-                    error: errorDetails(reason) });
-            }
-            throw reason;
+            })(), 15000);
         } finally {
             browser.tabs.onUpdated.removeListener(check);
             browser.tabs.onRemoved.removeListener(removed);
@@ -702,19 +694,32 @@ export function createMobileInspectionTabs({
         const entry = tabs.get(id);
         if ( entry === undefined ) { return true; }
         if ( entry.disposable !== true ) {
+            let tab;
             try {
-                await navigate(id, idleURL);
-                if ( tabs.get(id) === entry ) {
-                    tabs.set(id, { busy: false });
-                    if ( entry.initializing ) { suppliedSlot(); }
+                tab = await browser.tabs.update(id, { url: idleURL });
+            } catch (reason) {
+                if ( tabs.get(id) !== entry ) { return true; }
+                if ( entry.initializing ) {
+                    recordFailure('waiting_page_initialization_failed', { tabId: id, error: errorDetails(reason) });
+                    await beforeClose?.();
                 }
+                if ( tabs.get(id) === entry ) { tabs.delete(id); }
                 wake();
                 publish();
-                return true;
-            } catch {
-                // Never close a tab relinquished during cleanup or a diagnostic.
-                if ( tabs.get(id) !== entry ) { return true; }
+                return false;
             }
+            if ( tabs.get(id) !== entry ) { return true; }
+            if ( entry.initializing ) { suppliedSlot(); }
+            if ( tab.url === idleURL ) {
+                tabs.set(id, { busy: false });
+            } else {
+                // Fennec accepted navigation but may still report the previous article.
+                tabs.set(id, { busy: true, returning: true });
+                await refresh();
+            }
+            wake();
+            publish();
+            return true;
         }
         if ( beforeClose !== undefined ) {
             await beforeClose().catch(() => {});
