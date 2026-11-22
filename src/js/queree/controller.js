@@ -656,9 +656,10 @@ function recoverBeforeFailure(job, reason) {
 function finish(job, result, sharedReuse = false) {
     if ( job.finished ) { return; }
     const failure = job.recovery?.reason;
+    if ( sharedReuse && result.verdict === 'candidate' &&
+        [ 404, 410 ].includes(job.statusCode ?? Number(failure?.detail)) ) { return; }
     if ( result.verdict === 'candidate' && failure !== undefined &&
-        !(sharedReuse && result.cached === true &&
-            (failure.kind === 'http_error' || failure.kind === 'challenge_page' || job.verificationDocument)) ) { return; }
+        !(sharedReuse && result.cached === true && (failure.kind === 'http_error' || job.verificationDocument)) ) { return; }
     job.finished = true;
     rememberMalware(result);
     job.kept = result.verdict === 'unresolved' && job.cancelled !== true &&
