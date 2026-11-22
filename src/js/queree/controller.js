@@ -1784,13 +1784,14 @@ export async function takeRestoredInspectionDecisions(sourceTabId, sourceURL) {
         searchPageURL(source.url) !== searchPageURL(sourceURL) ) { return []; }
     const pageURL = searchPageURL(source.url);
     const decisions = [];
+    const { personalCategories } = settings();
     for ( const record of retainedTabs.values() ) {
         if ( record.reason === undefined || record.sourceTabId !== sourceTabId || record.sourcePageURL !== pageURL ) { continue; }
         const job = inspectionTabs.get(record.tabId);
         if ( job?.kept !== true || !job.restored ) { continue; }
-        decisions.push({ url: record.url, verdict: 'unresolved', reasons: [ record.reason ],
+        decisions.push(personalDisplayRecord({ url: record.url, verdict: 'unresolved', reasons: [ record.reason ],
             inspection_tab_id: record.tabId, inspection_tab_generation: inspectionTabGeneration,
-            recheck: job.restoredDecisionDelivered === true });
+            recheck: job.restoredDecisionDelivered === true }, personalCategories));
         job.restoredDecisionDelivered = true;
     }
     return decisions;
@@ -2275,8 +2276,10 @@ async function finishSavedDestination(job, url) {
     if ( destination === undefined || destination === canonicalPageURL(job.url) ) { return; }
     const navigationId = job.navigationId;
     const recovery = job.recovery;
+    const readGeneration = decisionCache.writeGeneration;
     const decision = await savedDecision({ id: job.id, url, original_url: job.url },
         settings(), await cacheFingerprintPromise);
+    if ( readGeneration !== decisionCache.writeGeneration ) { return; }
     if ( decision?.cached !== true || job.finished || job.navigationId !== navigationId ||
         job.recovery !== recovery || job.statusCode >= 400 ||
         job.challengeProvider !== undefined || job.exclusionReasons?.length ||

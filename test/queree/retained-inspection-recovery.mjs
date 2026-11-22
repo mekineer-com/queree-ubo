@@ -4,6 +4,7 @@ import { setImmediate } from 'node:timers/promises';
 import vm from 'node:vm';
 import { createMobileInspectionTabs } from '../../src/js/queree/mobile-inspection-tabs.js';
 import { createRetainedInspectionTabs } from '../../src/js/queree/retained-inspection-tabs.js';
+import { personalDisplayRecord } from '../../src/js/queree/personal-categories.js';
 import { harness } from './mobile-inspection-fixture.mjs';
 
 const key = 'quereeRetainedInspectionTabs';
@@ -283,6 +284,8 @@ for ( const api of [ 'read', 'query' ] ) {
     const api = vm.runInNewContext(code + ';({ takeRestoredInspectionDecisions, openInspectionTab })', {
         retainedTabs: { wait: async () => {}, values: () => decisions.values() },
         inspectionTabs: new Map([[ 2, job ]]), inspectionTabGeneration: 4,
+        personalDisplayRecord,
+        settings: () => ({ personalCategories: [{ name: 'Show', enabled: true, entries: [ 'result.example/*' ] }] }),
         searchPageURL: value => value,
         browser: { tabs: { get: async () => ({ url: sourceURL, incognito: false }) } },
         µb: { hiddenSettings: { quereeKeepUnresolvedTabs: true } },
@@ -296,6 +299,8 @@ for ( const api of [ 'read', 'query' ] ) {
     const delivered = await api.takeRestoredInspectionDecisions(1, page);
     assert.equal(delivered.length, 1);
     assert.equal(delivered[0].inspection_tab_id, 2);
+    assert.deepEqual(delivered[0].personal_category, { name: 'Show', enabled: true },
+        'Restored unresolved evidence honors the current personal Show rule');
     assert.equal(delivered[0].reasons[0].retry_after, '120');
     assert.equal(delivered[0].recheck, false, 'The first handoff does not request a fresh check');
     for ( let reload = 0; reload < 2; reload++ ) {

@@ -1844,16 +1844,23 @@ for ( const background of [ 'unchecked', 'checking', 'paused' ] ) {
     assert.doesNotMatch(context.mobileHelp.textContent,/Settings address copied/);
 }
 console.log('Passed: mobile Q copies the settings address and explains how to retest manually');
-for ( const ready of [ false, true ] ) {
-    const f = resultPresentationFixture({ names: [ 'phone' ] });
+for ( const [ ready, late ] of [[ false, false ], [ false, true ], [ true, true ]] ) {
+    const f = resultPresentationFixture({ names: [ 'phone' ], requireSingleDomain: true });
     f.context.mobileInspection = { mobile: true, ready: false, tabsReady: false };
     const pending = f.scan();
     await new Promise(resolve => setImmediate(resolve));
-    f.onMessage({ what: 'quereeMobileInspectionState', mobile: true, ready, tabsReady: true, needsRefill: true });
+    const setup = () => f.onMessage({ what: 'quereeMobileInspectionState',
+        mobile: true, ready, tabsReady: true, needsRefill: true });
+    if ( late ) { setup(); }
     f.replies.shift().resolve([ {
         id: 'phone', verdict: 'unresolved', reasons: [ { kind: 'private_tab_needed' } ],
     } ]);
     await pending;
+    assert.equal(f.context.selectorReasons.size, 0, 'Single-domain leaves setup-needed results visible');
+    if ( !late ) {
+        assert.equal(f.items[0].heading.querySelector('.queree-unresolved').textContent, 'Private inspection tab needed');
+        setup();
+    }
     assert.equal(f.context.recorded.has(f.items[0].url), false,
         'A late setup-needed reply must not overwrite a usable pool, even before its timer check');
     assert.equal(f.context.processed.has(f.items[0].anchor), false);

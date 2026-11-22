@@ -1275,6 +1275,30 @@ for ( const [ status, error ] of [ [ 401, 'authentication' ], [ 429, 'quota_exha
 }
 console.log('Passed: key replacement during partial acknowledgment persistence ignores old authentication/quota failures.');
 
+{
+    const fixture = createRuntime({ outbox: [ firstExclusion ], retryAt: Date.now() + 60_000 });
+    assert.equal((await fixture.api.setContributionConsent(true)).consent, true);
+    await fixture.settle();
+    assert.equal(fixture.state.outbox.length, 1);
+    let release;
+    fixture.beforeWrite = async state => {
+        if ( release !== undefined || state.key !== replacementKey ) { return; }
+        await new Promise(resolve => { release = resolve; });
+    };
+    const replacement = fixture.api.setContributionKey(replacementKey);
+    await waitFor(() => release !== undefined, 'replacement key write is in flight');
+    const optOut = fixture.api.setContributionConsent(false);
+    release();
+    const [ , optOutState ] = await Promise.all([ replacement, optOut ]);
+    await fixture.settle();
+    assert.equal(optOutState.consent, false, 'The later opt-out must win');
+    assert.equal(fixture.state.consent, false);
+    assert.equal(fixture.state.key, replacementKey);
+    assert.equal(fixture.api.getContributionEpoch(), undefined);
+    assert.equal(fixture.state.outbox.length, 0);
+    assert.equal(fixture.requests.length, 0);
+}
+
 for ( const loss of [ 'response', 'persistence' ] ) {
     const fixture = createRuntime({ outbox: [ firstExclusion, secondExclusion ] });
     if ( loss === 'response' ) {

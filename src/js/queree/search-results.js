@@ -1223,6 +1223,7 @@
         return excludedBySettings(decision) || (decision !== undefined && decision.personal_category === undefined && (
             (excludeShoppingSignals && decision.shopping_signals === true) ||
             (requireSingleDomain && decision.domain_only !== true && decision.single_domain !== true &&
+                !(decision.verdict === 'unresolved' && decision.reasons?.some(reason => reason.kind === 'private_tab_needed')) &&
                 !(decision.cached && needsCharacteristicMeasurement(decision)))
         ));
     }

@@ -472,7 +472,7 @@ export async function setContributionKey(key) {
         throw new Error('Invitation key is invalid');
     }
     contributionAllowed = false;
-    permissionGeneration += 1;
+    const generation = ++permissionGeneration;
     activeRequest?.abort();
     const consent = await mutate(state => {
         state.key = key;
@@ -491,7 +491,9 @@ export async function setContributionKey(key) {
             data_collection: Array.from(contributionDataPermissions),
         }).catch(( ) => { });
     }
-    if ( key !== '' && consent ) { return setContributionConsent(true); }
+    if ( key !== '' && consent && generation === permissionGeneration ) {
+        return setContributionConsent(true);
+    }
     return getContributionState();
 }
 
