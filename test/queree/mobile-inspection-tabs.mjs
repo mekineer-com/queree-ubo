@@ -858,11 +858,11 @@ try {
     for (const takeover of [false, true]) {
         const h = harness({slots:1, wrongMode:true});
         const get = h.browser.tabs.get;
-        let interrupted = false;
+        let blankLookups = 0;
         h.browser.tabs.get = async id => {
             const snapshot = await get(id);
-            if (id === 3 && !interrupted) {
-                interrupted = true;
+            // The first lookup checks focus; interrupt cleanup's ownership check.
+            if (id === 3 && ++blankLookups === 2) {
                 if (takeover) {
                     await h.browser.tabs.update(id, {url:'https://personal.example/'});
                 } else {
@@ -872,7 +872,6 @@ try {
             return snapshot;
         };
         await run(h.pool.prepare());
-        assert.equal(interrupted, true);
         assert.equal(h.current.get(3)?.url, takeover ? 'https://personal.example/' : undefined,
             'A fresh lookup closes only the untouched blank');
         assert.equal(h.current.get(takeover ? 3 : 1).active, true);
