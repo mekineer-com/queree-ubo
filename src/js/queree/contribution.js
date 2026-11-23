@@ -427,7 +427,7 @@ export function getContributionState() {
     }), false);
 }
 
-export async function setContributionConsent(consent) {
+export async function setContributionConsent(consent, revokeOnOptOut = true) {
     const generation = ++permissionGeneration;
     if ( consent === false ) {
         contributionAllowed = false;
@@ -439,14 +439,20 @@ export async function setContributionConsent(consent) {
             consent = false;
         }
     }
-    const allowed = await mutate(state => {
-        if ( generation !== permissionGeneration ) { return false; }
+    const result = await mutate(state => {
+        if ( generation !== permissionGeneration ) { return; }
         state.consent = consent === true && keyPattern.test(state.key);
         if ( state.consent === false ) { clearConsent(state); }
-        return canContribute(state);
+        return { consent: state.consent, allowed: canContribute(state) };
     });
     if ( generation !== permissionGeneration ) { return getContributionState(); }
-    contributionAllowed = allowed;
+    // Permission removal belongs to the current background operation, not its reply.
+    if ( result.consent === false && revokeOnOptOut ) {
+        browser.permissions.remove({
+            data_collection: Array.from(contributionDataPermissions),
+        }).catch(( ) => { });
+    }
+    contributionAllowed = result.allowed;
     if ( contributionAllowed ) { pump(); }
     return getContributionState();
 }
@@ -492,7 +498,7 @@ export async function setContributionKey(key) {
         }).catch(( ) => { });
     }
     if ( key !== '' && consent && generation === permissionGeneration ) {
-        return setContributionConsent(true);
+        return setContributionConsent(true, false);
     }
     return getContributionState();
 }
@@ -507,7 +513,7 @@ browser.permissions.onRemoved.addListener(permissions => {
             contributionDataPermissions.has(value)
         )
     ) {
-        setContributionConsent(false).catch(( ) => { });
+        setContributionConsent(false, false).catch(( ) => { });
     }
 });
 

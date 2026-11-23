@@ -1297,6 +1297,26 @@ console.log('Passed: key replacement during partial acknowledgment persistence i
     assert.equal(fixture.api.getContributionEpoch(), undefined);
     assert.equal(fixture.state.outbox.length, 0);
     assert.equal(fixture.requests.length, 0);
+    assert.deepEqual(fixture.removed, [ { data_collection: [
+        'browsingActivity', 'authenticationInfo', 'technicalAndInteraction', 'websiteContent',
+    ] } ]);
+}
+
+{
+    const fixture = createRuntime({ consent: true });
+    let release;
+    fixture.beforeWrite = async state => {
+        if ( state.consent ) { return; }
+        await new Promise(resolve => { release = resolve; });
+    };
+    const optOut = fixture.api.setContributionConsent(false);
+    await waitFor(() => release !== undefined, 'opt-out write is in flight');
+    const optIn = fixture.api.setContributionConsent(true);
+    release();
+    await Promise.all([ optOut, optIn ]);
+    assert.equal(fixture.state.consent, true);
+    assert.notEqual(fixture.api.getContributionEpoch(), undefined);
+    assert.deepEqual(fixture.removed, [], 'A superseded opt-out must not revoke permissions');
 }
 
 for ( const loss of [ 'response', 'persistence' ] ) {

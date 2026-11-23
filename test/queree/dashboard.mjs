@@ -702,7 +702,7 @@ test('the invitation request link opens a preaddressed email', () => {
     assert.match(html, /href="mailto:support@quer\.ee\?subject=Quer\.ee%20invitation%20request">Request an invitation key<\/a>/);
 });
 
-test('contribution consent follows confirmed state and only removes permission after confirmation', async () => {
+test('contribution consent follows confirmed state without removing permissions from the pane', async () => {
     for (const enabled of [true, false]) {
         for (const failure of [undefined, false, new Error('Disconnected')]) {
             const options = { contribution: { hasKey: true, consent: !enabled } };
@@ -727,7 +727,29 @@ test('contribution consent follows confirmed state and only removes permission a
         assert.equal(ui.get('#quereeContribute').disabled, false);
     }
     assert.equal(ui.permissionRequests.length, 1);
-    assert.equal(ui.permissionRemovals.length, 1);
+    assert.equal(ui.permissionRemovals.length, 0);
+});
+
+test('a delayed opt-out reply cannot revoke permissions after another pane opts in', async () => {
+    const options = { contribution: { hasKey: true, consent: true } };
+    const ui = await dashboard({}, options);
+    let deliverOptOut;
+    options.reply = (channel, message, reply) => {
+        const state = reply();
+        if (message.what !== 'setContributionConsent') return state;
+        return new Promise(resolve => { deliverOptOut = () => resolve(state); });
+    };
+    const checkbox = ui.get('#quereeContribute');
+    checkbox.checked = false;
+    const optOut = ui.fire('#quereeContribute', 'change');
+    assert.equal(ui.contribution.consent, false);
+    ui.contribution.consent = true;
+    await ui.storageChanged({ quereeContributionState: {} });
+    assert.equal(checkbox.checked, true);
+    deliverOptOut();
+    await optOut;
+    assert.equal(checkbox.checked, true);
+    assert.equal(ui.permissionRemovals.length, 0);
 });
 
 test('denied or failed Firefox permissions do not save contribution consent', async () => {

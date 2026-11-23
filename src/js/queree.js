@@ -300,12 +300,6 @@ function setupContribution() {
         });
         if ( state === undefined ) {
             ev.target.checked = !checked;
-            return;
-        }
-        if ( state.consent === false ) {
-            browser.permissions.remove({
-                data_collection: contributionDataPermissions,
-            }).catch(( ) => { });
         }
     });
     dom.on('#quereeSaveKey', 'click', async ( ) => {
