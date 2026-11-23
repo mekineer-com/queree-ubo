@@ -1011,7 +1011,7 @@
             if ( reply?.problem === 'source_unavailable' ) {
                 help.textContent = 'Return to your search and tap Q again.';
             } else if ( reply?.problem === 'private_permission_needed' ) {
-                help.textContent = 'In Fennec Extensions, allow uBlock Origin + Quer.ee to run in private browsing. Then tap Q again.';
+                help.textContent = 'Open Extensions, choose uBlock Origin + Quer.ee, and allow it to run in private browsing. Then return here and tap Q again.';
             } else if ( mobileInspection.ready ) {
                 help.hidden = true;
             } else if ( mobileInspection.background === 'paused' ) {

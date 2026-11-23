@@ -6881,6 +6881,7 @@ console.log('Passed: profile deadlines, drain-before-release and native root red
     function searchLinksPage(url) {
         const body = resultElement('body');
         const cleanup = [];
+        const window = new EventTarget();
         const document = {
             body,
             getElementById: id => body.querySelector(`#${id}`),
@@ -6893,7 +6894,7 @@ console.log('Passed: profile deadlines, drain-before-release and native root red
             },
         };
         const context = vm.createContext({
-            document, location: new URL(url), URL, URLSearchParams,
+            document, window, location: new URL(url), URL, URLSearchParams,
             vAPI: { shutdown: { add: callback => cleanup.push(callback) } },
         });
         const inject = () => vm.runInContext(script, context);

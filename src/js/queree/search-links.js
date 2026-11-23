@@ -57,7 +57,7 @@
     alternatives.forEach((name, index) => {
         if ( index !== 0 ) {
             const separator = document.createElement('span');
-            separator.textContent = '\u00b7';
+            separator.textContent = '\u00b7\u200b';
             separator.setAttribute('aria-hidden', 'true');
             box.append(separator);
         }
@@ -104,5 +104,16 @@
         box.addEventListener(type, refreshLinks);
     }
     document.body.append(box);
-    vAPI.shutdown.add(( ) => box.remove());
+    function fitLabel() {
+        label.hidden = false;
+        box.style.whiteSpace = 'nowrap';
+        label.hidden = box.scrollWidth > box.clientWidth;
+        box.style.whiteSpace = 'normal';
+    }
+    fitLabel();
+    window.addEventListener('resize', fitLabel);
+    vAPI.shutdown.add(( ) => {
+        window.removeEventListener('resize', fitLabel);
+        box.remove();
+    });
 })();
