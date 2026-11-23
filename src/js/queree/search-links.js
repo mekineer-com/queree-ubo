@@ -9,8 +9,10 @@
 
 */
 
+/* globals browser */
+
 (( ) => {
-    if ( typeof vAPI !== 'object' ) { return; }
+    if ( typeof vAPI !== 'object' || browser.extension.inIncognitoContext ) { return; }
 
     const engines = {
         Google: { url: 'https://www.google.com/search', param: 'q' },

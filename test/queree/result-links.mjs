@@ -509,8 +509,9 @@ console.log('Passed: inspection rejection answers the caller and native category
 }
 console.log('Passed: native storage-key removal re-enables inspection-history cleanup');
 const manifest=JSON.parse(firefoxManifest);
-for ( const [ href, supported ] of [
+for ( const [ href, supported, inIncognitoContext = false ] of [
     [ 'https://www.google.com/search?q=test', true ],
+    [ 'https://www.google.com/search?q=test', false, true ],
     [ 'https://www.google.com.pe/search?q=test', true ],
     [ 'https://www.google.com/sorry/index', false ],
     [ 'https://www.bing.com/search?q=test', true ],
@@ -532,7 +533,7 @@ for ( const [ href, supported ] of [
     [ 'https://www.bing.com/news', false ],
     [ 'http://www.google.com/search?q=test', false ],
 ] ) {
-    const context = { vAPI: {}, location: new URL(href), reached: false };
+    const context = { vAPI: {}, browser: { extension: { inIncognitoContext } }, location: new URL(href), reached: false };
     const prefix = source.slice(0, source.indexOf('    let processed ='));
     await vm.runInNewContext(`${prefix} reached = true; })());`, context);
     assert.equal(context.reached, supported, href);
@@ -623,7 +624,7 @@ console.log('Passed: startup settings retry once and cannot overwrite a newer no
         [ 'https://www.google.com/search?q=x', true ],
         [ 'https://mail.google.com/mail/u/0/', false ],
     ] ) {
-        const context = { vAPI: {}, location: new URL(href), reached: false };
+        const context = { vAPI: {}, browser: { extension: { inIncognitoContext: false } }, location: new URL(href), reached: false };
         const prefix = fixtureSource.slice(0, fixtureSource.indexOf('    let processed ='));
         await vm.runInNewContext(`${prefix} reached = true; })());`, context);
         assert.equal(context.reached, supported, href);
@@ -6986,7 +6987,7 @@ console.log('Passed: profile deadlines, drain-before-release and native root red
         '*://search.brave.com/search*', '*://kagi.com/search*',
         '*://yandex.*/*', '*://www.mojeek.com/*', '*://quer.ee/*',
     ]);
-    function searchLinksPage(url) {
+    function searchLinksPage(url, inIncognitoContext = false) {
         const body = resultElement('body');
         const cleanup = [];
         const window = new EventTarget();
@@ -7002,13 +7003,14 @@ console.log('Passed: profile deadlines, drain-before-release and native root red
             },
         };
         const context = vm.createContext({
-            document, window, location: new URL(url), URL, URLSearchParams,
+            document, window, location: new URL(url), URL, URLSearchParams, browser: { extension: { inIncognitoContext } },
             vAPI: { shutdown: { add: callback => cleanup.push(callback) } },
         });
         const inject = () => vm.runInContext(script, context);
         inject();
         return { body, document, context, cleanup, inject };
     }
+    assert.equal(searchLinksPage('https://www.bing.com/search?q=cats', true).body.children.length, 0);
     const query = 'cats & dogs + 50%';
     const incoming = [
         [ 'Google', 'https://www.google.com/search', 'q' ],

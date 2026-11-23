@@ -13,7 +13,7 @@
 /* globals browser, content */
 
 ((async ( ) => {
-    if ( typeof vAPI !== 'object' ) { return; }
+    if ( typeof vAPI !== 'object' || browser.extension.inIncognitoContext ) { return; }
     function isSearchPage() {
         return location.protocol === 'https:' &&
             /^(?:www\.google\.com(?:\.pe)?\/search|www\.bing\.com\/(?:news\/)?search|(?:www\.ecosia\.org|search\.brave\.com)\/search)$/.test(`${location.hostname}${location.pathname}`);
@@ -716,8 +716,7 @@
         // Setup pauses are not page failures or an explicit Stop.
         if ( (mobileInspection.mobile && mobileInspection.tabsReady === false) ||
             Array.from(recorded.values()).some(decision => decision.reasons?.some(reason =>
-                reason.kind === 'private_window_unsupported' ||
-                (reason.kind === 'private_tab_needed' && mobileInspection.tabsReady !== true))) ) {
+                reason.kind === 'private_tab_needed' && mobileInspection.tabsReady !== true)) ) {
             renderPagination();
             return;
         }

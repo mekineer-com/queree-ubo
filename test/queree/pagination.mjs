@@ -1322,24 +1322,21 @@ test('Page-specific failures and exclusions keep paging toward eight retained re
     }
 });
 
-test('Private searches and missing inspection tabs pause without stopping or blaming the next page', async () => {
-    for ( const kind of [ 'private_window_unsupported', 'private_tab_needed' ] ) {
-        const f = readyToPage();
-        f.state.recorded.set('https://personal.example/first', { verdict: 'unresolved', reasons: [ { kind } ] });
-        await f.api.maybeLoadMore();
-        assert.equal(f.frames.length, 0);
-        assert.equal(f.state.paginationAuto, true);
-        assert.equal(f.state.paginationComplete, false);
-        assert.equal(f.state.paginationRetry, false);
-        if ( kind === 'private_tab_needed' ) {
-            f.state.mobileInspection = { mobile: true, tabsReady: true, ready: false,
-                background: 'paused', needsRefill: true };
-            const pending = f.api.maybeLoadMore();
-            assert.equal(f.frames.length, 1, 'An undersized amber pool with usable tabs does not block pagination');
-            f.state.paginationCancel();
-            await pending;
-        }
-    }
+test('Missing inspection tabs pause without stopping or blaming the next page', async () => {
+    const waiting = readyToPage();
+    waiting.state.recorded.set('https://personal.example/first',
+        { verdict: 'unresolved', reasons: [ { kind: 'private_tab_needed' } ] });
+    await waiting.api.maybeLoadMore();
+    assert.equal(waiting.frames.length, 0);
+    assert.equal(waiting.state.paginationAuto, true);
+    assert.equal(waiting.state.paginationComplete, false);
+    assert.equal(waiting.state.paginationRetry, false);
+    waiting.state.mobileInspection = { mobile: true, tabsReady: true, ready: false,
+        background: 'paused', needsRefill: true };
+    const refill = waiting.api.maybeLoadMore();
+    assert.equal(waiting.frames.length, 1, 'An undersized amber pool with usable tabs does not block pagination');
+    waiting.state.paginationCancel();
+    await refill;
     const f = readyToPage();
     f.state.mobileInspection = { mobile: true, tabsReady: false };
     await f.api.maybeLoadMore();
@@ -2077,7 +2074,7 @@ test('Only a trusted Q tap checks the background timer on a mobile search', asyn
     Object.assign(f.state, {
         navigator: { clipboard: { async writeText(text) { copied.push(text); } } },
         MutationObserver: class { observe() {} },
-        browser: { runtime: { onMessage: { addListener(listener) { onMessage = listener; } } } },
+        browser: { extension: { inIncognitoContext: false }, runtime: { onMessage: { addListener(listener) { onMessage = listener; } } } },
         vAPI: { shutdown: { add() {} }, messaging: {
             destroyPort() { reconnects += 1; },
             async send(channel, message) {
