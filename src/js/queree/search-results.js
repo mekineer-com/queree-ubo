@@ -171,8 +171,13 @@
                 stableLinkParameter: 'u',
                 isRedirectURL: url =>
                     url.hostname === 'www.bing.com' && url.pathname === '/ck/a',
-                resultAnchor: heading => news ? heading : heading.querySelector('a[href]'),
-                titlePath: linkSelector => news ? `a.title${linkSelector}` : `h2 ${linkSelector}`,
+                resultAnchor(heading) {
+                    if ( news ) { return heading; }
+                    const parent = heading.parentElement;
+                    return parent?.matches('.b_algoheader > a[href]') ? parent : heading.querySelector('a[href]');
+                },
+                titlePath: linkSelector => news ? `a.title${linkSelector}` :
+                    `h2 ${linkSelector}, .b_algoheader > a${linkSelector} > h2`,
                 exclusionSelectors(titlePaths) {
                     return titlePaths.map(path =>
                         `${this.containerSelector}:has(${path})`

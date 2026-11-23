@@ -1568,7 +1568,7 @@ function resultPresentationFixture({
     assert.equal(item.heading.querySelector(statusSelector), null, 'The fresh verdict replaces the old link');
     assert.equal(reload.replies.length, 1, 'A settled recheck is not repeated on this page');
 }
-for ( const engine of [ 'Google', 'Bing' ] ) {
+for ( const engine of [ 'Google', 'Bing', 'Bing mobile' ] ) {
     const f = resultPresentationFixture({ names: [ 'first', 'waiting' ] });
     const page = resultElement('div');
     page.prepend = page.append;
@@ -1576,16 +1576,32 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
     const adapterFor = vm.runInNewContext(source.slice(source.indexOf('    function searchEngineAdapter('),
         source.indexOf('    let adapter =')) + ';searchEngineAdapter', f.context);
     f.context.adapter = adapterFor(engine === 'Google' ? 'www.google.com' : 'www.bing.com', '/search');
+    const resultAnchor = vm.runInNewContext(source.slice(source.indexOf('    function resultAnchor('),
+        source.indexOf('    function resultContent(')) + ';resultAnchor', f.context);
     f.context.selectorsForExcludedResult = vm.runInNewContext(
         source.slice(source.indexOf('    function hrefAttributeSelectors('),
             source.indexOf('    // Next-link selectors')) + ';selectorsForExcludedResult', f.context);
     for ( const item of f.items ) {
-        const anchor = resultElement('a');
+        const mobile = engine === 'Bing mobile';
+        const anchor = resultElement('a', '', mobile ? [ '.b_algoheader > a[href]' ] : []);
         anchor.href = item.url;
         anchor.getAttribute = name => name === 'href' ? anchor.href : null;
         item.anchor = anchor;
-        if ( engine === 'Google' ) { anchor.append(item.heading); }
-        else { item.heading.append(anchor); }
+        const row = resultElement('li', '', [ f.context.adapter.containerSelector ]);
+        if ( engine === 'Google' ) {
+            row.append(anchor);
+            anchor.append(item.heading);
+        } else if ( mobile ) {
+            const header = resultElement('div');
+            header.className = 'b_algoheader';
+            row.append(header);
+            header.append(anchor);
+            anchor.append(item.heading);
+        } else {
+            row.append(item.heading);
+            item.heading.append(anchor);
+        }
+        assert.equal(resultAnchor(item.heading), anchor, `${engine}: use the ordinary title link`);
     }
     Object.assign(f.context.document, {
         documentElement: page, querySelector: () => page, getElementById: () => null,
@@ -1615,6 +1631,9 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
     const [ selector ] = f.context.selectorsForExcludedResult(f.items[0].anchor);
     const [ otherSelector ] = f.context.selectorsForExcludedResult(f.items[1].anchor);
     assert.ok(selector.includes(engine === 'Google' ? '.MjjYud' : '#b_results > li.b_algo'));
+    if ( engine === 'Bing mobile' ) {
+        assert.match(selector, /\.b_algoheader > a\[href=.*\] > h2/);
+    }
     const hidden = [...f.styles].join('');
     assert.ok(hidden.includes(selector), `${engine}: actual result selector is in the applied CSS`);
     assert.equal(hidden.includes(otherSelector), false, 'The unfinished result is not hidden');
@@ -6905,7 +6924,7 @@ console.log('Passed: profile deadlines, drain-before-release and native root red
         assert.deepEqual(links.map(link => link.textContent),
             [ 'Google', 'Bing', 'Brave', 'Kagi', 'Yandex', 'Mojeek', 'Quer.ee' ].filter(name => name !== current));
         assert.equal(box.style.position, 'fixed');
-        assert.equal(box.style.top, '2px');
+        assert.equal(box.style.top, '0');
         assert.equal(box.style.right, '10px');
         assert.equal(box.style.background, 'transparent');
         assert.equal(box.style.pointerEvents, 'none');
