@@ -38,7 +38,7 @@
     let paginationTarget = 8;
     let paginationAuto = true;
     let paginationComplete = false;
-    let paginationRetry = false;
+    let paginationRetry = false; // false: no retry, true: retry loading, 'challenge': user verification
     let paginationLoading = false;
     let pageInHistory = false;
     let paginationNext;
@@ -349,8 +349,6 @@
         return adapter.exclusionSelectors(titlePaths);
     }
 
-    // Next-link selectors follow Pagetual's maintained Google/Bing rules:
-    // github.com/hoothin/UserScripts/blob/master/Pagetual/pagetualRules.json
     function searchIdentity(rawURL, includeOffset = false) {
         const url = new URL(rawURL);
         // Google drops keyboard-added query padding from its next-page links.
@@ -372,6 +370,8 @@
         return url.href;
     }
 
+    // Next-link selectors follow Pagetual's maintained Google/Bing rules:
+    // github.com/hoothin/UserScripts/blob/master/Pagetual/pagetualRules.json
     function nextResultPage(root = document, baseURL = location.href) {
         for ( const node of root.querySelectorAll(adapter.nextSelector) ) {
             const anchor = node.closest('a[href]');
@@ -380,6 +380,11 @@
             if ( url !== null ) { return url; }
         }
         return null;
+    }
+
+    function isPartialBingPage(doc, next) {
+        return !next && adapter.framePaginationPlaceholder !== undefined &&
+            doc.querySelector(adapter.framePaginationPlaceholder) !== null;
     }
 
     function restorePagination() {
@@ -536,9 +541,8 @@
                                 const link = resultURL(resultAnchor(heading));
                                 return link !== undefined && (known === undefined || known.has(link.href) === false);
                             });
-                        const placeholder = adapter.framePaginationPlaceholder;
-                        const bingNext = placeholder && nextResultPage(doc, doc.URL);
-                        const awaitingNext = placeholder !== undefined && doc.querySelector(placeholder) !== null && !bingNext;
+                        const bingNext = adapter.framePaginationPlaceholder && nextResultPage(doc, doc.URL);
+                        const awaitingNext = isPartialBingPage(doc, bingNext);
                         // Bing's lazy batch can outlive document load.
                         if ( (fresh || (scrollNative && bingNext)) && !awaitingNext &&
                             (doc.readyState === 'complete' || Date.now() >= deadline) ) {
@@ -1824,26 +1828,19 @@
         scheduleScan();
     }
 
-    function acceptVerifiedPage({ url, cards, next, baseURI, styles }) {
+    function acceptVerifiedPage({ url, html, next, baseURI }) {
         if ( !enabled || paginationRetry !== 'challenge' || url !== paginationNext ||
             nextResultURL(url, location.href) === null ) { return false; }
-        if ( cards === null ) {
+        if ( html === null ) {
             paginationRetry = true;
             renderPagination();
             return false;
         }
-        if ( cards.length ) {
-            const doc = new DOMParser().parseFromString(cards.join(''), 'text/html');
-            // Bing and Brave identify cards by their parent results container.
-            doc.body.id = document.querySelector(adapter.resultRoot)?.id || '';
+        if ( html ) {
+            const doc = new DOMParser().parseFromString(html, 'text/html');
             const base = doc.createElement('base');
             base.href = baseURI;
             doc.head.prepend(base);
-            for ( const css of styles ) {
-                const style = doc.createElement('style');
-                style.textContent = css;
-                doc.head.append(style);
-            }
             if ( !doc.querySelector(adapter.headingSelector) || appendResultPage(doc) === undefined ) { return false; }
         } else {
             paginationComplete = true;
@@ -1944,7 +1941,7 @@
     async function handBackVerificationPage() {
         const url = await vAPI.messaging.send('queree', { what: 'getVerificationURL' });
         if ( !url ) { return false; }
-        const cards = await new Promise(resolve => {
+        const html = await new Promise(resolve => {
             let timer;
             const stop = () => {
                 observer.disconnect();
@@ -1956,22 +1953,18 @@
             };
             const check = () => {
                 if ( searchIdentity(location.href, true) !== searchIdentity(url, true) ) { finish(); return; }
-                const headings = Array.from(document.querySelectorAll(adapter.headingSelector))
-                    .filter(heading => resultURL(resultAnchor(heading)));
-                if ( headings.length === 0 ) {
+                if ( !hasResultAnchor() ) {
                     const status = emptySourceStatus();
                     if ( status === 'challenge' ) {
                         clearTimeout(timer);
                         timer = undefined;
                         return;
                     }
-                    if ( status === 'no_results' ) { finish([]); return; }
-                } else if ( adapter.framePaginationPlaceholder &&
-                    document.querySelector(adapter.framePaginationPlaceholder) && !nextResultPage() ) {
+                    if ( status === 'no_results' ) { finish(''); return; }
+                } else if ( isPartialBingPage(document, nextResultPage()) ) {
                     window.scrollTo(0, document.documentElement.scrollHeight);
                 } else {
-                    const rows = new Set(headings.map(heading => heading.closest(adapter.containerSelector)));
-                    finish(Array.from(rows, row => row.outerHTML));
+                    finish(document.documentElement.outerHTML);
                     return;
                 }
                 // Only time a recognizable results page. Verification itself is up to the reader.
@@ -1984,10 +1977,9 @@
             vAPI.shutdown.add(stop);
             check();
         });
-        return cards !== undefined && vAPI.messaging.send('queree', {
-            what: 'verifiedSearchPage', url, cards, next: cards?.length ? nextResultPage() : null,
+        return html !== undefined && vAPI.messaging.send('queree', {
+            what: 'verifiedSearchPage', html, next: html ? nextResultPage() : null,
             baseURI: document.baseURI,
-            styles: cards?.length ? Array.from(document.querySelectorAll('style'), style => style.textContent) : [],
         });
     }
 

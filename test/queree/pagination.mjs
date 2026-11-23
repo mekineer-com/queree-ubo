@@ -160,7 +160,7 @@ function fixture(engine = 'Google', previous) {
     };
     const names = [ 'searchEngineAdapter', 'resultAnchor', 'resultContent', 'resultURL', 'resultTitle',
         'reasonApplies', 'excludedBySettings', 'hiddenBySettings', 'searchIdentity', 'nextResultURL', 'nextResultPage',
-        'restorePagination', 'externallyHidden', 'resultCounts', 'needsCharacteristicMeasurement',
+        'restorePagination', 'externallyHidden', 'resultCounts', 'needsCharacteristicMeasurement', 'isPartialBingPage', 'hasResultAnchor',
         'loadNativeResultPage', 'loadNextResultPage', 'appendResultPage', 'renderPagination', 'maybeLoadMore',
         'onResultClick', 'onPageShow', 'onPageHide', 'collect', 'emptySourceStatus', 'acceptVerifiedPage', 'handBackVerificationPage' ];
     const api = vm.runInNewContext(names.map(helper).join('\n') +
@@ -1026,7 +1026,7 @@ test('Verification waits for the reader, then distinguishes unreadable and exhau
         Object.assign(page.state, {
             MutationObserver: class { constructor(f) { changed = f; } observe() {} disconnect() {} },
             vAPI: { shutdown: { add() {} }, messaging: { send: async (_, msg) =>
-                msg.what === 'getVerificationURL' ? target : source.api.acceptVerifiedPage(msg) } },
+                msg.what === 'getVerificationURL' ? target : source.api.acceptVerifiedPage({ ...msg, url: target }) } },
         });
         const done = page.api.handBackVerificationPage();
         await settle();
@@ -1052,18 +1052,18 @@ test('A verified card keeps its link base and page-level style', async () => {
     const card = page.result('https://personal.example/articles/tree');
     card.anchor.setAttribute('href', 'tree');
     card.anchor.href = new URL('tree', baseURI).href;
-    card.row.outerHTML = '<div class="MjjYud"><a href="tree"><h3>Search title</h3></a></div>';
     const css = '.chapters { display: flex; }';
-    page.body.append(element('style', css));
+    page.state.document.documentElement.outerHTML = `<html><head><style>${css}</style></head><body><div
+        class="MjjYud"><a href="tree"><h3>Search title</h3></a></div></body></html>`;
     page.state.MutationObserver = class { observe() {} disconnect() {} };
     page.state.vAPI = { shutdown: { add() {} }, messaging: { send: async (_, msg) =>
-        msg.what === 'getVerificationURL' ? url : source.api.acceptVerifiedPage(msg) } };
+        msg.what === 'getVerificationURL' ? url : source.api.acceptVerifiedPage({ ...msg, url }) } };
     source.state.DOMParser = class { parseFromString(html) {
-        assert.equal(html, card.row.outerHTML);
+        assert.equal(html, page.state.document.documentElement.outerHTML);
         const parsed = fixture();
         const doc = parsed.state.document;
-        doc.head = { prepend(base) { Object.defineProperty(doc, 'baseURI', { value: base.href }); },
-            append(style) { parsed.body.append(style); } };
+        doc.head = { prepend(base) { Object.defineProperty(doc, 'baseURI', { value: base.href }); } };
+        parsed.body.append(element('style', css));
         const { anchor } = parsed.result('tree');
         anchor.setAttribute('href', 'tree');
         Object.defineProperty(anchor, 'href', { get: () => new URL('tree', doc.baseURI).href });

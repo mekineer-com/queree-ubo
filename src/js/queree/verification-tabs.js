@@ -122,18 +122,16 @@ export async function getVerificationURL(sender) {
     if ( page && matches(sender.frameURL, page.target) ) { return page.url; }
 }
 
-export async function verifiedSearchPage(sender, { url, cards, next, baseURI, styles }) {
+export async function verifiedSearchPage(sender, { html, baseURI, next }) {
     const page = sender.frameId === 0 && Number.isInteger(sender.tabId) && helperFor(sender.tabId);
-    if ( !page || url !== page.url || !matches(sender.frameURL, page.target) ) { return false; }
-    const hasCards = Array.isArray(cards) && cards.length !== 0;
-    if ( hasCards ) {
-        if ( cards.some(card => typeof card !== 'string') || typeof baseURI !== 'string' ||
-            !Array.isArray(styles) || styles.some(style => typeof style !== 'string') ) { return false; }
-    } else if ( (cards !== null && !Array.isArray(cards)) || next !== null ) { return false; }
+    if ( !page || !matches(sender.frameURL, page.target) ) { return false; }
+    if ( html === null || html === '' ) {
+        if ( next !== null ) { return false; }
+    } else if ( typeof html !== 'string' || typeof baseURI !== 'string' ) { return false; }
     if ( page.relay ) { return page.relay; }
     const message = {
-        what: 'quereeVerifiedSearchPage', url, cards, next: nextPage(next, page.target)?.href ?? null,
-        ...(hasCards ? { baseURI, styles } : {}),
+        what: 'quereeVerifiedSearchPage', url: page.url, html, next: nextPage(next, page.target)?.href ?? null,
+        ...(html ? { baseURI } : {}),
     };
     page.relay = relayVerifiedPage(page, message);
     return page.relay;
@@ -149,7 +147,7 @@ async function relayVerifiedPage(page, message) {
             !sameContext(helper, page) || !matches(helper.url, page.target) ) { return false; }
         sent = true;
         accepted = await browser.tabs.sendMessage(page.sourceId, message, { frameId: 0 }) === true;
-        if ( !accepted || message.cards === null || !current(page) ) { return accepted; }
+        if ( !accepted || message.html === null || !current(page) ) { return accepted; }
         // Keep the receiver's acknowledgement even if tab cleanup fails.
         const afterImport = await browser.tabs.get(page.sourceId);
         const live = await browser.tabs.get(page.helperId);

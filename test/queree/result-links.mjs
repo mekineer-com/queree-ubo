@@ -341,8 +341,8 @@ for ( const [ route, offset, filter, challenges ] of [
     assert.equal(await startup, undefined, 'Do not claim a helper in a different cookie store');
     cookieStoreId = 'firefox-default';
     const payload = {
-        url: target, cards: [ '<div></div>' ], next: `${sourceURL}&${offset}=3`,
-        baseURI: route + '/base/', styles: [ '.result { color: red; }' ],
+        html: '<html><head><style>.result { color: red; }</style></head><body><div></div></body></html>',
+        baseURI: route + '/base/', next: `${sourceURL}&${offset}=3`,
     };
     for ( const sourceClosed of [ false, true ] ) {
         assert.equal(await call('openVerificationPage', source, { sourceURL, url: target }), true);
@@ -352,7 +352,7 @@ for ( const [ route, offset, filter, challenges ] of [
         assert.equal(await call('verifiedSearchPage', helper, payload), false);
         assert.equal(await call('getVerificationURL', helper), undefined);
     }
-    assert.equal(relays, 1, 'Only the owned helper with a live source may relay cards');
+    assert.equal(relays, 1, 'Only the owned helper with a live source may relay HTML');
     assert.deepEqual(returns, [], 'A rejected import must not select or close a tab');
     imported = true;
     for ( helperActive of [ true, false ] ) {
@@ -363,7 +363,6 @@ for ( const [ route, offset, filter, challenges ] of [
             const challenge = { ...helper, frameURL: helperURL };
             assert.equal(await call('getVerificationURL', challenge), undefined, 'Do not bootstrap on challenges');
             assert.equal(await call('verifiedSearchPage', challenge, payload), false);
-            assert.equal(await call('verifiedSearchPage', challenge, { ...payload, url: helperURL }), false);
             assert.equal(await call('verifiedSearchPage', helper, payload), false, 'The live tab is still on a challenge');
         }
         helperURL = actual;
@@ -372,7 +371,7 @@ for ( const [ route, offset, filter, challenges ] of [
         const next = helperActive ? payload.next : new URL(challenges[0], route).href;
         assert.equal(await call('verifiedSearchPage', helper, { ...payload, next }), true);
         assert.deepEqual(lastRelay, {
-            what: 'quereeVerifiedSearchPage', ...payload, next: helperActive ? payload.next : null,
+            what: 'quereeVerifiedSearchPage', url: target, ...payload, next: helperActive ? payload.next : null,
         });
         assert.deepEqual(returns.splice(0), helperActive ? [['select', 1], ['close', 2]] : [['close', 2]]);
     }
@@ -411,28 +410,30 @@ for ( const [ route, offset, filter, challenges ] of [
     helperURL = actual;
 
     const submit = data => call('verifiedSearchPage', helper, data);
-    const empty = { url: target, cards: [], next: null };
-    const unreadable = { ...empty, cards: null };
+    const empty = { html: '', next: null };
+    const unreadable = { ...empty, html: null };
     const beforeRelay = relays;
     liveSourceURL = sourceURL + '&p=1';
-    assert.equal(await submit(empty), false, 'A live source at another offset cannot receive cards');
+    assert.equal(await submit(empty), false, 'A live source at another offset cannot receive a handback');
     liveSourceURL = sourceURL + '&method=index#results';
     verificationTabEvents.updated(1, { url: liveSourceURL });
     assert.equal(await open(), true, 'A fragment and tracking parameter do not change source ownership');
     returns.length = 0;
     assert.equal(await submit({ ...empty, next: payload.next }), false);
     assert.equal(await submit({ ...unreadable, next: undefined }), false);
+    assert.equal(await submit({ ...payload, baseURI: undefined }), false);
+    assert.equal(await submit({ ...empty, html: [] }), false);
     assert.equal(await call('verifiedSearchPage', { ...helper, frameId: 1 }, unreadable), false);
     assert.equal(relays, beforeRelay);
     imported = false;
     assert.equal(await submit(unreadable), false, 'The receiver can restore ordinary Retry and reject import');
-    assert.deepEqual(lastRelay, { what: 'quereeVerifiedSearchPage', ...unreadable });
+    assert.deepEqual(lastRelay, { what: 'quereeVerifiedSearchPage', url: target, ...unreadable });
     assert.deepEqual(returns, []);
 
     assert.equal(await open(), true);
     imported = true;
-    assert.equal(await submit(empty), true);
-    assert.deepEqual(lastRelay, { what: 'quereeVerifiedSearchPage', ...empty });
+    assert.equal(await submit({ ...empty, baseURI: payload.baseURI }), true);
+    assert.deepEqual(lastRelay, { what: 'quereeVerifiedSearchPage', url: target, ...empty });
     assert.deepEqual(returns.splice(0), [['close', 2]]);
 
     assert.equal(await open(), true);
@@ -444,7 +445,7 @@ for ( const [ route, offset, filter, challenges ] of [
     };
     assert.equal(await submit(payload), true);
     assert.equal(await overlapping, true, 'Overlapping handbacks share the acknowledgement');
-    assert.deepEqual(lastRelay.cards, payload.cards, 'Only the first handback supplies content');
+    assert.equal(lastRelay.html, payload.html, 'Only the first handback supplies content');
     assert.deepEqual(returns.splice(0), [['close', 2]], 'A same-target URL change does not strand the helper');
     assert.equal(relays, beforeRelay + 3);
 
