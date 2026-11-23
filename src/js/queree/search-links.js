@@ -44,9 +44,9 @@
     box.id = boxID;
     box.setAttribute('aria-label', 'Alternative search engines');
     Object.assign(box.style, {
-        position: 'fixed', top: '0', right: '10px', zIndex: '2147483647',
+        position: 'fixed', top: '0', zIndex: '2147483647',
         font: '11px/1.4 Verdana, sans-serif', color: '#555',
-        padding: '0 6px 3px', maxWidth: 'calc(100vw - 20px)', background: 'transparent',
+        padding: '0 6px 3px', width: 'max-content', maxWidth: 'calc(100vw - 20px)', background: 'transparent',
         pointerEvents: 'none',
     });
     const label = document.createElement('span');
@@ -106,7 +106,11 @@
     document.body.append(box);
     function fitLabel() {
         label.hidden = false;
+        const center = box.offsetWidth >= window.innerWidth * 2 / 3;
         label.hidden = box.lastElementChild.offsetTop >= label.offsetTop + label.offsetHeight;
+        box.style.right = center ? '50%' : '10px';
+        box.style.translate = center ? '50%' : '';
+        box.style.textAlign = center ? 'center' : '';
     }
     fitLabel();
     window.addEventListener('resize', fitLabel);
