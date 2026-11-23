@@ -152,13 +152,16 @@
                 resultRoot: news ? '#algocore, #coreresults' : '#b_results',
                 requiresResultRoot: news === false,
                 hasNativePagination() {
-                    if ( news === false || document.querySelector('#infinite-scroll-config') === null ) { return false; }
+                    if ( news === false ) {
+                        return paginationNext === undefined && document.querySelector(this.framePaginationPlaceholder) !== null;
+                    }
+                    if ( document.querySelector('#infinite-scroll-config') === null ) { return false; }
                     const page = window.wrappedJSObject;
                     return typeof page?.ResponsiveNewsInfiniteScroll?.StartAjax === 'function' ||
                         typeof page?.MobileNewsVerticalInfiniteScrollVNext?.Init === 'function';
                 },
                 getNativeLoadMore() {
-                    if ( this.hasNativePagination() === false ) { return; }
+                    if ( news === false || this.hasNativePagination() === false ) { return; }
                     const loader = window.wrappedJSObject?.ResponsiveNewsInfiniteScroll;
                     if ( typeof loader?.StartAjax === 'function' ) {
                         return () => loader.StartAjax(true);
@@ -534,10 +537,11 @@
                                 return link !== undefined && (known === undefined || known.has(link.href) === false);
                             });
                         const placeholder = adapter.framePaginationPlaceholder;
-                        const awaitingNext = placeholder !== undefined && doc.querySelector(placeholder) !== null &&
-                            nextResultPage(doc, doc.URL) === null;
+                        const bingNext = placeholder && nextResultPage(doc, doc.URL);
+                        const awaitingNext = placeholder !== undefined && doc.querySelector(placeholder) !== null && !bingNext;
                         // Bing's lazy batch can outlive document load.
-                        if ( fresh && !awaitingNext && (doc.readyState === 'complete' || Date.now() >= deadline) ) {
+                        if ( (fresh || (scrollNative && bingNext)) && !awaitingNext &&
+                            (doc.readyState === 'complete' || Date.now() >= deadline) ) {
                             finish(doc);
                             return;
                         }
@@ -557,7 +561,7 @@
         });
     }
 
-    function appendResultPage(doc) {
+    function appendResultPage(doc, bingFirstBatch = false) {
         const root = document.querySelector(adapter.resultRoot) ??
             (adapter.requiresResultRoot ? null : document.querySelector(adapter.panelRoot));
         // No insertion root is retryable; zero new cards is a valid page.
@@ -590,6 +594,7 @@
                 row = document.importNode(original, true);
             }
             row.classList.add('queree-appended-result');
+            if ( bingFirstBatch ) { row.dataset.quereeBingFirst = url.href; }
             // Inert HTML hasn't run the engine's own card reveal.
             if ( adapter.revealClass ) { row.classList.add(adapter.revealClass); }
             for ( const widget of row.querySelectorAll(
@@ -720,6 +725,7 @@
         const nativePaging = next === null && adapter.hasNativePagination?.() === true;
         if ( next === null && nativePaging === false ) { renderPagination(); return; }
         const nativeMore = nativePaging ? adapter.getNativeLoadMore() : undefined;
+        const bingFirstBatch = nativePaging && adapter.framePaginationPlaceholder !== undefined;
         paginationLoading = true;
         paginationRetry = false;
         const currentGeneration = generation;
@@ -737,9 +743,9 @@
                 paginationRetry = paginationAuto && !paginationComplete;
                 return;
             }
-            if ( doc === undefined || doc === 'challenge' || (doc !== document && appendResultPage(doc) === undefined) ) {
+            if ( doc === undefined || doc === 'challenge' || (doc !== document && appendResultPage(doc, bingFirstBatch) === undefined) ) {
                 if ( paginationAuto && paginationComplete === false ) {
-                    paginationNext = next;
+                    if ( !bingFirstBatch ) { paginationNext = next; }
                     paginationRetry = doc === 'challenge' && next !== null ? 'challenge' : true;
                 }
                 if ( paginationComplete === false ) { paginationAuto = false; }
@@ -1176,6 +1182,19 @@
     function collect() {
         const out = [];
         const seen = new Set();
+        // If the reader scrolls later, keep Bing's native cards in the positions of our copies.
+        const firstBatch = adapter.framePaginationPlaceholder &&
+            document.querySelectorAll('#b_results > li.queree-appended-result[data-queree-bing-first]');
+        if ( firstBatch?.length ) {
+            const copies = new Map(Array.from(firstBatch, row => [ row.dataset.quereeBingFirst, row ]));
+            for ( const heading of document.querySelectorAll('#b_results > li.b_algo:not(.queree-appended-result) h2') ) {
+                const url = resultURL(resultAnchor(heading))?.href;
+                if ( copies.has(url) ) {
+                    copies.get(url).replaceWith(heading.closest(adapter.containerSelector));
+                    copies.delete(url);
+                }
+            }
+        }
         for ( const heading of document.querySelectorAll(adapter.headingSelector) ) {
             const anchor = resultAnchor(heading);
             if ( anchor === undefined || seen.has(anchor) ) { continue; }
