@@ -165,6 +165,7 @@
                     }
                 },
                 nextSelector: 'a.sb_pagN, a.sb_halfnext, a.sb_fullnpl, a[rel="next"]',
+                framePaginationPlaceholder: news ? undefined : '#progContPlaceHolder.b_fpage',
                 offsetParameter: 'first',
                 searchParameters: [ 'q', 'filters', 'qft', 'scope', 'cc', 'setlang', 'mkt', 'adlt' ],
                 descriptionSelector: news ? '.snippet' : '.b_caption p',
@@ -522,11 +523,17 @@
                                 const link = resultURL(resultAnchor(heading));
                                 return link !== undefined && (known === undefined || known.has(link.href) === false);
                             });
-                        // Native load completion, not a quiet-network requirement.
-                        if ( fresh && (doc.readyState === 'complete' || Date.now() >= deadline) ) { finish(doc); return; }
+                        const placeholder = adapter.framePaginationPlaceholder;
+                        const awaitingNext = placeholder !== undefined && doc.querySelector(placeholder) !== null &&
+                            nextResultPage(doc, doc.URL) === null;
+                        // Bing's lazy batch can outlive document load.
+                        if ( fresh && !awaitingNext && (doc.readyState === 'complete' || Date.now() >= deadline) ) {
+                            finish(doc);
+                            return;
+                        }
                         // Mobile Bing exposes no load-more method. Scroll its hidden
                         // page instead, leaving the visible page and old cards intact.
-                        if ( scrollNative && doc.readyState === 'complete' ) {
+                        if ( (scrollNative || awaitingNext) && doc.readyState === 'complete' && Date.now() < deadline ) {
                             frame.contentWindow.scrollTo(0, doc.documentElement.scrollHeight);
                         }
                     }
@@ -909,7 +916,7 @@
             #queree-results-control {
                 background: rgb(244 240 229 / 85%); border: 1px solid #8e7e54; color: #282417;
                 align-items: center; display: flex; flex-wrap: wrap; font: 13px/1.4 sans-serif;
-                gap: 8px; margin: 8px 0 calc(8px + 0.7em); padding: 7px 16px;
+                gap: 8px; margin: 8px 0 calc(8px + 0.7em); padding: 7px min(3vw, 16px);
                 box-sizing: border-box; max-width: 680px; position: sticky;
                 width: 100%; z-index: 1;
             }

@@ -1646,6 +1646,31 @@ test('Frame accepts native completion immediately or parsed results at the fixed
     }
 });
 
+test('Ordinary Bing waits for lazy cards in the hidden Next frame', async () => {
+    const f = readyToPage('Bing');
+    const pending = f.api.maybeLoadMore();
+    const page = fixture('Bing');
+    page.result('https://personal.example/early');
+    const loader = element('li');
+    loader.id = 'progContPlaceHolder';
+    loader.className = 'b_fpage';
+    page.root.append(loader);
+    page.body.scrollHeight = 5000;
+    let scrolls = 0;
+    f.frames[0].contentWindow = { scrollTo(x, y) { assert.deepEqual([ x, y ], [ 0, 5000 ]); scrolls++; } };
+    showPage(f, page);
+    f.tick();
+    assert.equal(scrolls, 1, 'A complete document can still need a hidden-frame scroll');
+    assert.equal(f.imports.length, 0, 'Do not accept the partial page as the last page');
+    loader.remove();
+    page.result('https://personal.example/late');
+    page.next('/search?q=pond&first=20').className = 'sb_halfnext';
+    f.tick();
+    await pending;
+    assert.equal(f.imports.length, 2);
+    assert.equal(f.state.paginationNext, 'https://www.bing.com/search?q=pond&first=20');
+});
+
 test('Challenge and timeout remove the frame and stop automatic requests', async () => {
     for ( const [ engine, challenge ] of [
         [ 'Google', '/sorry/index' ], [ 'Bing', '/turing/challenge' ],
