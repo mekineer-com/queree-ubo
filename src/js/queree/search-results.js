@@ -950,8 +950,9 @@
                 width: 100%; z-index: 1;
             }
             #queree-results-control button { flex: none; margin-left: auto; }
+            #queree-results-control button:not(.queree-mobile-q) { padding-inline: 4px; }
             #mixed-main > #queree-results-control button:not(.queree-mobile-q) {
-                border: revert; background: revert; color: revert; padding: revert;
+                border: revert; background: revert; color: revert; padding-block: revert;
             }
             #queree-results-control strong { cursor: pointer; user-select: none; touch-action: manipulation; }
             #queree-results-control .queree-more-results { margin-left: 0; }
