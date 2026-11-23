@@ -213,7 +213,9 @@ const messageReplies = [];
 const messageResponse = { status: 'ok' };
 const messageRegistrations = [];
 const unhandledMessage = Symbol('unhandled');
+const verificationTabEvents = {};
 const quereeMessagingContext = {
+    URL,
     settingsRevision: 0, inspectionTabGeneration: 0,
     maxSimultaneousInspections: 8,
     ...Object.fromEntries(privilegedOperations.map(([ what ]) => [
@@ -237,6 +239,10 @@ const quereeMessagingContext = {
         UNHANDLED: unhandledMessage,
         listen: registration => messageRegistrations.push(registration),
     } },
+    browser: { tabs: {
+        onRemoved: { addListener: listener => { verificationTabEvents.removed = listener; } },
+        onUpdated: { addListener: listener => { verificationTabEvents.updated = listener; } },
+    } },
 };
 quereeMessagingContext.settingsSnapshot = vm.runInNewContext(
     controller.match(/^function settings\(\) \{[\s\S]*?^\}/m)[0] + '\n' +
@@ -244,7 +250,8 @@ quereeMessagingContext.settingsSnapshot = vm.runInNewContext(
     '\nsettingsSnapshot', quereeMessagingContext
 );
 const registerQuereeMessaging = vm.runInNewContext(
-    quereeMessaging.replace(/^import[\s\S]*?;\n/gm, '')
+    (readFileSync(root + '/src/js/queree/verification-tabs.js', 'utf8') +
+        quereeMessaging.replace(/^import[\s\S]*?;\n/gm, ''))
         .replace(/^export /gm, '') + ';registerQuereeMessaging',
     quereeMessagingContext
 );
@@ -253,6 +260,74 @@ registerQuereeMessaging();
 assert.equal(messageRegistrations.length, 1);
 assert.equal(messageRegistrations[0].name, 'queree');
 const quereeMessageListener = messageRegistrations[0].listener;
+{
+    const sourceURL = 'https://www.ecosia.org/search?q=pond';
+    const target = sourceURL + '&p=2';
+    const actual = target + '&method=index';
+    const source = { tabId: 1, frameId: 0 };
+    const helper = { tabId: 2, frameId: 0, frameURL: actual };
+    const call = (what, sender, data) => new Promise(resolve => {
+        quereeMessageListener({ what, ...data }, sender, resolve);
+    });
+    let relays = 0;
+    let incognito = true;
+    let cookieStoreId = 'firefox-default';
+    let startup;
+    let imported = false;
+    let helperActive = true;
+    const returns = [];
+    Object.assign(quereeMessagingContext.browser.tabs, {
+        get: async id => ({
+            url: id === 1 ? sourceURL : actual, active: id === 1 || helperActive, incognito: false,
+            cookieStoreId: id === 1 ? 'firefox-default' : cookieStoreId,
+        }),
+        create: async options => {
+            assert.deepEqual({ ...options }, {
+                url: target, windowId: undefined, active: true, cookieStoreId: 'firefox-default',
+            });
+            await Promise.resolve();
+            startup = call('getVerificationURL', helper);
+            return { id: 2, incognito, cookieStoreId };
+        },
+        update: async (id, options) => {
+            assert.deepEqual({ ...options }, { active: true }, 'Never navigate after creating the helper');
+            returns.push(['select', id]);
+        },
+        sendMessage: async (id, message, { frameId }) => {
+            assert.equal(id, 1);
+            assert.equal(frameId, 0);
+            assert.equal(message.url, target);
+            relays += 1;
+            return imported;
+        },
+        remove: async id => returns.push(['close', id]),
+    });
+    assert.equal(await call('openVerificationPage', source, { sourceURL, url: target.replace('pond', 'river') }), false);
+    assert.equal(await call('openVerificationPage', source, { sourceURL, url: target }), false);
+    assert.equal(await startup, undefined, 'Do not claim a private helper');
+    incognito = false;
+    cookieStoreId = 'firefox-container-1';
+    assert.equal(await call('openVerificationPage', source, { sourceURL, url: target }), false);
+    assert.equal(await startup, undefined, 'Do not claim a helper in a different cookie store');
+    cookieStoreId = 'firefox-default';
+    const payload = { url: actual, cards: [ '<div></div>' ], next: null };
+    for ( const sourceClosed of [ false, true ] ) {
+        assert.equal(await call('openVerificationPage', source, { sourceURL, url: target }), true);
+        assert.equal(await startup, target, 'Startup lookup before create resolves must see the owned helper');
+        assert.equal(await call('verifiedSearchPage', { ...helper, tabId: 3 }, payload), false);
+        if ( sourceClosed ) { verificationTabEvents.removed(1); }
+        assert.equal(await call('verifiedSearchPage', helper, payload), false);
+        assert.equal(await call('getVerificationURL', helper), undefined);
+    }
+    assert.equal(relays, 1, 'Only the owned helper with a live source may relay cards');
+    assert.deepEqual(returns, [], 'A rejected import must not select or close a tab');
+    imported = true;
+    for ( helperActive of [ true, false ] ) {
+        assert.equal(await call('openVerificationPage', source, { sourceURL, url: target }), true);
+        assert.equal(await call('verifiedSearchPage', helper, payload), true);
+        assert.deepEqual(returns.splice(0), helperActive ? [['select', 1], ['close', 2]] : [['close', 2]]);
+    }
+}
 const messageCallback = reply => { messageReplies.push(reply); };
 await quereeMessageListener({ what: 'openInspectionTab', tabId: 10, sourceTabId: 999 },
     { tabId: 1 }, messageCallback);
@@ -1513,7 +1588,7 @@ function resultPresentationFixture({
         source.slice(source.indexOf('    function reasonApplies('),
             source.indexOf('    function emptySourceStatus(')) +
         source.slice(source.indexOf('    async function scan('),
-            source.indexOf("    window.addEventListener('pageshow', onPageShow);")) +
+            source.indexOf('    async function handBackVerificationPage(')) +
         'browser.runtime.onMessage.addListener(onMessage);' +
         ';({ scan, stop, start, onPageShow, refreshCharacteristic, addExclusionSelectors, exclusionMarkerCSS })', context);
     return { context, items, styles, applied, replies, scheduledScans, ...lifecycle, onMessage };
@@ -2757,7 +2832,7 @@ for ( const phase of [ 'preparation', 'reply', 'presentation' ] ) {
         source.slice(source.indexOf('    async function scan('),
             source.indexOf('    function syncSearchMode(')) +
         source.slice(source.indexOf('    function onMessage('),
-            source.indexOf("    window.addEventListener('pageshow', onPageShow);")) +
+            source.indexOf('    async function handBackVerificationPage(')) +
         'browser.runtime.onMessage.addListener(onMessage);' +
         ';({ scan, stop, start })', scanContext
     );

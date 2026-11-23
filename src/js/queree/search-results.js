@@ -400,7 +400,7 @@
             document.querySelectorAll(adapter.headingSelector).length + 10);
         paginationAuto = saved.auto;
         paginationComplete = saved.complete === true;
-        paginationRetry = saved.retry === true;
+        paginationRetry = adapter.name === 'Ecosia' && saved.retry === 'challenge' ? 'challenge' : saved.retry === true;
     }
 
     function externallyHidden(heading) {
@@ -485,7 +485,8 @@
                 request.onloadend = () => {
                     if ( paginationCancel === cancel ) { paginationCancel = undefined; }
                     const doc = request.response;
-                    resolve(request.status === 200 && doc?.querySelector(adapter.headingSelector) &&
+                    resolve(request.getResponseHeader('cf-mitigated') === 'challenge' ? 'challenge' :
+                        request.status === 200 && doc?.querySelector(adapter.headingSelector) &&
                         searchIdentity(doc.URL, true) === searchIdentity(url, true) ? doc : undefined);
                 };
                 request.send();
@@ -651,6 +652,10 @@
             panel.append(paginationButton);
             paginationButton.addEventListener('click', event => {
                 if ( event.isTrusted !== true ) { return; }
+                if ( paginationRetry === 'challenge' && paginationNext ) {
+                    vAPI.messaging.send('queree', { what: 'openVerificationPage', url: paginationNext, sourceURL: location.href });
+                    return;
+                }
                 if ( paginationAuto && paginationComplete === false && (running || paginationLoading) ) {
                     paginationAuto = false;
                     paginationRetry = false;
@@ -669,8 +674,9 @@
         }
         paginationButton.disabled = next === null && nativePaging === false && paginationLoading === false;
         const text = paginationButton.disabled ? 'No more results'
-            : paginationAuto && paginationComplete === false && (running || paginationLoading) ? 'Stop loading'
-                : paginationRetry ? (paginationAuto ? 'Resume loading' : 'Next page unavailable. Retry') : 'More results';
+            : paginationRetry === 'challenge' ? 'Verify to continue'
+                : paginationAuto && paginationComplete === false && (running || paginationLoading) ? 'Stop loading'
+                    : paginationRetry ? (paginationAuto ? 'Resume loading' : 'Next page unavailable. Retry') : 'More results';
         if ( paginationButton.textContent !== text ) { paginationButton.textContent = text; }
     }
 
@@ -722,10 +728,10 @@
                 paginationRetry = paginationAuto && !paginationComplete;
                 return;
             }
-            if ( doc === undefined || (doc !== document && appendResultPage(doc) === undefined) ) {
+            if ( doc === undefined || doc === 'challenge' || (doc !== document && appendResultPage(doc) === undefined) ) {
                 if ( paginationAuto && paginationComplete === false ) {
                     paginationNext = next;
-                    paginationRetry = true;
+                    paginationRetry = doc === 'challenge' ? 'challenge' : true;
                 }
                 if ( paginationComplete === false ) { paginationAuto = false; }
                 return;
@@ -1786,8 +1792,27 @@
         scheduleScan();
     }
 
+    function acceptVerifiedPage({ url, cards, next }) {
+        if ( !enabled || paginationRetry !== 'challenge' || url !== paginationNext ||
+            adapter.name !== 'Ecosia' || nextResultURL(url, location.href) === null ) { return false; }
+        const doc = new DOMParser().parseFromString(cards.join(''), 'text/html');
+        const base = doc.createElement('base');
+        base.href = url;
+        doc.head.prepend(base);
+        if ( !doc.querySelector(adapter.headingSelector) || appendResultPage(doc) === undefined ) { return false; }
+        paginationNext = next && nextResultURL(next, url);
+        paginationRetry = false;
+        paginationAuto = true;
+        renderPagination();
+        scheduleScan();
+        return true;
+    }
+
     function onMessage(message) {
         if ( shuttingDown ) { return; }
+        if ( message?.what === 'quereeVerifiedSearchPage' ) {
+            return Promise.resolve(acceptVerifiedPage(message));
+        }
         if ( message?.what === 'quereeMobileInspectionState' ) {
             setMobileInspection(message);
             return;
@@ -1866,6 +1891,32 @@
             syncSearchMode();
         }
     }
+
+    // A foreground verification tab supplies results to its opener instead of inspecting them twice.
+    async function handBackVerificationPage() {
+        const url = await vAPI.messaging.send('queree', { what: 'getVerificationURL' });
+        if ( !url ) { return false; }
+        const cards = await new Promise(resolve => {
+            const check = () => {
+                const samePage = searchIdentity(location.href, true) === searchIdentity(url, true);
+                const headings = samePage ? Array.from(document.querySelectorAll(adapter.headingSelector))
+                    .filter(heading => resultURL(resultAnchor(heading))) : [];
+                if ( samePage && headings.length === 0 ) { return; }
+                observer.disconnect();
+                resolve(headings.map(heading => heading.closest(adapter.containerSelector).outerHTML));
+            };
+            const observer = new MutationObserver(check);
+            observer.observe(document.documentElement, { childList: true, subtree: true });
+            vAPI.shutdown.add(() => observer.disconnect());
+            check();
+        });
+        return cards.length !== 0 && vAPI.messaging.send('queree', {
+            what: 'verifiedSearchPage', url: location.href, cards, next: nextResultPage(),
+        });
+    }
+
+    if ( adapter.name === 'Ecosia' && Number(new URL(location.href).searchParams.get('p')) > 0 &&
+        await handBackVerificationPage() ) { return; }
 
     window.addEventListener('pageshow', onPageShow);
     window.addEventListener('pagehide', onPageHide);

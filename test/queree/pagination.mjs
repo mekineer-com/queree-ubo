@@ -102,7 +102,9 @@ function element(tag, text = '') {
 function fixture(engine = 'Google', previous) {
     const news = engine === 'Bing News';
     const bing = engine.startsWith('Bing');
-    const location = new URL(previous?.state.location.href || `https://www.${bing ? 'bing' : 'google'}.com/${news ? 'news/' : ''}search?q=pond`);
+    const location = new URL(previous?.state.location.href || (engine === 'Ecosia'
+        ? 'https://www.ecosia.org/search?q=pond'
+        : `https://www.${bing ? 'bing' : 'google'}.com/${news ? 'news/' : ''}search?q=pond`));
     const body = previous?.body || element('body');
     const panelRoot = previous?.panelRoot || element('div');
     panelRoot.id = news ? 'contentid' : bing ? 'b_content' : 'search';
@@ -982,6 +984,29 @@ function showPage(f, page, readyState = 'complete') {
     frame.contentDocument = doc;
     return doc;
 }
+
+test('Ecosia distinguishes ordinary 403s from challenges across reinjection', async () => {
+    const url = 'https://www.ecosia.org/search?q=pond&p=1';
+    for ( const mark of [ null, 'challenge' ] ) {
+        const f = fixture('Ecosia');
+        f.state.paginationNext = url;
+        f.state.content = { XMLHttpRequest: class {
+            status = 403;
+            open() {}
+            send() { this.onloadend(); }
+            getResponseHeader(name) { return name === 'cf-mitigated' ? mark : null; }
+        } };
+        f.state.recorded.set('https://personal.example/first', { verdict: 'candidate' });
+        await f.api.maybeLoadMore();
+        const label = mark === 'challenge' ? 'Verify to continue' : 'Next page unavailable. Retry';
+        assert.equal(f.state.paginationButton.textContent, label);
+
+        const restored = fixture('Ecosia', f);
+        restored.api.renderPagination();
+        assert.equal(restored.state.paginationButton.textContent, label);
+        assert.equal(restored.state.paginationNext, url);
+    }
+});
 
 function lifecycle(f) {
     Object.assign(f.state, {
