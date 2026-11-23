@@ -249,12 +249,13 @@ body.needSave #revertRules {
     margin: 0;
     padding: 0;
     }
-#quereeSwitch > img {
+#quereeSwitch > svg {
     block-size: 3em;
+    fill: var(--ink-1);
     inline-size: 3em;
     }
-#quereeSwitch[aria-pressed="false"] > img,
-#quereeSwitch:disabled > img {
+#quereeSwitch[aria-pressed="false"] > svg,
+#quereeSwitch:disabled > svg {
     filter: grayscale(1);
     opacity: 0.45;
     }
