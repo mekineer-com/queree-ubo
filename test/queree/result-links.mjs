@@ -868,7 +868,7 @@ const bingHeadings=[bingRedirect,bingURLs[1],bingURLs[2],malformedBingRedirect].
 });
 bingHeadings.push({querySelector:()=>null});
 const bingResults=vm.runInNewContext('(function(){'+collectCode+';return collect()})()',{
-    document:{querySelectorAll:()=>bingHeadings,querySelector:()=>null},
+    document:{querySelectorAll:s=>s === '#b_results > li.b_algo h2' ? bingHeadings : [],querySelector:()=>null},
     location:new URL('https://www.bing.com/search?q=test'),processed:new WeakMap(),URL,Date,
     atob,TextDecoder,Uint8Array,
 });
@@ -1148,6 +1148,7 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         document: {
             createElement: resultElement,
             querySelectorAll: selector => {
+                if ( !google && selector === '#b_results > li.queree-appended-result[data-queree-bing-first]' ) { return []; }
                 assert.equal(selector, google ? 'h3, [role="heading"]' : '#b_results > li.b_algo h2');
                 return [ heading ];
             },
