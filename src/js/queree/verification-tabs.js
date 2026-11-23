@@ -9,6 +9,7 @@ const helperFor = id => Array.from(owned.values()).find(page => page.helperId ==
 const current = page => owned.get(page.sourceId) === page;
 const release = page => { if ( current(page) ) { owned.delete(page.sourceId); } };
 const sameContext = (tab, page) => tab.incognito === false && tab.cookieStoreId === page.cookieStoreId;
+const sourceLocation = (tab, page) => sameContext(tab, page) && matches(tab.url, page.source);
 
 const routes = new Map([
     [ 'https://www.google.com', { offset: 'start', challenge: /^\/sorry(?:\/|$)/ } ],
@@ -70,17 +71,29 @@ export async function openVerificationPage(sender, { url, sourceURL }) {
     const source = search(sourceURL);
     const target = nextPage(url, source);
     if ( target === undefined ) { return false; }
-    const live = await browser.tabs.get(sourceId);
-    if ( live.incognito || !live.active || live.url !== source.href ) { return false; }
+    let live = await browser.tabs.get(sourceId);
+    if ( live.incognito || !matches(live.url, source) || helperFor(sourceId) ) { return false; }
     const existing = owned.get(sourceId);
     if ( existing ) {
-        if ( existing.url !== url || existing.sourceURL !== source.href || existing.helperId === undefined ) { return false; }
-        const tab = await browser.tabs.get(existing.helperId);
-        if ( !current(existing) || !sameContext(tab, existing) || !helperLocation(tab.url, target) ) { return false; }
-        await browser.tabs.update(tab.id, { active: true });
-        return true;
+        if ( !sourceLocation(live, existing) ) { return false; }
+        if ( existing.helperId === undefined ) {
+            return existing.url === url && await existing.opened === true && current(existing);
+        }
+        if ( existing.relay ) { return existing.url === url; }
+        const tab = await browser.tabs.get(existing.helperId).catch(() => undefined);
+        live = await browser.tabs.get(sourceId);
+        if ( !current(existing) || !sourceLocation(live, existing) ) { return false; }
+        if ( existing.relay ) { return existing.url === url; }
+        if ( !live.active ) { return false; }
+        if ( tab && sameContext(tab, existing) && helperLocation(tab.url, existing.target) ) {
+            if ( existing.url !== url ) { return false; }
+            await browser.tabs.update(existing.helperId, { active: true });
+            return true;
+        }
+        release(existing);
     }
-    const page = { sourceId, sourceURL: source.href, target, url, cookieStoreId: live.cookieStoreId };
+    if ( !live.active ) { return false; }
+    const page = { sourceId, source, target, url, cookieStoreId: live.cookieStoreId };
     owned.set(sourceId, page);
     try {
         page.opened = browser.tabs.create({
@@ -109,32 +122,52 @@ export async function getVerificationURL(sender) {
     if ( page && matches(sender.frameURL, page.target) ) { return page.url; }
 }
 
-export async function verifiedSearchPage(sender, { url, cards, next }) {
+export async function verifiedSearchPage(sender, { url, cards, next, baseURI, styles }) {
     const page = sender.frameId === 0 && Number.isInteger(sender.tabId) && helperFor(sender.tabId);
-    if ( !page || url !== page.url || !matches(sender.frameURL, page.target) ||
-        !Array.isArray(cards) || !cards.length ||
-        cards.some(card => typeof card !== 'string') ) { return false; }
-    const helper = await browser.tabs.get(page.helperId);
-    if ( !sameContext(helper, page) || !matches(helper.url, page.target) || !current(page) ) { return false; }
+    if ( !page || url !== page.url || !matches(sender.frameURL, page.target) ) { return false; }
+    const hasCards = Array.isArray(cards) && cards.length !== 0;
+    if ( hasCards ) {
+        if ( cards.some(card => typeof card !== 'string') || typeof baseURI !== 'string' ||
+            !Array.isArray(styles) || styles.some(style => typeof style !== 'string') ) { return false; }
+    } else if ( (cards !== null && !Array.isArray(cards)) || next !== null ) { return false; }
+    if ( page.relay ) { return page.relay; }
+    const message = {
+        what: 'quereeVerifiedSearchPage', url, cards, next: nextPage(next, page.target)?.href ?? null,
+        ...(hasCards ? { baseURI, styles } : {}),
+    };
+    page.relay = relayVerifiedPage(page, message);
+    return page.relay;
+}
+
+async function relayVerifiedPage(page, message) {
+    let sent = false;
+    let accepted = false;
     try {
+        const helper = await browser.tabs.get(page.helperId);
         const source = await browser.tabs.get(page.sourceId);
-        if ( !current(page) || source.url !== page.sourceURL ) { return false; }
-        const imported = await browser.tabs.sendMessage(page.sourceId, {
-            what: 'quereeVerifiedSearchPage', url: page.url, cards, next: nextPage(next, page.target)?.href ?? null,
-        }, { frameId: 0 });
-        if ( imported !== true || !current(page) ) { return false; }
+        if ( !current(page) || !sourceLocation(source, page) ||
+            !sameContext(helper, page) || !matches(helper.url, page.target) ) { return false; }
+        sent = true;
+        accepted = await browser.tabs.sendMessage(page.sourceId, message, { frameId: 0 }) === true;
+        if ( !accepted || message.cards === null || !current(page) ) { return accepted; }
+        // Keep the receiver's acknowledgement even if tab cleanup fails.
+        const afterImport = await browser.tabs.get(page.sourceId);
         const live = await browser.tabs.get(page.helperId);
-        if ( !current(page) || !sameContext(live, page) || live.url !== helper.url ) { return false; }
+        if ( !current(page) || !sourceLocation(afterImport, page) ||
+            !sameContext(live, page) || !matches(live.url, page.target) ) { return true; }
         if ( live.active ) {
             await browser.tabs.update(page.sourceId, { active: true });
-            if ( !current(page) ) { return false; }
             const afterFocus = await browser.tabs.get(page.helperId);
-            if ( !current(page) || !sameContext(afterFocus, page) || afterFocus.url !== live.url ) { return false; }
+            if ( !current(page) || !sameContext(afterFocus, page) ||
+                !matches(afterFocus.url, page.target) ) { return true; }
         }
         await browser.tabs.remove(page.helperId);
         return true;
+    } catch {
+        return accepted;
     } finally {
-        release(page);
+        page.relay = undefined;
+        if ( sent ) { release(page); }
     }
 }
 
@@ -147,7 +180,7 @@ export function watchVerificationTabs() {
         if ( url === undefined ) { return; }
         const source = owned.get(id);
         const helper = helperFor(id);
-        if ( source && url !== source.sourceURL ) { release(source); }
+        if ( source && !matches(url, source.source) ) { release(source); }
         if ( helper && !helperLocation(url, helper.target) ) { release(helper); }
     });
 }

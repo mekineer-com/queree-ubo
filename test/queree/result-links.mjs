@@ -272,7 +272,7 @@ for ( const [ route, offset, filter, challenges ] of [
     const sourceURL = `${route}?q=pond&${filter}=day`;
     const target = `${sourceURL}&${offset}=2`;
     const actual = target + (offset === 'start' ? '&google_abuse=opaque' : '&method=index');
-    const source = { tabId: 1, frameId: 0 };
+    const source = { tabId: 1, frameId: 0, frameURL: sourceURL };
     const helper = { tabId: 2, frameId: 0, frameURL: actual };
     const call = (what, sender, data) => new Promise(resolve => {
         quereeMessageListener({ what, ...data }, sender, resolve);
@@ -282,20 +282,34 @@ for ( const [ route, offset, filter, challenges ] of [
     let cookieStoreId = 'firefox-default';
     let startup;
     let imported = false;
+    let sourceActive = true;
     let helperActive = true;
     let helperURL = actual;
+    let liveSourceURL = sourceURL;
+    let helperMissing = false;
+    let removeFails = false;
+    let holdCreate;
+    let duringRelay;
+    let creates = 0;
+    let lastRelay;
     const returns = [];
     Object.assign(quereeMessagingContext.browser.tabs, {
-        get: async id => ({
-            url: id === 1 ? sourceURL : helperURL, active: id === 1 || helperActive, incognito: false,
-            cookieStoreId: id === 1 ? 'firefox-default' : cookieStoreId,
-        }),
+        get: async id => {
+            if ( id === 2 && helperMissing ) { throw new Error('No such tab'); }
+            return {
+                url: id === 1 ? liveSourceURL : helperURL, active: id === 1 ? sourceActive : helperActive,
+                incognito: false,
+                cookieStoreId: id === 1 ? 'firefox-default' : cookieStoreId,
+            };
+        },
         create: async options => {
+            creates += 1;
             assert.deepEqual({ ...options }, {
                 url: target, windowId: undefined, active: true, cookieStoreId: 'firefox-default',
             });
             await Promise.resolve();
             startup = call('getVerificationURL', helper);
+            await holdCreate;
             return { id: 2, incognito, cookieStoreId };
         },
         update: async (id, options) => {
@@ -306,12 +320,15 @@ for ( const [ route, offset, filter, challenges ] of [
             assert.equal(id, 1);
             assert.equal(frameId, 0);
             assert.equal(message.url, target);
-            assert.deepEqual(message.cards, ['<div></div>']);
-            assert.equal(message.next, helperActive ? `${sourceURL}&${offset}=3` : null);
+            lastRelay = { ...message };
             relays += 1;
+            await duringRelay?.();
             return imported;
         },
-        remove: async id => returns.push(['close', id]),
+        remove: async id => {
+            if ( removeFails ) { throw new Error('Could not close tab'); }
+            returns.push(['close', id]);
+        },
     });
     assert.equal(await call('openVerificationPage', source, { sourceURL, url: target.replace('pond', 'river') }), false);
     assert.equal(await call('openVerificationPage', source, { sourceURL, url: target.replace('day', 'week') }), false);
@@ -323,7 +340,10 @@ for ( const [ route, offset, filter, challenges ] of [
     assert.equal(await call('openVerificationPage', source, { sourceURL, url: target }), false);
     assert.equal(await startup, undefined, 'Do not claim a helper in a different cookie store');
     cookieStoreId = 'firefox-default';
-    const payload = { url: target, cards: [ '<div></div>' ], next: `${sourceURL}&${offset}=3` };
+    const payload = {
+        url: target, cards: [ '<div></div>' ], next: `${sourceURL}&${offset}=3`,
+        baseURI: route + '/base/', styles: [ '.result { color: red; }' ],
+    };
     for ( const sourceClosed of [ false, true ] ) {
         assert.equal(await call('openVerificationPage', source, { sourceURL, url: target }), true);
         assert.equal(await startup, target, 'Startup lookup before create resolves must see the owned helper');
@@ -351,6 +371,9 @@ for ( const [ route, offset, filter, challenges ] of [
         assert.equal(await call('getVerificationURL', helper), target, 'The helper still owns the returned results');
         const next = helperActive ? payload.next : new URL(challenges[0], route).href;
         assert.equal(await call('verifiedSearchPage', helper, { ...payload, next }), true);
+        assert.deepEqual(lastRelay, {
+            what: 'quereeVerifiedSearchPage', ...payload, next: helperActive ? payload.next : null,
+        });
         assert.deepEqual(returns.splice(0), helperActive ? [['select', 1], ['close', 2]] : [['close', 2]]);
     }
     if ( route.startsWith('https://search.brave.com/') ) {
@@ -359,6 +382,96 @@ for ( const [ route, offset, filter, challenges ] of [
         assert.equal(await call('getVerificationURL', helper), undefined, 'Debug routes are not verification redirects');
         assert.deepEqual(returns, []);
     }
+    if ( offset !== 'p' ) { continue; }
+
+    const stalePort = { ...source, frameURL: sourceURL.replace('pond', 'old-query') };
+    const open = () => call('openVerificationPage', stalePort, { sourceURL, url: target });
+    let finishCreate;
+    holdCreate = new Promise(resolve => { finishCreate = resolve; });
+    const before = creates;
+    const pending = open();
+    const repeated = open();
+    finishCreate();
+    assert.deepEqual(await Promise.all([ pending, repeated ]), [ true, true ]);
+    assert.equal(creates, before + 1, 'Overlapping Verify taps share creation even with a stale port URL');
+    assert.equal(await call('openVerificationPage', stalePort, { sourceURL, url: payload.next }), false);
+    assert.equal(creates, before + 1, 'A different target cannot replace a usable helper');
+    sourceActive = false;
+    assert.equal(await open(), false, 'An inactive source cannot refocus a helper');
+    assert.deepEqual(returns, []);
+    sourceActive = true;
+    helperMissing = true;
+    assert.equal(await open(), true, 'Retry replaces a dead helper even without onRemoved');
+    assert.equal(creates, before + 2);
+    helperMissing = false;
+    helperURL = 'https://www.ecosia.org/';
+    assert.equal(await open(), true, 'Retry also replaces a live helper that left its target');
+    assert.equal(creates, before + 3);
+    assert.deepEqual(returns, [], 'Replacing ownership never closes the old tab');
+    helperURL = actual;
+
+    const submit = data => call('verifiedSearchPage', helper, data);
+    const empty = { url: target, cards: [], next: null };
+    const unreadable = { ...empty, cards: null };
+    const beforeRelay = relays;
+    liveSourceURL = sourceURL + '&p=1';
+    assert.equal(await submit(empty), false, 'A live source at another offset cannot receive cards');
+    liveSourceURL = sourceURL + '&method=index#results';
+    verificationTabEvents.updated(1, { url: liveSourceURL });
+    assert.equal(await open(), true, 'A fragment and tracking parameter do not change source ownership');
+    returns.length = 0;
+    assert.equal(await submit({ ...empty, next: payload.next }), false);
+    assert.equal(await submit({ ...unreadable, next: undefined }), false);
+    assert.equal(await call('verifiedSearchPage', { ...helper, frameId: 1 }, unreadable), false);
+    assert.equal(relays, beforeRelay);
+    imported = false;
+    assert.equal(await submit(unreadable), false, 'The receiver can restore ordinary Retry and reject import');
+    assert.deepEqual(lastRelay, { what: 'quereeVerifiedSearchPage', ...unreadable });
+    assert.deepEqual(returns, []);
+
+    assert.equal(await open(), true);
+    imported = true;
+    assert.equal(await submit(empty), true);
+    assert.deepEqual(lastRelay, { what: 'quereeVerifiedSearchPage', ...empty });
+    assert.deepEqual(returns.splice(0), [['close', 2]]);
+
+    assert.equal(await open(), true);
+    let overlapping;
+    duringRelay = () => {
+        overlapping = submit(empty);
+        helperURL = actual + '#results';
+        verificationTabEvents.updated(2, { url: helperURL });
+    };
+    assert.equal(await submit(payload), true);
+    assert.equal(await overlapping, true, 'Overlapping handbacks share the acknowledgement');
+    assert.deepEqual(lastRelay.cards, payload.cards, 'Only the first handback supplies content');
+    assert.deepEqual(returns.splice(0), [['close', 2]], 'A same-target URL change does not strand the helper');
+    assert.equal(relays, beforeRelay + 3);
+
+    assert.equal(await open(), true);
+    duringRelay = () => {
+        helperURL = 'https://www.ecosia.org/';
+        verificationTabEvents.updated(2, { url: helperURL });
+    };
+    assert.equal(await submit(payload), true, 'Acknowledgement survives ownership loss after import');
+    assert.deepEqual(returns, [], 'Do not close a navigated helper');
+
+    helperURL = actual;
+    assert.equal(await open(), true);
+    duringRelay = () => verificationTabEvents.removed(1);
+    assert.equal(await submit(payload), true, 'Closing the source does not revoke its acknowledgement');
+    assert.deepEqual(returns, [], 'Closing the source leaves the helper open');
+
+    duringRelay = undefined;
+    assert.equal(await open(), true);
+    removeFails = true;
+    assert.equal(await submit(payload), true, 'A failed close does not undo the import acknowledgement');
+    assert.equal(await call('getVerificationURL', helper), undefined);
+
+    assert.equal(await open(), true);
+    verificationTabEvents.updated(1, { url: sourceURL + '&p=1' });
+    verificationTabEvents.updated(1, { url: liveSourceURL });
+    assert.equal(await call('getVerificationURL', helper), undefined, 'Changing source offset revokes ownership');
 }
 const messageCallback = reply => { messageReplies.push(reply); };
 await quereeMessageListener({ what: 'openInspectionTab', tabId: 10, sourceTabId: 999 },

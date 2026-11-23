@@ -664,10 +664,15 @@
             paginationButton.type = 'button';
             paginationButton.className = 'queree-more-results';
             panel.append(paginationButton);
-            paginationButton.addEventListener('click', event => {
+            paginationButton.addEventListener('click', async event => {
                 if ( event.isTrusted !== true ) { return; }
                 if ( paginationRetry === 'challenge' && paginationNext ) {
-                    vAPI.messaging.send('queree', { what: 'openVerificationPage', url: paginationNext, sourceURL: location.href });
+                    const url = paginationNext;
+                    const opened = await vAPI.messaging.send('queree', { what: 'openVerificationPage', url, sourceURL: location.href });
+                    if ( opened === false && paginationNext === url && paginationRetry === 'challenge' ) {
+                        paginationRetry = true;
+                        renderPagination();
+                    }
                     return;
                 }
                 if ( paginationAuto && paginationComplete === false && (running || paginationLoading) ) {
@@ -1819,16 +1824,30 @@
         scheduleScan();
     }
 
-    function acceptVerifiedPage({ url, cards, next }) {
+    function acceptVerifiedPage({ url, cards, next, baseURI, styles }) {
         if ( !enabled || paginationRetry !== 'challenge' || url !== paginationNext ||
             nextResultURL(url, location.href) === null ) { return false; }
-        const doc = new DOMParser().parseFromString(cards.join(''), 'text/html');
-        // Bing and Brave identify cards by their parent results container.
-        doc.body.id = document.querySelector(adapter.resultRoot)?.id || '';
-        const base = doc.createElement('base');
-        base.href = url;
-        doc.head.prepend(base);
-        if ( !doc.querySelector(adapter.headingSelector) || appendResultPage(doc) === undefined ) { return false; }
+        if ( cards === null ) {
+            paginationRetry = true;
+            renderPagination();
+            return false;
+        }
+        if ( cards.length ) {
+            const doc = new DOMParser().parseFromString(cards.join(''), 'text/html');
+            // Bing and Brave identify cards by their parent results container.
+            doc.body.id = document.querySelector(adapter.resultRoot)?.id || '';
+            const base = doc.createElement('base');
+            base.href = baseURI;
+            doc.head.prepend(base);
+            for ( const css of styles ) {
+                const style = doc.createElement('style');
+                style.textContent = css;
+                doc.head.append(style);
+            }
+            if ( !doc.querySelector(adapter.headingSelector) || appendResultPage(doc) === undefined ) { return false; }
+        } else {
+            paginationComplete = true;
+        }
         paginationNext = next && nextResultURL(next, url);
         paginationRetry = false;
         paginationAuto = true;
@@ -1926,27 +1945,49 @@
         const url = await vAPI.messaging.send('queree', { what: 'getVerificationURL' });
         if ( !url ) { return false; }
         const cards = await new Promise(resolve => {
+            let timer;
+            const stop = () => {
+                observer.disconnect();
+                clearTimeout(timer);
+            };
+            const finish = value => {
+                stop();
+                resolve(value);
+            };
             const check = () => {
-                const samePage = searchIdentity(location.href, true) === searchIdentity(url, true);
-                const headings = samePage ? Array.from(document.querySelectorAll(adapter.headingSelector))
-                    .filter(heading => resultURL(resultAnchor(heading))) : [];
-                if ( samePage && headings.length === 0 ) { return; }
-                if ( headings.length && adapter.framePaginationPlaceholder &&
+                if ( searchIdentity(location.href, true) !== searchIdentity(url, true) ) { finish(); return; }
+                const headings = Array.from(document.querySelectorAll(adapter.headingSelector))
+                    .filter(heading => resultURL(resultAnchor(heading)));
+                if ( headings.length === 0 ) {
+                    const status = emptySourceStatus();
+                    if ( status === 'challenge' ) {
+                        clearTimeout(timer);
+                        timer = undefined;
+                        return;
+                    }
+                    if ( status === 'no_results' ) { finish([]); return; }
+                } else if ( adapter.framePaginationPlaceholder &&
                     document.querySelector(adapter.framePaginationPlaceholder) && !nextResultPage() ) {
                     window.scrollTo(0, document.documentElement.scrollHeight);
+                } else {
+                    const rows = new Set(headings.map(heading => heading.closest(adapter.containerSelector)));
+                    finish(Array.from(rows, row => row.outerHTML));
                     return;
                 }
-                observer.disconnect();
-                const rows = new Set(headings.map(heading => heading.closest(adapter.containerSelector)));
-                resolve(Array.from(rows, row => row.outerHTML));
+                // Only time a recognizable results page. Verification itself is up to the reader.
+                if ( document.querySelector(adapter.resultRoot) && timer === undefined ) {
+                    timer = setTimeout(() => finish(null), 30000);
+                }
             };
             const observer = new MutationObserver(check);
             observer.observe(document.documentElement, { childList: true, subtree: true });
-            vAPI.shutdown.add(() => observer.disconnect());
+            vAPI.shutdown.add(stop);
             check();
         });
-        return cards.length !== 0 && vAPI.messaging.send('queree', {
-            what: 'verifiedSearchPage', url, cards, next: nextResultPage(),
+        return cards !== undefined && vAPI.messaging.send('queree', {
+            what: 'verifiedSearchPage', url, cards, next: cards?.length ? nextResultPage() : null,
+            baseURI: document.baseURI,
+            styles: cards?.length ? Array.from(document.querySelectorAll('style'), style => style.textContent) : [],
         });
     }
 

@@ -162,7 +162,7 @@ function fixture(engine = 'Google', previous) {
         'reasonApplies', 'excludedBySettings', 'hiddenBySettings', 'searchIdentity', 'nextResultURL', 'nextResultPage',
         'restorePagination', 'externallyHidden', 'resultCounts', 'needsCharacteristicMeasurement',
         'loadNativeResultPage', 'loadNextResultPage', 'appendResultPage', 'renderPagination', 'maybeLoadMore',
-        'onResultClick', 'onPageShow', 'onPageHide', 'collect' ];
+        'onResultClick', 'onPageShow', 'onPageHide', 'collect', 'emptySourceStatus', 'acceptVerifiedPage', 'handBackVerificationPage' ];
     const api = vm.runInNewContext(names.map(helper).join('\n') +
         '\nlet adapter = searchEngineAdapter(location.hostname, location.pathname);' +
         `\n;({ ${names.join(', ')}, get adapter() { return adapter; } })`, state);
@@ -1005,7 +1005,74 @@ test('Ecosia distinguishes ordinary 403s from challenges across reinjection', as
         restored.api.renderPagination();
         assert.equal(restored.state.paginationButton.textContent, label);
         assert.equal(restored.state.paginationNext, url);
+        if ( mark === 'challenge' ) {
+            restored.state.vAPI = { messaging: { send: async () => false } };
+            await restored.state.paginationButton.click({ isTrusted: true });
+            assert.equal(restored.state.paginationButton.textContent, 'Next page unavailable. Retry');
+        }
     }
+});
+
+test('Verification waits for the reader, then distinguishes unreadable and exhausted results', async () => {
+    for ( const empty of [ false, true ] ) {
+        const source = readyToPage('Bing');
+        const target = source.state.location.href + '&first=11';
+        Object.assign(source.state, { paginationRetry: 'challenge', paginationAuto: false, paginationNext: target });
+        const page = fixture('Bing');
+        page.state.location.searchParams.set('first', '11');
+        const captcha = Object.assign(element('form'), { id: 'captcha-form' });
+        page.body.append(captcha);
+        let changed;
+        Object.assign(page.state, {
+            MutationObserver: class { constructor(f) { changed = f; } observe() {} disconnect() {} },
+            vAPI: { shutdown: { add() {} }, messaging: { send: async (_, msg) =>
+                msg.what === 'getVerificationURL' ? target : source.api.acceptVerifiedPage(msg) } },
+        });
+        const done = page.api.handBackVerificationPage();
+        await settle();
+        assert.equal(page.timers.size, 0, 'Do not time the human verification');
+        captcha.remove();
+        page.state.document.title = empty ? 'There are no results for pond' : 'Search';
+        changed();
+        if ( !empty ) { page.tick(30000); }
+        assert.equal(await done, empty);
+        assert.equal(source.state.paginationButton.textContent, empty ? 'No more results' : 'Next page unavailable. Retry');
+        assert.equal(source.api.resultCounts().retained, 1);
+    }
+});
+
+test('A verified card keeps its link base and page-level style', async () => {
+    const source = readyToPage();
+    const url = source.state.location.href + '&start=10';
+    Object.assign(source.state, { paginationRetry: 'challenge', paginationNext: url });
+    const page = fixture();
+    page.state.location.searchParams.set('start', '10');
+    const baseURI = 'https://personal.example/articles/';
+    Object.defineProperty(page.state.document, 'baseURI', { value: baseURI });
+    const card = page.result('https://personal.example/articles/tree');
+    card.anchor.setAttribute('href', 'tree');
+    card.anchor.href = new URL('tree', baseURI).href;
+    card.row.outerHTML = '<div class="MjjYud"><a href="tree"><h3>Search title</h3></a></div>';
+    const css = '.chapters { display: flex; }';
+    page.body.append(element('style', css));
+    page.state.MutationObserver = class { observe() {} disconnect() {} };
+    page.state.vAPI = { shutdown: { add() {} }, messaging: { send: async (_, msg) =>
+        msg.what === 'getVerificationURL' ? url : source.api.acceptVerifiedPage(msg) } };
+    source.state.DOMParser = class { parseFromString(html) {
+        assert.equal(html, card.row.outerHTML);
+        const parsed = fixture();
+        const doc = parsed.state.document;
+        doc.head = { prepend(base) { Object.defineProperty(doc, 'baseURI', { value: base.href }); },
+            append(style) { parsed.body.append(style); } };
+        const { anchor } = parsed.result('tree');
+        anchor.setAttribute('href', 'tree');
+        Object.defineProperty(anchor, 'href', { get: () => new URL('tree', doc.baseURI).href });
+        return doc;
+    } };
+    assert.equal(await page.api.handBackVerificationPage(), true);
+    assert.equal(source.root.lastElementChild.textContent.includes(css), true);
+    const copy = source.root.querySelector('.queree-appended-result');
+    assert.equal(copy.querySelector('a').href, new URL('tree', baseURI).href);
 });
 
 function lifecycle(f) {
