@@ -398,9 +398,10 @@
         paginationNext = saved.next;
         paginationTarget = Math.min(saved.target,
             document.querySelectorAll(adapter.headingSelector).length + 10);
-        paginationAuto = saved.auto;
         paginationComplete = saved.complete === true;
-        paginationRetry = adapter.name === 'Ecosia' && saved.retry === 'challenge' ? 'challenge' : saved.retry === true;
+        paginationRetry = saved.retry === 'challenge' && typeof paginationNext === 'string'
+            ? 'challenge' : saved.retry === true || saved.retry === 'challenge';
+        paginationAuto = saved.auto && paginationRetry !== 'challenge';
     }
 
     function externallyHidden(heading) {
@@ -512,10 +513,18 @@
             const check = () => {
                 let doc;
                 try { doc = frame.contentDocument; } catch { }
-                if ( doc?.URL !== 'about:blank' && doc?.readyState !== 'loading' ) {
-                    if ( doc?.querySelector('form[action*="/sorry/"], #captcha-form') ||
-                        /\/(?:sorry|turing\/)/.test(doc?.URL || '') ) { finish(undefined); return; }
-                    if ( doc?.querySelector(adapter.headingSelector) ) {
+                // An unreadable frame or a browser error page is not challenge evidence.
+                if ( doc && /^https?:/.test(doc.URL) && doc.readyState !== 'loading' ) {
+                    const { origin, pathname } = new URL(doc.URL);
+                    if ( doc.querySelector('form[action*="/sorry/"], #captcha-form') ||
+                        (adapter.name === 'Google' && /^\/sorry(?:\/|$)/.test(pathname)) ||
+                        (adapter.name === 'Bing' && pathname.startsWith('/turing/')) ||
+                        (adapter.name === 'Brave' && origin === new URL(url).origin &&
+                            /^\/captcha(?:\/slider)?\/?$/.test(pathname)) ) {
+                        finish('challenge');
+                        return;
+                    }
+                    if ( doc.querySelector(adapter.headingSelector) ) {
                         if ( searchIdentity(doc.URL, true) !== searchIdentity(url, true) ) {
                             finish(undefined); return;
                         }
@@ -731,7 +740,7 @@
             if ( doc === undefined || doc === 'challenge' || (doc !== document && appendResultPage(doc) === undefined) ) {
                 if ( paginationAuto && paginationComplete === false ) {
                     paginationNext = next;
-                    paginationRetry = doc === 'challenge' ? 'challenge' : true;
+                    paginationRetry = doc === 'challenge' && next !== null ? 'challenge' : true;
                 }
                 if ( paginationComplete === false ) { paginationAuto = false; }
                 return;
@@ -1794,8 +1803,10 @@
 
     function acceptVerifiedPage({ url, cards, next }) {
         if ( !enabled || paginationRetry !== 'challenge' || url !== paginationNext ||
-            adapter.name !== 'Ecosia' || nextResultURL(url, location.href) === null ) { return false; }
+            nextResultURL(url, location.href) === null ) { return false; }
         const doc = new DOMParser().parseFromString(cards.join(''), 'text/html');
+        // Bing and Brave identify cards by their parent results container.
+        doc.body.id = document.querySelector(adapter.resultRoot)?.id || '';
         const base = doc.createElement('base');
         base.href = url;
         doc.head.prepend(base);
@@ -1902,8 +1913,14 @@
                 const headings = samePage ? Array.from(document.querySelectorAll(adapter.headingSelector))
                     .filter(heading => resultURL(resultAnchor(heading))) : [];
                 if ( samePage && headings.length === 0 ) { return; }
+                if ( headings.length && adapter.framePaginationPlaceholder &&
+                    document.querySelector(adapter.framePaginationPlaceholder) && !nextResultPage() ) {
+                    window.scrollTo(0, document.documentElement.scrollHeight);
+                    return;
+                }
                 observer.disconnect();
-                resolve(headings.map(heading => heading.closest(adapter.containerSelector).outerHTML));
+                const rows = new Set(headings.map(heading => heading.closest(adapter.containerSelector)));
+                resolve(Array.from(rows, row => row.outerHTML));
             };
             const observer = new MutationObserver(check);
             observer.observe(document.documentElement, { childList: true, subtree: true });
@@ -1911,11 +1928,11 @@
             check();
         });
         return cards.length !== 0 && vAPI.messaging.send('queree', {
-            what: 'verifiedSearchPage', url: location.href, cards, next: nextResultPage(),
+            what: 'verifiedSearchPage', url, cards, next: nextResultPage(),
         });
     }
 
-    if ( adapter.name === 'Ecosia' && Number(new URL(location.href).searchParams.get('p')) > 0 &&
+    if ( Number(new URL(location.href).searchParams.get(adapter.offsetParameter)) > 0 &&
         await handBackVerificationPage() ) { return; }
 
     window.addEventListener('pageshow', onPageShow);

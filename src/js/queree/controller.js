@@ -85,6 +85,8 @@ import { onBroadcast } from '../broadcast.js';
 import publicSuffixList from '../../lib/publicsuffixlist/publicsuffixlist.js';
 import µb from '../background.js';
 
+export { searchPageURL };
+
 const profileId = 'queree-ads';
 const inspectionPollInterval = 3000;
 const scrollInterval = 750;

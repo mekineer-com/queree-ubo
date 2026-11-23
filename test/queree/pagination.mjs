@@ -102,9 +102,9 @@ function element(tag, text = '') {
 function fixture(engine = 'Google', previous) {
     const news = engine === 'Bing News';
     const bing = engine.startsWith('Bing');
-    const location = new URL(previous?.state.location.href || (engine === 'Ecosia'
-        ? 'https://www.ecosia.org/search?q=pond'
-        : `https://www.${bing ? 'bing' : 'google'}.com/${news ? 'news/' : ''}search?q=pond`));
+    const origin = engine === 'Ecosia' ? 'https://www.ecosia.org' :
+        engine === 'Brave' ? 'https://search.brave.com' : `https://www.${bing ? 'bing' : 'google'}.com`;
+    const location = new URL(previous?.state.location.href || `${origin}/${news ? 'news/' : ''}search?q=pond`);
     const body = previous?.body || element('body');
     const panelRoot = previous?.panelRoot || element('div');
     panelRoot.id = news ? 'contentid' : bing ? 'b_content' : 'search';
@@ -1696,14 +1696,23 @@ test('Ordinary Bing waits for lazy cards in the hidden Next frame', async () => 
     assert.equal(f.state.paginationNext, 'https://www.bing.com/search?q=pond&first=20');
 });
 
-test('Challenge and timeout remove the frame and stop automatic requests', async () => {
-    for ( const [ engine, challenge ] of [
-        [ 'Google', '/sorry/index' ], [ 'Bing', '/turing/challenge' ],
-        [ 'Google', 'form' ], [ 'Google', undefined ],
+test('Only readable challenge evidence on a fetched page enables verification', async () => {
+    for ( const [ engine, challenge, verified = false ] of [
+        [ 'Google', '/sorry/index', true ], [ 'Bing', '/turing/challenge', true ],
+        [ 'Brave', '/captcha', true ], [ 'Brave', '/captcha/slider', true ],
+        [ 'Brave', '/captcha-debug' ], [ 'Brave', '/dev/captcha' ],
+        [ 'Brave', 'https://other.example/captcha/slider' ],
+        [ 'Google', 'form', true ], [ 'Google', 'unreadable' ], [ 'Google', 'neterror' ], [ 'Google', undefined ],
     ] ) {
         const f = readyToPage(engine);
+        if ( engine === 'Brave' ) { f.state.paginationNext = f.state.location.href + '&offset=1'; }
+        const retained = f.api.resultCounts().retained;
         const pending = f.api.maybeLoadMore();
-        if ( challenge !== undefined ) {
+        if ( challenge === 'unreadable' ) {
+            Object.defineProperty(f.frames[0], 'contentDocument', { get() { throw Error('Permission denied'); } });
+        } else if ( challenge === 'neterror' ) {
+            showPage(f, fixture(engine)).URL = 'about:neterror?u=https://www.google.com/sorry/index';
+        } else if ( challenge !== undefined ) {
             const page = fixture(engine);
             page.result('https://personal.example/not-a-usable-page');
             const doc = showPage(f, page);
@@ -1714,16 +1723,33 @@ test('Challenge and timeout remove the frame and stop automatic requests', async
                 doc.URL = new URL(challenge, f.state.location).href;
             }
         }
-        f.tick(challenge !== undefined ? 250 : 30000);
+        f.tick(verified ? 250 : 30000);
         await pending;
+        const label = verified ? 'Verify to continue' : 'Next page unavailable. Retry';
+        assert.equal(f.state.paginationButton.textContent, label);
+        const restored = fixture(engine, f);
+        restored.api.renderPagination();
+        assert.equal(restored.state.paginationButton.textContent, label);
         assert.equal(f.state.paginationAuto, false);
         assert.equal(f.state.paginationLoading, false);
         assert.equal(f.frames[0].parentElement, null);
         assert.equal(f.timers.size, 0);
         await f.api.maybeLoadMore();
         assert.equal(f.frames.length, 1, 'No automatic retry loop after failure');
-        assert.equal(f.api.resultCounts().retained, 1);
+        assert.equal(f.api.resultCounts().retained, retained);
     }
+});
+
+test('Bing native paging without a Next URL cannot offer a verification tab', async () => {
+    const f = nativeNewsFixture();
+    delete f.state.window.wrappedJSObject.ResponsiveNewsInfiniteScroll;
+    f.state.window.wrappedJSObject.MobileNewsVerticalInfiniteScrollVNext = { Init() {} };
+    const pending = f.api.maybeLoadMore();
+    showPage(f, fixture('Bing News')).URL = 'https://www.bing.com/turing/captcha';
+    f.tick();
+    await pending;
+    assert.equal(f.state.paginationNext, null);
+    assert.equal(f.state.paginationButton.textContent, 'Next page unavailable. Retry');
 });
 
 test('Retry after reinjection keeps the failed page and original target', async () => {

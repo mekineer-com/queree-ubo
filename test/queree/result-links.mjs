@@ -250,8 +250,9 @@ quereeMessagingContext.settingsSnapshot = vm.runInNewContext(
     '\nsettingsSnapshot', quereeMessagingContext
 );
 const registerQuereeMessaging = vm.runInNewContext(
-    (readFileSync(root + '/src/js/queree/verification-tabs.js', 'utf8') +
-        quereeMessaging.replace(/^import[\s\S]*?;\n/gm, ''))
+    controller.slice(controller.indexOf('function searchPageURL('), controller.indexOf('export async function inspectResults(')) +
+    (readFileSync(root + '/src/js/queree/verification-tabs.js', 'utf8') + quereeMessaging)
+        .replace(/^import[\s\S]*?;\n/gm, '')
         .replace(/^export /gm, '') + ';registerQuereeMessaging',
     quereeMessagingContext
 );
@@ -260,10 +261,17 @@ registerQuereeMessaging();
 assert.equal(messageRegistrations.length, 1);
 assert.equal(messageRegistrations[0].name, 'queree');
 const quereeMessageListener = messageRegistrations[0].listener;
-{
-    const sourceURL = 'https://www.ecosia.org/search?q=pond';
-    const target = sourceURL + '&p=2';
-    const actual = target + '&method=index';
+for ( const [ route, offset, filter, challenges ] of [
+    [ 'https://www.ecosia.org/search', 'p', 'freshness', [ '/search?q=pond&freshness=day&p=2&__cf_chl_tk=opaque' ] ],
+    [ 'https://www.google.com/search', 'start', 'tbs', [ '/sorry/index?continue=opaque' ] ],
+    [ 'https://www.google.com.pe/search', 'start', 'hl', [ '/sorry/index?continue=opaque' ] ],
+    [ 'https://www.bing.com/search', 'first', 'filters', [ '/turing/captcha?token=opaque' ] ],
+    [ 'https://www.bing.com/news/search', 'first', 'qft', [ '/turing/challenge?token=opaque' ] ],
+    [ 'https://search.brave.com/search', 'offset', 'country', [ '/captcha', '/captcha/slider?token=opaque' ] ],
+] ) {
+    const sourceURL = `${route}?q=pond&${filter}=day`;
+    const target = `${sourceURL}&${offset}=2`;
+    const actual = target + (offset === 'start' ? '&google_abuse=opaque' : '&method=index');
     const source = { tabId: 1, frameId: 0 };
     const helper = { tabId: 2, frameId: 0, frameURL: actual };
     const call = (what, sender, data) => new Promise(resolve => {
@@ -275,10 +283,11 @@ const quereeMessageListener = messageRegistrations[0].listener;
     let startup;
     let imported = false;
     let helperActive = true;
+    let helperURL = actual;
     const returns = [];
     Object.assign(quereeMessagingContext.browser.tabs, {
         get: async id => ({
-            url: id === 1 ? sourceURL : actual, active: id === 1 || helperActive, incognito: false,
+            url: id === 1 ? sourceURL : helperURL, active: id === 1 || helperActive, incognito: false,
             cookieStoreId: id === 1 ? 'firefox-default' : cookieStoreId,
         }),
         create: async options => {
@@ -297,12 +306,16 @@ const quereeMessageListener = messageRegistrations[0].listener;
             assert.equal(id, 1);
             assert.equal(frameId, 0);
             assert.equal(message.url, target);
+            assert.deepEqual(message.cards, ['<div></div>']);
+            assert.equal(message.next, helperActive ? `${sourceURL}&${offset}=3` : null);
             relays += 1;
             return imported;
         },
         remove: async id => returns.push(['close', id]),
     });
     assert.equal(await call('openVerificationPage', source, { sourceURL, url: target.replace('pond', 'river') }), false);
+    assert.equal(await call('openVerificationPage', source, { sourceURL, url: target.replace('day', 'week') }), false);
+    assert.equal(await call('openVerificationPage', source, { sourceURL, url: target + `&${offset}=3` }), false);
     assert.equal(await call('openVerificationPage', source, { sourceURL, url: target }), false);
     assert.equal(await startup, undefined, 'Do not claim a private helper');
     incognito = false;
@@ -310,7 +323,7 @@ const quereeMessageListener = messageRegistrations[0].listener;
     assert.equal(await call('openVerificationPage', source, { sourceURL, url: target }), false);
     assert.equal(await startup, undefined, 'Do not claim a helper in a different cookie store');
     cookieStoreId = 'firefox-default';
-    const payload = { url: actual, cards: [ '<div></div>' ], next: null };
+    const payload = { url: target, cards: [ '<div></div>' ], next: `${sourceURL}&${offset}=3` };
     for ( const sourceClosed of [ false, true ] ) {
         assert.equal(await call('openVerificationPage', source, { sourceURL, url: target }), true);
         assert.equal(await startup, target, 'Startup lookup before create resolves must see the owned helper');
@@ -324,8 +337,27 @@ const quereeMessageListener = messageRegistrations[0].listener;
     imported = true;
     for ( helperActive of [ true, false ] ) {
         assert.equal(await call('openVerificationPage', source, { sourceURL, url: target }), true);
-        assert.equal(await call('verifiedSearchPage', helper, payload), true);
+        for ( const path of challenges ) {
+            helperURL = new URL(path, route).href;
+            verificationTabEvents.updated(2, { url: helperURL });
+            const challenge = { ...helper, frameURL: helperURL };
+            assert.equal(await call('getVerificationURL', challenge), undefined, 'Do not bootstrap on challenges');
+            assert.equal(await call('verifiedSearchPage', challenge, payload), false);
+            assert.equal(await call('verifiedSearchPage', challenge, { ...payload, url: helperURL }), false);
+            assert.equal(await call('verifiedSearchPage', helper, payload), false, 'The live tab is still on a challenge');
+        }
+        helperURL = actual;
+        verificationTabEvents.updated(2, { url: helperURL });
+        assert.equal(await call('getVerificationURL', helper), target, 'The helper still owns the returned results');
+        const next = helperActive ? payload.next : new URL(challenges[0], route).href;
+        assert.equal(await call('verifiedSearchPage', helper, { ...payload, next }), true);
         assert.deepEqual(returns.splice(0), helperActive ? [['select', 1], ['close', 2]] : [['close', 2]]);
+    }
+    if ( route.startsWith('https://search.brave.com/') ) {
+        assert.equal(await call('openVerificationPage', source, { sourceURL, url: target }), true);
+        verificationTabEvents.updated(2, { url: 'https://search.brave.com/captcha-debug' });
+        assert.equal(await call('getVerificationURL', helper), undefined, 'Debug routes are not verification redirects');
+        assert.deepEqual(returns, []);
     }
 }
 const messageCallback = reply => { messageReplies.push(reply); };
