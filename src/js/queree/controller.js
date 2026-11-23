@@ -1283,11 +1283,11 @@ export async function inspectResults(
             while ( profileRefresh !== undefined ) { await profileRefresh; }
             sourceTab = await browser.tabs.get(sourceTabId).catch(( ) => undefined);
         } while ( profileRefresh !== undefined );
+        if ( sourceTab?.incognito ) { return []; }
         const kind = sourceAdmissions.get(sourceTabId) !== admission ? admission.kind
             : sourceTab === undefined ? 'source_closed'
-                : sourceTab.incognito === true ? 'private_window_unsupported'
-                    : sourceURL !== undefined && searchPageURL(sourceTab.url) !== searchPageURL(sourceURL)
-                        ? 'source_changed' : undefined;
+                : sourceURL !== undefined && searchPageURL(sourceTab.url) !== searchPageURL(sourceURL)
+                    ? 'source_changed' : undefined;
         if ( kind !== undefined ) {
             return items.map(item => record(item, 'unresolved', [ { kind } ]));
         }
