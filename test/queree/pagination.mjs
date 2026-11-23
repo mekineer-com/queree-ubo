@@ -538,6 +538,12 @@ test('Google append prefers the inner result root and falls back to the adapter 
     }
 });
 
+test('Mobile Google without #search mounts the panel in the results, not above navigation', () => {
+    const f = fixture();
+    f.panelRoot.id = 'center_col';
+    assert.equal(f.state.document.querySelector(f.api.adapter.panelRoot), f.root);
+});
+
 test('Bing News reuses collection and card copying without matching regular Bing links', () => {
     const f = fixture('Bing News');
     const first = f.result('https://news.example/first', 'First article');

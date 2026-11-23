@@ -224,7 +224,7 @@
             return {
                 name: 'Google',
                 headingSelector: 'h3, [role="heading"]',
-                panelRoot: '#search',
+                panelRoot: '#search, #rso',
                 containerSelector: '.MjjYud',
                 resultRoot: '#rso',
                 nextSelector: 'a#pnnext, #nn',
