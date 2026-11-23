@@ -106,9 +106,7 @@
     document.body.append(box);
     function fitLabel() {
         label.hidden = false;
-        box.style.whiteSpace = 'nowrap';
-        label.hidden = box.scrollWidth > box.clientWidth;
-        box.style.whiteSpace = 'normal';
+        label.hidden = box.lastElementChild.offsetTop >= label.offsetTop + label.offsetHeight;
     }
     fitLabel();
     window.addEventListener('resize', fitLabel);
