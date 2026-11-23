@@ -273,16 +273,23 @@ for ( const api of [ 'read', 'query' ] ) {
     assert.equal(pool.size, 0);
 }
 
-{
+for ( const relay of [ false, true ] ) {
     const begin = controller.indexOf('export async function takeRestoredInspectionDecisions(');
     const end = controller.indexOf('export async function filterInspectionPopup(', begin);
     const code = controller.slice(begin, end).replace(/^export /gm, '');
     const job = { kept: true, restored: true, sourceTabId: 1, sourcePageURL: page, mobileTab: true, requests: new Set() };
-    const decisions = new Map([[ 2, structuredClone(record) ]]);
+    const saved = structuredClone(record);
+    if ( relay ) {
+        saved.final_url = saved.url;
+        saved.url = 'https://search.brave.com/go/v1/opaque';
+    }
+    const f = fixture([ saved ]);
+    f.current.get(2).url = 'https://unrelated.example/';
+    await f.browser.runtime.onInstalled.emit({ reason: 'update' });
     let sourceURL = page;
     const selects = [];
     const api = vm.runInNewContext(code + ';({ takeRestoredInspectionDecisions, openInspectionTab })', {
-        retainedTabs: { wait: async () => {}, values: () => decisions.values() },
+        retainedTabs: f.manager,
         inspectionTabs: new Map([[ 2, job ]]), inspectionTabGeneration: 4,
         personalDisplayRecord,
         settings: () => ({ personalCategories: [{ name: 'Show', enabled: true, entries: [ 'result.example/*' ] }] }),
@@ -294,11 +301,13 @@ for ( const api of [ 'read', 'query' ] ) {
     sourceURL = 'https://www.google.com/search?q=other';
     assert.equal((await api.takeRestoredInspectionDecisions(1, sourceURL)).length, 0);
     assert.equal(await api.openInspectionTab(1, 2), false);
-    assert.equal(decisions.size, 1, 'A different search does not destroy the restored link');
+    assert.equal(f.adopted.size, 1, 'A different search does not destroy the restored link');
     sourceURL = page;
     const delivered = await api.takeRestoredInspectionDecisions(1, page);
     assert.equal(delivered.length, 1);
     assert.equal(delivered[0].inspection_tab_id, 2);
+    assert.equal(delivered[0].url, saved.url, 'Recovery still matches the original result URL');
+    assert.equal(Object.hasOwn(delivered[0], 'final_url'), false, 'The destination stays in the background');
     assert.deepEqual(delivered[0].personal_category, { name: 'Show', enabled: true },
         'Restored unresolved evidence honors the current personal Show rule');
     assert.equal(delivered[0].reasons[0].retry_after, '120');
@@ -314,10 +323,11 @@ for ( const api of [ 'read', 'query' ] ) {
     assert.equal((await api.takeRestoredInspectionDecisions(1, page)).length, 0,
         'Freshly retained tabs are not delivered as update recoveries');
     job.restored = true;
-    delete decisions.get(2).reason;
+    await f.manager.decision(2);
+    assert.equal(f.storage[key][0].final_url, undefined, 'Retiring the decision drops its destination');
     assert.equal((await api.takeRestoredInspectionDecisions(1, page)).length, 0,
         'A retry retires the restored decision without releasing the evidence tab');
-    decisions.get(2).reason = record.reason;
+    f.adopted.get(2).reason = record.reason;
     job.kept = false;
     assert.equal((await api.takeRestoredInspectionDecisions(1, page)).length, 0,
         'A tab that is no longer retained is not offered on reload');

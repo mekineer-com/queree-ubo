@@ -676,9 +676,12 @@ function finish(job, result, sharedReuse = false) {
                 savedReason.retry_after = reason.retry_after;
             }
             if ( reason.challenge_provider ) { savedReason.challenge_provider = reason.challenge_provider; }
-            retainedTabs.add({ tabId: job.tabId, sourceTabId: job.sourceTabId,
-                sourcePageURL: job.sourcePageURL, url: job.url, reason: savedReason },
-            () => job.kept === true && inspectionTabs.get(job.tabId) === job);
+            const saved = { tabId: job.tabId, sourceTabId: job.sourceTabId,
+                sourcePageURL: job.sourcePageURL, url: job.url, reason: savedReason };
+            if ( job.observedURL && braveRelayURL.test(job.url) && !braveRelayURL.test(job.observedURL) ) {
+                saved.final_url = job.observedURL;
+            }
+            retainedTabs.add(saved, () => job.kept === true && inspectionTabs.get(job.tabId) === job);
         }
     }
     clearRecovery(job);
@@ -1791,9 +1794,13 @@ export async function takeRestoredInspectionDecisions(sourceTabId, sourceURL) {
         if ( record.reason === undefined || record.sourceTabId !== sourceTabId || record.sourcePageURL !== pageURL ) { continue; }
         const job = inspectionTabs.get(record.tabId);
         if ( job?.kept !== true || !job.restored ) { continue; }
-        decisions.push(personalDisplayRecord({ url: record.url, verdict: 'unresolved', reasons: [ record.reason ],
+        const reasons = [ record.reason ];
+        const { personal_category } = personalDisplayRecord({
+            url: record.url, final_url: record.final_url, reasons,
+        }, personalCategories);
+        decisions.push({ url: record.url, verdict: 'unresolved', reasons, personal_category,
             inspection_tab_id: record.tabId, inspection_tab_generation: inspectionTabGeneration,
-            recheck: job.restoredDecisionDelivered === true }, personalCategories));
+            recheck: job.restoredDecisionDelivered === true });
         job.restoredDecisionDelivered = true;
     }
     return decisions;

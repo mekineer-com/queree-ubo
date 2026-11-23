@@ -107,6 +107,7 @@ export function createRetainedInspectionTabs({ browser, canRestore, adopt, relea
                 const record = records.get(tabId);
                 if ( record === undefined ) { return; }
                 delete record.reason;
+                delete record.final_url;
                 await save();
             });
         },
@@ -118,6 +119,7 @@ export function createRetainedInspectionTabs({ browser, canRestore, adopt, relea
                         record.sourcePageURL !== sourcePageURL || record.url !== url ||
                         record.reason === undefined ) { continue; }
                     delete record.reason;
+                    delete record.final_url;
                     changed = true;
                 }
                 if ( changed ) { await save(); }
