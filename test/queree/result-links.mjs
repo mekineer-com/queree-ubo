@@ -274,6 +274,7 @@ for ( const [ route, offset, filter, challenges ] of [
     const actual = target + (offset === 'start' ? '&google_abuse=opaque' : '&method=index');
     const source = { tabId: 1, frameId: 0, frameURL: sourceURL };
     const helper = { tabId: 2, frameId: 0, frameURL: actual };
+    let expectedTarget = target;
     const call = (what, sender, data) => new Promise(resolve => {
         quereeMessageListener({ what, ...data }, sender, resolve);
     });
@@ -305,10 +306,10 @@ for ( const [ route, offset, filter, challenges ] of [
         create: async options => {
             creates += 1;
             assert.deepEqual({ ...options }, {
-                url: target, windowId: undefined, active: true, cookieStoreId: 'firefox-default',
+                url: expectedTarget, windowId: undefined, active: true, cookieStoreId: 'firefox-default',
             });
             await Promise.resolve();
-            startup = call('getVerificationURL', helper);
+            startup = call('getVerificationURL', expectedTarget === target ? helper : { ...helper, frameURL: expectedTarget });
             await holdCreate;
             return { id: 2, incognito, cookieStoreId };
         },
@@ -319,7 +320,7 @@ for ( const [ route, offset, filter, challenges ] of [
         sendMessage: async (id, message, { frameId }) => {
             assert.equal(id, 1);
             assert.equal(frameId, 0);
-            assert.equal(message.url, target);
+            assert.equal(message.url, expectedTarget);
             lastRelay = { ...message };
             relays += 1;
             await duringRelay?.();
@@ -331,6 +332,11 @@ for ( const [ route, offset, filter, challenges ] of [
         },
     });
     assert.equal(await call('openVerificationPage', source, { sourceURL, url: target.replace('pond', 'river') }), false);
+    if ( offset !== 'offset' ) {
+        assert.equal(await call('openVerificationPage', source, {
+            sourceURL, url: target.replace('pond', 'river'), correctedQuery: 'river',
+        }), false, 'Only Brave may change query via an explicit correction');
+    }
     assert.equal(await call('openVerificationPage', source, { sourceURL, url: target.replace('day', 'week') }), false);
     assert.equal(await call('openVerificationPage', source, { sourceURL, url: target + `&${offset}=3` }), false);
     assert.equal(await call('openVerificationPage', source, { sourceURL, url: target }), false);
@@ -380,6 +386,28 @@ for ( const [ route, offset, filter, challenges ] of [
         verificationTabEvents.updated(2, { url: 'https://search.brave.com/captcha-debug' });
         assert.equal(await call('getVerificationURL', helper), undefined, 'Debug routes are not verification redirects');
         assert.deepEqual(returns, []);
+
+        const corrected = target.replace('pond', 'ponds');
+        const openCorrected = (url, correctedQuery = 'ponds') =>
+            call('openVerificationPage', source, { sourceURL, url, correctedQuery });
+        assert.equal(await openCorrected(corrected, 'river'), false);
+        assert.equal(await openCorrected(corrected.replace('country=day', 'country=week')), false);
+        assert.equal(await openCorrected(corrected.replace('offset=2', 'offset=0')), false);
+        assert.equal(await openCorrected(corrected.replace('search.brave.com', 'www.google.com')), false);
+        assert.equal(await openCorrected(corrected + '#results'), false);
+        expectedTarget = helperURL = corrected;
+        const correctedHelper = { ...helper, frameURL: corrected };
+        assert.equal(await openCorrected(corrected), true);
+        assert.equal(await startup, corrected);
+        assert.equal(await call('verifiedSearchPage', helper, payload), false, 'Helper must show the corrected query');
+        liveSourceURL = sourceURL.replace('pond', 'ponds');
+        assert.equal(await call('verifiedSearchPage', correctedHelper, payload), false,
+            'The live source must still be the original search, not the correction');
+        liveSourceURL = sourceURL;
+        const next = payload.next.replace('pond', 'ponds');
+        assert.equal(await call('verifiedSearchPage', correctedHelper, { ...payload, next }), true);
+        assert.equal(lastRelay.next, next);
+        assert.deepEqual(returns, [['close', 2]]);
     }
     if ( offset !== 'p' ) { continue; }
 

@@ -47,10 +47,15 @@ function search(raw) {
         challenge: route.challenge, challengeQuery };
 }
 
-function nextPage(raw, from) {
+function nextPage(raw, from, correctedQuery) {
     const next = search(raw);
-    return from && next?.key === from.key && next.offset > from.offset &&
-        !next.hash && !next.challengeQuery ? next : undefined;
+    if ( !from || !next || next.offset <= from.offset || next.hash || next.challengeQuery ) { return; }
+    if ( next.key === from.key ) { return next; }
+    if ( from.origin !== 'https://search.brave.com' ||
+        typeof correctedQuery !== 'string' || !correctedQuery.trim() ) { return; }
+    const corrected = new URL(from.key);
+    corrected.searchParams.set('q', correctedQuery.trim());
+    if ( next.key === corrected.href ) { return next; }
 }
 
 function matches(raw, target, allowChallengeQuery = false) {
@@ -65,11 +70,11 @@ function helperLocation(raw, target) {
     return url?.origin === target.origin && target.challenge?.test(url.pathname) === true;
 }
 
-export async function openVerificationPage(sender, { url, sourceURL }) {
+export async function openVerificationPage(sender, { url, sourceURL, correctedQuery }) {
     const sourceId = sender.tabId;
     if ( sender.frameId !== 0 || !Number.isInteger(sourceId) || helperFor(sourceId) ) { return false; }
     const source = search(sourceURL);
-    const target = nextPage(url, source);
+    const target = nextPage(url, source, correctedQuery);
     if ( target === undefined ) { return false; }
     let live = await browser.tabs.get(sourceId);
     if ( live.incognito || !matches(live.url, source) || helperFor(sourceId) ) { return false; }

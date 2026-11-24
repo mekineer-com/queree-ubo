@@ -104,6 +104,10 @@
                 containerSelector: container,
                 resultRoot: '#mixed-main',
                 nextSelector: '#pagination-snippet a[href]',
+                correctedQuery() {
+                    const a = document.querySelector('#altered-query a[href$="source=alteredQuery"]');
+                    return a ? new URL(a.getAttribute('href'), location.href).searchParams.get('q') : undefined;
+                },
                 paginationFooter: ':scope > #pagination-snippet',
                 offsetParameter: 'offset',
                 searchParameters: [ 'q', 'tf', 'goggles_id', 'country', 'search_lang', 'safesearch', 'show_local' ],
@@ -363,10 +367,15 @@
     function nextResultURL(rawURL, baseURL) {
         let url;
         try { url = new URL(rawURL, baseURL); } catch { return null; }
+        const base = new URL(baseURL);
+        const q = url.searchParams.get('q');
+        if ( base.href === location.href && q && q !== base.searchParams.get('q') && q === adapter.correctedQuery?.() ) {
+            base.searchParams.set('q', q);
+        }
         const offset = Number(url.searchParams.get(adapter.offsetParameter));
-        if ( searchIdentity(url) !== searchIdentity(baseURL) ||
+        if ( searchIdentity(url) !== searchIdentity(base) ||
             Number.isSafeInteger(offset) === false ||
-            offset <= Number(new URL(baseURL).searchParams.get(adapter.offsetParameter)) ) { return null; }
+            offset <= Number(base.searchParams.get(adapter.offsetParameter)) ) { return null; }
         return url.href;
     }
 
@@ -672,7 +681,8 @@
                 if ( event.isTrusted !== true ) { return; }
                 if ( paginationRetry === 'challenge' && paginationNext ) {
                     const url = paginationNext;
-                    const opened = await vAPI.messaging.send('queree', { what: 'openVerificationPage', url, sourceURL: location.href });
+                    const opened = await vAPI.messaging.send('queree', { what: 'openVerificationPage',
+                        url, sourceURL: location.href, correctedQuery: adapter.correctedQuery?.() });
                     if ( opened === false && paginationNext === url && paginationRetry === 'challenge' ) {
                         paginationRetry = true;
                         renderPagination();

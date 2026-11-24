@@ -251,6 +251,19 @@ function presentation(f) {
     } };
 }
 
+test("Brave's Next can use the displayed spelling correction, but cannot drop a search filter", () => {
+    const f = fixture('Brave');
+    f.state.location.search = '?q=twentyone&tf=pw';
+    const base = f.state.location.href, next = 'https://search.brave.com/search?q=twenty+one&offset=1&spellcheck=0&tf=pw';
+    assert.equal(f.api.nextResultURL(next, base), null);
+    const correction = element('a');
+    correction.href = '/search?q=twenty%20one&spellcheck=0&source=alteredQuery';
+    f.state.document.querySelector = selector => selector.startsWith('#altered-query ') ? correction : null;
+    assert.equal(f.api.nextResultURL(next, base), next);
+    assert.equal(f.api.nextResultURL(next.replace('&tf=pw', ''), base), null);
+    assert.equal(f.api.nextResultURL(next.replace('twenty+one', 'other'), base), null);
+});
+
 for ( const engine of [ 'Google', 'Bing' ] ) {
     test(`${engine}: credential-bearing direct and decoded result URLs are skipped`, () => {
         const f = fixture(engine);
