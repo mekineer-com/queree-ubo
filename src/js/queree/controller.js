@@ -415,6 +415,14 @@ function observedSingleDomain(job, url) {
     return outside ? { single_domain: false } : {};
 }
 
+function withLiveLenientFailure(job, url, observation) {
+    // An unlisted host settles Lenient even before the page finishes loading.
+    if ( observation && !observation.domain_only && observedSingleDomain(job, url).single_domain_lenient === false ) {
+        return { ...observation, single_domain_lenient: false };
+    }
+    return observation;
+}
+
 function reusePreservesCharacteristics(job, url, observation) {
     // Display overrides can reveal a positive finding, but cannot erase it.
     const seen = observedSingleDomain(job, url);
@@ -1519,7 +1527,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
     const shared = lookupSharedObservations(
         prepared.filter(entry => entry.item).map(entry => entry.item.url), sharedCompatibility
     ).then(hits => new Map(hits.map(hit => [ hit.url, hit ]))).catch(() => new Map());
-    const sharedObservation = async (url, hit) => {
+    const sharedObservation = async (url, hit, job) => {
         let cached;
         let generation;
         do {
@@ -1533,7 +1541,8 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         const local = cached !== undefined && (hit === undefined ||
             Date.parse(cached.observed_at) >= batchStartedAt ||
             Date.parse(cached.observed_at) > Date.parse(hit.observed_at));
-        const observation = local ? cached : hit;
+        const saved = local ? cached : hit;
+        const observation = job ? withLiveLenientFailure(job, url, saved) : saved;
         if ( observation === undefined ) { return; }
         const personal = matchPersonalCategory(url, currentSettings.personalCategories);
         // Reloaded results can join this job after characteristic settings change.
@@ -1569,7 +1578,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
                 normalizeShareableURL(job.observedURL || job.destinationURL || job.url) !== address ) { continue; }
             const hit = byURL.get(address);
             if ( hit === undefined ) { continue; }
-            const observation = await sharedObservation(job.url, hit);
+            const observation = await sharedObservation(job.url, hit, job);
             const destination = job.observedURL || job.destinationURL || job.url;
             if ( observation === undefined || staleBatchReason() !== undefined || job.finished ||
                 sessionMalwareDecision(job.url) !== undefined ||
@@ -1691,7 +1700,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
     }
 }
 
-async function savedDecision(item, currentSettings, cacheFingerprint) {
+async function savedDecision(item, currentSettings, cacheFingerprint, job) {
     try {
         if ( /^https?:$/.test(new URL(item.url).protocol) === false ) { throw new Error('Not HTTP'); }
     } catch {
@@ -1713,6 +1722,7 @@ async function savedDecision(item, currentSettings, cacheFingerprint) {
     let malware = sessionMalwareDecision(item.url);
     if ( malware !== undefined ) { return cachedRecord(item, malware); }
     let observation = await decisionCache.getObservation(item.url, cacheFingerprint);
+    if ( job ) { observation = withLiveLenientFailure(job, item.url, observation); }
     malware = sessionMalwareDecision(item.url);
     if ( malware !== undefined ) { return cachedRecord(item, malware); }
     if ( (observation?.domain_only === true || observation?.verdict === 'exclude' ||
@@ -2310,7 +2320,7 @@ async function finishSavedDestination(job, url) {
     const recovery = job.recovery;
     const readGeneration = decisionCache.writeGeneration;
     const decision = await savedDecision({ id: job.id, url, original_url: job.url },
-        settings(), await cacheFingerprintPromise);
+        settings(), await cacheFingerprintPromise, job);
     if ( readGeneration !== decisionCache.writeGeneration ) { return; }
     if ( decision?.cached !== true || job.finished || job.navigationId !== navigationId ||
         job.recovery !== recovery || job.statusCode >= 400 ||
