@@ -248,7 +248,7 @@ test('Single-domain and Lenient use independent native settings in the same cond
     assert.equal(setting('quereeRequireSingleDomain').checked, true);
     assert.equal(setting('quereeLenientSingleDomain').checked, false);
     assert.match(background, /quereeLenientSingleDomain: false/);
-    assert.match(html, /class="li queree-single-domain-options">\s*<label>[^\n]*quereeRequireSingleDomain[^\n]*\n\s*<label class="queree-lenient-option">[^\n]*quereeLenientSingleDomain[^\n]*aria-describedby="queree-lenient-description"/);
+    assert.match(html, /class="li queree-single-domain-options">\s*<label>[^\n]*quereeRequireSingleDomain[^\n]*\n\s*<label class="queree-lenient-option">[^\n]*quereeLenientSingleDomain[^\n]*aria-label="Lenient single-domain pages"/);
     assert.match(css, /:not\(:has\(\[data-setting-name="quereeRequireSingleDomain"\]:checked\)\) > \.queree-lenient-option/);
     await change('quereeLenientSingleDomain', true);
     assert.deepEqual(messages.at(-1), {

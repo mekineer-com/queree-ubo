@@ -66,8 +66,7 @@ body {
     outline-offset: 2px;
 }
 
-.queree-single-domain-options:not(:has([data-setting-name="quereeRequireSingleDomain"]:checked)) > .queree-lenient-option,
-.queree-single-domain-options:not(:has([data-setting-name="quereeRequireSingleDomain"]:checked)) ~ #queree-lenient-description {
+.queree-single-domain-options:not(:has([data-setting-name="quereeRequireSingleDomain"]:checked)) > .queree-lenient-option {
     display: none;
 }
 
