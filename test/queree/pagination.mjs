@@ -1008,11 +1008,13 @@ test('Ecosia distinguishes ordinary 403s from challenges across reinjection', as
         const restored = fixture('Ecosia', f);
         restored.api.renderPagination();
         assert.equal(restored.state.paginationButton.textContent, label);
+        assert.equal(restored.state.paginationButton.dataset.needed, String(mark === 'challenge'));
         assert.equal(restored.state.paginationNext, url);
         if ( mark === 'challenge' ) {
             restored.state.vAPI = { messaging: { send: async () => false } };
             await restored.state.paginationButton.click({ isTrusted: true });
             assert.equal(restored.state.paginationButton.textContent, 'Next page unavailable. Retry');
+            assert.equal(restored.state.paginationButton.dataset.needed, 'false');
         }
     }
 });

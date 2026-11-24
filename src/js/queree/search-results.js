@@ -700,7 +700,10 @@
             : paginationRetry === 'challenge' ? 'Verify to continue'
                 : paginationAuto && paginationComplete === false && (running || paginationLoading) ? 'Stop loading'
                     : paginationRetry ? (paginationAuto ? 'Resume loading' : 'Next page unavailable. Retry') : 'More results';
-        if ( paginationButton.textContent !== text ) { paginationButton.textContent = text; }
+        if ( paginationButton.textContent !== text ) {
+            paginationButton.textContent = text;
+            paginationButton.dataset.needed = String(!paginationButton.disabled && paginationRetry === 'challenge');
+        }
     }
 
     async function maybeLoadMore() {
@@ -962,16 +965,23 @@
             }
             #queree-results-control .queree-mobile-q[data-needed="true"] {
                 background: #ffc04d; border-color: #754900;
-                animation: queree-private-needed 2.4s ease-out infinite;
+            }
+            #queree-results-control .queree-more-results[data-needed="true"] {
+                --queree-pulse-period: 0.9s;
+                box-shadow: 0 0 0 2px #945700;
             }
             #queree-results-control .queree-mobile-help { flex-basis: 100%; }
             #queree-results-control .queree-reduced-motion { display: none; }
-            @keyframes queree-private-needed {
+            @keyframes queree-action-needed {
                 from { box-shadow: 0 0 0 0 rgb(148 87 0 / 75%); }
                 80%, to { box-shadow: 0 0 0 8px rgb(148 87 0 / 0%); }
             }
+            @media (prefers-reduced-motion: no-preference) {
+                #queree-results-control button[data-needed="true"] {
+                    animation: queree-action-needed var(--queree-pulse-period, 1.85s) ease-out infinite;
+                }
+            }
             @media (prefers-reduced-motion: reduce) {
-                #queree-results-control .queree-mobile-q[data-needed="true"] { animation: none; }
                 #queree-results-control .queree-mobile-q[data-needed="true"] .queree-reduced-motion { display: inline; }
             }
             .queree-unresolved, .queree-characteristic {
