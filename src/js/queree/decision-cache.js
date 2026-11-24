@@ -331,7 +331,7 @@ class DecisionCache {
         }
     }
 
-    async put(decisions, policyFingerprint) {
+    async put(decisions, policyFingerprint, correctedVerdict) {
         const writtenAt = this.now();
         this.writeGeneration += 1;
         const run = this.serial.then(async ( ) => {
@@ -352,6 +352,21 @@ class DecisionCache {
                 if ( lifetime === undefined ) { continue; }
                 const key = await decisionKey(file ? decision.final_url || decision.url : decision.url, policyFingerprint);
                 if ( key === undefined ) { continue; }
+                const stored = entries.get(key);
+                const previous = liveEntry(stored, this.now()) ? stored : undefined;
+                if ( correctedVerdict !== undefined ) {
+                    // Correct only the matching saved observation, retaining its age and other evidence.
+                    if ( previous?.[0] !== (correctedVerdict === 'candidate' ? 'p' : 'x') ||
+                        previous[2] !== Date.parse(decision.observed_at) ) { continue; }
+                    const offset = previous[0] === 'p' ? 3 : 4;
+                    const [ strict, lenient ] = decodeSingleDomain(previous[offset]);
+                    if ( strict !== false || lenient === false ) { continue; }
+                    const value = previous.slice();
+                    value[offset] = [ false, false ];
+                    entries.set(key, value);
+                    additions[key] = value;
+                    continue;
+                }
                 const parsed = Date.parse(decision.observed_at);
                 const observed = Math.min(Number.isFinite(parsed) ? parsed : writtenAt, writtenAt, this.now());
                 const value = [
@@ -366,8 +381,6 @@ class DecisionCache {
                     if ( decision.verdict === 'exclude' && decision.checks_complete === true ) { value.push(true); }
                 }
                 if ( value[1] <= day ) { continue; }
-                const stored = entries.get(key);
-                const previous = liveEntry(stored, this.now()) ? stored : undefined;
                 if ( previous !== undefined && observed < previous[2] ) { continue; }
                 if ( previous !== undefined && observed === previous[2] &&
                     value[0] === 'x' && previous[0] === 'x' ) {

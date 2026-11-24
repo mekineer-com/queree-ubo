@@ -11,6 +11,7 @@ export const maxBatchBytes = 32 * 1024;
 export const maxDocumentBodyBytes = 128 * 1024;
 export const maxDocumentBytes = 160 * 1024;
 export const maxAge = 24 * 60 * 60 * 1000;
+export const decisionFlags = [ 'single_domain', 'single_domain_lenient', 'shopping_signals', 'checks_complete' ];
 
 const bytes = value => encoder.encode(JSON.stringify(value)).length;
 const submissionID = /^[A-Za-z0-9._:+-]{1,128}$/;
@@ -192,7 +193,7 @@ export function contributionObservation(value, producer) {
     if ( value.shopping_evidence !== undefined ) {
         decision.shopping_evidence = value.shopping_evidence;
     }
-    for ( const field of [ 'single_domain', 'single_domain_lenient', 'shopping_signals', 'checks_complete' ] ) {
+    for ( const field of decisionFlags ) {
         if ( typeof value[field] === 'boolean' ) { decision[field] = value[field]; }
     }
     if ( value.verdict === 'exclude' ) {
@@ -261,7 +262,7 @@ export function sanitizeState(raw, now = Date.now()) {
                 !isSearchResultsPage(entry.result.url) && !isSearchResultsPage(entry.url) &&
                 typeof entry.decision?.observed_at === 'string' &&
                 Number.isFinite(Date.parse(entry.decision.observed_at)) &&
-                [ 'single_domain', 'single_domain_lenient', 'shopping_signals', 'checks_complete' ].every(field =>
+                decisionFlags.every(field =>
                     entry.decision[field] === undefined || typeof entry.decision[field] === 'boolean'
                 ) &&
                 (

@@ -668,6 +668,31 @@ for ( const verdict of [ 'candidate', 'exclude' ] ) {
 }
 console.log('Passed: precise observation ordering and current cache shape');
 
+{
+    const storage = new MemoryStorage();
+    let now = freshnessTime;
+    const cache = createDecisionCache(storage, { now: () => now });
+    const url = 'https://corrected.example/article';
+    const original = { url, verdict: 'candidate', single_domain: false, single_domain_lenient: true, shopping_signals: false };
+    await cache.put([ original ], fingerprint);
+    const saved = await cache.getObservation(url, fingerprint);
+    now += 1;
+    const replacement = cache.put([ { ...original, shopping_signals: true } ], fingerprint);
+    await cache.put([ { url, ...saved, single_domain_lenient: false } ], fingerprint, saved.verdict);
+    await replacement;
+    const current = await cache.getObservation(url, fingerprint);
+    assert.notEqual(current.observed_at, saved.observed_at);
+    assert.equal(current.shopping_signals, true);
+    assert.equal(current.single_domain_lenient, true, 'A correction cannot modify a replacement row');
+    const [ before ] = storage.data.values();
+    await cache.put([ { url, ...current, shopping_signals: false, single_domain_lenient: false } ], fingerprint, current.verdict);
+    const [ after ] = storage.data.values();
+    assert.deepEqual(after, [ ...before.slice(0, 3), [ false, false ], true ]);
+    await cache.remove(url, fingerprint);
+    await cache.put([ { url, ...current, single_domain_lenient: false } ], fingerprint, current.verdict);
+    assert.equal(await cache.getObservation(url, fingerprint), undefined);
+}
+
 for ( const single_domain of [ undefined, false, true ] ) {
     for ( const shopping_signals of [ undefined, false, true ] ) {
         const storage = new MemoryStorage();

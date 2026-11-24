@@ -2,6 +2,7 @@
 
 import {
     contributionObservation,
+    decisionFlags,
     enqueue,
     maxBatchBytes,
     maxBatchEntries,
@@ -218,7 +219,7 @@ export async function lookupSharedObservations(rawURLs, compatibility) {
                 const reasons = item.reasons.map(normalizeSharedReason).filter(Boolean);
                 if ( reasons.length ) {
                     const decision = { url: item.url, observed_at: item.observed_at, verdict: 'exclude', reasons };
-                    for ( const field of [ 'single_domain', 'single_domain_lenient', 'shopping_signals', 'checks_complete' ] ) {
+                    for ( const field of decisionFlags ) {
                         if ( typeof item[field] === 'boolean' ) { decision[field] = item[field]; }
                     }
                     results.push(decision);

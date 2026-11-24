@@ -417,8 +417,9 @@ function observedSingleDomain(job, url) {
 
 function withLiveLenientFailure(job, url, observation) {
     // An unlisted host settles Lenient even before the page finishes loading.
-    if ( observation && !observation.domain_only && observedSingleDomain(job, url).single_domain_lenient === false ) {
-        return { ...observation, single_domain_lenient: false };
+    if ( observation && !observation.domain_only && observation.single_domain_lenient !== false &&
+        observedSingleDomain(job, url).single_domain_lenient === false ) {
+        return { ...observation, single_domain_lenient: false, correctedCacheVerdict: observation.verdict };
     }
     return observation;
 }
@@ -1593,9 +1594,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             if ( sharedAd ) {
                 // An ad settles the exclusion; keep any additional evidence already seen.
                 if ( job.shoppingSignals === true ) { result.shopping_signals = true; }
-                const seen = observedSingleDomain(job, destination);
-                if ( seen.single_domain === false ) { result.single_domain = false; }
-                if ( seen.single_domain_lenient === false ) { result.single_domain_lenient = false; }
+                if ( observedSingleDomain(job, destination).single_domain === false ) { result.single_domain = false; }
             }
             finish(job, result, true);
         }
@@ -1680,6 +1679,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         delete visible.document;
         delete visible.document_error;
         delete visible.contribution_epoch;
+        delete visible.correctedCacheVerdict;
         const file = visible.domain_only === true;
         // Genuine exclusions are evidence even when a clean check was impossible.
         const reusable = staleReason === undefined && personalHide === false &&
@@ -1689,8 +1689,10 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             visible.reasons?.some(reason => reason.kind === 'malware') !== true;
         // Loaded rules stay fixed for the batch. Publish each checked completion
         // before cleanup or sibling pages can delay newer local evidence.
-        if ( reusable && (visible.cached !== true || visible.server_sourced === true) ) {
-            decisionCache.put([ visible ], cacheFingerprint).catch(( ) => { });
+        const reuseLocal = visible.cached === true && visible.server_sourced !== true;
+        const correctedVerdict = reuseLocal ? result.correctedCacheVerdict : undefined;
+        if ( reusable && (!reuseLocal || correctedVerdict !== undefined) ) {
+            decisionCache.put([ visible ], cacheFingerprint, correctedVerdict).catch(( ) => { });
         }
         // Malware is a text-free index withdrawal, never a reusable saved check.
         if ( allowContribution && file === false && (reusable || malware) && result.cached !== true ) {
@@ -1736,6 +1738,7 @@ async function savedDecision(item, currentSettings, cacheFingerprint, job) {
             }
             malware = sessionMalwareDecision(item.url);
             if ( malware !== undefined ) { return cachedRecord(item, malware); }
+            if ( job ) { observation = withLiveLenientFailure(job, item.url, observation); }
             if ( observation.domain_only === true ) {
                 observation = { ...observation,
                     shopping_signals: listedSourceDomainReasons(item.url, shoppingDomainLists).length !== 0 };
@@ -1992,6 +1995,14 @@ function observeExclusion(job, reasons) {
     if ( rootBlocked === false &&
         needsCharacteristicChecks(personalDisplayRecord(decision, currentSettings.personalCategories),
             currentSettings) ) { return false; }
+    // An early exit can prove a failure, but not that no more hosts would load.
+    if ( job.observedURL !== undefined && job.committedNavigationId === job.navigationId &&
+        job.statusCode >= 200 && job.statusCode < 300 && !job.braveLinkCheck &&
+        !job.verificationDocument && job.challengeProvider === undefined ) {
+        const observed = observedSingleDomain(job, job.observedURL);
+        if ( observed.single_domain === false ) { decision.single_domain = false; }
+        if ( observed.single_domain_lenient === false ) { decision.single_domain_lenient = false; }
+    }
     finish(job, decision);
     return true;
 }
