@@ -16,6 +16,7 @@ export const communityDomains = [
     'instagram.com',
     'linkedin.com',
     'mathoverflow.net',
+    'pinterest.com',
     'quora.com',
     'reddit.com',
     'serverfault.com',

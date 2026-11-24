@@ -175,7 +175,7 @@ const startup=readFileSync(root + '/src/js/start.js','utf8');
 assert.equal(decisionPolicyRevision, 'queree-policy-32');
 assert.deepEqual(communityDomains, [
     'askubuntu.com', 'facebook.com', 'instagram.com', 'linkedin.com', 'mathoverflow.net',
-    'quora.com', 'reddit.com', 'serverfault.com', 'stackapps.com',
+    'pinterest.com', 'quora.com', 'reddit.com', 'serverfault.com', 'stackapps.com',
     'stackexchange.com', 'stackoverflow.com', 'superuser.com', 'threads.com', 'threads.net', 'tiktok.com',
     'twitter.com', 'x.com', 'youtube.com',
 ]);
