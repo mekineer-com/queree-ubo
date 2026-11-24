@@ -967,6 +967,12 @@
             #mixed-main > #queree-results-control button:not(.queree-mobile-q) {
                 border: revert; background: revert; color: revert; padding-block: revert;
             }
+            @media (hover: none) {
+                #queree-results-control .queree-actions button:enabled:hover {
+                    background-color: ButtonFace !important;
+                    outline: 2px solid #754900; outline-offset: 1px;
+                }
+            }
             #queree-results-control strong { cursor: pointer; user-select: none; touch-action: manipulation; }
             #queree-results-control .queree-mobile-q {
                 margin-left: 0; color: #17251b; background: #9ed6ad;
