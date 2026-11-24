@@ -1146,7 +1146,6 @@ assert.doesNotMatch(source, /container\.hidden|const excluded = new Set/);
 assert.doesNotMatch(source, /queree-filter-active|queree-show-excluded/);
 assert.match(source, /content: "Excluded by Quer\.ee" !important/);
 assert.match(source, /align-items: center; display: flex/);
-assert.match(source, /button \{ flex: none; margin-left: auto; \}/);
 assert.match(source, /max-width: 680px/);
 assert.match(source, /position: sticky/);
 assert.match(source, /:is\(\$\{adapter.panelRoot\}\):has\(> #queree-results-control\) \{ isolation: isolate; \}/,

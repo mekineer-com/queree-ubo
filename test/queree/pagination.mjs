@@ -116,6 +116,10 @@ function fixture(engine = 'Google', previous) {
     const imports = [];
     let timerId = 0;
     let now = 0;
+    const panel = element('aside');
+    const actions = element('div');
+    actions.className = 'queree-actions';
+    panel.append(actions);
     const state = {
         URL, TextDecoder, Uint8Array, atob, location, Date: { now: () => now },
         enabled: true, running: false, generation: 1, simultaneousInspections: 6, processed: new WeakMap(),
@@ -126,7 +130,7 @@ function fixture(engine = 'Google', previous) {
         paginationNext: undefined, paginationCancel: undefined, paginationButton: undefined,
         paginationSource: undefined, mobileInspection: { mobile: false },
         requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
-        recorded: new Map(), panel: element('aside'), window: { innerWidth: 1000, innerHeight: 800 },
+        recorded: new Map(), panel, window: { innerWidth: 1000, innerHeight: 800 },
         getComputedStyle: node => ({
             getPropertyValue(name) {
                 for ( let ancestor = node; ancestor; ancestor = ancestor.parentElement ) {
@@ -135,7 +139,7 @@ function fixture(engine = 'Google', previous) {
                 return '';
             },
         }),
-        ensurePanel() { state.panel ??= element('aside'); },
+        ensurePanel() { state.panel ??= panel; },
         setTimeout: callback => { timers.set(++timerId, callback); return timerId; },
         clearTimeout: id => timers.delete(id), scans: 0,
         scheduleScan() { state.scans += 1; },

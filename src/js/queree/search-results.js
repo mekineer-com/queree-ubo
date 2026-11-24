@@ -667,7 +667,7 @@
             paginationButton = document.createElement('button');
             paginationButton.type = 'button';
             paginationButton.className = 'queree-more-results';
-            panel.append(paginationButton);
+            panel.querySelector('.queree-actions').append(paginationButton);
             paginationButton.addEventListener('click', async event => {
                 if ( event.isTrusted !== true ) { return; }
                 if ( paginationRetry === 'challenge' && paginationNext ) {
@@ -912,7 +912,7 @@
         document.getElementById('queree-results-style')?.remove();
         panel = document.createElement('aside');
         panel.id = 'queree-results-control';
-        panel.innerHTML = '<strong>Quer.ee</strong> <span role="status"></span> <button type="button">Show excluded</button>';
+        panel.innerHTML = '<strong>Quer.ee</strong> <span role="status"></span> <div class="queree-actions"><button type="button">Show excluded</button></div>';
         bindDebugGesture(panel.querySelector('strong'));
         renderInspectionDebugMode();
         status = panel.querySelector('span');
@@ -949,13 +949,12 @@
                 box-sizing: border-box; max-width: 680px; position: sticky;
                 width: 100%; z-index: 1;
             }
-            #queree-results-control button { flex: none; margin-left: auto; }
+            #queree-results-control .queree-actions { display: flex; gap: inherit; margin-inline-start: auto; }
             #queree-results-control button:not(.queree-mobile-q) { padding-inline: 4px; }
             #mixed-main > #queree-results-control button:not(.queree-mobile-q) {
                 border: revert; background: revert; color: revert; padding-block: revert;
             }
             #queree-results-control strong { cursor: pointer; user-select: none; touch-action: manipulation; }
-            #queree-results-control .queree-more-results { margin-left: 0; }
             #queree-results-control .queree-mobile-q {
                 margin-left: 0; color: #17251b; background: #9ed6ad;
                 border: 2px solid #275b36; border-radius: 50%; font-weight: bold;
