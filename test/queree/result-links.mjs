@@ -553,7 +553,7 @@ for ( const enabled of [ true, false, 'true' ] ) {
     finishStartup();
     await pending;
     assert.deepEqual(messageReplies.splice(0).map(value => JSON.parse(JSON.stringify(value))), [ {
-        enabled: false, requireSingleDomain: true, excludeAdvertisingSignals: false, excludeCrossSiteTracking: false,
+        enabled: false, requireSingleDomain: true, lenientSingleDomain: false, excludeAdvertisingSignals: false, excludeCrossSiteTracking: false,
         excludeShoppingSignals: false, keepUnresolvedTabs: false, personalCategories: [],
         simultaneousInspections: 6,
         cleanHistory: false, revision: 0, inspectionTabGeneration: 0,
@@ -1243,7 +1243,7 @@ for ( const requireSingleDomain of [ false, true ] ) {
         const heading = resultElement('h3');
         const labels = heading.children;
         const context = {
-            requireSingleDomain, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
+            requireSingleDomain, lenientSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
             selectorsForExcludedResult: () => [ '#result' ],
             document: { createElement: resultElement },
         };
@@ -1285,7 +1285,7 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
     }
     let parses = 0;
     const context = {
-        requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
+        requireSingleDomain: false, lenientSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
         selectorsForExcludedResult: () => [],
         document: {
             createElement: resultElement,
@@ -1612,7 +1612,7 @@ const presentationLimits = vm.runInNewContext(source.slice(
 ) + ';({ maxExcludedSelectors, maxExclusionCSSLength })');
 const exclusionLabel = vm.runInNewContext(source.slice(
     source.indexOf('    function reasonApplies('), source.indexOf('    function apply(')
-) + ';exclusionLabel', { excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true });
+) + ';exclusionLabel', { lenientSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true });
 for ( const [ kind, expected ] of [
     [ 'advertising', 'Advertising' ], [ 'search_advertising', 'Ad result' ],
     [ 'affiliate_link', 'Affiliate links' ],
@@ -1701,7 +1701,7 @@ function resultPresentationFixture({
     const scheduledScans = [];
     let onMessage;
     const context = {
-        enabled: true, settingEnabled: true, requireSingleDomain, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true, shuttingDown: false,
+        enabled: true, settingEnabled: true, requireSingleDomain, lenientSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true, shuttingDown: false,
         keepUnresolvedTabs: false, inspectionTabGeneration: 0, personalCategories: undefined, sourceControls: undefined,
         settingsRevision: -1, renderInspectionDebugMode() {},
         mobileInspection: { mobile: false, ready: false }, mobileQ: undefined, mobileHelp: undefined,
@@ -2305,14 +2305,18 @@ for ( const previouslyEnabled of [ false, true ] ) {
     const fixture = resultPresentationFixture({ names: [ 'restored' ] });
     fixture.context.enabled = previouslyEnabled;
     fixture.context.settingEnabled = previouslyEnabled;
-    fixture.context.backgroundSettings = { enabled: !previouslyEnabled };
+    fixture.context.backgroundSettings = {
+        enabled: !previouslyEnabled, requireSingleDomain: true, lenientSingleDomain: true,
+    };
     await fixture.onPageShow({ persisted: true });
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(fixture.context.enabled, !previouslyEnabled,
         'Back refreshes settings even when the content script was disabled');
+    assert.equal(fixture.context.lenientSingleDomain, true);
     assert.equal(fixture.replies.length, previouslyEnabled ? 0 : 1);
-    fixture.replies[0]?.resolve([ { id: 'restored', verdict: 'candidate' } ]);
+    fixture.replies[0]?.resolve([ { id: 'restored', verdict: 'candidate', single_domain: false, single_domain_lenient: true } ]);
     await new Promise(resolve => setImmediate(resolve));
+    assert.equal(fixture.context.selectorReasons.has('#restored'), false);
 }
 console.log('Passed: Back applies settings changed while the page was cached, including re-enabling');
 {
@@ -2792,6 +2796,43 @@ for ( const initiallyRequired of [ false, true ] ) {
 }
 console.log('Passed: delayed inspections apply only actual decisions and can reveal results without reinspection');
 {
+    const f = resultPresentationFixture({
+        requireSingleDomain: true, names: [ 'strict', 'lenient', 'unknown', 'neither' ],
+    });
+    const { context, items } = f;
+    for ( const [ index, [ single_domain, single_domain_lenient ] ] of [
+        [ true ], [ false, true ], [ false ], [ false, false ],
+    ].entries() ) {
+        context.recorded.set(items[index].url, { verdict: 'candidate', single_domain, single_domain_lenient });
+    }
+    await f.refreshCharacteristic(false);
+    assert.deepEqual([...context.selectorReasons.keys()], [ '#lenient', '#unknown', '#neither' ]);
+    const settings = (requireSingleDomain, lenientSingleDomain) => f.onMessage({
+        what: 'quereeSettingsChanged', enabled: true, requireSingleDomain, lenientSingleDomain,
+    });
+    settings(true, true);
+    await context.stylesheetOperation;
+    assert.deepEqual([...context.selectorReasons.keys()], [ '#neither' ]);
+    assert.equal(context.selectorReasons.get('#neither'), 'Not single-domain');
+    assert.equal(context.recorded.get(items[2].url).cached, true);
+    assert.equal(context.processed.has(items[2].anchor), false);
+    assert.equal(items[2].heading.querySelector(statusSelector), null, 'Pending lenient measurement stays visible');
+
+    const scanning = f.scan();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(Array.from(f.replies[0].request.items, item => item.id), [ 'unknown' ]);
+    f.replies[0].resolve([ { id: 'unknown', verdict: 'candidate', single_domain: false } ]);
+    await scanning;
+    assert.equal(context.selectorReasons.get('#unknown'), 'Single-domain unconfirmed');
+
+    settings(true, false);
+    await context.stylesheetOperation;
+    assert.deepEqual([...context.selectorReasons.keys()], [ '#lenient', '#unknown', '#neither' ]);
+    settings(false, true);
+    await context.stylesheetOperation;
+    assert.equal(context.selectorReasons.size, 0, 'Lenient mode has no effect with the filter off');
+}
+{
     const fixture = resultPresentationFixture({ requireSingleDomain: true, names: [ 'first' ] });
     const { context, items, replies } = fixture;
     const flush = async () => {
@@ -2958,7 +2999,7 @@ for ( const phase of [ 'preparation', 'reply', 'presentation' ] ) {
     let progressUpdates = 0;
     const scanContext = {
         settingsGeneration: 0, restoring: undefined,
-        enabled: true, requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true, generation: 1, restoreGeneration: 0, batchSequence: 0, running: false, rescan: false, shuttingDown: false,
+        enabled: true, requireSingleDomain: false, lenientSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true, generation: 1, restoreGeneration: 0, batchSequence: 0, running: false, rescan: false, shuttingDown: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         activeBatches: new Set(), scanTimer: undefined, summaryTimer: undefined,
         location: { href: 'https://www.google.com/search?q=fixture' },
@@ -3174,7 +3215,7 @@ const capturedDocument = {
     indexing_directives: { complete: true, meta_robots: [], x_robots_tag: [] },
 };
 const candidateRecordCode = controller.slice(
-    controller.indexOf('function observedSingleDomain('),
+    controller.indexOf('const lenientResourceHosts ='),
     controller.indexOf('function detachFromSource(')
 );
 const challengePatterns = vm.runInNewContext(controller.slice(
@@ -3255,15 +3296,25 @@ console.log('Passed: worker capture is opt-in and bound to the inspected documen
 
 captureTabURL = url;
 publicSuffixList.parse('net\norg\ncom\nio\ngithub.io\n', value => value);
-for ( const [ finalURL, hosts, expected ] of [
-    [ url, [ 'example.net', 'images.example.net' ], true ],
-    [ url, [ 'example.net', 'fonts.example.org' ], false ],
+for ( const [ finalURL, hosts, strict, lenient ] of [
+    [ url, [ 'example.net', 'images.example.net' ], true, true ],
+    [ url, [ 'example.net', 'fonts.example.org' ], false, false ],
+    ...[
+        'fonts.googleapis.com', 'fonts.gstatic.com', 'fonts.bunny.net', 'upload.wikimedia.org',
+        'tile.openstreetmap.org', 'vector.openstreetmap.org', 'api.iconify.design', 'code.jquery.com',
+    ].map(host => [ url, [ 'example.net', host ], false, true ]),
+    [ url, [ 'example.net', 'fonts.gstatic.com.example.org' ], false, false ],
+    [ url, [ 'example.net', 'cdn.fonts.gstatic.com' ], false, false ],
+    [ url, [ 'example.net', 'fonts.gstatic.com', 'cdn.example.org' ], false, false ],
+    [ url, [ 'example.net', 'cdn.example.org', 'fonts.gstatic.com' ], false, false ],
+    [ url, [ 'fonts.gstatic.com' ], false, undefined ],
+    [ url, [ 'images.example.net' ], undefined, undefined ],
     [ url, [], undefined ],
-    [ 'https://alice.github.io/page', [ 'alice.github.io' ], true ],
-    [ 'https://alice.github.io/page', [ 'alice.github.io', 'bob.github.io' ], false ],
+    [ 'https://alice.github.io/page', [ 'alice.github.io' ], true, true ],
+    [ 'https://alice.github.io/page', [ 'alice.github.io', 'bob.github.io' ], false, false ],
     ...communityDomains.flatMap(host => [
-        [ `https://${host}/article`, [ host, `images.${host}` ], true ],
-        [ `https://${host}/article`, [ host, 'cdn.example.org' ], false ],
+        [ `https://${host}/article`, [ host, `images.${host}` ], true, true ],
+        [ `https://${host}/article`, [ host, 'cdn.example.org' ], false, false ],
         [ `https://${host}/article`, [], undefined ],
     ]),
 ] ) {
@@ -3273,8 +3324,10 @@ for ( const [ finalURL, hosts, expected ] of [
         destinationURL: finalURL, requestHosts: new Set(hosts),
     }, 1, finalURL);
     assert.equal(result.verdict, 'candidate');
-    assert.equal(result.single_domain, expected, `${finalURL}: ${hosts}`);
-    assert.equal(Object.hasOwn(result, 'single_domain'), expected !== undefined);
+    for ( const [ field, expected ] of [ [ 'single_domain', strict ], [ 'single_domain_lenient', lenient ] ] ) {
+        assert.equal(result[field], expected, `${field} for ${finalURL}: ${hosts}`);
+        assert.equal(Object.hasOwn(result, field), expected !== undefined);
+    }
 }
 for ( const targetURL of [ url, 'https://ordinary.example/article' ] ) {
     captureTabURL = targetURL;

@@ -695,7 +695,11 @@ for ( const invalidEntry of [ [ 'x', day + 180, freshnessTime ],
     [ 'x', day + 180, freshnessTime, [ 'advertising', 'advertising' ], false, false ],
     [ 'x', day + 180, freshnessTime, new Array(1), false, false ],
     [ 'x', day + 180, freshnessTime, 'commercial_store', false, false, true ],
-    [ 'p', day + 90, freshnessTime, false, false, true ] ] ) {
+    [ 'x', day + 180, freshnessTime, [], [ false ], false, true ],
+    [ 'x', day + 180, freshnessTime, [], [ false, null ], false ],
+    [ 'x', day + 180, freshnessTime, [], [ true, false ], false ],
+    [ 'x', day + 180, freshnessTime, [], false, [ null, false ] ],
+    [ 'p', day + 90, freshnessTime, false, false, 'true' ] ] ) {
     const storage = new MemoryStorage();
     const url = 'https://old.example/store';
     await createDecisionCache(storage, { now: () => freshnessTime }).put([ { url, verdict: 'exclude' } ], fingerprint);
@@ -730,12 +734,19 @@ console.log('Passed: policy 24 exclusions round-trip optional flags, reject old 
     const partial = await restored.getObservation(url, fingerprint);
     assert.equal(partial.observed_at, stamp);
     assert.equal(needsCharacteristicChecks(partial, {}), false, 'A sufficient enabled reason reuses an existing row');
+    assert.equal(needsCharacteristicChecks({ ...partial, reasons: [ { kind: 'advertising' } ] }, {
+        requireSingleDomain: true, lenientSingleDomain: true,
+    }), false, 'A known advertising exclusion does not need lenient remeasurement');
     assert.equal(needsCharacteristicChecks(partial, { excludeCrossSiteTracking: false }), true,
         'Existing rows do not invent passed Advertising checks');
+    await restored.put([ { url, ...partial, single_domain: undefined, single_domain_lenient: true } ], fingerprint);
+    assert.deepEqual([...storage.data.values()][0].slice(4), [ [ false, true ], false ]);
     await restored.put([ { url, ...partial, checks_complete: true } ], fingerprint);
-    assert.equal([...storage.data.values()][0].length, 7);
+    assert.deepEqual([...storage.data.values()][0].slice(4), [ [ false, true ], false, true ]);
     const complete = await createDecisionCache(storage, { now: () => freshnessTime }).getObservation(url, fingerprint);
     assert.equal(complete.checks_complete, true);
+    assert.equal(complete.single_domain, false);
+    assert.equal(complete.single_domain_lenient, true);
     assert.equal(needsCharacteristicChecks(complete, { excludeCrossSiteTracking: false }), false);
     await restored.put([ { url, verdict: 'exclude', observed_at: stamp,
         reasons: [ { kind: 'advertising' } ] } ], fingerprint);
@@ -854,10 +865,40 @@ for ( const mandatory of [ 'scam', 'adult_domain' ] ) {
     }
     assert.equal((await cache.getObservation(url, fingerprint)).single_domain, false,
         'Failed remeasurement does not overwrite a reusable intrinsic pass');
+    for ( const [ strict, lenient, encoded ] of [
+        [ false, false, [ false, false ] ],
+        [ false, true, [ false, true ] ],
+        [ undefined, false, [ null, false ] ],
+        [ undefined, true, [ null, true ] ],
+        [ true, true, true ],
+    ] ) {
+        await cache.put([{ url, verdict: 'candidate', single_domain: strict, single_domain_lenient: lenient }], fingerprint);
+        const observation = await createDecisionCache(storage, { now: () => freshnessTime }).getObservation(url, fingerprint);
+        assert.equal(observation.single_domain, strict);
+        assert.equal(observation.single_domain_lenient, strict === true ? undefined : lenient);
+        assert.deepEqual([...storage.data.values()][0].slice(3), [ encoded, null ]);
+    }
     await cache.put([{ url, verdict: 'exclude', single_domain: true }], fingerprint);
     assert.equal([...storage.data.values()][0].length, 6, 'Partial exclusions retain their compact format');
     assert.equal((await cache.getObservation(url, fingerprint)).single_domain, true);
 }
+
+for ( const [ strict, lenient, strictRedo, lenientRedo ] of [
+    [ undefined, undefined, true, true ],
+    [ true, undefined, false, false ],
+    [ false, undefined, false, true ],
+    [ false, false, false, false ],
+    [ false, true, false, false ],
+    [ undefined, true, true, false ],
+] ) {
+    const decision = { verdict: 'candidate', single_domain: strict, single_domain_lenient: lenient, shopping_signals: false };
+    assert.equal(needsCharacteristicChecks(decision, { lenientSingleDomain: true }), false);
+    assert.equal(needsCharacteristicChecks(decision, { requireSingleDomain: true }), strictRedo);
+    assert.equal(needsCharacteristicChecks(decision, { requireSingleDomain: true, lenientSingleDomain: true }), lenientRedo);
+}
+assert.equal(needsCharacteristicChecks({ verdict: 'candidate', single_domain: false, single_domain_lenient: true }, {
+    requireSingleDomain: true, lenientSingleDomain: true,
+}), true, 'A lenient pass still needs other enabled characteristics');
 
 const controller = readFileSync(new URL('../../src/js/queree/controller.js', import.meta.url), 'utf8');
 const prepareStart = controller.indexOf('async function classifyItem(');
@@ -984,10 +1025,12 @@ const callbackStart = controller.indexOf('.then(', lookupStart) + '.then('.lengt
 const callbackEnd = controller.indexOf(').catch(( ) => { })', callbackStart);
 assert(lookupStart !== -1 && callbackStart > lookupStart && callbackEnd > callbackStart);
 const sharedReplySource = controller.slice(callbackStart, callbackEnd);
-const sharedSelectionSource = controller.slice(controller.indexOf('function observedSingleDomain('),
+const sharedSelectionStart = controller.indexOf('const lenientResourceHosts =');
+assert(sharedSelectionStart !== -1);
+const sharedSelectionSource = controller.slice(sharedSelectionStart,
     controller.indexOf('async function candidateRecord(')) +
     controller.slice(controller.indexOf('    const sharedObservation ='), controller.indexOf('    let adFailure;'));
-for ( const scenario of [ 'completed', 'local-excluded', 'pending-write', 'no-cache', 'finished', 'stale', 'disabled', 'write-during-lookup', 'write-after-read', 'clear-after-read', 'measured', 'measurement-needed' ] ) {
+for ( const scenario of [ 'completed', 'local-excluded', 'pending-write', 'no-cache', 'finished', 'stale', 'disabled', 'write-during-lookup', 'write-after-read', 'clear-after-read', 'measured', 'measurement-needed', 'lenient-server-ad' ] ) {
     const replyCache = createDecisionCache(new MemoryStorage(), { now: () => freshnessTime });
     const url = 'https://simultaneous.example/page';
     const searchA = { id: 'search-a', url, finished: false };
@@ -1000,7 +1043,8 @@ for ( const scenario of [ 'completed', 'local-excluded', 'pending-write', 'no-ca
         local.reasons = [ { kind: 'affiliate_link' } ];
     }
     if ( scenario === 'measured' ) { local.single_domain = false; }
-    let localWrite = [ 'no-cache', 'write-during-lookup', 'write-after-read' ].includes(scenario)
+    const noLocal = [ 'no-cache', 'lenient-server-ad' ].includes(scenario);
+    let localWrite = noLocal || [ 'write-during-lookup', 'write-after-read' ].includes(scenario)
         ? Promise.resolve()
         : replyCache.put([ local ], fingerprint);
     searchA.finished = scenario !== 'write-during-lookup';
@@ -1014,7 +1058,11 @@ for ( const scenario of [ 'completed', 'local-excluded', 'pending-write', 'no-ca
         batchStartedAt: freshnessTime,
         batchJobs: new Set([ searchB ]),
         sessionMalwareDecision: () => undefined,
-        currentSettings: { requireSingleDomain: [ 'measured', 'measurement-needed' ].includes(scenario), personalCategories: [] },
+        currentSettings: {
+            requireSingleDomain: [ 'measured', 'measurement-needed', 'lenient-server-ad' ].includes(scenario),
+            lenientSingleDomain: scenario === 'lenient-server-ad',
+            personalCategories: [],
+        },
         settings: () => context.currentSettings,
         matchPersonalCategory, needsCharacteristicChecks,
         cacheFingerprint: fingerprint,
@@ -1068,7 +1116,7 @@ for ( const scenario of [ 'completed', 'local-excluded', 'pending-write', 'no-ca
     } else {
         assert.equal(finished.length, 1);
         const result = finished[0];
-        const newer = [ 'no-cache', 'clear-after-read' ].includes(scenario) === false;
+        const newer = noLocal === false && scenario !== 'clear-after-read';
         assert.equal(result.verdict, newer ? local.verdict : 'exclude',
             'Search B must reuse search A\'s fresher decision');
         assert.equal(result.observed_at, newer ? local.observed_at : hit.observed_at);

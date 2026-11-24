@@ -445,17 +445,19 @@ for ( const verdict of [ 'candidate', 'exclude' ] ) {
         const observation = contributionObservation({
             ...capture, verdict, observed_at: new Date(5000).toISOString(),
             reasons: verdict === 'exclude' ? [ { kind: 'commercial_store' } ] : [],
-            single_domain: flag, shopping_signals: flag, checks_complete: flag, shopping_evidence,
+            single_domain: flag, single_domain_lenient: flag, shopping_signals: flag, checks_complete: flag, shopping_evidence,
         }, producer('a'));
         const queued = enqueue(emptyState(), [ { id: `${verdict}-${flag}`, ...observation } ], 5000);
         const batch = nextBatch(sanitizeState(JSON.parse(JSON.stringify(queued)), 5000));
         const decision = verdict === 'candidate' ? batch.payload.decision : batch.payload.exclusions[0].decision;
         assert.equal(Object.hasOwn(decision, 'referral_signals'), false);
         assert.deepEqual(decision.shopping_evidence, shopping_evidence);
-        for ( const field of [ 'single_domain', 'shopping_signals', 'checks_complete' ] ) {
+        for ( const field of [ 'single_domain', 'single_domain_lenient', 'shopping_signals', 'checks_complete' ] ) {
             assert.equal(decision[field], flag);
             assert.equal(Object.hasOwn(decision, field), flag !== undefined);
         }
+        queued.outbox[0].decision.single_domain_lenient = 'false';
+        assert.equal(sanitizeState(queued, 5000).outbox.length, 0);
         if ( verdict === 'exclude' ) {
             assert.equal(batch.payload.exclusions[0].document, undefined,
                 'Known shopping flags must not admit an excluded store into the index');

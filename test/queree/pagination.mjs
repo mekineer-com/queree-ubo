@@ -129,7 +129,7 @@ function fixture(engine = 'Google', previous) {
         paginationRetry: false, pageInHistory: false,
         paginationNext: undefined, paginationCancel: undefined, paginationButton: undefined,
         paginationSource: undefined, mobileInspection: { mobile: false },
-        requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
+        requireSingleDomain: false, lenientSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
         recorded: new Map(), panel, window: { innerWidth: 1000, innerHeight: 800 },
         getComputedStyle: node => ({
             getPropertyValue(name) {
@@ -164,7 +164,7 @@ function fixture(engine = 'Google', previous) {
     };
     const names = [ 'searchEngineAdapter', 'resultAnchor', 'resultContent', 'resultURL', 'resultTitle',
         'reasonApplies', 'excludedBySettings', 'hiddenBySettings', 'searchIdentity', 'nextResultURL', 'nextResultPage',
-        'restorePagination', 'externallyHidden', 'resultCounts', 'needsCharacteristicMeasurement', 'isPartialBingPage', 'hasResultAnchor',
+        'singleDomain', 'restorePagination', 'externallyHidden', 'resultCounts', 'needsCharacteristicMeasurement', 'isPartialBingPage', 'hasResultAnchor',
         'loadNativeResultPage', 'loadNextResultPage', 'appendResultPage', 'renderPagination', 'maybeLoadMore',
         'onResultClick', 'onPageShow', 'onPageHide', 'collect', 'emptySourceStatus', 'acceptVerifiedPage', 'handBackVerificationPage' ];
     const api = vm.runInNewContext(names.map(helper).join('\n') +
@@ -957,6 +957,10 @@ for ( const [ label, decision, settings, expected ] of [
     [ 'single-domain mismatch', { verdict: 'candidate', single_domain: false }, { requireSingleDomain: true }, 0 ],
     [ 'single-domain unconfirmed', { verdict: 'candidate' }, { requireSingleDomain: true }, 0 ],
     [ 'single-domain match', { verdict: 'candidate', single_domain: true }, { requireSingleDomain: true }, 1 ],
+    [ 'strict positive suffices in lenient mode', { verdict: 'candidate', single_domain: true }, { requireSingleDomain: true, lenientSingleDomain: true }, 1 ],
+    [ 'lenient positive counts in lenient mode', { verdict: 'candidate', single_domain: false, single_domain_lenient: true }, { requireSingleDomain: true, lenientSingleDomain: true }, 1 ],
+    [ 'lenient positive does not count in strict mode', { verdict: 'candidate', single_domain: false, single_domain_lenient: true }, { requireSingleDomain: true }, 0 ],
+    [ 'cached strict negative awaits lenient measurement', { verdict: 'candidate', cached: true, single_domain: false }, { requireSingleDomain: true, lenientSingleDomain: true }, 0 ],
     [ 'personal hidden', { verdict: 'candidate', personal_category: { enabled: false } }, {}, 0 ],
     [ 'personal shown without inspection', { verdict: 'uninspected', personal_category: { enabled: true } }, { requireSingleDomain: true }, 1 ],
     [ 'uninspected Social ad hidden', { verdict: 'uninspected', reasons: [ { kind: 'search_advertising' } ] }, {}, 0 ],
@@ -977,7 +981,7 @@ for ( const [ label, decision, settings, expected ] of [
         f.state.recorded.set('https://personal.example/gone', { verdict: 'candidate' });
         Object.assign(f.state, settings, { excludedVisible: true });
         assert.equal(f.api.resultCounts().retained, expected);
-        if ( label === 'cached tracking awaits remaining checks' ) {
+        if ( label === 'cached tracking awaits remaining checks' || label === 'cached strict negative awaits lenient measurement' ) {
             assert.equal(f.api.resultCounts().pending, 1, 'Duplicate URLs count as one pending reinspection');
         }
         if ( label === 'fresh incomplete tracking does not reach target' ) {

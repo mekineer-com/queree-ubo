@@ -47,11 +47,14 @@ export function needsCharacteristicChecks(decision, settings) {
             }
         }) ) { return false; }
     }
+    const singleDomain = settings.lenientSingleDomain === true && decision.single_domain !== true
+        ? decision.single_domain_lenient
+        : decision.single_domain;
     if ( (shopping && decision.shopping_signals === true) ||
-        (settings.requireSingleDomain === true && decision.single_domain === false) ) { return false; }
+        (settings.requireSingleDomain === true && singleDomain === false) ) { return false; }
     return (decision.verdict === 'exclude' && decision.checks_complete !== true && (advertising || tracking)) ||
         (shopping && typeof decision.shopping_signals !== 'boolean') ||
-        (settings.requireSingleDomain === true && typeof decision.single_domain !== 'boolean');
+        (settings.requireSingleDomain === true && typeof singleDomain !== 'boolean');
 }
 
 function reasonCodes(reasons = []) {
@@ -138,14 +141,33 @@ function validReasonCodes(codes) {
         Array.from(codes).every(code => cachedReason(code) !== undefined);
 }
 
+function encodeSingleDomain(strict, lenient) {
+    if ( strict === true ) { return true; }
+    strict = strict === false ? false : null;
+    return typeof lenient === 'boolean' ? [ strict, lenient ] : strict;
+}
+
+function decodeSingleDomain(value) {
+    return Array.isArray(value) ? value : [ value ];
+}
+
+function optionalBoolean(value) {
+    return value === null || typeof value === 'boolean';
+}
+
+function validSingleDomain(value) {
+    return optionalBoolean(value) || (Array.isArray(value) && value.length === 2 &&
+        (value[0] === null || value[0] === false) && typeof value[1] === 'boolean');
+}
+
 function liveEntry(value, now) {
     return Array.isArray(value) &&
         ((value[0] === 'p' && value.length === 5 &&
-            [ value[3], value[4] ].every(item => item === null || typeof item === 'boolean')) ||
+            validSingleDomain(value[3]) && optionalBoolean(value[4])) ||
             (value[0] === 'f' && value.length === 4 && validReasonCodes(value[3])) ||
             (value[0] === 'x' && (value.length === 6 || (value.length === 7 && value[6] === true)) &&
                 validReasonCodes(value[3]) &&
-                value.slice(4).every(item => item === null || typeof item === 'boolean'))) &&
+                validSingleDomain(value[4]) && optionalBoolean(value[5]))) &&
         Number.isInteger(value[1]) &&
         value[1] > Math.floor(now / millisecondsPerDay) &&
         Number.isFinite(value[2]) &&
@@ -289,12 +311,15 @@ class DecisionCache {
                         ...(reasons.length !== 0 ? { reasons } : {}),
                     };
                 }
+                const offset = value[0] === 'p' ? 3 : 4;
+                const [ strict, lenient ] = decodeSingleDomain(value[offset]);
+                const shopping = value[offset + 1];
                 return {
                     verdict: value[0] === 'p' ? 'candidate' : 'exclude',
                     observed_at: new Date(value[2]).toISOString(),
-                    ...Object.fromEntries([ 'single_domain', 'shopping_signals' ]
-                        .map((field, index) => [ field, value[index + (value[0] === 'p' ? 3 : 4)] ])
-                        .filter(([ , measured ]) => typeof measured === 'boolean')),
+                    ...(typeof strict === 'boolean' ? { single_domain: strict } : {}),
+                    ...(typeof lenient === 'boolean' ? { single_domain_lenient: lenient } : {}),
+                    ...(typeof shopping === 'boolean' ? { shopping_signals: shopping } : {}),
                     ...(value[0] === 'x' && value[3].length !== 0 ? { reasons: value[3].map(cachedReason) } : {}),
                     ...(value[0] === 'x' && value[6] ? { checks_complete: true } : {}),
                 };
@@ -336,8 +361,8 @@ class DecisionCache {
                 ];
                 if ( file || decision.verdict === 'exclude' ) { value.push(codes); }
                 if ( file === false ) {
-                    value.push(...[ 'single_domain', 'shopping_signals' ]
-                        .map(field => typeof decision[field] === 'boolean' ? decision[field] : null));
+                    value.push(encodeSingleDomain(decision.single_domain, decision.single_domain_lenient),
+                        typeof decision.shopping_signals === 'boolean' ? decision.shopping_signals : null);
                     if ( decision.verdict === 'exclude' && decision.checks_complete === true ) { value.push(true); }
                 }
                 if ( value[1] <= day ) { continue; }
@@ -348,9 +373,11 @@ class DecisionCache {
                     value[0] === 'x' && previous[0] === 'x' ) {
                     value[3] = Array.from(new Set([ ...previous[3], ...value[3] ]));
                     // Equal-time partial reports cannot erase completed checks.
-                    value[4] ??= previous[4];
+                    const [ strict, lenient ] = decodeSingleDomain(value[4]);
+                    const [ previousStrict, previousLenient ] = decodeSingleDomain(previous[4]);
+                    value[4] = encodeSingleDomain(strict ?? previousStrict, lenient ?? previousLenient);
                     value[5] ??= previous[5];
-                    if ( previous[6] === true && value.length === 6 ) { value.push(true); }
+                    if ( previous[6] === true ) { value[6] = true; }
                 }
                 entries.set(key, value);
                 additions[key] = value;

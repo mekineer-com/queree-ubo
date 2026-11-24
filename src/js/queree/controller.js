@@ -244,6 +244,7 @@ function settings() {
     return {
         enabled: µb.userSettings.quereeEnabled === true,
         requireSingleDomain: µb.userSettings.quereeRequireSingleDomain === true,
+        lenientSingleDomain: µb.userSettings.quereeLenientSingleDomain === true,
         excludeAdvertisingSignals: µb.userSettings.quereeExcludeAdvertisingSignals === true,
         excludeCrossSiteTracking: µb.userSettings.quereeExcludeCrossSiteTracking === true,
         excludeShoppingSignals: µb.userSettings.quereeExcludeShoppingSignals === true,
@@ -386,20 +387,40 @@ function cachedRecord(item, observation) {
     };
 }
 
+// Resource delivery only. Exact hosts, never inherited by subdomains.
+const lenientResourceHosts = new Set([
+    'fonts.googleapis.com', 'fonts.gstatic.com', // developers.google.com/fonts/docs/getting_started
+    'fonts.bunny.net', // fonts.bunny.net/faq
+    'upload.wikimedia.org', // wikitech.wikimedia.org/wiki/Upload.wikimedia.org
+    'tile.openstreetmap.org', 'vector.openstreetmap.org', // operations.osmfoundation.org/policies/tiles/
+    'api.iconify.design', // iconify.design/docs/api/
+    'code.jquery.com', // releases.jquery.com
+]);
+
 function observedSingleDomain(job, url) {
-    if ( !job.requestHosts?.size ) { return; }
+    if ( !job.requestHosts?.size ) { return {}; }
     const hostname = new URL(url).hostname;
     const domain = domainFromHostname(hostname) || hostname;
+    let outside = false;
     for ( const host of job.requestHosts ) {
-        if ( (domainFromHostname(host) || host) !== domain ) { return false; }
+        if ( (domainFromHostname(host) || host) === domain ) { continue; }
+        if ( !lenientResourceHosts.has(host) ) {
+            return { single_domain: false, single_domain_lenient: false };
+        }
+        outside = true;
     }
-    if ( job.requestHosts.has(hostname) ) { return true; }
+    if ( job.requestHosts.has(hostname) ) {
+        return { single_domain: !outside, single_domain_lenient: true };
+    }
+    return outside ? { single_domain: false } : {};
 }
 
 function reusePreservesCharacteristics(job, url, observation) {
     // Display overrides can reveal a positive finding, but cannot erase it.
+    const seen = observedSingleDomain(job, url);
     return (job.shoppingSignals !== true || observation.shopping_signals === true) &&
-        (observation.single_domain === false || observedSingleDomain(job, url) !== false);
+        (seen.single_domain !== false || observation.single_domain === false) &&
+        (seen.single_domain_lenient !== false || observation.single_domain_lenient !== true);
 }
 
 async function candidateRecord(job, navigationId, url) {
@@ -461,8 +482,7 @@ async function candidateRecord(job, navigationId, url) {
     }
     result.shopping_signals = job.shoppingSignals === true;
     result.url = result.final_url = withoutTextDirective(tab.url);
-    const singleDomain = observedSingleDomain(job, tab.url);
-    if ( singleDomain !== undefined ) { result.single_domain = singleDomain; }
+    Object.assign(result, observedSingleDomain(job, tab.url));
     if ( documentError !== undefined ) { result.document_error = documentError; }
     if ( document === undefined ) { return result; }
     document.indexing_directives.complete =
@@ -1410,6 +1430,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
                 verdict: result.verdict,
                 reasons: result.reasons,
                 single_domain: result.single_domain,
+                single_domain_lenient: result.single_domain_lenient,
                 shopping_signals: result.shopping_signals,
                 domain_only: result.domain_only,
                 checks_complete: result.checks_complete,
@@ -1563,7 +1584,9 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             if ( sharedAd ) {
                 // An ad settles the exclusion; keep any additional evidence already seen.
                 if ( job.shoppingSignals === true ) { result.shopping_signals = true; }
-                if ( observedSingleDomain(job, destination) === false ) { result.single_domain = false; }
+                const seen = observedSingleDomain(job, destination);
+                if ( seen.single_domain === false ) { result.single_domain = false; }
+                if ( seen.single_domain_lenient === false ) { result.single_domain_lenient = false; }
             }
             finish(job, result, true);
         }
@@ -2677,6 +2700,7 @@ browser.storage.onChanged.addListener((changes, area) => {
         }
     }
     if ( changes.quereeEnabled !== undefined || changes.quereeRequireSingleDomain !== undefined ||
+        changes.quereeLenientSingleDomain !== undefined ||
         changes.quereeExcludeAdvertisingSignals !== undefined ||
         changes.quereeExcludeCrossSiteTracking !== undefined ||
         changes.quereeExcludeShoppingSignals !== undefined ||

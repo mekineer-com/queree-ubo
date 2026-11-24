@@ -26,6 +26,7 @@
     let enabled = false;
     let settingEnabled = false;
     let requireSingleDomain = false;
+    let lenientSingleDomain = false;
     let excludeAdvertisingSignals = true;
     let excludeCrossSiteTracking = true;
     let excludeShoppingSignals = true;
@@ -1299,10 +1300,15 @@
         return reasons.length === 0 || reasons.some(reasonApplies);
     }
 
+    function singleDomain(decision) {
+        return lenientSingleDomain && decision?.single_domain !== true
+            ? decision?.single_domain_lenient : decision?.single_domain;
+    }
+
     function hiddenBySettings(decision) {
         return excludedBySettings(decision) || (decision !== undefined && decision.personal_category === undefined && (
             (excludeShoppingSignals && decision.shopping_signals === true) ||
-            (requireSingleDomain && decision.domain_only !== true && decision.single_domain !== true &&
+            (requireSingleDomain && decision.domain_only !== true && singleDomain(decision) !== true &&
                 !(decision.verdict === 'unresolved' && decision.reasons?.some(reason => reason.kind === 'private_tab_needed')) &&
                 !(decision.cached && needsCharacteristicMeasurement(decision)))
         ));
@@ -1317,7 +1323,7 @@
             return 'Hidden by setting: Shopping signals';
         }
         if ( characteristicMismatch ) {
-            return decision?.single_domain === false
+            return singleDomain(decision) === false
                 ? 'Not single-domain' : 'Single-domain unconfirmed';
         }
         const labels = {
@@ -1414,7 +1420,7 @@
         const excluded = excludedBySettings(decision);
         const hidden = hiddenBySettings(decision);
         const characteristicMismatch = hidden && !excluded && requireSingleDomain &&
-            decision.domain_only !== true && decision.single_domain !== true;
+            decision.domain_only !== true && singleDomain(decision) !== true;
         if ( pendingSelectors !== undefined && hidden ) {
             const selectors = selectorsForExcludedResult(item.anchor);
             if ( selectors.length === 0 ) {
@@ -1483,7 +1489,7 @@
         return (previous.verdict === 'exclude' && decision.verdict !== 'exclude') ||
             (previous.verdict !== 'exclude' && (
                 (requireSingleDomain && (decision.verdict === 'exclude' ||
-                    previous.single_domain !== decision.single_domain || previous.domain_only !== decision.domain_only)) ||
+                    singleDomain(previous) !== singleDomain(decision) || previous.domain_only !== decision.domain_only)) ||
                 (excludeShoppingSignals &&
                     (previous.shopping_signals === true) !== (decision.shopping_signals === true))
             ));
@@ -1491,18 +1497,19 @@
 
     function needsCharacteristicMeasurement(decision, unresolvedLabelOnly = false) {
         const missingTracking = decision?.inspection_error?.kind === 'tracking_profile_unavailable';
+        const domain = requireSingleDomain ? singleDomain(decision) : undefined;
         if ( (unresolvedLabelOnly && decision?.verdict !== 'exclude' && missingTracking === false) ||
             decision?.domain_only === true || decision?.personal_category !== undefined ||
             (decision?.verdict !== 'candidate' && decision?.verdict !== 'exclude') ||
             excludedBySettings(decision) ||
             (excludeShoppingSignals && decision.shopping_signals === true) ||
-            (requireSingleDomain && decision.single_domain === false) ) { return false; }
+            domain === false ) { return false; }
         return (missingTracking && excludeCrossSiteTracking) ||
             (decision.verdict === 'exclude' && (
                 (missingTracking === false && decision.checks_complete !== true &&
                     (excludeAdvertisingSignals || excludeCrossSiteTracking)) ||
                 (excludeShoppingSignals && typeof decision.shopping_signals !== 'boolean'))) ||
-            (requireSingleDomain && typeof decision.single_domain !== 'boolean');
+            (requireSingleDomain && typeof domain !== 'boolean');
     }
 
     async function refreshCharacteristic(remeasure = true) {
@@ -1928,11 +1935,14 @@
             inspectionTabGeneration = message.inspectionTabGeneration;
             renderInspectionDebugMode();
             if ( message.mobileInspection ) { setMobileInspection(message.mobileInspection); }
-            const changed = requireSingleDomain !== (message.requireSingleDomain === true) ||
+            const requireDomain = message.requireSingleDomain === true;
+            const lenient = requireDomain && message.lenientSingleDomain === true;
+            const changed = requireSingleDomain !== requireDomain || lenientSingleDomain !== lenient ||
                 excludeAdvertisingSignals !== (message.excludeAdvertisingSignals !== false) ||
                 excludeCrossSiteTracking !== (message.excludeCrossSiteTracking !== false) ||
                 excludeShoppingSignals !== (message.excludeShoppingSignals !== false);
-            requireSingleDomain = message.requireSingleDomain === true;
+            requireSingleDomain = requireDomain;
+            lenientSingleDomain = lenient;
             excludeAdvertisingSignals = message.excludeAdvertisingSignals !== false;
             excludeCrossSiteTracking = message.excludeCrossSiteTracking !== false;
             excludeShoppingSignals = message.excludeShoppingSignals !== false;

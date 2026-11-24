@@ -192,7 +192,7 @@ export function contributionObservation(value, producer) {
     if ( value.shopping_evidence !== undefined ) {
         decision.shopping_evidence = value.shopping_evidence;
     }
-    for ( const field of [ 'single_domain', 'shopping_signals', 'checks_complete' ] ) {
+    for ( const field of [ 'single_domain', 'single_domain_lenient', 'shopping_signals', 'checks_complete' ] ) {
         if ( typeof value[field] === 'boolean' ) { decision[field] = value[field]; }
     }
     if ( value.verdict === 'exclude' ) {
@@ -261,7 +261,7 @@ export function sanitizeState(raw, now = Date.now()) {
                 !isSearchResultsPage(entry.result.url) && !isSearchResultsPage(entry.url) &&
                 typeof entry.decision?.observed_at === 'string' &&
                 Number.isFinite(Date.parse(entry.decision.observed_at)) &&
-                [ 'single_domain', 'shopping_signals', 'checks_complete' ].every(field =>
+                [ 'single_domain', 'single_domain_lenient', 'shopping_signals', 'checks_complete' ].every(field =>
                     entry.decision[field] === undefined || typeof entry.decision[field] === 'boolean'
                 ) &&
                 (

@@ -197,7 +197,9 @@ export async function lookupSharedObservations(rawURLs, compatibility) {
                 if ( item.verdict === 'candidate' ) {
                     if ( stamp <= Date.now() - lifetimeDays.candidate * 864e5 ||
                         typeof item.shopping_signals !== 'boolean' ||
-                        (item.single_domain !== undefined && typeof item.single_domain !== 'boolean') ) {
+                        [ 'single_domain', 'single_domain_lenient' ].some(field =>
+                            item[field] !== undefined && typeof item[field] !== 'boolean'
+                        ) ) {
                         continue;
                     }
                     results.push({
@@ -205,6 +207,8 @@ export async function lookupSharedObservations(rawURLs, compatibility) {
                         verdict: 'candidate', shopping_signals: item.shopping_signals,
                         ...(typeof item.single_domain === 'boolean'
                             ? { single_domain: item.single_domain } : {}),
+                        ...(typeof item.single_domain_lenient === 'boolean'
+                            ? { single_domain_lenient: item.single_domain_lenient } : {}),
                     });
                     continue;
                 }
@@ -214,7 +218,7 @@ export async function lookupSharedObservations(rawURLs, compatibility) {
                 const reasons = item.reasons.map(normalizeSharedReason).filter(Boolean);
                 if ( reasons.length ) {
                     const decision = { url: item.url, observed_at: item.observed_at, verdict: 'exclude', reasons };
-                    for ( const field of [ 'single_domain', 'shopping_signals', 'checks_complete' ] ) {
+                    for ( const field of [ 'single_domain', 'single_domain_lenient', 'shopping_signals', 'checks_complete' ] ) {
                         if ( typeof item[field] === 'boolean' ) { decision[field] = item[field]; }
                     }
                     results.push(decision);

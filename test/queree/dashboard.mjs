@@ -8,6 +8,7 @@ import vm from 'node:vm';
 const html = readFileSync(new URL('../../src/queree.html', import.meta.url), 'utf8');
 const script = readFileSync(new URL('../../src/js/queree.js', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../../src/css/queree.css', import.meta.url), 'utf8');
+const background = readFileSync(new URL('../../src/js/background.js', import.meta.url), 'utf8');
 const categoryKeys = [
     'quereeIncludePublicInterestOrganizations', 'quereeIncludeGovernmentEducation',
     'quereeIncludeProfessionalPublications',
@@ -135,6 +136,7 @@ async function dashboard(saved = {}, options = {}) {
     const details = {
         quereeEnabled: true, quereeCleanHistory: false,
         quereeSimultaneousInspections: 6, quereeRequireSingleDomain: false,
+        quereeLenientSingleDomain: false,
         quereeExcludeAdvertisingSignals: true, quereeExcludeCrossSiteTracking: true,
         quereeExcludeShoppingSignals: true,
         quereePersonalCategories: structuredClone(defaultPersonalCategories),
@@ -241,16 +243,27 @@ test('native settings load existing choices without writes and default single-do
     assert.equal(messages.filter(message => 'name' in message).length, 0);
 });
 
-test('single-domain saves only its queree-prefixed native key and restores a saved true', async () => {
+test('Single-domain and Lenient use independent native settings in the same conditional row', async () => {
     const { setting, change, messages, details } = await dashboard({ quereeRequireSingleDomain: true });
     assert.equal(setting('quereeRequireSingleDomain').checked, true);
+    assert.equal(setting('quereeLenientSingleDomain').checked, false);
+    assert.match(background, /quereeLenientSingleDomain: false/);
+    assert.match(html, /class="li queree-single-domain-options">\s*<label>[^\n]*quereeRequireSingleDomain[^\n]*\n\s*<label class="queree-lenient-option">[^\n]*quereeLenientSingleDomain[^\n]*aria-describedby="queree-lenient-description"/);
+    assert.match(css, /:not\(:has\(\[data-setting-name="quereeRequireSingleDomain"\]:checked\)\) > \.queree-lenient-option/);
+    await change('quereeLenientSingleDomain', true);
+    assert.deepEqual(messages.at(-1), {
+        channel: 'queree', what: 'setUserSetting', name: 'quereeLenientSingleDomain', value: true,
+    });
     for (const checked of [false, true]) {
         await change('quereeRequireSingleDomain', checked);
         assert.deepEqual(messages.at(-1), {
             channel: 'queree', what: 'setUserSetting', name: 'quereeRequireSingleDomain', value: checked,
         });
         for (const name of categoryKeys) assert.equal(setting(name).checked, details[name]);
+        assert.equal(setting('quereeLenientSingleDomain').checked, true);
     }
+    const reloaded = await dashboard(details);
+    assert.equal(reloaded.setting('quereeLenientSingleDomain').checked, true);
 });
 
 test('corporate indicator follows loaded state and checkbox changes; category save key is unchanged', async () => {
