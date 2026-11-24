@@ -17,6 +17,8 @@
     const follow = ( ) => {
         const link = document.querySelector('main a.destination[href]');
         if ( link === null || /^https?:$/.test(link.protocol) === false ) { return false; }
+        // Brave replaces this placeholder's href when the destination is ready.
+        if ( link.href === 'https://cloak.invalid/' ) { return false; }
         observer.disconnect();
         const url = link.href;
         browser.runtime.sendMessage({ what: 'quereeBraveDestination', url }).then(active => {
