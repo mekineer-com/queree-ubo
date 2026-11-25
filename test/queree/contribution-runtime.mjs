@@ -99,7 +99,7 @@ function loadRuntime(context) {
         '\nthis.api = { startContribution, setContributionConsent, setContributionKey, enqueueObservations, getContributionEpoch, getContributionState, lookupSharedObservations };', context);
 }
 const startup = readFileSync(root + '/src/js/start.js', 'utf8');
-assert.match(startup, /µb\.isReadyPromise = \(async function start\(\) \{[\s\S]+?\n\}\)\(\);\s+startContribution\(µb\.isReadyPromise\);/);
+assert.match(startup, /µb\.isReadyPromise = \(async function start\(\) \{[\s\S]+?await startContribution\(\);\s*\}\)\(\);/);
 async function waitFor(predicate, message) {
     for ( let i = 0; i < 200; i++ ) {
         if ( predicate() ) { return; }
@@ -264,7 +264,7 @@ for ( const interruption of [ 'missing', 'consent', 'permission', 'ready' ] ) {
         },
     };
     loadRuntime(restarted);
-    restarted.api.startContribution(Promise.resolve());
+    const ready = restarted.api.startContribution();
     await waitFor(() => resolvePermissions !== undefined, 'startup reaches the permission check');
     if ( interruption === 'consent' ) { await restarted.api.setContributionConsent(false); }
     if ( interruption === 'permission' ) {
@@ -275,8 +275,8 @@ for ( const interruption of [ 'missing', 'consent', 'permission', 'ready' ] ) {
     resolvePermissions(interruption === 'missing' ? { data_collection: [
         'browsingActivity', 'authenticationInfo', 'technicalAndInteraction',
     ] } : await permissions());
+    await ready;
     if ( interruption === 'ready' ) {
-        for (let i=0; i<100 && restarted.api.getContributionEpoch() === undefined; i++) await new Promise(resolve => setTimeout(resolve, 1));
         assert.notEqual(restarted.api.getContributionEpoch(), undefined);
         assert.equal(JSON.parse(restartStored).consent, true);
         revokePermission({ data_collection: [ 'websiteContent' ] });
@@ -390,7 +390,7 @@ function createRuntime(initialState = {}) {
         ...restartState, outbox: [], discarded: 0, attempts: 0, retryAt: 0,
         lastError: '', ...initialState,
     });
-    let ready, alarm;
+    let alarm;
     const fixture = {
         now: Date.now(), reads: 0, writes: 0, digests: 0,
         requests: [], alarms: [], cleared: [], removed: [], errors: [], pending: [], pendingErrors: [],
@@ -481,13 +481,12 @@ function createRuntime(initialState = {}) {
         },
     };
     loadRuntime(context);
-    context.api.startContribution(new Promise(resolve => { ready = resolve; }));
     return Object.assign(fixture, {
         api: context.api,
         async settle() {
             await new Promise(resolve => setImmediate(resolve));
         },
-        async start() { ready(); await fixture.settle(); },
+        async start() { await context.api.startContribution(); await fixture.settle(); },
         async fireAlarm(name = 'quereeContributionRetry') {
             alarm({ name }); await fixture.settle();
         },

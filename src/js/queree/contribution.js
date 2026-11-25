@@ -521,8 +521,8 @@ browser.permissions.onRemoved.addListener(permissions => {
     }
 });
 
-export function startContribution(ready) {
-    ready.then(async ( ) => {
+export async function startContribution() {
+    try {
         const generation = permissionGeneration;
         const consent = await mutate(state => canContribute(state), false);
         const permissions = await browser.permissions.getAll().catch(( ) => ({}));
@@ -536,7 +536,7 @@ export function startContribution(ready) {
         }
         contributionAllowed = consent;
         if ( contributionAllowed ) { pump(); }
-    }).catch(reason => {
+    } catch (reason) {
         console.error('Quer.ee could not load contribution state', reason);
-    });
+    }
 }

@@ -512,6 +512,5 @@ const createDefaultProps = ( ) => {
             break;
         }
     }
+    await startContribution();
 })();
-
-startContribution(µb.isReadyPromise);
