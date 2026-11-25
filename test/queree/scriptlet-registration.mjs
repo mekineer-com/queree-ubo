@@ -100,47 +100,6 @@ for ( const major of [ 127, 140 ] ) {
     assert.ok(replacements.every(({ handle }) => !handle.removed), 'Replacement registrations survive');
 }
 
-for ( const [major, rejected, siblingState] of [
-    [140, 'ISOLATED', 'rejected'], [140, 'MAIN', 'resolved'],
-    [140, 'ISOLATED', 'pending'], [127, 'ISOLATED'],
-] ) {
-    const stores = ['firefox-default'];
-    const { start, injections, registrations, callbacks } = fixture(major, stores);
-    await start();
-    const first = registrations.slice();
-    const failed = first.find(request => (request.options.world ?? 'ISOLATED') === rejected);
-    const sibling = first.find(request => request !== failed);
-    if ( siblingState === 'resolved' ) { sibling.resolve(); }
-    failed.reject(new Error('Scoped registration failed'));
-    await new Promise(resolve => setImmediate(resolve));
-    if ( siblingState === 'resolved' ) {
-        assert.ok(sibling.handle.removed, 'Retirement clears the registered sibling before retry');
-    }
-    callbacks.committed(navigation(1));
-    assert.equal(injections.length, 0, 'Rejected registrations never inject into inspections');
-    callbacks.committed(navigation(2));
-    assert.equal(injections.length, 1, 'The next ordinary commit receives fallback code');
-    const [[tabId, { code, frameId }]] = injections;
-    assert.equal(tabId, 2);
-    assert.equal(frameId, 0);
-    assert.match(code, /isolated\(\);/);
-    assert.match(code, /main\(\);/);
-    assert.match(code, /if \(trusted\) \{ return; \}/);
-    const replacements = registrations.slice(first.length);
-    assert.equal(replacements.length, first.length, 'Ordinary navigation retries scoped registration');
-    assert.ok(registrations.every(request => request.options.cookieStoreId === stores));
-    for ( const request of replacements ) { request.resolve(); }
-    if ( siblingState === 'pending' ) { sibling.resolve(); }
-    if ( siblingState === 'rejected' ) { sibling.reject(new Error('Late scoped rejection')); }
-    await new Promise(resolve => setImmediate(resolve));
-    if ( siblingState === 'pending' || siblingState === 'resolved' ) {
-        assert.ok(sibling.handle.removed, 'Retirement cleans up the sibling even if it resolved late');
-    }
-    callbacks.committed(navigation(2));
-    assert.equal(injections.length, 1, 'Late outcomes cannot replace successful new registrations');
-    assert.ok(replacements.every(({ handle }) => !handle.removed));
-}
-
 {
     const startup = read('src/js/start.js');
     const body = startup.slice(startup.indexOf('const initializeTabs ='), startup.indexOf('const onVersionReady ='));

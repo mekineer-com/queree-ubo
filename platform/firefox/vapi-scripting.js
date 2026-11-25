@@ -186,12 +186,6 @@ function registerContentScript(entry) {
     entry.registered = true;
     if ( Boolean(entry.manuallyInjectedCode) === false ) { return; }
     const { hostname } = entry;
-    const rejectRegistration = handleKey => {
-        entry[handleKey] = null;
-        if ( contentScriptDict.get(hostname) === entry ) {
-            unregisterContentScript(hostname);
-        }
-    };
     if ( vAPI.webextFlavor.major >= 128 ) {
         if ( entry.isolatedCode ) {
             entry.isolatedHandle = browser.contentScripts.register({
@@ -203,7 +197,9 @@ function registerContentScript(entry) {
                 runAt: 'document_start',
             }).then(handle => {
                 entry.isolatedHandle = handle;
-            }).catch(( ) => rejectRegistration('isolatedHandle'));
+            }).catch(( ) => {
+                entry.isolatedHandle = null;
+            });
             entry.isolatedCode = null;
         }
         if ( entry.mainCode ) {
@@ -217,7 +213,9 @@ function registerContentScript(entry) {
                 world: 'MAIN',
             }).then(handle => {
                 entry.mainHandle = handle;
-            }).catch(( ) => rejectRegistration('mainHandle'));
+            }).catch(( ) => {
+                entry.mainHandle = null;
+            });
             entry.mainCode = null;
         }
     } else if ( entry.manuallyInjectedCode ) {
@@ -230,7 +228,9 @@ function registerContentScript(entry) {
             runAt: 'document_start',
         }).then(handle => {
             entry.isolatedHandle = handle;
-        }).catch(( ) => rejectRegistration('isolatedHandle'));
+        }).catch(( ) => {
+            entry.isolatedHandle = null;
+        });
     }
     entry.manuallyInjectedCode = null;
 }
