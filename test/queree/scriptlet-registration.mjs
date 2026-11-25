@@ -100,6 +100,33 @@ for ( const major of [ 127, 140 ] ) {
     assert.ok(replacements.every(({ handle }) => !handle.removed), 'Replacement registrations survive');
 }
 
+for ( const [major, failed] of [
+    [140, ['ISOLATED', 'MAIN']], [140, ['ISOLATED']], [140, ['MAIN']], [127, ['ISOLATED']],
+] ) {
+    const stores = ['firefox-default'];
+    const { start, injections, registrations, callbacks } = fixture(major, stores);
+    await start();
+    for ( const request of registrations ) {
+        if ( failed.includes(request.options.world ?? 'ISOLATED') ) {
+            request.reject(new Error('Scoped registration failed'));
+        } else {
+            request.resolve();
+        }
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    callbacks.committed(navigation(1));
+    assert.equal(injections.length, 0, 'Rejected registrations never inject into inspections');
+    callbacks.committed(navigation(2));
+    assert.equal(injections.length, 1, 'The next ordinary commit receives fallback code');
+    const [[tabId, { code, frameId }]] = injections;
+    assert.equal(tabId, 2);
+    assert.equal(frameId, 0);
+    assert.equal(code.includes('isolated();'), failed.includes('ISOLATED'));
+    assert.equal(code.includes('main();'), major < 128 || failed.includes('MAIN'));
+    assert.match(code, /if \(trusted\) \{ return; \}/);
+    assert.ok(registrations.every(request => request.options.cookieStoreId === stores));
+}
+
 {
     const startup = read('src/js/start.js');
     const body = startup.slice(startup.indexOf('const initializeTabs ='), startup.indexOf('const onVersionReady ='));
