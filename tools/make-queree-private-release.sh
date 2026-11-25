@@ -37,8 +37,9 @@ sh "$ROOT/tools/check-queree-source.sh" "$SOURCE_DEPS/webappanalyzer" WEBAPPANAL
     [ -z "$(git -C "$ROOT" status --porcelain)" ] || {
     echo 'Checkout changed during release validation' >&2; exit 1;
 }
-upstream_base=$(git -C "$ROOT" merge-base "$commit" upstream/master)
-upstream_label=$(git -C "$ROOT" describe --tags --always "$upstream_base")
+# Stable releases can live on a different branch from upstream/master.
+upstream_label=$(git -C "$ROOT" describe --tags --abbrev=0 --match '[0-9]*' --exclude '*[!0-9.]*' "$commit")
+upstream_base=$(git -C "$ROOT" rev-parse "refs/tags/$upstream_label^{commit}")
 short_commit=$(git -C "$ROOT" rev-parse --short=9 "$commit")
 release_name="quer-ee-${version}-${short_commit}"
 release="$RELEASES/$release_name"

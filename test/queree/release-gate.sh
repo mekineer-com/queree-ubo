@@ -388,7 +388,8 @@ EOF
 sed -i 's/queree-policy-3/queree-policy-4/' "$work/src/js/queree/policy.js"
 git -C "$work" add .
 git -C "$work" commit -qm release-fixture
-git -C "$work" branch upstream/master
+git -C "$work" branch upstream/master HEAD^
+git -C "$work" tag 1.77.0
 
 # A same-version tag on an unrelated commit must fail before tests or building.
 orphan=$(printf 'unrelated release\n' | git -C "$work" commit-tree \
@@ -463,6 +464,8 @@ PATH="$work/bin:$PATH" TEST_RELEASE_CONCURRENT=1 TEST_RELEASE_ROOT="$work" \
 [ "$(git -C "$work" rev-parse queree-v2.2.10)" = \
     "$(git -C "$work" rev-parse HEAD)" ]
 release=$(find "$work/dist/releases" -name SHA256SUMS)
+grep -Fxq "uBlock Origin base: $(git -C "$work" rev-parse '1.77.0^{commit}') (1.77.0)" \
+    "$(dirname "$release")/SOURCE-MANIFEST.txt"
 grep -Fq 'Link data: test_links | test terms | sha256:fixture | https://example.invalid/links' \
     "$(dirname "$release")/SOURCE-MANIFEST.txt"
 (cd "$(dirname "$release")" && sha256sum -c SHA256SUMS)
