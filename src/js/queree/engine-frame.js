@@ -12,7 +12,7 @@
 
 import { CompiledListReader } from '../static-filtering-io.js';
 import { FilteringContext } from '../filtering-context.js';
-import publicSuffixList from '../../lib/publicsuffixlist/publicsuffixlist.js';
+import publicSuffixList from '../publicsuffix.js';
 import { shouldStrictBlock } from '../strict-blocking.js';
 import staticNetFilteringEngine from '../static-net-filtering.js';
 
@@ -106,7 +106,9 @@ addEventListener('message', event => {
         ready = false;
         root.dataset.quereeLoadState = 'loading';
         staticNetFilteringEngine.reset();
-        publicSuffixList.fromSelfie(details.pslSelfie);
+        if ( publicSuffixList.fromSelfie?.(details.pslSelfie) === false ) {
+            throw new Error('Quer.ee public suffix data is unavailable');
+        }
         for ( const content of details.compiledLists ) {
             staticNetFilteringEngine.fromCompiled(new CompiledListReader(content));
         }

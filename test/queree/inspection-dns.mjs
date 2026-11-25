@@ -99,7 +99,7 @@ function harness(options = {}) {
     const api = { setDefaultIcon() {}, getURL: path => `moz-extension://test${path}` };
     const hooks = runInNewContext([
         section(common, 'vAPI.Net = class {', 'vAPI.scriptletsInjector ='),
-        section(firefox, 'const dnsAPI =', 'vAPI.scriptletsInjector ='),
+        firefox.slice(firefox.indexOf('const dnsAPI =')),
         section(background, 'µBlock.FilteringContext =', 'self.µBlock ='),
         section(controller, 'const firefoxRestrictedHosts =', 'async function prepareProfile('),
         section(controller, 'function contextDetails(', 'export function filterInspectionHeaders('),

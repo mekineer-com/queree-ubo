@@ -13,7 +13,6 @@ import {
 } from './contribution-core.js';
 import { decisionPolicyRevision } from './policy.js';
 import { lifetimeDays } from './decision-cache.js';
-import µb from '../background.js';
 
 const endpoint = 'https://api.quer.ee/v1/discoveries';
 const lookupEndpoint = new URL('/v1/exclusions', endpoint).href;
@@ -522,20 +521,22 @@ browser.permissions.onRemoved.addListener(permissions => {
     }
 });
 
-µb.isReadyPromise.then(async ( ) => {
-    const generation = permissionGeneration;
-    const consent = await mutate(state => canContribute(state), false);
-    const permissions = await browser.permissions.getAll().catch(( ) => ({}));
-    if ( generation !== permissionGeneration ) { return; }
-    if ( hasContributionDataPermissions(permissions) === false ) {
-        await mutate(state => {
-            if ( generation !== permissionGeneration ) { return; }
-            clearConsent(state);
-        });
-        return;
-    }
-    contributionAllowed = consent;
-    if ( contributionAllowed ) { pump(); }
-}).catch(reason => {
-    console.error('Quer.ee could not load contribution state', reason);
-});
+export function startContribution(ready) {
+    ready.then(async ( ) => {
+        const generation = permissionGeneration;
+        const consent = await mutate(state => canContribute(state), false);
+        const permissions = await browser.permissions.getAll().catch(( ) => ({}));
+        if ( generation !== permissionGeneration ) { return; }
+        if ( hasContributionDataPermissions(permissions) === false ) {
+            await mutate(state => {
+                if ( generation !== permissionGeneration ) { return; }
+                clearConsent(state);
+            });
+            return;
+        }
+        contributionAllowed = consent;
+        if ( contributionAllowed ) { pump(); }
+    }).catch(reason => {
+        console.error('Quer.ee could not load contribution state', reason);
+    });
+}

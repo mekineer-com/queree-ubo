@@ -4,7 +4,7 @@ import { loadPolicyFrame, policyCommand, policyFrame, waitForPolicyEngine } from
 import { trackingAssetKey, trackingRules, trackingSource } from './tracking-sources.js';
 import { CompiledListReader } from '../static-filtering-io.js';
 import assets from '../assets.js';
-import publicSuffixList from '../../lib/publicsuffixlist/publicsuffixlist.js';
+import publicSuffixList from '../publicsuffix.js';
 import µb from '../background.js';
 
 const frameId = 'quereeTrackingEngine';
@@ -97,7 +97,7 @@ export function loadTrackingEngine() {
             const compiledLists = compileTrackingRules(details.content);
             if ( current !== generation ) { throw new Error('Quer.ee tracking profile changed while loading'); }
             const result = await loadPolicyFrame(frame, {
-                compiledLists, pslSelfie: publicSuffixList.toSelfie(),
+                compiledLists, pslSelfie: publicSuffixList.toSelfie?.() ?? null,
             });
             if ( !(result.filterCount > 0) ) { throw new Error('Quer.ee tracking profile has no usable rules'); }
             if ( current !== generation ) { throw new Error('Quer.ee tracking profile changed while loading'); }

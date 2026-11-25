@@ -2046,12 +2046,12 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
                 ].join('\\n'), {
                     assetKey: 'queree-ad-exception-fixture',
                 }) ],
-            pslSelfie: publicSuffixList.toSelfie(),
+            pslSelfie: publicSuffixList.toSelfie?.() ?? null,
         });
         const loaded = await loadPolicyFrame(malwareFrame, {
             compiledLists: [ ...lists.map(list => list.content),
                 µb.compileFilters(malwareFixtureRules.join('\\n'), { assetKey: 'queree-malware-fixture' }) ],
-            pslSelfie: publicSuffixList.toSelfie(),
+            pslSelfie: publicSuffixList.toSelfie?.() ?? null,
         });
         if ( before !== JSON.stringify(µb.selectedFilterLists) ) { throw new Error('Selected lists changed'); }
         const details = url => ({ url, method: 'GET', type: 'main_frame', originURL: url, tabOriginURL: url });
@@ -2110,19 +2110,24 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         activeCookieStoreIds.add(identity.cookieStoreId);`
     );
     await writeFile(inspectionContextPath, fixtureInspectionContext);
-    const scriptletPath = resolve(extension, 'js/scriptlet-filtering.js');
-    const scriptletSource = await readFile(scriptletPath, 'utf8');
-    const fixtureScriptlets = replaceOnce(scriptletSource,
-        'const promise = browser.contentScripts.register(options).then(handle => {',
-        `const promise = browser.contentScripts.register(options).then(handle => {
-            browser.storage.local.get('quereeTestScriptletRegistrations').then(stored =>
-                browser.storage.local.set({
-                    quereeTestScriptletRegistrations:
-                        (stored.quereeTestScriptletRegistrations || 0) + 1,
-                })
-            );`
-    );
-    await writeFile(scriptletPath, fixtureScriptlets);
+    const scriptingPath = resolve(extension, 'js/vapi-scripting.js');
+    const scriptingSource = await readFile(scriptingPath, 'utf8');
+    const registrationCall = 'browser.contentScripts.register({';
+    if ( scriptingSource.includes(registrationCall) === false ) {
+        throw new Error(`Missing Firefox registration seam: ${registrationCall}`);
+    }
+    await writeFile(scriptingPath, scriptingSource.replaceAll(registrationCall, 'registerFixtureContentScript({') + `
+function registerFixtureContentScript(options) {
+    return browser.contentScripts.register(options).then(handle => {
+        browser.storage.local.get('quereeTestScriptletRegistrations').then(stored =>
+            browser.storage.local.set({
+                quereeTestScriptletRegistrations: (stored.quereeTestScriptletRegistrations || 0) + 1,
+            })
+        );
+        return handle;
+    });
+}
+`);
     execFileSync('zip', [ '-qr', testXPI, '.' ], { cwd: extension });
 
     const port = 4461;

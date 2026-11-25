@@ -47,7 +47,6 @@ const ctx = {
         app: { version: '2.2.86' },
         alarms: { create() {}, clear() {}, onAlarm: { addListener(listener) { retryAlarm = listener; } } },
     },
-    µb: { isReadyPromise: new Promise(() => {}) },
     fetch: async (_url, options) => {
         const payload = JSON.parse(options.body);
         if ( _url.endsWith('/exclusions') ) {
@@ -97,8 +96,10 @@ function loadRuntime(context) {
     vm.createContext(context);
     vm.runInContext(coreSource, context);
     vm.runInContext(source.slice(source.indexOf('const endpoint =')).replace(/^export /gm, '') +
-        '\nthis.api = { setContributionConsent, setContributionKey, enqueueObservations, getContributionEpoch, getContributionState, lookupSharedObservations };', context);
+        '\nthis.api = { startContribution, setContributionConsent, setContributionKey, enqueueObservations, getContributionEpoch, getContributionState, lookupSharedObservations };', context);
 }
+const startup = readFileSync(root + '/src/js/start.js', 'utf8');
+assert.match(startup, /µb\.isReadyPromise = \(async function start\(\) \{[\s\S]+?\n\}\)\(\);\s+startContribution\(µb\.isReadyPromise\);/);
 async function waitFor(predicate, message) {
     for ( let i = 0; i < 200; i++ ) {
         if ( predicate() ) { return; }
@@ -261,9 +262,9 @@ for ( const interruption of [ 'missing', 'consent', 'permission', 'ready' ] ) {
             ...ctx.vAPI,
             alarms: { ...ctx.vAPI.alarms, onAlarm: { addListener() {} } },
         },
-        µb: { isReadyPromise: Promise.resolve() },
     };
     loadRuntime(restarted);
+    restarted.api.startContribution(Promise.resolve());
     await waitFor(() => resolvePermissions !== undefined, 'startup reaches the permission check');
     if ( interruption === 'consent' ) { await restarted.api.setContributionConsent(false); }
     if ( interruption === 'permission' ) {
@@ -443,7 +444,6 @@ function createRuntime(initialState = {}) {
                 onAlarm: { addListener(listener) { alarm = listener; } },
             },
         },
-        µb: { isReadyPromise: new Promise(resolve => { ready = resolve; }) },
         fetch: async (url, options) => {
             const payload = JSON.parse(options.body);
             fixture.requests.push({ url, payload, options });
@@ -481,6 +481,7 @@ function createRuntime(initialState = {}) {
         },
     };
     loadRuntime(context);
+    context.api.startContribution(new Promise(resolve => { ready = resolve; }));
     return Object.assign(fixture, {
         api: context.api,
         async settle() {

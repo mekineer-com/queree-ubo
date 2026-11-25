@@ -73,6 +73,7 @@ for path in \
     src/js/hntrie.js \
     src/js/jsonpath.js \
     src/js/messaging.js \
+    src/js/publicsuffix.js \
     src/js/regex-analyzer.js \
     src/js/resources/scriptlets.js \
     src/js/s14e-serializer.js \

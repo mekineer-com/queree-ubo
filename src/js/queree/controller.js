@@ -82,7 +82,7 @@ import { domainFromHostname } from '../uri-utils.js';
 import { isLANAddress } from '../static-net-filtering.js';
 import { normalizeShareableURL } from './contribution-core.js';
 import { onBroadcast } from '../broadcast.js';
-import publicSuffixList from '../../lib/publicsuffixlist/publicsuffixlist.js';
+import publicSuffixList from '../publicsuffix.js';
 import µb from '../background.js';
 
 export { searchPageURL };
@@ -313,7 +313,7 @@ async function loadEngine() {
             throw new Error('Quer.ee filter profile is incomplete');
         }
         const compiledLists = profileCompiledLists(lists);
-        const pslSelfie = structuredClone(publicSuffixList.toSelfie());
+        const pslSelfie = structuredClone(publicSuffixList.toSelfie?.() ?? null);
         const version = await sha256([ ...compiledLists, JSON.stringify(pslSelfie) ]);
         if ( generation !== policyGeneration ) {
             throw new Error('Quer.ee filter profile changed while loading');
@@ -2544,7 +2544,7 @@ async function refreshProfile(message) {
                 µb.getCompiledFilterList(key, { favorLocal: true })
             ));
             return sha256([
-                ...profileCompiledLists(lists), JSON.stringify(publicSuffixList.toSelfie()),
+                ...profileCompiledLists(lists), JSON.stringify(publicSuffixList.toSelfie?.() ?? null),
             ]);
         })(), Date.now() + profilePreparationTimeout);
         if ( profile?.version === version ) { return; }
