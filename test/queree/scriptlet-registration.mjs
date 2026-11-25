@@ -37,9 +37,8 @@ function fixture(major, stores) {
             },
             contentScripts: { register(options) {
                 const handle = { removed: false, unregister() { this.removed = true; } };
-                let resolve, reject;
-                const promise = new Promise((done, fail) => { resolve = done; reject = fail; });
-                registrations.push({ options, handle, resolve: () => resolve(handle), reject });
+                const { promise, resolve } = Promise.withResolvers();
+                registrations.push({ options, handle, resolve: () => resolve(handle) });
                 return promise;
             } },
         },
