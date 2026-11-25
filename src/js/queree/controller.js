@@ -392,6 +392,13 @@ const lenientResourceHosts = new Set([
     'fonts.googleapis.com', 'fonts.gstatic.com', // developers.google.com/fonts/docs/getting_started
     'fonts.bunny.net', // fonts.bunny.net/faq
     'upload.wikimedia.org', // wikitech.wikimedia.org/wiki/Upload.wikimedia.org
+    // Flickr photo delivery, including legacy image hosts; not combo.staticflickr.com.
+    'live.staticflickr.com',
+    'c1.staticflickr.com', 'c2.staticflickr.com', 'c3.staticflickr.com', 'c4.staticflickr.com',
+    'c5.staticflickr.com', 'c6.staticflickr.com', 'c7.staticflickr.com', 'c8.staticflickr.com',
+    'farm1.staticflickr.com', 'farm2.staticflickr.com', 'farm3.staticflickr.com',
+    'farm4.staticflickr.com', 'farm5.staticflickr.com', 'farm6.staticflickr.com',
+    'farm7.staticflickr.com', 'farm8.staticflickr.com', 'farm9.staticflickr.com', 'farm66.staticflickr.com',
     'tile.openstreetmap.org', 'vector.openstreetmap.org', // operations.osmfoundation.org/policies/tiles/
     'api.iconify.design', // iconify.design/docs/api/
     'code.jquery.com', // releases.jquery.com

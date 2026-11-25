@@ -3310,7 +3310,10 @@ for ( const [ finalURL, hosts, strict, lenient ] of [
     ...[
         'fonts.googleapis.com', 'fonts.gstatic.com', 'fonts.bunny.net', 'upload.wikimedia.org',
         'tile.openstreetmap.org', 'vector.openstreetmap.org', 'api.iconify.design', 'code.jquery.com',
+        'live.staticflickr.com', 'c8.staticflickr.com', 'farm6.staticflickr.com', 'farm66.staticflickr.com',
     ].map(host => [ url, [ 'example.net', host ], false, true ]),
+    [ url, [ 'example.net', 'combo.staticflickr.com' ], false, false ],
+    [ url, [ 'example.net', 'farm42.staticflickr.com' ], false, false ],
     [ url, [ 'example.net', 'fonts.gstatic.com.example.org' ], false, false ],
     [ url, [ 'example.net', 'cdn.fonts.gstatic.com' ], false, false ],
     [ url, [ 'example.net', 'fonts.gstatic.com', 'cdn.example.org' ], false, false ],
