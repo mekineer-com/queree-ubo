@@ -168,7 +168,8 @@ function prepareContentScript(url, tabId = -1, frameId = 0) {
         );
         entry.manuallyInjectedCode = uBO_assembleLegacyCode(result) ?? null;
         if ( vAPI.webextFlavor.major >= 128 ) {
-            entry.result = result;
+            entry.isolatedCode = uBO_assembleCode('isolated', result.isolatedCode, result);
+            entry.mainCode = uBO_assembleCode('main', result.mainCode, result);
         }
     } else {
         entry.manuallyInjectedCode = null;
@@ -184,36 +185,53 @@ function registerContentScript(entry) {
     if ( !cookieStoreId?.length ) { return; }
     entry.registered = true;
     if ( Boolean(entry.manuallyInjectedCode) === false ) { return; }
-    const { hostname, result, manuallyInjectedCode } = entry;
-    const register = (world, code, options, fallback) => {
-        if ( !code ) { return; }
-        const handleKey = `${world}Handle`;
-        entry[handleKey] = browser.contentScripts.register({
+    const { hostname } = entry;
+    const rejectRegistration = handleKey => {
+        entry[handleKey] = null;
+        if ( contentScriptDict.get(hostname) === entry ) {
+            unregisterContentScript(hostname);
+        }
+    };
+    if ( vAPI.webextFlavor.major >= 128 ) {
+        if ( entry.isolatedCode ) {
+            entry.isolatedHandle = browser.contentScripts.register({
+                cookieStoreId,
+                allFrames: true,
+                js: [ { code: entry.isolatedCode } ],
+                matchOriginAsFallback: true,
+                matches: [ `http://${hostname}/*`, `https://${hostname}/*` ],
+                runAt: 'document_start',
+            }).then(handle => {
+                entry.isolatedHandle = handle;
+            }).catch(( ) => rejectRegistration('isolatedHandle'));
+            entry.isolatedCode = null;
+        }
+        if ( entry.mainCode ) {
+            entry.mainHandle = browser.contentScripts.register({
+                cookieStoreId,
+                allFrames: true,
+                js: [ { code: entry.mainCode } ],
+                matchOriginAsFallback: true,
+                matches: [ `http://${hostname}/*`, `https://${hostname}/*` ],
+                runAt: 'document_start',
+                world: 'MAIN',
+            }).then(handle => {
+                entry.mainHandle = handle;
+            }).catch(( ) => rejectRegistration('mainHandle'));
+            entry.mainCode = null;
+        }
+    } else if ( entry.manuallyInjectedCode ) {
+        entry.isolatedHandle = browser.contentScripts.register({
             cookieStoreId,
             allFrames: true,
-            js: [ { code } ],
+            js: [ { code: entry.manuallyInjectedCode } ],
+            matchAboutBlank: true,
             matches: [ `http://${hostname}/*`, `https://${hostname}/*` ],
             runAt: 'document_start',
-            ...options,
         }).then(handle => {
-            entry[handleKey] = handle;
-        }).catch(( ) => {
-            entry[handleKey] = null;
-            // Do not manually rerun the other world if it registered successfully.
-            entry[`${world}FallbackCode`] = fallback();
-        });
-    };
-    if ( result ) {
-        const isolated = uBO_assembleCode('isolated', result.isolatedCode, result);
-        const main = uBO_assembleCode('main', result.mainCode, result);
-        register('isolated', isolated, { matchOriginAsFallback: true }, ( ) => isolated);
-        register('main', main, { matchOriginAsFallback: true, world: 'MAIN' }, ( ) =>
-            uBO_assembleLegacyCode({ ...result, isolatedCode: undefined })
-        );
-    } else {
-        register('isolated', manuallyInjectedCode, { matchAboutBlank: true }, ( ) => manuallyInjectedCode);
+            entry.isolatedHandle = handle;
+        }).catch(( ) => rejectRegistration('isolatedHandle'));
     }
-    entry.result = undefined;
     entry.manuallyInjectedCode = null;
 }
 
@@ -238,14 +256,12 @@ function unregisterContentScript(hostname) {
 }
 
 function manuallyInject(tabId, frameId, entry) {
-    const code = entry.manuallyInjectedCode ||
-        [ entry.isolatedFallbackCode, entry.mainFallbackCode ].filter(Boolean).join('\n');
-    if ( !code ) { return; }
+    if ( Boolean(entry.manuallyInjectedCode) === false ) { return; }
     return browser.tabs.executeScript(tabId, {
         frameId,
         matchAboutBlank: true,
         runAt: 'document_start',
-        code,
+        code: entry.manuallyInjectedCode,
     }).catch(( ) => {
     });
 }
@@ -315,8 +331,10 @@ function onCommitted(details) {
     if ( hostname === '' ) { return; }
     const entry = contentScriptDict.get(hostname) ??
         prepareContentScript(url, tabId, frameId);
-    manuallyInject(tabId, frameId, entry);
-    registerContentScript(entry);
+    if ( entry.registered !== true ) {
+        manuallyInject(tabId, frameId, entry);
+        registerContentScript(entry);
+    }
     entry.t = Date.now();
     if ( contentScriptDict.size <= CONTENTSCRIPT_DICT_MAX_HIGH ) { return; }
     const sortedKeys = Array.from(contentScriptDict.keys()).toSorted((a, b) =>

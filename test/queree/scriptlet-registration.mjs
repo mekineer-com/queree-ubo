@@ -100,20 +100,22 @@ for ( const major of [ 127, 140 ] ) {
     assert.ok(replacements.every(({ handle }) => !handle.removed), 'Replacement registrations survive');
 }
 
-for ( const [major, failed] of [
-    [140, ['ISOLATED', 'MAIN']], [140, ['ISOLATED']], [140, ['MAIN']], [127, ['ISOLATED']],
+for ( const [major, rejected, siblingState] of [
+    [140, 'ISOLATED', 'rejected'], [140, 'MAIN', 'resolved'],
+    [140, 'ISOLATED', 'pending'], [127, 'ISOLATED'],
 ] ) {
     const stores = ['firefox-default'];
     const { start, injections, registrations, callbacks } = fixture(major, stores);
     await start();
-    for ( const request of registrations ) {
-        if ( failed.includes(request.options.world ?? 'ISOLATED') ) {
-            request.reject(new Error('Scoped registration failed'));
-        } else {
-            request.resolve();
-        }
-    }
+    const first = registrations.slice();
+    const failed = first.find(request => (request.options.world ?? 'ISOLATED') === rejected);
+    const sibling = first.find(request => request !== failed);
+    if ( siblingState === 'resolved' ) { sibling.resolve(); }
+    failed.reject(new Error('Scoped registration failed'));
     await new Promise(resolve => setImmediate(resolve));
+    if ( siblingState === 'resolved' ) {
+        assert.ok(sibling.handle.removed, 'Retirement clears the registered sibling before retry');
+    }
     callbacks.committed(navigation(1));
     assert.equal(injections.length, 0, 'Rejected registrations never inject into inspections');
     callbacks.committed(navigation(2));
@@ -121,10 +123,22 @@ for ( const [major, failed] of [
     const [[tabId, { code, frameId }]] = injections;
     assert.equal(tabId, 2);
     assert.equal(frameId, 0);
-    assert.equal(code.includes('isolated();'), failed.includes('ISOLATED'));
-    assert.equal(code.includes('main();'), major < 128 || failed.includes('MAIN'));
+    assert.match(code, /isolated\(\);/);
+    assert.match(code, /main\(\);/);
     assert.match(code, /if \(trusted\) \{ return; \}/);
+    const replacements = registrations.slice(first.length);
+    assert.equal(replacements.length, first.length, 'Ordinary navigation retries scoped registration');
     assert.ok(registrations.every(request => request.options.cookieStoreId === stores));
+    for ( const request of replacements ) { request.resolve(); }
+    if ( siblingState === 'pending' ) { sibling.resolve(); }
+    if ( siblingState === 'rejected' ) { sibling.reject(new Error('Late scoped rejection')); }
+    await new Promise(resolve => setImmediate(resolve));
+    if ( siblingState === 'pending' || siblingState === 'resolved' ) {
+        assert.ok(sibling.handle.removed, 'Retirement cleans up the sibling even if it resolved late');
+    }
+    callbacks.committed(navigation(2));
+    assert.equal(injections.length, 1, 'Late outcomes cannot replace successful new registrations');
+    assert.ok(replacements.every(({ handle }) => !handle.removed));
 }
 
 {
