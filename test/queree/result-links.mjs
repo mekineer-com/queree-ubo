@@ -174,7 +174,7 @@ const inspectionContext=readFileSync(root + '/src/js/queree/inspection-context.j
 const startup=readFileSync(root + '/src/js/start.js','utf8');
 assert.equal(decisionPolicyRevision, 'queree-policy-32');
 assert.deepEqual(communityDomains, [
-    'askubuntu.com', 'facebook.com', 'instagram.com', 'linkedin.com', 'mathoverflow.net',
+    'askubuntu.com', 'facebook.com', 'instagram.com', 'linkedin.com', 'mathoverflow.net', 'medium.com',
     'pinterest.at', 'pinterest.be', 'pinterest.ca', 'pinterest.ch', 'pinterest.cl', 'pinterest.co',
     'pinterest.co.at', 'pinterest.co.in', 'pinterest.co.kr', 'pinterest.co.nz', 'pinterest.co.uk',
     'pinterest.com', 'pinterest.com.au', 'pinterest.com.bo', 'pinterest.com.ec', 'pinterest.com.mx',
