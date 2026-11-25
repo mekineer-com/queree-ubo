@@ -193,15 +193,12 @@ const hooks = runInNewContext(
         vAPI: { getURL: path => 'moz-extension://fixture/' + path,
             tabs: { replace: (tabId, url) => blockedTabs.push([tabId, url]) } },
         isGecko: false,
-        isInspectionTab: tabId => tabId === 2,
     }
 );
 assert.equal(hooks.onBeforeRootFrameRequest(rootContext('https://blocked.example/', 1)).cancel, true);
 assert.match(blockedTabs[0][1], /document-blocked\.html/);
 assert.equal(hooks.onBeforeRootFrameRequest(rootContext('https://blocked.example/trusted', 1)), undefined);
 assert.deepEqual(requestResults, [[ 1, 1 ], [ 1, 2 ]]);
-hooks.onResponseStarted({ tabId: 2, type: 'main_frame', url: 'https://blocked.example/' });
-assert.equal(requestResults.length, 2, 'Inspection bypasses the Chromium response-start strict-blocking fallback');
 hooks.onResponseStarted({ tabId: 3, type: 'main_frame', url: 'https://blocked.example/' });
 assert.deepEqual(requestResults.at(-1), [ 3, 1 ], 'Ordinary browsing retains the upstream fallback');
 

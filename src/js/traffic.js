@@ -1182,7 +1182,6 @@ const strictBlockBypasser = {
 
 function onResponseStarted(details) {
     if ( details.tabId === -1 ) { return; }
-    if ( isInspectionTab(details.tabId) ) { return; }
     const pageStore = µb.pageStoreFromTabId(details.tabId);
     if ( pageStore === null ) { return; }
     if ( pageStore.isTrusted() ) { return; }
