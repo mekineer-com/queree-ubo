@@ -10,7 +10,7 @@ const navigation = (tabId, frameId = 0, frameURL = url) => ({
     tabId, frameId, parentFrameId: frameId === 0 ? -1 : 0, url: frameURL,
 });
 const tabs = [
-    { id: 1, url }, { id: 2, url },
+    { id: 1, url: 'https://inspection.test/' }, { id: 2, url },
     { id: 3, url: 'https://discarded.test/', discarded: true },
     { id: 4, url: 'https://unloaded.test/', status: 'unloaded' },
 ];
@@ -107,10 +107,11 @@ for ( const major of [ 127, 140 ] ) {
     const searchURL = 'https://www.google.com/search?q=test';
     const startupTabs = [...tabs, { id: 5, url: 'file:///example' },
         { id: 6, url: searchURL, incognito: true, cookieStoreId: 'firefox-private' },
-        { id: 7, url }, { id: 8, url: searchURL }];
+        { id: 7, url }, { id: 8, url: searchURL }, { id: 9, url }];
+    const inspections = new Set([1]);
     const initialize = runInNewContext(body + '\ninitializeTabs;', {
         browser: { runtime: { getManifest: () => manifest } },
-        isInspectionTab: id => id === 1,
+        isInspectionTab: id => inspections.has(id),
         scriptletFilteringEngine: { start: async () => {} },
         µb: { tabContextManager: { commit() {} }, bindTabToPageStore() {} },
         vAPI: { tabs: {
@@ -120,6 +121,7 @@ for ( const major of [ 127, 140 ] ) {
             },
             executeScript: async (id, options) => {
                 scripts.push([id, options]);
+                if ( id === 9 ) { inspections.add(id); } // Adopted during the startup probe.
                 if ( id === 6 && options.file.startsWith('/js/queree/') ) {
                     await runInNewContext(read(options.file.slice(1).replace(/^js\//, 'src/js/')), {
                         vAPI: {},
@@ -134,13 +136,13 @@ for ( const major of [ 127, 140 ] ) {
     });
     await initialize();
     await new Promise(resolve => setImmediate(resolve));
-    for ( const id of [2, 6, 7, 8] ) {
+    for ( const id of [2, 6, 7, 8, 9] ) {
         const files = scripts.filter(([tabId]) => tabId === id).map(([, options]) => options.file);
         assert.deepEqual(files, ['js/scriptlets/should-inject-contentscript.js',
-            ...(id === 7 ? [] : ['/js/vapi.js', '/js/vapi-client.js', '/js/contentscript.js',
+            ...(id === 7 || id === 9 ? [] : ['/js/vapi.js', '/js/vapi-client.js', '/js/contentscript.js',
                 '/js/queree/search-links.js', '/js/queree/search-results.js'])]);
     }
-    assert.ok(scripts.every(([id]) => [2, 6, 7, 8].includes(id)), 'Skip inspection, unloaded, and non-web tabs');
+    assert.ok(scripts.every(([id]) => [2, 6, 7, 8, 9].includes(id)), 'Skip inspection, unloaded, and non-web tabs');
 }
 
 console.log('Passed: Firefox scriptlet isolation, scoped registrations, reset races and startup reinjection');

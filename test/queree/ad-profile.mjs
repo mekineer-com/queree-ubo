@@ -791,6 +791,7 @@ const startSource = read('src/js/start.js');
             getUpdateAges: async () => [],
         },
         initializeAdProfileAssets: () => assert.fail('Ordinary startup must not initialize Quer.ee profiles'),
+        restoreRetainedInspectionsAtStartup: async () => {},
         initializeTabs: async () => {},
         webRequest: { start() { events.push('filtering'); } },
         contextMenu: { update() {} },

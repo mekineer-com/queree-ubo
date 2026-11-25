@@ -35,6 +35,7 @@ import './tab.js';
 import './ublock.js';
 import './utils.js';
 
+import { isInspectionTab, restoreRetainedInspectionsAtStartup } from './queree/controller.js';
 import {
     permanentFirewall,
     permanentSwitches,
@@ -47,7 +48,6 @@ import {
 import cacheStorage from './cachestorage.js';
 import contextMenu from './contextmenu.js';
 import io from './assets.js';
-import { isInspectionTab } from './queree/controller.js';
 import { redirectEngine } from './redirect-engine.js';
 import scriptletFilteringEngine from './scriptlet-filtering.js';
 import { startContribution } from './queree/contribution.js';
@@ -438,6 +438,7 @@ const createDefaultProps = ( ) => {
     }
 
     // Final initialization steps after all needed assets are in memory.
+    await restoreRetainedInspectionsAtStartup();
 
     // https://github.com/uBlockOrigin/uBlock-issues/issues/974
     //   This can be used to defer filtering decision-making.

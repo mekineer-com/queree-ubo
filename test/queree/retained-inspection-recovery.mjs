@@ -44,6 +44,47 @@ function fixture(saved = [ record ], canRestore = async () => true, onRelease = 
     assert.equal(f.storage[key], undefined, 'A browser restart clears old IDs');
 }
 
+{
+    const f = fixture();
+    const start = readFileSync(new URL('../../src/js/start.js', import.meta.url), 'utf8');
+    const µb = { isReadyPromise: new Promise(() => {}), hiddenSettings: { quereeKeepUnresolvedTabs: false } };
+    const bound = [];
+    const injected = [];
+    const live = { id: 2, url: record.url, incognito: true };
+    f.browser.tabs.query = async () => [live];
+    f.browser.runtime.getManifest = () => ({ content_scripts: [{ js: ['/js/contentscript.js'] }] });
+    µb.tabContextManager = { commit() {} };
+    µb.bindTabToPageStore = id => bound.push(id);
+    const init = controller.slice(controller.indexOf('const inspectionTabs ='),
+        controller.indexOf('const pendingJobs =')).replace(/^export /gm, '');
+    const inspectionCheck = controller.slice(controller.indexOf('export function isInspectionTab('),
+        controller.indexOf('function preserveRetainedInspectionLink(')).replace('export ', '');
+    const tabsStartup = start.slice(start.indexOf('const initializeTabs ='), start.indexOf('const onVersionReady ='));
+    const launch = start.slice(start.indexOf('// Final initialization steps after all needed assets are in memory.'),
+        start.indexOf('// Force an update of the context menu'));
+    const { run, isInspectionTab } = vm.runInNewContext(init + inspectionCheck + tabsStartup + `
+        ({ run: async () => { ${launch} }, isInspectionTab })`, {
+        browser: f.browser, µb, createRetainedInspectionTabs, mobileTabs: f.pool,
+        scriptletFilteringEngine: { async start() {
+            assert.equal(isInspectionTab(2), true, 'Scriptlet startup must see the retained owner');
+        } },
+        webRequest: { start() {
+            assert.equal(isInspectionTab(2), true, 'Network startup must see the retained owner');
+        } },
+        vAPI: { tabs: { query: f.browser.tabs.query, async executeScript(id, options) {
+            injected.push([id, options.file]);
+            return [true];
+        } } },
+    });
+    void f.browser.runtime.onInstalled.emit({ reason: 'update' });
+    await setImmediate();
+    assert.deepEqual(f.storage[key], [record], 'Update cannot discard evidence before debug settings load');
+    µb.hiddenSettings.quereeKeepUnresolvedTabs = true;
+    await run();
+    assert.deepEqual(bound, [2], 'The retained tab still receives native page-store bookkeeping');
+    assert.deepEqual(injected, [], 'The retained tab receives no startup cosmetic injection');
+}
+
 for ( const eventName of [ 'closed', 'takeover' ] ) {
     const f = fixture();
     let resolveQuery;

@@ -188,10 +188,11 @@ const decisionCache = createDecisionCache(cacheStorage, {
 });
 
 const inspectionTabs = new Map();
+const { promise: retainedSettingsReady, resolve: allowRetainedRecovery } = Promise.withResolvers();
 const retainedTabs = createRetainedInspectionTabs({
     browser,
     async canRestore() {
-        await µb.isReadyPromise;
+        await retainedSettingsReady;
         const { os } = await browser.runtime.getPlatformInfo();
         return os === 'android' && µb.hiddenSettings.quereeKeepUnresolvedTabs === true;
     },
@@ -216,6 +217,13 @@ const retainedTabs = createRetainedInspectionTabs({
         mobileTabs.forget(tabId, true);
     },
 });
+
+export function restoreRetainedInspectionsAtStartup() {
+    // Full readiness includes the startup work that needs these owners.
+    allowRetainedRecovery();
+    return retainedTabs.wait();
+}
+
 const inspectionPopups = new Set();
 const pendingJobs = [];
 let queueTimer;
