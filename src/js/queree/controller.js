@@ -399,6 +399,9 @@ const lenientResourceHosts = new Set([
     'farm1.staticflickr.com', 'farm2.staticflickr.com', 'farm3.staticflickr.com',
     'farm4.staticflickr.com', 'farm5.staticflickr.com', 'farm6.staticflickr.com',
     'farm7.staticflickr.com', 'farm8.staticflickr.com', 'farm9.staticflickr.com', 'farm66.staticflickr.com',
+    'static.flickr.com', 'farm1.static.flickr.com', 'farm2.static.flickr.com', 'farm3.static.flickr.com',
+    'farm4.static.flickr.com', 'farm5.static.flickr.com', 'farm6.static.flickr.com',
+    'farm7.static.flickr.com', 'farm8.static.flickr.com', 'farm9.static.flickr.com', 'farm66.static.flickr.com',
     'tile.openstreetmap.org', 'vector.openstreetmap.org', // operations.osmfoundation.org/policies/tiles/
     'api.iconify.design', // iconify.design/docs/api/
     'code.jquery.com', // releases.jquery.com
