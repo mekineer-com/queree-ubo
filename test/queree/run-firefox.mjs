@@ -2263,7 +2263,8 @@ function registerFixtureContentScript(options) {
         console.log(JSON.stringify({ passed: true, sharedExclusions }, null, 2));
     } else if ( shoppingOnly ) {
         const trackingEnabled = await execute(endpoint, session, `
-            return document.querySelector('[data-setting-name="quereeExcludeCrossSiteTracking"]')?.checked;
+            return vAPI.messaging.send('queree', { what: 'getSettings' })
+                .then(settings => settings.excludeCrossSiteTracking);
         `);
         const defaultEnabled = await execute(endpoint, session, `
             return document.querySelector('[data-setting-name="quereeExcludeShoppingSignals"]')?.checked;
@@ -2293,11 +2294,13 @@ function registerFixtureContentScript(options) {
         });
         const bothOff = await waitForValue(endpoint, session, stateScript, state =>
             settled(state, []), inspectionTimeout + inspectionCleanupAllowance);
-        // The ad check stopped early while enabled. Turning it off can require
-        // one fresh inspection for tracking, not an instant cache-only redraw.
-        if ( trackingEnabled ) { expectedVisits['/shopping/ad'] += 1; }
+        // Both advertising findings ended inspection before the tracking check finished.
+        if ( trackingEnabled ) {
+            expectedVisits['/shopping/ad'] += 1;
+            expectedVisits['/shopping/sponsored'] += 1;
+        }
         if ( JSON.stringify(Object.fromEntries(shoppingVisits)) !== JSON.stringify(expectedVisits) ) {
-            throw new Error(`Only the incomplete ad observation may be rechecked: ${JSON.stringify({
+            throw new Error(`Only incomplete advertising observations may be rechecked: ${JSON.stringify({
                 expected: expectedVisits, actual: Object.fromEntries(shoppingVisits),
             })}`);
         }
