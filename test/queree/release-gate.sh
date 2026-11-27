@@ -434,7 +434,7 @@ case "${TEST_RELEASE_FAILURE_STEP-}:$(basename "$0")" in
     tag:git) if [ "${3-}" = tag ]; then exit 1; fi ;;
 esac
 if [ "$(basename "$0")" = mv ]; then
-    { [ -f "$1/SHA256SUMS" ] || [ -f "$1/waterfox/updates.json" ]; } && [ ! -e "$2" ]
+    [ -f "$1/SHA256SUMS" ] && [ ! -e "$2" ]
 fi
 EOF
     if [ "$command" = mv ]; then
@@ -464,21 +464,40 @@ PATH="$work/bin:$PATH" TEST_RELEASE_CONCURRENT=1 TEST_RELEASE_ROOT="$work" \
 [ ! -e "$orphan_release/partial" ]
 [ "$(git -C "$work" rev-parse queree-v2.2.10)" = \
     "$(git -C "$work" rev-parse HEAD)" ]
-release="$orphan_release/SHA256SUMS"
-waterfox="$work/dist/releases/quer-ee-waterfox-2.2.10.1"
-[ -f "$waterfox/waterfox/updates.json" ]
-(cd "$waterfox/releases/2.2.10.1" && sha256sum -c SHA256SUMS)
+release=$(find "$work/dist/releases" -name SHA256SUMS)
 grep -Fxq "uBlock Origin base: $(git -C "$work" rev-parse '1.77.0^{commit}') (1.77.0)" \
     "$(dirname "$release")/SOURCE-MANIFEST.txt"
 grep -Fq 'Link data: test_links | test terms | sha256:fixture | https://example.invalid/links' \
     "$(dirname "$release")/SOURCE-MANIFEST.txt"
 (cd "$(dirname "$release")" && sha256sum -c SHA256SUMS)
 python3 - "$(dirname "$release")" <<'PY'
+from hashlib import sha256
+import json
 import sys
 from pathlib import Path
+from zipfile import ZipFile
 
 release = Path(sys.argv[1])
 assert all(path.stat().st_mode & 0o222 == 0 for path in [release, *release.iterdir()])
+assert [path.name for path in release.glob("*-source.zip")] == ["quer-ee-2.2.10-source.zip"]
+xpi = release / "quer-ee-2.2.10.1-waterfox.xpi"
+with ZipFile(release / "quer-ee-2.2.10-unsigned.xpi") as ordinary, ZipFile(xpi) as variant:
+    expected = json.loads(ordinary.read("manifest.json"))
+    gecko = expected["browser_specific_settings"]["gecko"]
+    assert expected["version"] == "2.2.10" and gecko["id"] == "queree@mekineer.com"
+    assert "update_url" not in gecko
+    expected["version"] = "2.2.10.1"
+    gecko["update_url"] = "https://quer.ee/extension/waterfox/updates.json"
+    assert json.loads(variant.read("manifest.json")) == expected
+    assert set(ordinary.namelist()) == set(variant.namelist())
+    assert all(ordinary.read(name) == variant.read(name) for name in ordinary.namelist() if name != "manifest.json")
+digest = sha256(xpi.read_bytes()).hexdigest()
+assert json.loads((release / "updates.json").read_text()) == {"addons": {"queree@mekineer.com": {"updates": [{
+    "version": "2.2.10.1",
+    "update_link": "https://quer.ee/extension/releases/2.2.10.1/" + xpi.name,
+    "update_hash": "sha256:" + digest,
+}]}}}
+assert f"{digest}  {xpi.name}" in (release / "SHA256SUMS").read_text().splitlines()
 PY
 if output=$(PATH="$work/bin:$PATH" \
     bash "$work/tools/make-queree-private-release.sh" 2>&1); then
@@ -503,9 +522,10 @@ sed -i 's/queree-policy-3/queree-policy-4/' "$work/src/js/queree/policy.js"
 git -C "$work" add .
 git -C "$work" commit -qm listed-release
 PATH="$work/bin:$PATH" bash "$work/tools/make-queree-private-release.sh" >/dev/null
-[ "$(git -C "$work" rev-parse queree-v2.2.13)" = "$(git -C "$work" rev-parse HEAD)" ]
-[ ! -e "$work/dist/releases/quer-ee-waterfox-2.2.13.1" ]
-echo "Passed: even releases include Waterfox; odd listed releases do not"
+listed="$work/dist/releases/quer-ee-2.2.13-$(git -C "$work" rev-parse --short=9 HEAD)"
+[ -f "$listed/quer-ee-2.2.13-unsigned.xpi" ]
+[ -z "$(find "$listed" \( -iname '*waterfox*' -o -name updates.json \) -print)" ]
+echo "Passed: even releases include Waterfox sibling files; odd listed releases do not"
 
 # Tiny ZIPs exercise archive structure, not cryptographic signature validation.
 python3 - tools/verify-queree-signed-xpi.py "$work" <<'PY'
@@ -782,58 +802,3 @@ for branch in all 1.2.3; do
     done
 done
 echo "Passed: failed Firefox preparation and ZIP creation leave no stale or partial target"
-
-python3 - "$work" <<'PY'
-from hashlib import sha256
-import json
-from pathlib import Path
-import subprocess
-import sys
-from zipfile import ZipFile
-
-root = Path(sys.argv[1])
-recipe = Path("tools/make-queree-waterfox-release.py")
-url = "https://quer.ee/extension/"
-addon_id = "queree@mekineer.com"
-release = root / "waterfox-input"
-release.mkdir()
-original = release / "quer-ee-2.2.120-unsigned.xpi"
-source = release / "quer-ee-2.2.120-source.zip"
-manifest = {"version": "2.2.120", "browser_specific_settings": {"gecko": {"id": addon_id}}}
-with ZipFile(original, "w") as archive:
-    archive.writestr("manifest.json", json.dumps(manifest))
-    archive.writestr("js/script.js", "fixture")
-with ZipFile(source, "w") as archive:
-    archive.writestr("dist/version", "2.2.120\n")
-original_bytes = original.read_bytes()
-source_bytes = source.read_bytes()
-(release / "SHA256SUMS").write_text(
-    f"{sha256(original_bytes).hexdigest()}  {original.name}\n"
-    f"{sha256(source_bytes).hexdigest()}  {source.name}\n"
-)
-cmd = [sys.executable, str(recipe), str(release)]
-bundle = Path(subprocess.check_output(cmd, text=True).strip())
-prefix = "releases/2.2.120.1/quer-ee-2.2.120.1-waterfox"
-xpi = bundle / f"{prefix}.xpi"
-with ZipFile(xpi) as archive:
-    expected = json.loads(json.dumps(manifest))
-    expected["version"] += ".1"
-    expected["browser_specific_settings"]["gecko"]["update_url"] = url + "waterfox/updates.json"
-    assert json.loads(archive.read("manifest.json")) == expected
-    assert archive.read("js/script.js") == b"fixture"
-feed = json.loads((bundle / "waterfox/updates.json").read_text())
-assert feed["addons"][addon_id]["updates"] == [{
-    "version": "2.2.120.1", "update_link": url + prefix + ".xpi",
-    "update_hash": "sha256:" + sha256(xpi.read_bytes()).hexdigest(),
-}]
-assert (xpi.parent / source.name).samefile(source)
-assert (xpi.parent / recipe.name).read_bytes() == recipe.read_bytes()
-assert set((xpi.parent / "SHA256SUMS").read_text().splitlines()) == {
-    f"{sha256(xpi.read_bytes()).hexdigest()}  {xpi.name}",
-    f"{sha256(source_bytes).hexdigest()}  {source.name}",
-}
-subprocess.run(["sha256sum", "-c", "SHA256SUMS"], cwd=xpi.parent, check=True)
-assert original.read_bytes() == original_bytes and source.read_bytes() == source_bytes
-assert subprocess.run(cmd, capture_output=True).returncode != 0, "Refuse to overwrite a bundle"
-PY
-echo "Passed: Waterfox-only version, manifest, update hash and corresponding source bundle"
