@@ -463,11 +463,11 @@ export function createMobileInspectionTabs({
     function initialize() {
         if ( initialized !== undefined ) { return initialized; }
         initialized = browser.runtime.getPlatformInfo().then(async ({ os }) => {
-            android = os === 'android';
-            if ( android === false ) { return; }
+            if ( os !== 'android' ) { return; }
             backgroundSettingsURL = (await browser.runtime.getBrowserInfo()).name === 'Waterfox'
                 ? 'about:config?filter=suspend_inactive%7Cxpinstall.signatures.required'
                 : 'chrome://geckoview/content/config.xhtml?filter=dom.suspend_inactive.enabled';
+            android = true;
             if ( listenersRegistered === false ) {
                 listenersRegistered = true;
                 const check = async (id, activated = false) => {
