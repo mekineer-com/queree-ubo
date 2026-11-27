@@ -18,6 +18,12 @@ const drain = h => run((async () => {
 })());
 
 try {
+    for (const [name, prefix] of [['Firefox', 'chrome://geckoview/content/config.xhtml?filter=dom.suspend_inactive.enabled'],
+        ['Waterfox', 'about:config?filter=suspend_inactive%7Cxpinstall.signatures.required']]) {
+        const h = harness();
+        h.browser.runtime.getBrowserInfo = async () => ({ name });
+        assert.equal((await run(h.pool.status())).backgroundSettingsURL, prefix);
+    }
     for (const [disposable, omitted] of [[false, true], [true, true], [false, false], [true, false]]) {
         const h = harness({slots:1});
         await run(h.pool.prepare());

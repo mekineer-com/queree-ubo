@@ -14,6 +14,7 @@ export function createMobileInspectionTabs({
     const tabs = new Map();
     const relinquished = new Set();
     let android = false;
+    let backgroundSettingsURL;
     let initialized, listenersRegistered = false, discovered = false, bootstrapped = false;
     let configuredLimit;
     let preparing, checking, refilling, visibilityWait;
@@ -46,7 +47,7 @@ export function createMobileInspectionTabs({
     function state() {
         const count = size();
         const tabsReady = count !== 0;
-        return { mobile: android, tabsReady, background, needsRefill: tabsReady && count < limit(),
+        return { mobile: android, tabsReady, background, backgroundSettingsURL, needsRefill: tabsReady && count < limit(),
             replenishing: preparing !== undefined || refilling !== undefined,
             ready: tabsReady && background === 'running', revision };
     }
@@ -464,6 +465,9 @@ export function createMobileInspectionTabs({
         initialized = browser.runtime.getPlatformInfo().then(async ({ os }) => {
             android = os === 'android';
             if ( android === false ) { return; }
+            backgroundSettingsURL = (await browser.runtime.getBrowserInfo()).name === 'Waterfox'
+                ? 'about:config?filter=suspend_inactive%7Cxpinstall.signatures.required'
+                : 'chrome://geckoview/content/config.xhtml?filter=dom.suspend_inactive.enabled';
             if ( listenersRegistered === false ) {
                 listenersRegistered = true;
                 const check = async (id, activated = false) => {
