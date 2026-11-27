@@ -232,6 +232,7 @@ echo "Passed: merged older releases cannot bypass version/policy monotonicity; c
 # Run the release lifecycle in the disposable repo with simulated test/build
 # output, not the extension build or its dependency checkouts.
 cp tools/make-queree-private-release.sh "$work/tools/"
+cp tools/make-queree-waterfox-release.py "$work/tools/"
 cp tools/check-queree-source.sh "$work/tools/"
 cp tools/check-queree-source-archive.py "$work/tools/"
 # Lifecycle tests simulate generated inputs as well as tests/build output.
@@ -433,7 +434,7 @@ case "${TEST_RELEASE_FAILURE_STEP-}:$(basename "$0")" in
     tag:git) if [ "${3-}" = tag ]; then exit 1; fi ;;
 esac
 if [ "$(basename "$0")" = mv ]; then
-    [ -f "$1/SHA256SUMS" ] && [ ! -e "$2" ]
+    { [ -f "$1/SHA256SUMS" ] || [ -f "$1/updates.json" ]; } && [ ! -e "$2" ]
 fi
 EOF
     if [ "$command" = mv ]; then
@@ -463,7 +464,10 @@ PATH="$work/bin:$PATH" TEST_RELEASE_CONCURRENT=1 TEST_RELEASE_ROOT="$work" \
 [ ! -e "$orphan_release/partial" ]
 [ "$(git -C "$work" rev-parse queree-v2.2.10)" = \
     "$(git -C "$work" rev-parse HEAD)" ]
-release=$(find "$work/dist/releases" -name SHA256SUMS)
+release="$orphan_release/SHA256SUMS"
+waterfox="$work/dist/releases/quer-ee-waterfox-2.2.10.1"
+[ -f "$waterfox/updates.json" ]
+(cd "$waterfox/releases/2.2.10.1" && sha256sum -c SHA256SUMS)
 grep -Fxq "uBlock Origin base: $(git -C "$work" rev-parse '1.77.0^{commit}') (1.77.0)" \
     "$(dirname "$release")/SOURCE-MANIFEST.txt"
 grep -Fq 'Link data: test_links | test terms | sha256:fixture | https://example.invalid/links' \
@@ -493,6 +497,15 @@ git -C "$work" add .
 git -C "$work" commit -qm decreased-policy-after-release
 expect_failure 'decisionPolicyRevision must not decrease numerically'
 echo "Passed: atomic, retryable release publication, tag preflight and completed-release baselines"
+
+printf '2.2.13\n' >"$work/dist/version"
+sed -i 's/queree-policy-3/queree-policy-4/' "$work/src/js/queree/policy.js"
+git -C "$work" add .
+git -C "$work" commit -qm listed-release
+PATH="$work/bin:$PATH" bash "$work/tools/make-queree-private-release.sh" >/dev/null
+[ "$(git -C "$work" rev-parse queree-v2.2.13)" = "$(git -C "$work" rev-parse HEAD)" ]
+[ ! -e "$work/dist/releases/quer-ee-waterfox-2.2.13.1" ]
+echo "Passed: even releases include Waterfox; odd listed releases do not"
 
 # Tiny ZIPs exercise archive structure, not cryptographic signature validation.
 python3 - tools/verify-queree-signed-xpi.py "$work" <<'PY'
@@ -769,3 +782,58 @@ for branch in all 1.2.3; do
     done
 done
 echo "Passed: failed Firefox preparation and ZIP creation leave no stale or partial target"
+
+python3 - "$work" <<'PY'
+from hashlib import sha256
+import json
+from pathlib import Path
+import subprocess
+import sys
+from zipfile import ZipFile
+
+root = Path(sys.argv[1])
+recipe = Path("tools/make-queree-waterfox-release.py")
+url = "https://quer.ee/extension/waterfox/"
+addon_id = "queree@mekineer.com"
+release = root / "waterfox-input"
+release.mkdir()
+original = release / "quer-ee-2.2.120-unsigned.xpi"
+source = release / "quer-ee-2.2.120-source.zip"
+manifest = {"version": "2.2.120", "browser_specific_settings": {"gecko": {"id": addon_id}}}
+with ZipFile(original, "w") as archive:
+    archive.writestr("manifest.json", json.dumps(manifest))
+    archive.writestr("js/script.js", "fixture")
+with ZipFile(source, "w") as archive:
+    archive.writestr("dist/version", "2.2.120\n")
+original_bytes = original.read_bytes()
+source_bytes = source.read_bytes()
+(release / "SHA256SUMS").write_text(
+    f"{sha256(original_bytes).hexdigest()}  {original.name}\n"
+    f"{sha256(source_bytes).hexdigest()}  {source.name}\n"
+)
+cmd = [sys.executable, str(recipe), str(release)]
+bundle = Path(subprocess.check_output(cmd, text=True).strip())
+prefix = "releases/2.2.120.1/quer-ee-2.2.120.1-waterfox"
+xpi = bundle / f"{prefix}.xpi"
+with ZipFile(xpi) as archive:
+    expected = json.loads(json.dumps(manifest))
+    expected["version"] += ".1"
+    expected["browser_specific_settings"]["gecko"]["update_url"] = url + "updates.json"
+    assert json.loads(archive.read("manifest.json")) == expected
+    assert archive.read("js/script.js") == b"fixture"
+feed = json.loads((bundle / "updates.json").read_text())
+assert feed["addons"][addon_id]["updates"] == [{
+    "version": "2.2.120.1", "update_link": url + prefix + ".xpi",
+    "update_hash": "sha256:" + sha256(xpi.read_bytes()).hexdigest(),
+}]
+assert (xpi.parent / source.name).samefile(source)
+assert (xpi.parent / recipe.name).read_bytes() == recipe.read_bytes()
+assert set((xpi.parent / "SHA256SUMS").read_text().splitlines()) == {
+    f"{sha256(xpi.read_bytes()).hexdigest()}  {xpi.name}",
+    f"{sha256(source_bytes).hexdigest()}  {source.name}",
+}
+subprocess.run(["sha256sum", "-c", "SHA256SUMS"], cwd=xpi.parent, check=True)
+assert original.read_bytes() == original_bytes and source.read_bytes() == source_bytes
+assert subprocess.run(cmd, capture_output=True).returncode != 0, "Refuse to overwrite a bundle"
+PY
+echo "Passed: Waterfox-only version, manifest, update hash and corresponding source bundle"

@@ -43,11 +43,30 @@ upstream_base=$(git -C "$ROOT" rev-parse "refs/tags/$upstream_label^{commit}")
 short_commit=$(git -C "$ROOT" rev-parse --short=9 "$commit")
 release_name="quer-ee-${version}-${short_commit}"
 release="$RELEASES/$release_name"
+outputs=("$release")
+waterfox_release=
+case "$version" in
+    *[02468])
+        waterfox_release="$RELEASES/quer-ee-waterfox-${version}.1"
+        if [ -e "$waterfox_release" ] && [ ! -d "$release" ]; then
+            echo "Waterfox bundle already exists: $waterfox_release" >&2
+            exit 1
+        fi
+        outputs+=("$waterfox_release")
+        ;;
+esac
+
+remove_unfinished_outputs() {
+    for output in "${outputs[@]}"; do
+        if [ -d "$output" ]; then
+            chmod -R u+w "$output"
+            rm -rf "$output"
+        fi
+    done
+}
+
 # The lock and missing completion tag make a SIGKILL orphan safe to retry.
-if [ -d "$release" ]; then
-    chmod -R u+w "$release"
-    rm -rf "$release"
-fi
+remove_unfinished_outputs
 
 # Stage on the release filesystem so publication is a directory rename.
 mkdir -p "$RELEASES"
@@ -55,9 +74,8 @@ work=$(mktemp -d "$RELEASES/.queree-release.XXXXXX")
 cleanup() {
     # A published directory without its completion tag is retryable, including
     # a signal between the final rename and tag creation.
-    if [ -d "$release" ] && ! git -C "$ROOT" rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
-        chmod -R u+w "$release"
-        rm -rf "$release"
+    if ! git -C "$ROOT" rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+        remove_unfinished_outputs
     fi
     chmod -R u+w "$work"
     rm -rf "$work"
@@ -180,10 +198,16 @@ cp "$source_zip" "$staged_release/"
     "quer-ee-${version}-source.zip" \
     LICENSE.txt THIRD_PARTY_NOTICES.txt BUILDING.md PRIVACY.md \
     SOURCE-MANIFEST.txt > SHA256SUMS)
-mv "$staged_release" "$release"
-if ! chmod -R a-w "$release" || ! git -C "$ROOT" tag "$tag" "$commit"; then
-    chmod -R u+w "$release"
-    rm -rf "$release"
-    exit 1
+if [ -n "$waterfox_release" ]; then
+    staged_waterfox=$(python3 "$source_root/tools/make-queree-waterfox-release.py" "$staged_release")
 fi
+mv "$staged_release" "$release"
+if [ -n "$waterfox_release" ]; then
+    mv "$staged_waterfox" "$waterfox_release"
+fi
+chmod -R a-w "${outputs[@]}"
+git -C "$ROOT" tag "$tag" "$commit"
 echo "Private release created: $release"
+if [ -n "$waterfox_release" ]; then
+    echo "Waterfox release created: $waterfox_release"
+fi
