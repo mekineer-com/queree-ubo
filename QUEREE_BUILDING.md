@@ -94,7 +94,9 @@ Quer.ee uses its own numeric release versions, beginning with `2.0.0`. The
 exact uBlock Origin base is recorded separately in `SOURCE-MANIFEST.txt`; do not
 reuse uBO's release number as Quer.ee's version.
 
-Public builds use Mozilla's update service, not a self-hosted update manifest.
+Mozilla builds use Mozilla's update service. Even-numbered releases also
+generate a Waterfox XPI and `updates.json` beside the ordinary XPI, using the
+same source ZIP. To reproduce that step: `python3 tools/make-queree-waterfox-release.py path/to/unsigned.xpi`.
 `gecko_android` declares Android store availability from Firefox 142, which
 supports the data-consent declaration; desktop Firefox remains supported from 140.
 Private builds through 2.2.58 used `https://quer.ee/extension/updates.json`; their
