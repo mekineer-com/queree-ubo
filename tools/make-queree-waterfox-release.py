@@ -11,7 +11,8 @@ from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile, ZipInfo
 
 
-BASE_URL = "https://quer.ee/extension/waterfox/"
+BASE_URL = "https://quer.ee/extension/"
+FEED_PATH = "waterfox/updates.json"
 ADDON_ID = "queree@mekineer.com"
 
 
@@ -34,7 +35,7 @@ def make_xpi(original, target, version):
         if manifest["version"] != version or gecko["id"] != ADDON_ID or "update_url" in gecko:
             raise ValueError("XPI manifest does not match the ordinary frozen release")
         manifest["version"] = version + ".1"
-        gecko["update_url"] = BASE_URL + "updates.json"
+        gecko["update_url"] = BASE_URL + FEED_PATH
         for old in sorted(source.infolist(), key=lambda entry: entry.filename):
             # Fixed ZIP metadata makes the variant independent of input ZIP timestamps.
             entry = ZipInfo(old.filename)
@@ -103,7 +104,9 @@ def package(release):
         (staged / prefix / "SHA256SUMS").write_text(
             f"{digest}  {xpi.name}\n{source_hash}  {source.name}\n"
         )
-        (staged / "updates.json").write_bytes(json_bytes({"addons": {ADDON_ID: {"updates": [{
+        feed = staged / FEED_PATH
+        feed.parent.mkdir()
+        feed.write_bytes(json_bytes({"addons": {ADDON_ID: {"updates": [{
             "version": variant,
             "update_link": BASE_URL + xpi.as_posix(),
             "update_hash": "sha256:" + digest,
