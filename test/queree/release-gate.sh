@@ -434,7 +434,7 @@ case "${TEST_RELEASE_FAILURE_STEP-}:$(basename "$0")" in
     tag:git) if [ "${3-}" = tag ]; then exit 1; fi ;;
 esac
 if [ "$(basename "$0")" = mv ]; then
-    { [ -f "$1/SHA256SUMS" ] || [ -f "$1/updates.json" ]; } && [ ! -e "$2" ]
+    { [ -f "$1/SHA256SUMS" ] || [ -f "$1/waterfox/updates.json" ]; } && [ ! -e "$2" ]
 fi
 EOF
     if [ "$command" = mv ]; then
@@ -466,7 +466,7 @@ PATH="$work/bin:$PATH" TEST_RELEASE_CONCURRENT=1 TEST_RELEASE_ROOT="$work" \
     "$(git -C "$work" rev-parse HEAD)" ]
 release="$orphan_release/SHA256SUMS"
 waterfox="$work/dist/releases/quer-ee-waterfox-2.2.10.1"
-[ -f "$waterfox/updates.json" ]
+[ -f "$waterfox/waterfox/updates.json" ]
 (cd "$waterfox/releases/2.2.10.1" && sha256sum -c SHA256SUMS)
 grep -Fxq "uBlock Origin base: $(git -C "$work" rev-parse '1.77.0^{commit}') (1.77.0)" \
     "$(dirname "$release")/SOURCE-MANIFEST.txt"
@@ -793,7 +793,7 @@ from zipfile import ZipFile
 
 root = Path(sys.argv[1])
 recipe = Path("tools/make-queree-waterfox-release.py")
-url = "https://quer.ee/extension/waterfox/"
+url = "https://quer.ee/extension/"
 addon_id = "queree@mekineer.com"
 release = root / "waterfox-input"
 release.mkdir()
@@ -818,10 +818,10 @@ xpi = bundle / f"{prefix}.xpi"
 with ZipFile(xpi) as archive:
     expected = json.loads(json.dumps(manifest))
     expected["version"] += ".1"
-    expected["browser_specific_settings"]["gecko"]["update_url"] = url + "updates.json"
+    expected["browser_specific_settings"]["gecko"]["update_url"] = url + "waterfox/updates.json"
     assert json.loads(archive.read("manifest.json")) == expected
     assert archive.read("js/script.js") == b"fixture"
-feed = json.loads((bundle / "updates.json").read_text())
+feed = json.loads((bundle / "waterfox/updates.json").read_text())
 assert feed["addons"][addon_id]["updates"] == [{
     "version": "2.2.120.1", "update_link": url + prefix + ".xpi",
     "update_hash": "sha256:" + sha256(xpi.read_bytes()).hexdigest(),
