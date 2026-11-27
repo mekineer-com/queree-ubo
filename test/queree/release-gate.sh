@@ -769,3 +769,54 @@ for branch in all 1.2.3; do
     done
 done
 echo "Passed: failed Firefox preparation and ZIP creation leave no stale or partial target"
+
+python3 - "$work" <<'PY'
+from hashlib import sha256
+import json
+from pathlib import Path
+import subprocess
+import sys
+from zipfile import ZipFile
+
+root = Path(sys.argv[1])
+recipe = Path("tools/make-queree-waterfox-release.py")
+url = "https://quer.ee/extension/waterfox/"
+addon_id = "queree@mekineer.com"
+release = root / "waterfox-input"
+release.mkdir()
+original = release / "quer-ee-2.2.120-unsigned.xpi"
+source = release / "quer-ee-2.2.120-source.zip"
+manifest = {"version": "2.2.120", "browser_specific_settings": {"gecko": {"id": addon_id}}}
+with ZipFile(original, "w") as archive:
+    archive.writestr("manifest.json", json.dumps(manifest))
+    archive.writestr("js/script.js", "fixture")
+with ZipFile(source, "w") as archive:
+    archive.writestr("dist/version", "2.2.120\n")
+original_bytes = original.read_bytes()
+source_bytes = source.read_bytes()
+(release / "SHA256SUMS").write_text(
+    f"{sha256(original_bytes).hexdigest()}  {original.name}\n"
+    f"{sha256(source_bytes).hexdigest()}  {source.name}\n"
+)
+cmd = [sys.executable, str(recipe), str(release)]
+bundle = Path(subprocess.check_output(cmd, text=True).strip())
+prefix = "releases/2.2.120.1/quer-ee-2.2.120.1-waterfox"
+xpi = bundle / f"{prefix}.xpi"
+with ZipFile(xpi) as archive:
+    expected = json.loads(json.dumps(manifest))
+    expected["version"] += ".1"
+    expected["browser_specific_settings"]["gecko"]["update_url"] = url + "updates.json"
+    assert json.loads(archive.read("manifest.json")) == expected
+    assert archive.read("js/script.js") == b"fixture"
+feed = json.loads((bundle / "updates.json").read_text())
+assert feed["addons"][addon_id]["updates"] == [{
+    "version": "2.2.120.1", "update_link": url + prefix + ".xpi",
+    "update_hash": "sha256:" + sha256(xpi.read_bytes()).hexdigest(),
+}]
+assert (xpi.parent / source.name).samefile(source)
+assert (xpi.parent / recipe.name).read_bytes() == recipe.read_bytes()
+subprocess.run(["sha256sum", "-c", "SHA256SUMS"], cwd=xpi.parent, check=True)
+assert original.read_bytes() == original_bytes and source.read_bytes() == source_bytes
+assert subprocess.run(cmd, capture_output=True).returncode != 0, "Refuse to overwrite a bundle"
+PY
+echo "Passed: Waterfox-only version, manifest, update hash and corresponding source bundle"
