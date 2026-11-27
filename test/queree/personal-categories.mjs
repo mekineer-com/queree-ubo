@@ -25,10 +25,10 @@ for ( const url of ['https://notexample.org/', 'https://example.org.evil.test/',
 }
 assert.equal(matchPersonalCategory('https://elsewhere.test/page#:~:text=highlight', groups).name, 'Favorites');
 assert.equal(matchPersonalCategory('https://other.test/secret', groups).enabled, false);
-assert.equal(matchPersonalCategory('https://quora.com/question', defaultPersonalCategories).enabled, true);
-for ( const host of [ 'instagram.com', 'www.instagram.com', 'tiktok.com', 'vm.tiktok.com',
+assert.equal(matchPersonalCategory('https://quora.com/question', defaultPersonalCategories).enabled, false);
+for ( const host of [ 'instagram.com', 'www.instagram.com', 'pinterest.com', 'www.pinterest.com', 'tiktok.com', 'vm.tiktok.com',
     'threads.com', 'www.threads.com', 'threads.net', 'www.threads.net' ] ) {
-    assert.equal(matchPersonalCategory(`https://${host}/post`, defaultPersonalCategories).enabled, true);
+    assert.equal(matchPersonalCategory(`https://${host}/post`, defaultPersonalCategories).enabled, false);
     assert.equal(matchPersonalCategory(`https://${host}.example.org/post`, defaultPersonalCategories), undefined);
 }
 for ( const url of [ 'https://user@example.org/', 'https://:pass@example.org/',
@@ -37,8 +37,9 @@ for ( const url of [ 'https://user@example.org/', 'https://:pass@example.org/',
     const result = { url, verdict: 'unresolved' };
     assert.deepEqual(personalDisplayRecord(result, groups), { ...result, personal_category: undefined },
         'An unsupported result address must not reject the whole reply');
-    assert.equal(personalDisplayRecord({ url: 'https://example.org/', original_url: url }, groups)
-        .personal_category, undefined, 'The original search address must also be safe to match');
+    assert.deepEqual(personalDisplayRecord({ url: 'https://example.org/', original_url: url }, groups)
+        .personal_category, { name: 'Favorites', enabled: true },
+        'An unmatched original search address must be safe and fall back to the destination');
 }
 assert.deepEqual(normalize(category('Duplicates', ['example.org/*', 'example.org/*']))[0].entries, ['example.org/*']);
 for ( const [first, second] of [
@@ -68,6 +69,25 @@ assert.deepEqual(display.personal_category, { name: 'Favorites', enabled: true }
 assert.equal(observation.personal_category, undefined, 'Do not mutate shared observations');
 assert.equal(personalDisplayRecord({ ...observation, original_url: 'https://other.test/secret' }, groups)
     .personal_category.enabled, false, 'Display overrides belong to the search-result address');
+const localHide = { kind: 'personal_category', category: 'Hidden' };
+for ( const original_url of [ 'https://search.brave.com/go/v1#token',
+    'https://www.google.com/goto?url=token', 'https://www.bing.com/ck/a?u=token' ] ) {
+    const host = new URL(original_url).hostname;
+    const categories = normalize(category('Relay host', [ `${host}/*` ]),
+        category('Destination', [ 'https://example.org/file.pdf#chapter' ]));
+    assert.equal(matchPersonalCategory(original_url, categories), undefined);
+    assert.equal(matchPersonalCategory(`https://${host}/ordinary-page`, categories).name, 'Relay host');
+    assert.equal(personalDisplayRecord({ url: original_url }, categories).personal_category, undefined);
+    assert.equal(personalDisplayRecord({ url: original_url, original_url,
+        final_url: 'https://example.org/file.pdf#chapter' }, categories).personal_category.name, 'Destination');
+}
+const relayLookalike = 'https://google.example/url?q=birds';
+const lookalikeRules = normalize(category('Hidden site', [ 'google.example/*' ], false));
+assert.equal(matchPersonalCategory(relayLookalike, lookalikeRules).enabled, false);
+assert.equal(personalDisplayRecord({ url: relayLookalike }, lookalikeRules).personal_category.enabled, false);
+assert.deepEqual(personalDisplayRecord({ ...observation, original_url: observation.url,
+    final_url: 'https://other.test/secret', reasons: [ localHide ] }, groups).personal_category,
+{ name: 'Hidden', enabled: false }, 'A destination Hide overrides the original Show');
 
 // Exercise the actual privileged save boundary, not just the editor's validation.
 const source = readFileSync(new URL('../../src/js/queree/messaging.js', import.meta.url), 'utf8');

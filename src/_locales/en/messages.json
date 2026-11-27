@@ -4,7 +4,7 @@
     "description": "extension name."
   },
   "extShortDesc": {
-    "message": "Modified uBlock Origin with Quer.ee filtering for Google and Bing results. Not affiliated with the uBlock Origin project.",
+    "message": "Modified uBlock Origin with Quer.ee filtering for Google, Bing, Ecosia and Brave results. Not affiliated with the uBlock Origin project.",
     "description": "this will be in the Chrome web store: must be 132 characters or less"
   },
   "dashboardName": {

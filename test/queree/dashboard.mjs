@@ -8,6 +8,7 @@ import vm from 'node:vm';
 const html = readFileSync(new URL('../../src/queree.html', import.meta.url), 'utf8');
 const script = readFileSync(new URL('../../src/js/queree.js', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../../src/css/queree.css', import.meta.url), 'utf8');
+const background = readFileSync(new URL('../../src/js/background.js', import.meta.url), 'utf8');
 const categoryKeys = [
     'quereeIncludePublicInterestOrganizations', 'quereeIncludeGovernmentEducation',
     'quereeIncludeProfessionalPublications',
@@ -135,6 +136,7 @@ async function dashboard(saved = {}, options = {}) {
     const details = {
         quereeEnabled: true, quereeCleanHistory: false,
         quereeSimultaneousInspections: 6, quereeRequireSingleDomain: false,
+        quereeLenientSingleDomain: false,
         quereeExcludeAdvertisingSignals: true, quereeExcludeCrossSiteTracking: true,
         quereeExcludeShoppingSignals: true,
         quereePersonalCategories: structuredClone(defaultPersonalCategories),
@@ -241,16 +243,27 @@ test('native settings load existing choices without writes and default single-do
     assert.equal(messages.filter(message => 'name' in message).length, 0);
 });
 
-test('single-domain saves only its queree-prefixed native key and restores a saved true', async () => {
+test('Single-domain and Lenient use independent native settings in the same conditional row', async () => {
     const { setting, change, messages, details } = await dashboard({ quereeRequireSingleDomain: true });
     assert.equal(setting('quereeRequireSingleDomain').checked, true);
+    assert.equal(setting('quereeLenientSingleDomain').checked, false);
+    assert.match(background, /quereeLenientSingleDomain: false/);
+    assert.match(html, /class="li queree-single-domain-options">\s*<label>[^\n]*quereeRequireSingleDomain[^\n]*\n\s*<label class="queree-lenient-option">[^\n]*quereeLenientSingleDomain[^\n]*aria-label="Lenient single-domain pages"/);
+    assert.match(css, /:not\(:has\(\[data-setting-name="quereeRequireSingleDomain"\]:checked\)\) > \.queree-lenient-option/);
+    await change('quereeLenientSingleDomain', true);
+    assert.deepEqual(messages.at(-1), {
+        channel: 'queree', what: 'setUserSetting', name: 'quereeLenientSingleDomain', value: true,
+    });
     for (const checked of [false, true]) {
         await change('quereeRequireSingleDomain', checked);
         assert.deepEqual(messages.at(-1), {
             channel: 'queree', what: 'setUserSetting', name: 'quereeRequireSingleDomain', value: checked,
         });
         for (const name of categoryKeys) assert.equal(setting(name).checked, details[name]);
+        assert.equal(setting('quereeLenientSingleDomain').checked, true);
     }
+    const reloaded = await dashboard(details);
+    assert.equal(reloaded.setting('quereeLenientSingleDomain').checked, true);
 });
 
 test('corporate indicator follows loaded state and checkbox changes; category save key is unchanged', async () => {
@@ -291,13 +304,13 @@ test('personal editor loads the shared starter without writes; edits, toggles an
     const ui = await dashboard();
     const writes = () => ui.messages.filter(message => message.what === 'setPersonalCategories');
     assert.equal(ui.category(0).get('.queree-category-name').textContent, 'Social platforms');
-    assert.equal(ui.category(0).get('input').checked, true);
+    assert.equal(ui.category(0).get('input').checked, false);
     assert.equal(ui.get('#quereePersonalControls').disabled, false);
     assert.equal(writes().length, 0);
     const checkbox = ui.category(0).get('input');
-    checkbox.checked = false;
+    checkbox.checked = true;
     await ui.fire(checkbox, 'change');
-    assert.equal(ui.details.quereePersonalCategories[0].enabled, false);
+    assert.equal(ui.details.quereePersonalCategories[0].enabled, true);
     assert.equal(ui.category(0).get('input').focused, true);
     assert.equal(ui.get('#quereePersonalStatus').textContent, '');
 
@@ -307,14 +320,14 @@ test('personal editor loads the shared starter without writes; edits, toggles an
     ui.get('#quereeCategoryEntries').value = ' Reddit.com/*\r\n\nhttps://Example.org/page#:~:text=part\nhttps://example.org/page\n';
     assert.equal(ui.self.hasUnsavedData(), true);
     await ui.fire('#quereePersonalEditor', 'submit');
-    const expected = [{ name: 'Forums', enabled: false, entries: ['reddit.com/*', 'https://example.org/page'] }];
+    const expected = [{ name: 'Forums', enabled: true, entries: ['reddit.com/*', 'https://example.org/page'] }];
     assert.deepEqual(ui.details.quereePersonalCategories, expected);
     assert.equal(ui.get('#quereePersonalEditor').hidden, true);
     assert.equal(ui.get('#quereePersonalStatus').textContent, 'Personal categories saved.');
     assert.equal(ui.self.hasUnsavedData(), false);
     const reopened = await dashboard({ quereePersonalCategories: ui.details.quereePersonalCategories });
     assert.equal(reopened.category(0).get('.queree-category-name').textContent, 'Forums');
-    assert.equal(reopened.category(0).get('input').checked, false);
+    assert.equal(reopened.category(0).get('input').checked, true);
 
     await ui.fire('#quereeAddCategory');
     ui.get('#quereeCategoryName').value = '<Local notes>';
@@ -352,10 +365,10 @@ test('cancel discards only the editor draft and leaves personal and builtin sett
     assert.equal(ui.messages.some(message => message.what === 'setPersonalCategories'), false);
     await ui.fire('#quereeCancelCategory');
     const checkbox = ui.category(0).get('input');
-    checkbox.checked = false;
+    checkbox.checked = true;
     await ui.fire(checkbox, 'change');
     assert.equal(ui.get('#quereePersonalStatus').textContent, '');
-    assert.deepEqual(ui.details.quereePersonalCategories, [{ ...defaultPersonalCategories[0], enabled: false }],
+    assert.deepEqual(ui.details.quereePersonalCategories, [{ ...defaultPersonalCategories[0], enabled: true }],
         'Toggling after Cancel saves only the checkbox, never the canceled draft');
 });
 
@@ -392,9 +405,9 @@ test('privileged validation errors restore toggles and preserve editable drafts 
     options.reply = (channel, message, reply) => message.what === 'setPersonalCategories'
         ? { error: 'Page already in Another category.' } : reply();
     const checkbox = ui.category(0).get('input');
-    checkbox.checked = false;
+    checkbox.checked = true;
     await ui.fire(checkbox, 'change');
-    assert.equal(checkbox.checked, true);
+    assert.equal(checkbox.checked, false);
     assert.equal(ui.get('#quereePersonalControls').disabled, false);
     assert.equal(ui.get('#quereePersonalStatus').textContent, 'Page already in Another category.');
     await ui.fire('#quereeAddCategory');
@@ -702,7 +715,7 @@ test('the invitation request link opens a preaddressed email', () => {
     assert.match(html, /href="mailto:support@quer\.ee\?subject=Quer\.ee%20invitation%20request">Request an invitation key<\/a>/);
 });
 
-test('contribution consent follows confirmed state and only removes permission after confirmation', async () => {
+test('contribution consent follows confirmed state without removing permissions from the pane', async () => {
     for (const enabled of [true, false]) {
         for (const failure of [undefined, false, new Error('Disconnected')]) {
             const options = { contribution: { hasKey: true, consent: !enabled } };
@@ -727,7 +740,29 @@ test('contribution consent follows confirmed state and only removes permission a
         assert.equal(ui.get('#quereeContribute').disabled, false);
     }
     assert.equal(ui.permissionRequests.length, 1);
-    assert.equal(ui.permissionRemovals.length, 1);
+    assert.equal(ui.permissionRemovals.length, 0);
+});
+
+test('a delayed opt-out reply cannot revoke permissions after another pane opts in', async () => {
+    const options = { contribution: { hasKey: true, consent: true } };
+    const ui = await dashboard({}, options);
+    let deliverOptOut;
+    options.reply = (channel, message, reply) => {
+        const state = reply();
+        if (message.what !== 'setContributionConsent') return state;
+        return new Promise(resolve => { deliverOptOut = () => resolve(state); });
+    };
+    const checkbox = ui.get('#quereeContribute');
+    checkbox.checked = false;
+    const optOut = ui.fire('#quereeContribute', 'change');
+    assert.equal(ui.contribution.consent, false);
+    ui.contribution.consent = true;
+    await ui.storageChanged({ quereeContributionState: {} });
+    assert.equal(checkbox.checked, true);
+    deliverOptOut();
+    await optOut;
+    assert.equal(checkbox.checked, true);
+    assert.equal(ui.permissionRemovals.length, 0);
 });
 
 test('denied or failed Firefox permissions do not save contribution consent', async () => {

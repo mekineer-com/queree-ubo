@@ -10,13 +10,13 @@
 
 */
 
-/* globals browser */
+/* globals browser, content */
 
 ((async ( ) => {
-    if ( typeof vAPI !== 'object' ) { return; }
+    if ( typeof vAPI !== 'object' || browser.extension.inIncognitoContext ) { return; }
     function isSearchPage() {
         return location.protocol === 'https:' &&
-            /^(?:www\.google\.com(?:\.pe)?\/(?:search$|sorry\/)|www\.bing\.com\/(?:search$|news\/search$|turing\/))/.test(`${location.hostname}${location.pathname}`);
+            /^(?:www\.google\.com(?:\.pe)?\/search|www\.bing\.com\/(?:news\/)?search|(?:www\.ecosia\.org|search\.brave\.com)\/search)$/.test(`${location.hostname}${location.pathname}`);
     }
     // Native startup reinjection does not apply the manifest's URL matches.
     if ( isSearchPage() === false ) { return; }
@@ -26,6 +26,7 @@
     let enabled = false;
     let settingEnabled = false;
     let requireSingleDomain = false;
+    let lenientSingleDomain = false;
     let excludeAdvertisingSignals = true;
     let excludeCrossSiteTracking = true;
     let excludeShoppingSignals = true;
@@ -35,10 +36,12 @@
     let sourceControls;
     let settingsRevision = -1;
     let simultaneousInspections = 6;
-    let paginationTarget = 10;
+    let paginationTarget = 8;
     let paginationAuto = true;
     let paginationComplete = false;
+    let paginationRetry = false; // false: no retry, true: retry loading, 'challenge': user verification
     let paginationLoading = false;
+    let pageInHistory = false;
     let paginationNext;
     let paginationCancel;
     let paginationButton;
@@ -48,6 +51,7 @@
     let settingsGeneration = 0;
     let running = false;
     let rescan = false;
+    let restoring;
     let excludedVisible = false;
     let hidingUnavailable = false;
     let stylesheetOperation = Promise.resolve();
@@ -91,6 +95,58 @@
     }
 
     function searchEngineAdapter(hostname, pathname) {
+        if ( hostname === 'search.brave.com' && pathname === '/search' ) {
+            const container = '.snippet[data-type="web"]';
+            const title = '.search-snippet-title';
+            return {
+                name: 'Brave',
+                headingSelector: `#mixed-main > ${container} ${title}`,
+                panelRoot: '#mixed-main',
+                containerSelector: container,
+                resultRoot: '#mixed-main',
+                nextSelector: '#pagination-snippet a[href]',
+                correctedQuery() {
+                    const a = document.querySelector('#altered-query a[href$="source=alteredQuery"]');
+                    return a ? new URL(a.getAttribute('href'), location.href).searchParams.get('q') : undefined;
+                },
+                paginationFooter: ':scope > #pagination-snippet',
+                offsetParameter: 'offset',
+                searchParameters: [ 'q', 'tf', 'goggles_id', 'country', 'search_lang', 'safesearch', 'show_local' ],
+                descriptionSelector: '.generic-snippet .content',
+                isRedirectURL: () => false,
+                resultAnchor: heading => heading.closest('a[href]'),
+                titlePath: link => `a${link} ${title}`,
+                exclusionSelectors: paths => paths.map(path => `#mixed-main > ${container}:has(${path})`),
+                // Opaque /go/v1 relays resolve in the inspection tab (controller.js).
+                resultURL: url => url,
+                sourceReasons: () => [],
+                noResults: text => /no results found/i.test(text),
+            };
+        }
+        if ( hostname === 'www.ecosia.org' && pathname === '/search' ) {
+            const container = '[data-test-id="mainline-result-web"]';
+            const title = '[data-test-id="result-title"]';
+            return {
+                name: 'Ecosia',
+                headingSelector: `${container} ${title}`,
+                panelRoot: '[data-test-id="mainline-content"]',
+                containerSelector: container,
+                resultRoot: `[data-test-id="mainline-content"] > div:has(> ${container})`,
+                nextSelector: 'a[data-test-id="next-button"]',
+                staticPagination: true,
+                revealClass: 'mainline__result-wrapper--visible',
+                offsetParameter: 'p',
+                searchParameters: [ 'q', 'freshness' ],
+                descriptionSelector: '[data-test-id="result-description"]',
+                isRedirectURL: () => false,
+                resultAnchor: heading => heading.closest('a[data-test-id="result-link"][href]'),
+                titlePath: link => `a[data-test-id="result-link"]${link} ${title}`,
+                exclusionSelectors: paths => paths.map(path => `${container}:has(${path})`),
+                resultURL: url => url,
+                sourceReasons: () => [],
+                noResults: text => /no results (?:found )?for/i.test(text),
+            };
+        }
         if ( hostname === 'www.bing.com' ) {
             const news = pathname === '/news/search';
             return {
@@ -99,28 +155,38 @@
                 panelRoot: news ? '#contentid, #coreid' : '#b_content',
                 containerSelector: news ? ':is(.news-card, .newscard)' : '#b_results > li.b_algo',
                 resultRoot: news ? '#algocore, #coreresults' : '#b_results',
+                requiresResultRoot: news === false,
                 hasNativePagination() {
-                    if ( news === false || document.querySelector('#infinite-scroll-config') === null ) { return false; }
+                    if ( news === false ) {
+                        return paginationNext === undefined && document.querySelector(this.framePaginationPlaceholder) !== null;
+                    }
+                    if ( document.querySelector('#infinite-scroll-config') === null ) { return false; }
                     const page = window.wrappedJSObject;
                     return typeof page?.ResponsiveNewsInfiniteScroll?.StartAjax === 'function' ||
                         typeof page?.MobileNewsVerticalInfiniteScrollVNext?.Init === 'function';
                 },
                 getNativeLoadMore() {
-                    if ( this.hasNativePagination() === false ) { return; }
+                    if ( news === false || this.hasNativePagination() === false ) { return; }
                     const loader = window.wrappedJSObject?.ResponsiveNewsInfiniteScroll;
                     if ( typeof loader?.StartAjax === 'function' ) {
                         return () => loader.StartAjax(true);
                     }
                 },
                 nextSelector: 'a.sb_pagN, a.sb_halfnext, a.sb_fullnpl, a[rel="next"]',
+                framePaginationPlaceholder: news ? undefined : '#progContPlaceHolder.b_fpage',
                 offsetParameter: 'first',
                 searchParameters: [ 'q', 'filters', 'qft', 'scope', 'cc', 'setlang', 'mkt', 'adlt' ],
                 descriptionSelector: news ? '.snippet' : '.b_caption p',
-                stableLinkParameters: [ 'u' ],
+                stableLinkParameter: 'u',
                 isRedirectURL: url =>
                     url.hostname === 'www.bing.com' && url.pathname === '/ck/a',
-                resultAnchor: heading => news ? heading : heading.querySelector('a[href]'),
-                titlePath: linkSelector => news ? `a.title${linkSelector}` : `h2 ${linkSelector}`,
+                resultAnchor(heading) {
+                    if ( news ) { return heading; }
+                    const parent = heading.parentElement;
+                    return parent?.matches('.b_algoheader > a[href]') ? parent : heading.querySelector('a[href]');
+                },
+                titlePath: linkSelector => news ? `a.title${linkSelector}` :
+                    `h2 ${linkSelector}, .b_algoheader > a${linkSelector} > h2`,
                 exclusionSelectors(titlePaths) {
                     return titlePaths.map(path =>
                         `${this.containerSelector}:has(${path})`
@@ -166,10 +232,13 @@
             };
         }
         if ( /(^|\.)google\./.test(hostname) ) {
+            const isRedirectURL = url =>
+                /^(?:www\.)?google\.com(?:\.pe)?\.?$/.test(url.hostname) &&
+                /^\/(?:goto|url)$/.test(url.pathname);
             return {
                 name: 'Google',
                 headingSelector: 'h3, [role="heading"]',
-                panelRoot: '#search',
+                panelRoot: '#search, #rso',
                 containerSelector: '.MjjYud',
                 resultRoot: '#rso',
                 nextSelector: 'a#pnnext, #nn',
@@ -177,15 +246,9 @@
                 searchParameters: [ 'q', 'tbs', 'tbm', 'udm', 'safe', 'filter', 'nfpr', 'lr', 'cr', 'gl', 'hl',
                     'as_q', 'as_epq', 'as_oq', 'as_eq', 'as_sitesearch', 'as_occt', 'as_filetype', 'as_rights' ],
                 descriptionSelector: '[data-sncf], .VwiC3b, .UqSP2b',
-                stableLinkParameters: [ 'q', 'url' ],
-                isRedirectURL: url =>
-                    /(^|\.)google\./.test(url.hostname) &&
-                    /^\/(?:goto|url)$/.test(url.pathname),
-                resultAnchor(heading) {
-                    const anchor = heading.closest('a[href]');
-                    if ( anchor?.closest(this.containerSelector) === null ) { return; }
-                    return anchor || undefined;
-                },
+                stableLinkParameter: 'q',
+                isRedirectURL,
+                resultAnchor: heading => heading.closest('a[href]'),
                 titlePath: linkSelector => `${linkSelector} :is(h3, [role="heading"])`,
                 exclusionSelectors(titlePaths) {
                     const container = `:is(${this.containerSelector}, .queree-result)`;
@@ -194,11 +257,7 @@
                     );
                 },
                 resultURL(url) {
-                    if ( /(^|\.)google\./.test(url.hostname) === false ) { return url; }
-                    if ( /^\/(?:goto|url)$/.test(url.pathname) === false ) {
-                        if ( url.hostname !== hostname ) { return url; }
-                        return;
-                    }
+                    if ( isRedirectURL(url) === false ) { return url.hostname !== hostname ? url : undefined; }
                     const target = url.searchParams.get('q') ||
                         url.searchParams.get('url');
                     if ( target === null ) { return; }
@@ -222,7 +281,12 @@
     let sourceSearchIdentity = searchIdentity(location.href, true);
 
     function resultAnchor(heading) {
-        return adapter.resultAnchor(heading) || undefined;
+        const anchor = adapter.resultAnchor(heading);
+        if ( !anchor ) { return; }
+        const container = heading.closest(adapter.containerSelector);
+        if ( container !== null && anchor.closest(adapter.containerSelector) === container ) {
+            return anchor;
+        }
     }
 
     function resultContent(heading, container) {
@@ -241,33 +305,41 @@
     function hrefAttributeSelectors(anchor) {
         const selectors = new Set();
         const hrefs = new Set([ anchor.getAttribute('href'), anchor.href ]);
-        let isRedirect = false;
+        const name = adapter.stableLinkParameter;
+        let redirect;
         try {
-            isRedirect = adapter.isRedirectURL(new URL(anchor.href));
+            const url = new URL(anchor.href);
+            if ( adapter.isRedirectURL(url) ) { redirect = url; }
         } catch {
         }
         for ( const href of hrefs ) {
             if ( typeof href !== 'string' || href === '' ) { continue; }
-            if ( isRedirect === false ) {
+            const queryStart = href.indexOf('?');
+            const endpoint = href.slice(0, queryStart);
+            // Only broaden unfragmented hrefs whose prefix identifies the redirect endpoint.
+            const match = name !== undefined && redirect !== undefined && queryStart !== -1 &&
+                !href.includes('#') && [ redirect.pathname, `//${redirect.host}${redirect.pathname}`,
+                    redirect.origin + redirect.pathname ].includes(endpoint)
+                ? href.slice(queryStart).match(new RegExp(`(?:^\\?|&)${name}=([^&]*)`))
+                : null;
+            if ( !match?.[1] ) {
                 selectors.add(`[href=${CSS.escape(href)}]`);
                 continue;
             }
-            for ( const name of adapter.stableLinkParameters ) {
-                const match = href.match(new RegExp(`[?&]${name}=([^&#]*)`));
-                if ( match === null || match[1] === '' ) { continue; }
-                for ( const separator of [ '?', '&' ] ) {
-                    selectors.add(
-                        `[href*=${CSS.escape(
-                            `${separator}${name}=${match[1]}&`
-                        )}]`
-                    );
-                    selectors.add(
-                        `[href$=${CSS.escape(
-                            `${separator}${name}=${match[1]}`
-                        )}]`
-                    );
-                }
+            if ( name === 'q' ) {
+                // Keep everything through q: a loose match could select a later, ignored q.
+                const prefix = href.slice(0, queryStart + match.index + match[0].length);
+                selectors.add(`[href=${CSS.escape(prefix)}]`);
+                selectors.add(`[href^=${CSS.escape(prefix + '&')}]:not([href*="#"])`);
+                continue;
             }
+            const start = endpoint + '?';
+            const scope = `[href^=${CSS.escape(start)}]:not([href*="#"])`;
+            const parameter = `${name}=${match[1]}`;
+            selectors.add(`[href=${CSS.escape(start + parameter)}]`);
+            selectors.add(`[href^=${CSS.escape(start + parameter + '&')}]:not([href*="#"])`);
+            selectors.add(`${scope}[href*=${CSS.escape('&' + parameter + '&')}]`);
+            selectors.add(`${scope}[href$=${CSS.escape('&' + parameter)}]`);
         }
         return Array.from(selectors);
     }
@@ -282,8 +354,6 @@
         return adapter.exclusionSelectors(titlePaths);
     }
 
-    // Next-link selectors follow Pagetual's maintained Google/Bing rules:
-    // github.com/hoothin/UserScripts/blob/master/Pagetual/pagetualRules.json
     function searchIdentity(rawURL, includeOffset = false) {
         const url = new URL(rawURL);
         // Google drops keyboard-added query padding from its next-page links.
@@ -298,13 +368,20 @@
     function nextResultURL(rawURL, baseURL) {
         let url;
         try { url = new URL(rawURL, baseURL); } catch { return null; }
+        const base = new URL(baseURL);
+        const q = url.searchParams.get('q');
+        if ( base.href === location.href && q && q !== base.searchParams.get('q') && q === adapter.correctedQuery?.() ) {
+            base.searchParams.set('q', q);
+        }
         const offset = Number(url.searchParams.get(adapter.offsetParameter));
-        if ( searchIdentity(url) !== searchIdentity(baseURL) ||
+        if ( searchIdentity(url) !== searchIdentity(base) ||
             Number.isSafeInteger(offset) === false ||
-            offset <= Number(new URL(baseURL).searchParams.get(adapter.offsetParameter)) ) { return null; }
+            offset <= Number(base.searchParams.get(adapter.offsetParameter)) ) { return null; }
         return url.href;
     }
 
+    // Next-link selectors follow Pagetual's maintained Google/Bing rules:
+    // github.com/hoothin/UserScripts/blob/master/Pagetual/pagetualRules.json
     function nextResultPage(root = document, baseURL = location.href) {
         for ( const node of root.querySelectorAll(adapter.nextSelector) ) {
             const anchor = node.closest('a[href]');
@@ -315,40 +392,55 @@
         return null;
     }
 
+    function isPartialBingPage(doc, next) {
+        return !next && adapter.framePaginationPlaceholder !== undefined &&
+            doc.querySelector(adapter.framePaginationPlaceholder) !== null;
+    }
+
     function restorePagination() {
         // Open-page DOM survives content-script replacement during an update.
         const source = searchIdentity(location.href, true);
         if ( source === paginationSource ) { return; }
         paginationSource = source;
         paginationNext = undefined;
-        paginationTarget = 10;
+        paginationTarget = 8;
         paginationAuto = true;
         paginationComplete = false;
+        paginationRetry = false;
         let saved;
         try { saved = JSON.parse(document.documentElement.getAttribute('data-queree-pagination')); } catch { }
         if ( saved?.source !== source || typeof saved.auto !== 'boolean' ||
-            Number.isSafeInteger(saved.target) === false || saved.target < 10 ) { return; }
+            Number.isSafeInteger(saved.target) === false || saved.target < 8 ) { return; }
         if ( saved.next !== undefined && saved.next !== null &&
             nextResultURL(saved.next, location.href) === null ) { return; }
         paginationNext = saved.next;
         paginationTarget = Math.min(saved.target,
-            Math.max(10, document.querySelectorAll(adapter.headingSelector).length + 10));
-        paginationAuto = saved.auto;
+            document.querySelectorAll(adapter.headingSelector).length + 10);
         paginationComplete = saved.complete === true;
+        paginationRetry = saved.retry === 'challenge' && typeof paginationNext === 'string'
+            ? 'challenge' : saved.retry === true || saved.retry === 'challenge';
+        paginationAuto = saved.auto && paginationRetry !== 'challenge';
+    }
+
+    function externallyHidden(heading) {
+        return heading.checkVisibility({ visibilityProperty: true, opacityProperty: true }) === false &&
+            getComputedStyle(heading).getPropertyValue('--queree-hidden') === '';
     }
 
     function resultCounts() {
         const retained = new Set();
         const pending = new Set();
+        let hasHidden = false;
         for ( const heading of document.querySelectorAll(adapter.headingSelector) ) {
             const anchor = resultAnchor(heading);
             if ( anchor === undefined ) { continue; }
             const url = resultURL(anchor);
             if ( url === undefined ) { continue; }
             const decision = recorded.get(url.href);
-            const boundary = resultContent(heading, anchor.closest(adapter.containerSelector));
-            if ( boundary.checkVisibility({ visibilityProperty: true }) === false &&
-                hiddenBySettings(decision) === false ) { continue; }
+            if ( externallyHidden(heading) ) {
+                hasHidden = true;
+                continue;
+            }
             if ( decision === undefined ||
                 (needsCharacteristicMeasurement(decision) && decision.cached === true) ) {
                 pending.add(url.href);
@@ -360,7 +452,7 @@
             if ( hiddenBySettings(decision) ) { continue; }
             retained.add(url.href);
         }
-        return { retained: retained.size, pending: pending.size };
+        return { retained: retained.size, pending: pending.size, hasHidden };
     }
 
     function loadNativeResultPage(loadMore) {
@@ -397,6 +489,28 @@
     }
 
     function loadNextResultPage(url, scrollNative = false) {
+        // Ecosia forbids frames and serves complete result cards in the HTML response.
+        if ( adapter.staticPagination ) {
+            return new Promise(resolve => {
+                const request = new content.XMLHttpRequest();
+                request.open('GET', url);
+                request.responseType = 'document';
+                request.timeout = 30000;
+                const cancel = navigating => {
+                    resolve(navigating ? null : undefined);
+                    request.abort();
+                };
+                paginationCancel = cancel;
+                request.onloadend = () => {
+                    if ( paginationCancel === cancel ) { paginationCancel = undefined; }
+                    const doc = request.response;
+                    resolve(request.getResponseHeader('cf-mitigated') === 'challenge' ? 'challenge' :
+                        request.status === 200 && doc?.querySelector(adapter.headingSelector) &&
+                        searchIdentity(doc.URL, true) === searchIdentity(url, true) ? doc : undefined);
+                };
+                request.send();
+            });
+        }
         return new Promise(resolve => {
             const known = scrollNative ? new Set(Array.from(document.querySelectorAll(adapter.headingSelector),
                 heading => resultURL(resultAnchor(heading))?.href)) : undefined;
@@ -417,23 +531,37 @@
             const check = () => {
                 let doc;
                 try { doc = frame.contentDocument; } catch { }
-                if ( doc?.URL !== 'about:blank' && doc?.readyState !== 'loading' ) {
-                    if ( doc?.querySelector('form[action*="/sorry/"], #captcha-form') ||
-                        /\/(?:sorry|turing\/)/.test(doc?.URL || '') ) { finish(undefined); return; }
-                    if ( doc?.querySelector(adapter.headingSelector) ) {
+                // An unreadable frame or a browser error page is not challenge evidence.
+                if ( doc && /^https?:/.test(doc.URL) && doc.readyState !== 'loading' ) {
+                    const { origin, pathname } = new URL(doc.URL);
+                    if ( doc.querySelector('form[action*="/sorry/"], #captcha-form') ||
+                        (adapter.name === 'Google' && /^\/sorry(?:\/|$)/.test(pathname)) ||
+                        (adapter.name === 'Bing' && pathname.startsWith('/turing/')) ||
+                        (adapter.name === 'Brave' && origin === new URL(url).origin &&
+                            /^\/captcha(?:\/slider)?\/?$/.test(pathname)) ) {
+                        finish('challenge');
+                        return;
+                    }
+                    if ( doc.querySelector(adapter.headingSelector) ) {
                         if ( searchIdentity(doc.URL, true) !== searchIdentity(url, true) ) {
                             finish(undefined); return;
                         }
-                        const fresh = known === undefined || Array.from(doc.querySelectorAll(adapter.headingSelector))
+                        const fresh = Array.from(doc.querySelectorAll(adapter.headingSelector))
                             .some(heading => {
                                 const link = resultURL(resultAnchor(heading));
-                                return link !== undefined && known.has(link.href) === false;
+                                return link !== undefined && (known === undefined || known.has(link.href) === false);
                             });
-                        // Native load completion, not a quiet-network requirement.
-                        if ( fresh && (doc.readyState === 'complete' || Date.now() >= deadline) ) { finish(doc); return; }
+                        const bingNext = adapter.framePaginationPlaceholder && nextResultPage(doc, doc.URL);
+                        const awaitingNext = isPartialBingPage(doc, bingNext);
+                        // Bing's lazy batch can outlive document load.
+                        if ( (fresh || (scrollNative && bingNext)) && !awaitingNext &&
+                            (doc.readyState === 'complete' || Date.now() >= deadline) ) {
+                            finish(doc);
+                            return;
+                        }
                         // Mobile Bing exposes no load-more method. Scroll its hidden
                         // page instead, leaving the visible page and old cards intact.
-                        if ( scrollNative && doc.readyState === 'complete' ) {
+                        if ( (scrollNative || awaitingNext) && doc.readyState === 'complete' && Date.now() < deadline ) {
                             frame.contentWindow.scrollTo(0, doc.documentElement.scrollHeight);
                         }
                     }
@@ -447,9 +575,11 @@
         });
     }
 
-    function appendResultPage(doc) {
-        const root = document.querySelector(adapter.resultRoot) || document.querySelector(adapter.panelRoot);
-        if ( root === null ) { return 0; }
+    function appendResultPage(doc, bingFirstBatch = false) {
+        const root = document.querySelector(adapter.resultRoot) ??
+            (adapter.requiresResultRoot ? null : document.querySelector(adapter.panelRoot));
+        // No insertion root is retryable; zero new cards is a valid page.
+        if ( root === null ) { return; }
         const urls = new Set();
         for ( const heading of document.querySelectorAll(adapter.headingSelector) ) {
             const anchor = resultAnchor(heading);
@@ -465,7 +595,6 @@
             if ( url === undefined ) { continue; }
             if ( urls.has(url.href) ) { continue; }
             const original = heading.closest(adapter.containerSelector);
-            if ( original === null ) { continue; }
             urls.add(url.href);
             // Keep native favicon, address, typography and spacing under the source page's CSS.
             // Import into this page's realm so Firefox recognizes links in native context menus.
@@ -479,6 +608,9 @@
                 row = document.importNode(original, true);
             }
             row.classList.add('queree-appended-result');
+            if ( bingFirstBatch ) { row.dataset.quereeBingFirst = url.href; }
+            // Inert HTML hasn't run the engine's own card reveal.
+            if ( adapter.revealClass ) { row.classList.add(adapter.revealClass); }
             for ( const widget of row.querySelectorAll(
                 'script, style, link, base, meta, template, animate, set, audio, video, iframe, object, embed, form, button, input, select, textarea, [role="button"]'
             ) ) { widget.remove(); }
@@ -499,7 +631,7 @@
                     }
                 }
             }
-            root.insertBefore(row, root.querySelector(':scope > .b_pag'));
+            root.insertBefore(row, root.querySelector(adapter.paginationFooter || ':scope > .b_pag'));
             added += 1;
         }
         if ( added !== 0 ) {
@@ -508,7 +640,13 @@
             const styles = new Set(Array.from(document.querySelectorAll('style'), node => node.textContent));
             for ( const original of doc.querySelectorAll('style') ) {
                 // Use the browser's parsed rules; raw text can close the scope early.
-                const rules = Array.from(original.sheet?.cssRules || [], rule => rule.cssText).join('\n');
+                let sheetRules;
+                try { sheetRules = original.sheet?.cssRules; }
+                catch (error) {
+                    if ( error.name === 'SecurityError' ) { continue; }
+                    throw error;
+                }
+                const rules = Array.from(sheetRules || [], rule => rule.cssText).join('\n');
                 if ( rules === '' ) { continue; }
                 // Native nesting works on our Firefox 140 minimum; @scope does not.
                 const css = `:where(.queree-appended-result) {\n${rules}\n}`;
@@ -527,25 +665,40 @@
         if ( panel === undefined ) { return; }
         restorePagination();
         const saved = JSON.stringify({ source:paginationSource, next:paginationNext,
-            target:paginationTarget, auto:paginationAuto, complete:paginationComplete });
+            target:paginationTarget, auto:paginationAuto, complete:paginationComplete,
+            retry:paginationRetry });
         if ( document.documentElement.getAttribute('data-queree-pagination') !== saved ) {
             document.documentElement.setAttribute('data-queree-pagination', saved);
         }
         const next = paginationNext === undefined ? nextResultPage() : paginationNext;
         const nativePaging = next === null && adapter.hasNativePagination?.() === true;
-        if ( paginationButton === undefined && next === null && nativePaging === false ) { return; }
+        if ( paginationButton === undefined && paginationNext === undefined && next === null && nativePaging === false ) { return; }
         if ( paginationButton === undefined ) {
             paginationButton = document.createElement('button');
             paginationButton.type = 'button';
             paginationButton.className = 'queree-more-results';
-            panel.append(paginationButton);
-            paginationButton.addEventListener('click', event => {
+            panel.querySelector('.queree-actions').append(paginationButton);
+            paginationButton.addEventListener('click', async event => {
                 if ( event.isTrusted !== true ) { return; }
+                if ( paginationRetry === 'challenge' && paginationNext ) {
+                    const url = paginationNext;
+                    const opened = await vAPI.messaging.send('queree', { what: 'openVerificationPage',
+                        url, sourceURL: location.href, correctedQuery: adapter.correctedQuery?.() });
+                    if ( opened === false && paginationNext === url && paginationRetry === 'challenge' ) {
+                        paginationRetry = true;
+                        renderPagination();
+                    }
+                    return;
+                }
                 if ( paginationAuto && paginationComplete === false && (running || paginationLoading) ) {
                     paginationAuto = false;
+                    paginationRetry = false;
                     paginationCancel?.();
                 } else {
-                    paginationTarget = resultCounts().retained + 10;
+                    if ( paginationRetry === false ) {
+                        paginationTarget = resultCounts().retained + 10;
+                    }
+                    paginationRetry = false;
                     paginationAuto = true;
                     paginationComplete = false;
                     maybeLoadMore();
@@ -555,18 +708,28 @@
         }
         paginationButton.disabled = next === null && nativePaging === false && paginationLoading === false;
         const text = paginationButton.disabled ? 'No more results'
-            : paginationAuto && paginationComplete === false && (running || paginationLoading) ? 'Stop loading'
-                : paginationButton.dataset.problem || 'More results';
-        if ( paginationButton.textContent !== text ) { paginationButton.textContent = text; }
+            : paginationRetry === 'challenge' ? 'Verify to continue'
+                : paginationAuto && paginationComplete === false && (running || paginationLoading) ? 'Stop loading'
+                    : paginationRetry ? (paginationAuto ? 'Resume loading' : 'Next page unavailable. Retry') : 'More results';
+        if ( paginationButton.textContent !== text ) {
+            paginationButton.textContent = text;
+            paginationButton.dataset.needed = String(!paginationButton.disabled && paginationRetry === 'challenge');
+        }
     }
 
     async function maybeLoadMore() {
+        if ( pageInHistory ) { return; }
         restorePagination();
-        if ( enabled === false || paginationAuto === false || paginationComplete ||
-            recorded.size === 0 ) { renderPagination(); return; }
+        if ( enabled === false || paginationAuto === false || paginationComplete ) { renderPagination(); return; }
         const counts = resultCounts();
+        if ( recorded.size === 0 ) {
+            if ( !counts.hasHidden || counts.pending !== 0 ) { renderPagination(); return; }
+            // Nothing on this page needs inspection, but Stop and Retry still belong on it.
+            ensurePanel();
+        }
         if ( counts.retained >= paginationTarget ) {
             paginationComplete = true;
+            paginationRetry = false;
             paginationCancel?.();
             renderPagination();
             return;
@@ -576,8 +739,7 @@
         // Setup pauses are not page failures or an explicit Stop.
         if ( (mobileInspection.mobile && mobileInspection.tabsReady === false) ||
             Array.from(recorded.values()).some(decision => decision.reasons?.some(reason =>
-                reason.kind === 'private_window_unsupported' ||
-                (reason.kind === 'private_tab_needed' && mobileInspection.tabsReady !== true))) ) {
+                reason.kind === 'private_tab_needed' && mobileInspection.tabsReady !== true)) ) {
             renderPagination();
             return;
         }
@@ -585,7 +747,9 @@
         const nativePaging = next === null && adapter.hasNativePagination?.() === true;
         if ( next === null && nativePaging === false ) { renderPagination(); return; }
         const nativeMore = nativePaging ? adapter.getNativeLoadMore() : undefined;
+        const bingFirstBatch = nativePaging && adapter.framePaginationPlaceholder !== undefined;
         paginationLoading = true;
+        paginationRetry = false;
         const currentGeneration = generation;
         const currentSearch = paginationSource;
         renderPagination();
@@ -596,17 +760,20 @@
             if ( enabled === false || generation !== currentGeneration ||
                 searchIdentity(location.href, true) !== currentSearch ) { return; }
             // Leaving the page is not a failed fetch or an explicit Stop.
-            if ( doc === null ) { return; }
-            if ( doc === undefined ) {
+            if ( doc === null ) {
+                // If navigation stays here (e.g. a download), resume the same target.
+                paginationRetry = paginationAuto && !paginationComplete;
+                return;
+            }
+            if ( doc === undefined || doc === 'challenge' || (doc !== document && appendResultPage(doc, bingFirstBatch) === undefined) ) {
                 if ( paginationAuto && paginationComplete === false ) {
-                    paginationButton.dataset.problem = 'Next page unavailable. Retry';
+                    if ( !bingFirstBatch ) { paginationNext = next; }
+                    paginationRetry = doc === 'challenge' && next !== null ? 'challenge' : true;
                 }
                 if ( paginationComplete === false ) { paginationAuto = false; }
                 return;
             }
-            delete paginationButton.dataset.problem;
             paginationNext = nextResultPage(doc, doc.URL);
-            if ( doc !== document ) { appendResultPage(doc); }
             scheduleScan();
         } finally {
             paginationLoading = false;
@@ -617,6 +784,7 @@
     function exclusionCSS(selectors) {
         return `
             :is(${selectors.join(',\n')}) {
+                --queree-hidden: 1 !important;
                 display: none !important;
             }
         `;
@@ -706,18 +874,15 @@
         for ( let offset = 0; offset < entries.length; ) {
             let count = Math.min(maxExcludedSelectors, entries.length - offset);
             let chunk, hiddenCSS, markerCSS;
-            while ( count > 0 ) {
+            for (;;) {
                 chunk = new Map(entries.slice(offset, offset + count));
                 hiddenCSS = exclusionCSS(Array.from(chunk.keys()));
-                if ( hiddenCSS.length <= maxExclusionCSSLength ) {
+                // The batch target must not discard a lossless singleton rule.
+                if ( count === 1 || hiddenCSS.length <= maxExclusionCSSLength ) {
                     markerCSS = exclusionMarkerCSS(chunk);
-                    if ( markerCSS.length <= maxExclusionCSSLength ) { break; }
+                    if ( count === 1 || markerCSS.length <= maxExclusionCSSLength ) { break; }
                 }
                 count = Math.floor(count / 2);
-            }
-            if ( count === 0 ) {
-                hidingUnavailable = true;
-                return false;
             }
             sheets.set(hiddenCSS, markerCSS);
             offset += count;
@@ -761,7 +926,7 @@
         document.getElementById('queree-results-style')?.remove();
         panel = document.createElement('aside');
         panel.id = 'queree-results-control';
-        panel.innerHTML = '<strong>Quer.ee</strong> <span role="status"></span> <button type="button">Show excluded</button>';
+        panel.innerHTML = '<strong>Quer.ee</strong> <span role="status"></span> <div class="queree-actions"><button type="button">Show excluded</button></div>';
         bindDebugGesture(panel.querySelector('strong'));
         renderInspectionDebugMode();
         status = panel.querySelector('span');
@@ -794,13 +959,22 @@
             #queree-results-control {
                 background: rgb(244 240 229 / 85%); border: 1px solid #8e7e54; color: #282417;
                 align-items: center; display: flex; flex-wrap: wrap; font: 13px/1.4 sans-serif;
-                gap: 8px; margin: 8px 0 calc(8px + 0.7em); padding: 7px 16px;
+                gap: 8px; margin: 8px 0 calc(8px + 0.7em); padding: 7px min(3vw, 16px);
                 box-sizing: border-box; max-width: 680px; position: sticky;
                 width: 100%; z-index: 1;
             }
-            #queree-results-control button { flex: none; margin-left: auto; }
+            #queree-results-control .queree-actions { display: flex; gap: inherit; margin-inline-start: auto; }
+            #queree-results-control button:not(.queree-mobile-q) { padding-inline: 4px; }
+            #mixed-main > #queree-results-control button:not(.queree-mobile-q) {
+                border: revert; background: revert; color: revert; padding-block: revert;
+            }
+            @media (hover: none) {
+                #queree-results-control .queree-actions button:enabled:hover {
+                    background-color: ButtonFace !important;
+                    outline: 2px solid #754900; outline-offset: 1px;
+                }
+            }
             #queree-results-control strong { cursor: pointer; user-select: none; touch-action: manipulation; }
-            #queree-results-control .queree-more-results { margin-left: 0; }
             #queree-results-control .queree-mobile-q {
                 margin-left: 0; color: #17251b; background: #9ed6ad;
                 border: 2px solid #275b36; border-radius: 50%; font-weight: bold;
@@ -808,23 +982,36 @@
             }
             #queree-results-control .queree-mobile-q[data-needed="true"] {
                 background: #ffc04d; border-color: #754900;
-                animation: queree-private-needed 1.6s ease-in-out infinite;
+            }
+            #queree-results-control .queree-more-results[data-needed="true"] {
+                --queree-pulse-period: 0.9s;
+                box-shadow: 0 0 0 2px #945700;
             }
             #queree-results-control .queree-mobile-help { flex-basis: 100%; }
             #queree-results-control .queree-reduced-motion { display: none; }
-            @keyframes queree-private-needed { 50% { opacity: 0.35; } }
+            @keyframes queree-action-needed {
+                from { box-shadow: 0 0 0 0 rgb(148 87 0 / 75%); }
+                80%, to { box-shadow: 0 0 0 8px rgb(148 87 0 / 0%); }
+            }
+            @media (prefers-reduced-motion: no-preference) {
+                #queree-results-control button[data-needed="true"] {
+                    animation: queree-action-needed var(--queree-pulse-period, 1.85s) ease-out infinite;
+                }
+            }
             @media (prefers-reduced-motion: reduce) {
-                #queree-results-control .queree-mobile-q[data-needed="true"] { animation: none; }
                 #queree-results-control .queree-mobile-q[data-needed="true"] .queree-reduced-motion { display: inline; }
             }
             .queree-unresolved, .queree-characteristic {
                 display: block; color: #704000; background: #fff3d6; font: 12px/1.3 sans-serif;
             }
+            :is(${adapter.headingSelector}):has(> .queree-unresolved, > .queree-characteristic) {
+                -webkit-line-clamp: none;
+            }
             .queree-unresolved[role="button"] { cursor: pointer; text-decoration: underline; }
         `;
         document.documentElement.append(style);
         (document.querySelector(adapter.panelRoot) || document.body).prepend(panel);
-        panel.style.top = `${panel.offsetHeight * 1.8}px`;
+        panel.style.top = adapter.name === 'Brave' ? '0px' : `${panel.offsetHeight * 1.8}px`;
         renderMobileInspection();
     }
 
@@ -834,8 +1021,8 @@
             : (mobileInspection.background === 'paused' ? 'Background pages are not running. ' : '') +
                 'Tap Q to copy the settings address. ') +
             'Paste it into the address bar and set dom.suspend_inactive.enabled to false. ' +
-            'Then return to your search. This affects all background tabs. ' +
-            'Q checks again when you return to this search. ' + backgroundSettingsURL;
+            'Then return to your search and tap Q again. This affects all background tabs. ' +
+            backgroundSettingsURL;
         mobileHelp.hidden = false;
     }
 
@@ -856,24 +1043,25 @@
                 prepareMobileInspection();
             });
         }
-        mobileQ.dataset.needed = String(mobileInspection.ready !== true);
-        const label = mobileInspection.ready ? 'Background check passed'
-            : mobileInspection.tabsReady ? 'Check background inspections' : 'Start private inspection tabs';
+        const needsRefill = mobileInspection.needsRefill === true;
+        mobileQ.dataset.needed = String(needsRefill || mobileInspection.ready !== true);
+        const label = needsRefill ? 'Restore missing inspection tabs' :
+            mobileInspection.ready ? 'Background check passed' :
+                mobileInspection.tabsReady ? 'Check background inspections' : 'Start private inspection tabs';
         mobileQ.title = label;
         mobileQ.setAttribute('aria-label', label);
         if ( mobileInspection.ready ) { mobileHelp.hidden = true; }
         if ( mobileInspection.background === 'paused' ) { showBackgroundSetup(); }
     }
 
-    async function prepareMobileInspection(copySettings = true) {
+    async function prepareMobileInspection() {
         if ( mobileQ === undefined || mobileQ.disabled ) { return; }
         const button = mobileQ;
         const help = mobileHelp;
-        const copied = copySettings
-            ? navigator.clipboard.writeText(backgroundSettingsURL).then(() => true, () => false)
-            : Promise.resolve(backgroundSettingsCopied);
+        const copied = navigator.clipboard.writeText(backgroundSettingsURL).then(() => true, () => false);
         button.disabled = true;
-        help.textContent = 'Preparing background inspections...';
+        help.textContent = mobileInspection.needsRefill
+            ? 'Restoring inspection tabs...' : 'Preparing background inspections...';
         help.hidden = false;
         try {
             const reply = await vAPI.messaging.send('queree', { what: 'prepareMobileInspections' });
@@ -882,15 +1070,20 @@
             const didCopy = await copied;
             if ( button !== mobileQ ) { return; }
             backgroundSettingsCopied = didCopy;
-            if ( mobileInspection.ready ) { help.hidden = true; }
-            else if ( mobileInspection.background === 'paused' ) {
+            help.hidden = false;
+            if ( reply?.problem === 'source_unavailable' ) {
+                help.textContent = 'Return to your search and tap Q again.';
+            } else if ( reply?.problem === 'private_permission_needed' ) {
+                help.textContent = 'Open Extensions, choose uBlock Origin + Quer.ee, and allow it to run in private browsing. Then return here and tap Q again.';
+            } else if ( mobileInspection.ready ) {
+                help.hidden = true;
+            } else if ( mobileInspection.background === 'paused' ) {
                 showBackgroundSetup();
             } else if ( mobileInspection.tabsReady ) {
                 help.textContent = 'Could not check background execution. Tap Q to retry.';
             } else {
-                help.textContent = reply?.problem === 'private_permission_needed'
-                    ? 'In Fennec Extensions, allow uBlock Origin + Quer.ee to run in private browsing. Then tap Q again.'
-                    : 'Open a private tab and enter about:blank. Quer.ee will prepare its inspection tabs; then return to your search.';
+                help.textContent = 'Open a private tab and enter about:blank. Quer.ee will prepare its inspection tabs. ' +
+                    'Return to your search and tap Q if it is still amber.';
             }
         } catch {
             help.textContent = 'Could not complete setup. Tap Q to try again.';
@@ -923,9 +1116,6 @@
             processed = new WeakMap();
             scheduleScan();
         }
-        if ( tabsBecameReady && enabled && document.hidden === false && next.background === 'unchecked' ) {
-            retryMobileInspection();
-        }
     }
 
     function updateStatus() {
@@ -939,9 +1129,8 @@
         const text = hidingUnavailable || presentationFailed
             ? `Result hiding unavailable, ${unresolved} unresolved`
             : `${excluded.length} excluded, ${unresolved} unresolved`;
-        const summary = activeBatches.size !== 0
-            ? `${text} (still checking)` : text;
-        if ( status.textContent !== summary ) { status.textContent = summary; }
+        status.ariaBusy = activeBatches.size !== 0 ? 'true' : 'false';
+        if ( status.textContent !== text ) { status.textContent = text; }
     }
 
     function renderProgress() {
@@ -1007,7 +1196,10 @@
     function resultURL(anchor) {
         let url;
         try {
-            url = new URL(anchor.href);
+            const href = anchor.href;
+            const previous = processed.get(anchor);
+            if ( previous && previous.sourceHref === href ) { return previous.url; }
+            url = new URL(href);
         } catch {
             return;
         }
@@ -1024,16 +1216,43 @@
 
     function collect() {
         const out = [];
+        const seen = new Set();
+        // If the reader scrolls later, keep Bing's native cards in the positions of our copies.
+        const firstBatch = adapter.framePaginationPlaceholder &&
+            document.querySelectorAll('#b_results > li.queree-appended-result[data-queree-bing-first]');
+        if ( firstBatch?.length ) {
+            const copies = new Map(Array.from(firstBatch, row => [ row.dataset.quereeBingFirst, row ]));
+            for ( const heading of document.querySelectorAll('#b_results > li.b_algo:not(.queree-appended-result) h2') ) {
+                const url = resultURL(resultAnchor(heading))?.href;
+                if ( copies.has(url) ) {
+                    copies.get(url).replaceWith(heading.closest(adapter.containerSelector));
+                    copies.delete(url);
+                }
+            }
+        }
         for ( const heading of document.querySelectorAll(adapter.headingSelector) ) {
             const anchor = resultAnchor(heading);
-            if ( anchor === undefined ) { continue; }
-            if ( processed.get(anchor) === anchor.href ) { continue; }
+            if ( anchor === undefined || seen.has(anchor) ) { continue; }
+            seen.add(anchor);
+            let sourceHref = anchor.href;
+            const previous = processed.get(anchor);
+            if ( previous?.sourceHref === sourceHref ) {
+                const decision = recorded.get(previous.url.href);
+                if ( (decision?.verdict === 'unresolved' || needsCharacteristicMeasurement(decision, true)) &&
+                    heading.querySelector('.queree-unresolved') === null ) {
+                    // Repair presentation from the stored decision without queuing the result.
+                    apply({ anchor, sourceHref, heading, sourceReasons: adapter.sourceReasons(previous.url) }, decision);
+                }
+                continue;
+            }
+            if ( externallyHidden(heading) ) { continue; }
             const url = resultURL(anchor);
             if ( url === undefined ) { continue; }
-            if ( adapter.isRedirectURL(new URL(anchor.href)) && url.href !== anchor.href ) {
+            if ( url.href !== sourceHref && adapter.isRedirectURL(new URL(sourceHref)) ) {
                 anchor.setAttribute('href', url.href);
+                sourceHref = anchor.href;
             }
-            processed.set(anchor, anchor.href);
+            processed.set(anchor, { sourceHref, url });
             const wrapper = anchor.closest(adapter.containerSelector);
             const container = resultContent(heading, wrapper);
             if ( container !== wrapper ) { container.classList.add('queree-result'); }
@@ -1041,10 +1260,10 @@
                 id: `${Date.now()}-${out.length}`,
                 url: url.href,
                 anchor,
-                sourceHref: anchor.href,
+                sourceHref,
                 heading,
                 result_title: Array.from(resultTitle(heading)).slice(0, 512).join(''),
-                result_description: Array.from(container?.querySelector(adapter.descriptionSelector)?.textContent?.trim() || '').slice(0, 1024).join(''),
+                result_description: Array.from(container.querySelector(adapter.descriptionSelector)?.textContent?.trim() || '').slice(0, 1024).join(''),
                 sourceReasons: adapter.sourceReasons(url),
             });
         }
@@ -1070,17 +1289,28 @@
 
     function excludedBySettings(decision) {
         if ( decision?.personal_category !== undefined ) {
-            return decision.personal_category.enabled === false;
+            return decision.personal_category.enabled === false ||
+                decision.reasons?.some(reason => reason.kind === 'malware') === true;
+        }
+        if ( decision?.verdict === 'uninspected' ) {
+            return excludeAdvertisingSignals && decision.reasons?.some(reason => reason.kind === 'search_advertising') === true;
         }
         if ( decision?.verdict !== 'exclude' ) { return false; }
         const reasons = decision.reasons || [];
         return reasons.length === 0 || reasons.some(reasonApplies);
     }
 
+    function singleDomain(decision) {
+        return lenientSingleDomain && decision?.single_domain !== true
+            ? decision?.single_domain_lenient : decision?.single_domain;
+    }
+
     function hiddenBySettings(decision) {
-        return excludedBySettings(decision) || (decision?.personal_category === undefined && (
-            (requireSingleDomain && decision?.domain_only !== true && decision?.single_domain !== true) ||
-            (excludeShoppingSignals && decision?.shopping_signals === true)
+        return excludedBySettings(decision) || (decision !== undefined && decision.personal_category === undefined && (
+            (excludeShoppingSignals && decision.shopping_signals === true) ||
+            (requireSingleDomain && decision.domain_only !== true && singleDomain(decision) !== true &&
+                !(decision.verdict === 'unresolved' && decision.reasons?.some(reason => reason.kind === 'private_tab_needed')) &&
+                !(decision.cached && needsCharacteristicMeasurement(decision)))
         ));
     }
 
@@ -1093,7 +1323,7 @@
             return 'Hidden by setting: Shopping signals';
         }
         if ( characteristicMismatch ) {
-            return decision?.single_domain === false
+            return singleDomain(decision) === false
                 ? 'Not single-domain' : 'Single-domain unconfirmed';
         }
         const labels = {
@@ -1136,6 +1366,9 @@
         }
         if ( reason?.challenge_provider === 'cloudflare' ) {
             return 'Cloudflare verification did not finish';
+        }
+        if ( reason?.challenge_provider === 'aws' ) {
+            return 'AWS verification did not finish';
         }
         const labels = {
             challenge_page: 'Site verification did not finish',
@@ -1185,10 +1418,10 @@
         if ( item.anchor.href !== item.sourceHref ) { return; }
         const verdict = decision?.verdict;
         const excluded = excludedBySettings(decision);
-        const personal = decision?.personal_category !== undefined;
-        const characteristicMismatch = personal === false && requireSingleDomain && decision?.domain_only !== true &&
-            excluded === false && decision?.single_domain !== true;
-        if ( hiddenBySettings(decision) ) {
+        const hidden = hiddenBySettings(decision);
+        const characteristicMismatch = hidden && !excluded && requireSingleDomain &&
+            decision.domain_only !== true && singleDomain(decision) !== true;
+        if ( pendingSelectors !== undefined && hidden ) {
             const selectors = selectorsForExcludedResult(item.anchor);
             if ( selectors.length === 0 ) {
                 hidingUnavailable = true;
@@ -1199,9 +1432,10 @@
         }
         // Keep status in the title's orientation when result wrappers are transformed.
         const existing = item.heading.querySelector('.queree-unresolved, .queree-characteristic');
-        const missingChecks = verdict === 'exclude' && needsCharacteristicMeasurement(decision);
+        const missingChecks = needsCharacteristicMeasurement(decision, true);
         const incomplete = verdict === 'unresolved' || missingChecks;
-        const observedExclusion = excluded === false && verdict === 'exclude';
+        const observedExclusion = excluded === false && (verdict === 'exclude' ||
+            (verdict === 'uninspected' && decision.reasons?.some(reason => reason.kind === 'search_advertising') === true));
         if ( incomplete === false && characteristicMismatch === false && observedExclusion === false ) {
             existing?.remove();
             return;
@@ -1224,10 +1458,10 @@
         label.title = [ failure?.detail || reason?.detail,
             failure?.retry_after ? `Retry-After: ${failure.retry_after}` : '',
         ].filter(Boolean).join('; ');
-        const text = missingChecks
+        const text = missingChecks && verdict === 'exclude'
             ? `${exclusionLabel(decision, false, item, true)}; remaining checks ${decision.cached ? 'pending' : 'incomplete'}`
-            : observedExclusion ? exclusionLabel(decision, false, item, true)
-                : verdict === 'unresolved' && reason !== undefined ? unresolvedLabel(reason)
+            : missingChecks || (verdict === 'unresolved' && reason !== undefined) ? unresolvedLabel(failure)
+                : observedExclusion ? exclusionLabel(decision, false, item, true)
                     : characteristicMismatch ? exclusionLabel(decision, true, item)
                         : unresolvedLabel(reason);
         if ( label.textContent !== text ) { label.textContent = text; }
@@ -1251,26 +1485,31 @@
         }
         const previous = recorded.get(item.url);
         recorded.set(item.url, decision);
-        return (previous?.verdict === 'exclude' && decision.verdict !== 'exclude') ||
-            (previous?.verdict !== 'exclude' && (
+        if ( previous === undefined ) { return false; }
+        return (previous.verdict === 'exclude' && decision.verdict !== 'exclude') ||
+            (previous.verdict !== 'exclude' && (
                 (requireSingleDomain && (decision.verdict === 'exclude' ||
-                    previous?.single_domain !== decision.single_domain ||
-                    previous?.domain_only !== decision.domain_only)) ||
+                    singleDomain(previous) !== singleDomain(decision) || previous.domain_only !== decision.domain_only)) ||
                 (excludeShoppingSignals &&
-                    (previous?.shopping_signals === true) !== (decision.shopping_signals === true))
+                    (previous.shopping_signals === true) !== (decision.shopping_signals === true))
             ));
     }
 
-    function needsCharacteristicMeasurement(decision) {
-        if ( decision?.domain_only === true || decision?.personal_category !== undefined ||
+    function needsCharacteristicMeasurement(decision, unresolvedLabelOnly = false) {
+        const missingTracking = decision?.inspection_error?.kind === 'tracking_profile_unavailable';
+        const domain = requireSingleDomain ? singleDomain(decision) : undefined;
+        if ( (unresolvedLabelOnly && decision?.verdict !== 'exclude' && missingTracking === false) ||
+            decision?.domain_only === true || decision?.personal_category !== undefined ||
             (decision?.verdict !== 'candidate' && decision?.verdict !== 'exclude') ||
             excludedBySettings(decision) ||
             (excludeShoppingSignals && decision.shopping_signals === true) ||
-            (requireSingleDomain && decision.single_domain === false) ) { return false; }
-        return (decision.verdict === 'exclude' && (
-            (decision.checks_complete !== true && (excludeAdvertisingSignals || excludeCrossSiteTracking)) ||
-            (excludeShoppingSignals && typeof decision.shopping_signals !== 'boolean'))) ||
-            (requireSingleDomain && typeof decision.single_domain !== 'boolean');
+            domain === false ) { return false; }
+        return (missingTracking && excludeCrossSiteTracking) ||
+            (decision.verdict === 'exclude' && (
+                (missingTracking === false && decision.checks_complete !== true &&
+                    (excludeAdvertisingSignals || excludeCrossSiteTracking)) ||
+                (excludeShoppingSignals && typeof decision.shopping_signals !== 'boolean'))) ||
+            (requireSingleDomain && typeof domain !== 'boolean');
     }
 
     async function refreshCharacteristic(remeasure = true) {
@@ -1302,8 +1541,8 @@
     }
 
     function emptySourceStatus() {
-        const text = `${document.title}\n${document.body?.textContent || ''}`;
         if (
+            (adapter.name === 'Ecosia' && /^(?:Ecosia Firewall|Just a moment\.\.\.)$/.test(document.title)) ||
             /\/(?:sorry|turing\/captcha)(?:\/|$)/.test(location.pathname) ||
             document.querySelector(
                 'form[action*="/sorry/"], iframe[src*="recaptcha"], #captcha-form'
@@ -1311,6 +1550,12 @@
         ) {
             return 'challenge';
         }
+        if ( adapter.name === 'Brave' && document.querySelector(adapter.headingSelector) !== null ) {
+            return 'unreadable_links';
+        }
+        // Brave embeds its empty-state wording in a script even on pages full of results.
+        const text = adapter.name === 'Brave' ? document.querySelector(adapter.resultRoot)?.innerText || ''
+            : `${document.title}\n${document.body?.textContent || ''}`;
         if ( adapter.noResults(text) ) {
             return 'no_results';
         }
@@ -1346,16 +1591,19 @@
                 return;
             }
             emptyStored = true;
+            if ( sourceStatus === 'challenge' ) { return; }
             ensurePanel();
-            status.textContent = sourceStatus === 'challenge'
-                ? `${adapter.name} blocked this automated search`
-                : sourceStatus === 'no_results'
-                    ? `No ${adapter.name} results`
+            status.textContent = sourceStatus === 'no_results'
+                ? `No ${adapter.name} results`
+                : sourceStatus === 'unreadable_links' ? 'Quer.ee could not read the Brave result links'
                     : `${adapter.name} results could not be read`;
         }, Math.min(delay, Math.max(sourceSettleDelay, remaining)));
     }
 
     async function scan() {
+        const initialGeneration = generation;
+        await restoring;
+        if ( initialGeneration !== generation ) { return; }
         if ( enabled === false ) { return; }
         if ( isGoogleImages() ) {
             stop();
@@ -1388,7 +1636,8 @@
             const inspecting = new Set(Array.from(activeItems.values(), item => item.url));
             for ( const item of items ) {
                 const decision = recorded.get(item.url);
-                if ( decision === undefined || (needsCharacteristicMeasurement(decision) && decision.cached === true) ) {
+                if ( decision === undefined || decision.recheck === true ||
+                    (needsCharacteristicMeasurement(decision) && decision.cached === true) ) {
                     if ( inspecting.has(item.url) ) {
                         processed.delete(item.anchor);
                         rescan = true;
@@ -1438,12 +1687,13 @@
             let refresh = false;
             const byId = new Map((Array.isArray(decisions) ? decisions : []).map(decision => [ decision.id, decision ]));
             for ( const item of freshItems ) {
-                const decision = byId.get(item.id) || recorded.get(item.url) || {
+                const previous = recorded.get(item.url);
+                const decision = byId.get(item.id) || (previous?.recheck !== true && previous) || {
                     id: item.id, verdict: 'unresolved',
                     reasons: [ { kind: 'inspection_reply_unavailable', detail: replyError } ],
                 };
                 refresh = rememberDecision(item, decision) || refresh;
-                apply(item, decision, pendingSelectors);
+                apply(item, recorded.get(item.url), pendingSelectors);
             }
             if ( refresh ) { await refreshCharacteristic(false); }
             else { await addExclusionSelectors(pendingSelectors); }
@@ -1514,11 +1764,21 @@
         if ( enabled ) { return; }
         enabled = true;
         generation += 1;
+        const startGeneration = generation;
+        const sourceURL = location.href;
+        restoring = vAPI.messaging.send('queree', { what: 'takeRestoredInspectionDecisions', sourceURL })
+            .then(decisions => {
+                if ( enabled === false || generation !== startGeneration ||
+                    searchIdentity(location.href, true) !== searchIdentity(sourceURL, true) ) { return; }
+                for ( const decision of decisions || [] ) { recorded.set(decision.url, decision); }
+            }).catch(() => {});
         observer = new MutationObserver(records => {
             if ( records.every(record => panel?.contains(record.target)) ) { return; }
-            if ( emptyStored === false && recorded.size === 0 ) {
+            // Allow a redraw to settle, but never postpone a pending check beyond its deadline.
+            if ( emptyTimer !== undefined && Date.now() + sourceSettleDelay < emptyStartedAt + unknownSourceDeadline ) {
                 clearTimeout(emptyTimer);
                 emptyTimer = undefined;
+                scheduleEmptyResult();
             }
             scheduleScan();
         });
@@ -1529,14 +1789,6 @@
             attributeFilter: [ 'href' ],
         });
         scan();
-        retryMobileInspection();
-    }
-
-    function retryMobileInspection() {
-        if ( enabled && document.hidden === false && mobileInspection.tabsReady &&
-            mobileInspection.background === 'unchecked' ) {
-            return prepareMobileInspection(false);
-        }
     }
 
     function syncSearchMode() {
@@ -1595,17 +1847,50 @@
         paginationCancel(true);
     }
 
+    function onPageHide(event) {
+        // Firefox fires visibilitychange after pagehide, while new frames cannot load.
+        pageInHistory = event.isTrusted && event.persisted;
+    }
+
     async function onPageShow(event) {
         if ( event.persisted !== true ) { return; }
+        pageInHistory = false;
         // Cached pages can retain a port whose background reply was lost.
         vAPI.messaging.destroyPort();
         await refreshSettings();
         scheduleScan();
-        retryMobileInspection();
+    }
+
+    function acceptVerifiedPage({ url, html, next, baseURI }) {
+        if ( !enabled || paginationRetry !== 'challenge' || url !== paginationNext ||
+            nextResultURL(url, location.href) === null ) { return false; }
+        if ( html === null ) {
+            paginationRetry = true;
+            renderPagination();
+            return false;
+        }
+        if ( html ) {
+            const doc = new DOMParser().parseFromString(html, 'text/html');
+            const base = doc.createElement('base');
+            base.href = baseURI;
+            doc.head.prepend(base);
+            if ( !doc.querySelector(adapter.headingSelector) || appendResultPage(doc) === undefined ) { return false; }
+        } else {
+            paginationComplete = true;
+        }
+        paginationNext = next && nextResultURL(next, url);
+        paginationRetry = false;
+        paginationAuto = true;
+        renderPagination();
+        scheduleScan();
+        return true;
     }
 
     function onMessage(message) {
         if ( shuttingDown ) { return; }
+        if ( message?.what === 'quereeVerifiedSearchPage' ) {
+            return Promise.resolve(acceptVerifiedPage(message));
+        }
         if ( message?.what === 'quereeMobileInspectionState' ) {
             setMobileInspection(message);
             return;
@@ -1625,7 +1910,7 @@
                         return;
                     }
                     const pendingSelectors = [];
-                    apply(item, decision, pendingSelectors);
+                    apply(item, recorded.get(item.url), pendingSelectors);
                     addExclusionSelectors(pendingSelectors).catch(( ) => { });
                 }
                 updateProgress();
@@ -1650,11 +1935,14 @@
             inspectionTabGeneration = message.inspectionTabGeneration;
             renderInspectionDebugMode();
             if ( message.mobileInspection ) { setMobileInspection(message.mobileInspection); }
-            const changed = requireSingleDomain !== (message.requireSingleDomain === true) ||
+            const requireDomain = message.requireSingleDomain === true;
+            const lenient = requireDomain && message.lenientSingleDomain === true;
+            const changed = requireSingleDomain !== requireDomain || lenientSingleDomain !== lenient ||
                 excludeAdvertisingSignals !== (message.excludeAdvertisingSignals !== false) ||
                 excludeCrossSiteTracking !== (message.excludeCrossSiteTracking !== false) ||
                 excludeShoppingSignals !== (message.excludeShoppingSignals !== false);
-            requireSingleDomain = message.requireSingleDomain === true;
+            requireSingleDomain = requireDomain;
+            lenientSingleDomain = lenient;
             excludeAdvertisingSignals = message.excludeAdvertisingSignals !== false;
             excludeCrossSiteTracking = message.excludeCrossSiteTracking !== false;
             excludeShoppingSignals = message.excludeShoppingSignals !== false;
@@ -1675,26 +1963,76 @@
             adapter = searchEngineAdapter(location.hostname, location.pathname);
             paginationSource = undefined;
             paginationNext = undefined;
-            paginationTarget = 10;
+            paginationTarget = 8;
             paginationAuto = true;
             paginationComplete = false;
+            paginationRetry = false;
             document.documentElement.removeAttribute('data-queree-pagination');
             for ( const row of document.querySelectorAll('.queree-appended-result, .queree-appended-style') ) { row.remove(); }
             syncSearchMode();
         }
     }
 
+    // A foreground verification tab supplies results to its opener instead of inspecting them twice.
+    async function handBackVerificationPage() {
+        const url = await vAPI.messaging.send('queree', { what: 'getVerificationURL' });
+        if ( !url ) { return false; }
+        const html = await new Promise(resolve => {
+            let timer;
+            const stop = () => {
+                observer.disconnect();
+                clearTimeout(timer);
+            };
+            const finish = value => {
+                stop();
+                resolve(value);
+            };
+            const check = () => {
+                if ( searchIdentity(location.href, true) !== searchIdentity(url, true) ) { finish(); return; }
+                if ( !hasResultAnchor() ) {
+                    const status = emptySourceStatus();
+                    if ( status === 'challenge' ) {
+                        clearTimeout(timer);
+                        timer = undefined;
+                        return;
+                    }
+                    if ( status === 'no_results' ) { finish(''); return; }
+                } else if ( isPartialBingPage(document, nextResultPage()) ) {
+                    window.scrollTo(0, document.documentElement.scrollHeight);
+                } else {
+                    finish(document.documentElement.outerHTML);
+                    return;
+                }
+                // Only time a recognizable results page. Verification itself is up to the reader.
+                if ( document.querySelector(adapter.resultRoot) && timer === undefined ) {
+                    timer = setTimeout(() => finish(null), 30000);
+                }
+            };
+            const observer = new MutationObserver(check);
+            observer.observe(document.documentElement, { childList: true, subtree: true });
+            vAPI.shutdown.add(stop);
+            check();
+        });
+        return html !== undefined && vAPI.messaging.send('queree', {
+            what: 'verifiedSearchPage', html, next: html ? nextResultPage() : null,
+            baseURI: document.baseURI,
+        });
+    }
+
+    if ( Number(new URL(location.href).searchParams.get(adapter.offsetParameter)) > 0 &&
+        await handBackVerificationPage() ) { return; }
+
     window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('pagehide', onPageHide);
     window.addEventListener('click', onResultClick);
-    document.addEventListener('visibilitychange', retryMobileInspection);
     document.addEventListener('visibilitychange', maybeLoadMore);
     browser.runtime.onMessage.addListener(onMessage);
     vAPI.shutdown.add(( ) => {
         shuttingDown = true;
         stop();
         window.removeEventListener('pageshow', onPageShow);
+        window.removeEventListener('pagehide', onPageHide);
         window.removeEventListener('click', onResultClick);
-        document.removeEventListener('visibilitychange', retryMobileInspection);
         document.removeEventListener('visibilitychange', maybeLoadMore);
         browser.runtime.onMessage.removeListener(onMessage);
     });

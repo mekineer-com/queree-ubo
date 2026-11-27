@@ -4,6 +4,14 @@ import sys
 import zipfile
 
 
+def payload_names(archive):
+    # AMO drops directory entries when it signs.
+    return {
+        name for name in archive.namelist()
+        if not name.upper().startswith("META-INF/") and not name.endswith("/")
+    }
+
+
 if len(sys.argv) != 3:
     raise SystemExit("usage: verify-queree-signed-xpi.py UNSIGNED_XPI SIGNED_XPI")
 
@@ -12,16 +20,13 @@ with zipfile.ZipFile(sys.argv[1]) as unsigned, zipfile.ZipFile(sys.argv[2]) as s
         names = archive.namelist()
         if len(names) != len(set(names)):
             raise SystemExit(f"{label} XPI contains duplicate ZIP names")
-    unsigned_names = {
-        name for name in unsigned.namelist() if not name.upper().startswith("META-INF/")
-    }
-    signed_names = {
-        name for name in signed.namelist() if not name.upper().startswith("META-INF/")
-    }
-    if unsigned_names != signed_names:
+    unsigned_names = payload_names(unsigned)
+    if unsigned_names != payload_names(signed):
         raise SystemExit("signed XPI payload file list differs")
     for name in sorted(unsigned_names):
-        if unsigned.read(name) != signed.read(name):
+        before, after = unsigned.read(name), signed.read(name)
+        # AMO removes the manifest's final newline; nothing else may differ.
+        if before != after and not (name == "manifest.json" and before == after + b"\n"):
             raise SystemExit(f"signed XPI changed payload file: {name}")
     # Firefox, not this payload comparison, verifies the cryptographic signature.
     signature_sets = (

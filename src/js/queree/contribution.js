@@ -2,14 +2,17 @@
 
 import {
     contributionObservation,
+    decisionFlags,
     enqueue,
+    maxBatchBytes,
+    maxBatchEntries,
     nextBatch,
     normalizeShareableURL,
     normalizeSharedReason,
     sanitizeState,
 } from './contribution-core.js';
 import { decisionPolicyRevision } from './policy.js';
-import µb from '../background.js';
+import { lifetimeDays } from './decision-cache.js';
 
 const endpoint = 'https://api.quer.ee/v1/discoveries';
 const lookupEndpoint = new URL('/v1/exclusions', endpoint).href;
@@ -122,7 +125,6 @@ export async function enqueueObservations(decisions) {
     const entries = [];
     for ( const decision of decisions ) {
         if ( decision.contribution_epoch !== generation ) { continue; }
-        if ( decision.cached || decision.server_sourced ) { continue; }
         const details = await producer(decision);
         if ( details === undefined ) { continue; }
         const observation = contributionObservation(decision, details);
@@ -155,15 +157,15 @@ export async function lookupSharedObservations(rawURLs, compatibility) {
     const results = [];
     const encoder = new TextEncoder();
     for ( let offset = 0; offset < urls.length; ) {
-        const group = urls.slice(offset, offset + 20);
+        const group = urls.slice(offset, offset + maxBatchEntries);
         const payload = { schema: 1, policy_revision: decisionPolicyRevision, compatibility, urls: group };
         let requestBody = JSON.stringify(payload);
-        while ( group.length > 1 && encoder.encode(requestBody).length > 32 * 1024 ) {
+        while ( group.length > 1 && encoder.encode(requestBody).length > maxBatchBytes ) {
             group.pop();
             requestBody = JSON.stringify(payload);
         }
         offset += group.length;
-        if ( encoder.encode(requestBody).length > 32 * 1024 ) { continue; }
+        if ( encoder.encode(requestBody).length > maxBatchBytes ) { continue; }
         const controller = new AbortController();
         const timeout = setTimeout(( ) => controller.abort(), 1500);
         try {
@@ -176,9 +178,10 @@ export async function lookupSharedObservations(rawURLs, compatibility) {
             }
             if ( response.ok === false ) { continue; }
             const raw = await response.text();
-            if ( encoder.encode(raw).length > 32 * 1024 ) { continue; }
+            if ( encoder.encode(raw).length > maxBatchBytes ) { continue; }
             const body = JSON.parse(raw);
-            if ( body.schema !== 1 || Array.isArray(body.exclusions) === false || body.exclusions.length > 20 ) { continue; }
+            if ( body.schema !== 1 || Array.isArray(body.exclusions) === false ||
+                body.exclusions.length > maxBatchEntries ) { continue; }
             if ( body.truncated === true ) {
                 const returned = new Set(body.exclusions.map(item => item?.url));
                 const omitted = group.filter(url => returned.has(url) === false);
@@ -192,9 +195,11 @@ export async function lookupSharedObservations(rawURLs, compatibility) {
                     stamp > Date.now() + 300e3
                 ) { continue; }
                 if ( item.verdict === 'candidate' ) {
-                    if ( stamp <= Date.now() - 90 * 864e5 ||
+                    if ( stamp <= Date.now() - lifetimeDays.candidate * 864e5 ||
                         typeof item.shopping_signals !== 'boolean' ||
-                        (item.single_domain !== undefined && typeof item.single_domain !== 'boolean') ) {
+                        [ 'single_domain', 'single_domain_lenient' ].some(field =>
+                            item[field] !== undefined && typeof item[field] !== 'boolean'
+                        ) ) {
                         continue;
                     }
                     results.push({
@@ -202,15 +207,18 @@ export async function lookupSharedObservations(rawURLs, compatibility) {
                         verdict: 'candidate', shopping_signals: item.shopping_signals,
                         ...(typeof item.single_domain === 'boolean'
                             ? { single_domain: item.single_domain } : {}),
+                        ...(typeof item.single_domain_lenient === 'boolean'
+                            ? { single_domain_lenient: item.single_domain_lenient } : {}),
                     });
                     continue;
                 }
-                if ( stamp <= Date.now() - 180 * 864e5 ||
+                if ( (item.verdict !== undefined && item.verdict !== 'exclude') ||
+                    stamp <= Date.now() - lifetimeDays.exclude * 864e5 ||
                     Array.isArray(item.reasons) === false || item.reasons.length > 8 ) { continue; }
                 const reasons = item.reasons.map(normalizeSharedReason).filter(Boolean);
                 if ( reasons.length ) {
                     const decision = { url: item.url, observed_at: item.observed_at, verdict: 'exclude', reasons };
-                    for ( const field of [ 'single_domain', 'shopping_signals', 'checks_complete' ] ) {
+                    for ( const field of decisionFlags ) {
                         if ( typeof item[field] === 'boolean' ) { decision[field] = item[field]; }
                     }
                     results.push(decision);
@@ -286,10 +294,12 @@ async function send(snapshot) {
         (response.status === 400 && body?.schema === 1 && rejectionCodes.has(body.error)) ||
         response.status === 413 || response.status === 415
     ) {
-        const rejected = new Set(snapshot.batch.entries.map(entry => entry.id));
+        // No entry-level result: resubmit singly before deciding what was lost.
+        if ( snapshot.batch.entries.length > 1 ) { return 'isolate'; }
+        const id = snapshot.batch.entries[0].id;
         await mutate(state => {
-            state.discarded += state.outbox.filter(entry => rejected.has(entry.id)).length;
-            state.outbox = state.outbox.filter(entry => rejected.has(entry.id) === false);
+            state.discarded += state.outbox.filter(entry => entry.id === id).length;
+            state.outbox = state.outbox.filter(entry => entry.id !== id);
             clearBatchRetry(state, 'Some pages could not be contributed');
         });
         return true;
@@ -364,6 +374,7 @@ async function pump() {
         return;
     }
     sending = true;
+    let batchLimit = maxBatchEntries;
     try {
         for (;;) {
             const snapshot = await mutate(state => {
@@ -377,7 +388,7 @@ async function pump() {
                 const deadline = waiting ? state.retryAt : capacityRetryAt(state);
                 if ( deadline ) { vAPI.alarms.create(alarmName, { when: deadline }); }
                 if ( waiting ) { return; }
-                const batch = nextBatch(state);
+                const batch = nextBatch(state, Date.now(), batchLimit);
                 return batch && { batch, key: state.key, generation: permissionGeneration };
             }, false);
             if ( snapshot === undefined ) { break; }
@@ -397,6 +408,7 @@ async function pump() {
                 activeRequest = undefined;
             }
             if ( progressed === false ) { break; }
+            if ( progressed === 'isolate' ) { batchLimit = 1; }
         }
     } catch (reason) {
         console.error('Quer.ee could not access contribution state', reason);
@@ -419,7 +431,7 @@ export function getContributionState() {
     }), false);
 }
 
-export async function setContributionConsent(consent) {
+export async function setContributionConsent(consent, revokeOnOptOut = true) {
     const generation = ++permissionGeneration;
     if ( consent === false ) {
         contributionAllowed = false;
@@ -431,14 +443,20 @@ export async function setContributionConsent(consent) {
             consent = false;
         }
     }
-    const allowed = await mutate(state => {
-        if ( generation !== permissionGeneration ) { return false; }
+    const result = await mutate(state => {
+        if ( generation !== permissionGeneration ) { return; }
         state.consent = consent === true && keyPattern.test(state.key);
         if ( state.consent === false ) { clearConsent(state); }
-        return canContribute(state);
+        return { consent: state.consent, allowed: canContribute(state) };
     });
     if ( generation !== permissionGeneration ) { return getContributionState(); }
-    contributionAllowed = allowed;
+    // Permission removal belongs to the current background operation, not its reply.
+    if ( result.consent === false && revokeOnOptOut ) {
+        browser.permissions.remove({
+            data_collection: Array.from(contributionDataPermissions),
+        }).catch(( ) => { });
+    }
+    contributionAllowed = result.allowed;
     if ( contributionAllowed ) { pump(); }
     return getContributionState();
 }
@@ -464,7 +482,7 @@ export async function setContributionKey(key) {
         throw new Error('Invitation key is invalid');
     }
     contributionAllowed = false;
-    permissionGeneration += 1;
+    const generation = ++permissionGeneration;
     activeRequest?.abort();
     const consent = await mutate(state => {
         state.key = key;
@@ -483,7 +501,9 @@ export async function setContributionKey(key) {
             data_collection: Array.from(contributionDataPermissions),
         }).catch(( ) => { });
     }
-    if ( key !== '' && consent ) { return setContributionConsent(true); }
+    if ( key !== '' && consent && generation === permissionGeneration ) {
+        return setContributionConsent(true, false);
+    }
     return getContributionState();
 }
 
@@ -497,24 +517,26 @@ browser.permissions.onRemoved.addListener(permissions => {
             contributionDataPermissions.has(value)
         )
     ) {
-        setContributionConsent(false).catch(( ) => { });
+        setContributionConsent(false, false).catch(( ) => { });
     }
 });
 
-µb.isReadyPromise.then(async ( ) => {
-    const generation = permissionGeneration;
-    const consent = await mutate(state => canContribute(state), false);
-    const permissions = await browser.permissions.getAll().catch(( ) => ({}));
-    if ( generation !== permissionGeneration ) { return; }
-    if ( hasContributionDataPermissions(permissions) === false ) {
-        await mutate(state => {
-            if ( generation !== permissionGeneration ) { return; }
-            clearConsent(state);
-        });
-        return;
+export async function startContribution() {
+    try {
+        const generation = permissionGeneration;
+        const consent = await mutate(state => canContribute(state), false);
+        const permissions = await browser.permissions.getAll().catch(( ) => ({}));
+        if ( generation !== permissionGeneration ) { return; }
+        if ( hasContributionDataPermissions(permissions) === false ) {
+            await mutate(state => {
+                if ( generation !== permissionGeneration ) { return; }
+                clearConsent(state);
+            });
+            return;
+        }
+        contributionAllowed = consent;
+        if ( contributionAllowed ) { pump(); }
+    } catch (reason) {
+        console.error('Quer.ee could not load contribution state', reason);
     }
-    contributionAllowed = consent;
-    if ( contributionAllowed ) { pump(); }
-}).catch(reason => {
-    console.error('Quer.ee could not load contribution state', reason);
-});
+}

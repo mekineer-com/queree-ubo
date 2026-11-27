@@ -1,6 +1,7 @@
 import { harness, run } from './mobile-inspection-fixture.mjs';
 import assert from 'node:assert/strict';
 import { createMobileInspectionTabs } from '../../src/js/queree/mobile-inspection-tabs.js';
+import { isSearchResultsPage } from '../../src/js/queree/decision-cache.js';
 import { mock } from 'node:test';
 import { normalizeShareableURL } from '../../src/js/queree/contribution-core.js';
 import { readFileSync } from 'node:fs';
@@ -30,9 +31,10 @@ function fixture({ mobile = false, debug = true, cancelled = false } = {}) {
         µb: { hiddenSettings: { quereeKeepUnresolvedTabs: debug } },
         vAPI: { tabs: { select: async id => { calls.push([ 'select', id ]); } } },
         inspectionTabGeneration: 0, activeJobs: 1, inspectionTabs: new Map([[ 10, job ]]), inspectionPopups: new Set(),
+        retainedTabs: { add() {}, remove() {}, discard() {}, wait: async () => {}, beforeDiscover: async () => {} },
         sourceLocations: new Map(), cancelSource() {},
         pendingJobs: [], dispatchPaused: false, queueTimer: undefined,
-        sessionMalware: new Map(), normalizeShareableURL, getMalwareGeneration: () => 0,
+        sessionMalware: new Map(), normalizeShareableURL, isSearchResultsPage, getMalwareGeneration: () => 0,
         queueStallTimeout: 100000, resourceCleanupTimeout: 5000,
         settings: () => ({ simultaneousInspections: 1 }),
         setTimeout: callback => { timers.set(++nextTimer, callback); return nextTimer; },
@@ -399,8 +401,8 @@ async function integratedMobileFixture(slots = 1) {
     h.browser.tabs.onRemoved.addListener(f.state.onRemoved);
     Object.assign(f.state, {
         observeHistoryCommit() {}, updateSourceLocation() {},
-        resetDestination: () => assert.fail('A user takeover must not become an inspection destination'),
-        finishKnownDestination: () => assert.fail('A user takeover must not be inspected'),
+        resetDestination: () => assert.fail('Manual navigation is not a search result'),
+        finishKnownDestination: () => assert.fail('Manual navigation is not a search result'),
     });
     vm.runInNewContext(section('browser.webNavigation.onCommitted.addListener(',
         'browser.webNavigation.onHistoryStateUpdated.addListener('), f.state);
@@ -420,6 +422,61 @@ async function integratedMobileFixture(slots = 1) {
 
 mock.timers.enable({ apis: ['setTimeout'] });
 try {
+    for (const resume of ['visible', 'timeout', 'wrong-mode']) {
+        const { f, h, flush } = await integratedMobileFixture();
+        h.setHidden(true);
+        const next = {url:'https://inspection.example/next', started:false, finished:false,
+            sharedLookups:new Set(), resolve: result => f.results.push(result)};
+        f.state.pendingJobs.push(next);
+        f.api.finish(f.job, {verdict:'unresolved', reasons:[{kind:'incomplete_load'}]});
+        await flush();
+        assert.equal(h.pool.size, 0);
+        assert.equal((await h.pool.status()).replenishing, false, 'Q is not busy while creation is deferred');
+        assert.equal(next.finished, false, 'A hidden replacement is not an unavailable pool');
+        assert.equal(f.state.pendingJobs[0], next);
+        const timer = f.state.queueTimer;
+        assert.ok(f.timers.has(timer), 'The existing queue-stall limit still bounds visibility deferral');
+        await run(h.browser.tabs.onUpdated.emit(1, {status:'complete'}));
+        await flush();
+        assert.equal(f.state.queueTimer, timer, 'Dispatch without progress does not restart the deadline');
+        if (resume === 'visible') {
+            h.setHidden(false);
+            await flush();
+            assert.equal(next.started, true, 'Visibility lets the same queued job start');
+            assert.equal(f.state.queueTimer, undefined);
+            f.api.finish(next, {verdict:'candidate'});
+        } else if (resume === 'timeout') {
+            f.timers.get(timer)();
+            await settle();
+            assert.equal(next.finished, true);
+            assert.equal(f.results.at(-1).reasons[0].kind, 'inspection_queue_stalled');
+            assert.equal(h.pool.replenishing, false);
+        } else {
+            const create = h.browser.tabs.create;
+            h.browser.tabs.create = async details => ({...await create(details), incognito:false});
+            h.setHidden(false);
+            await flush();
+            assert.equal(f.results.at(-1).reasons[0].kind, 'private_tab_needed');
+            assert.equal(f.state.queueTimer, undefined, 'An emptied queue cannot retain a stale deadline');
+            assert.equal(f.timers.has(timer), false);
+        }
+        await flush();
+    }
+    {
+        const { f, h, flush } = await integratedMobileFixture(3);
+        await h.browser.tabs.remove(12);
+        const next = {url:'https://inspection.example/next', started:false, finished:false,
+            resolve: result => f.results.push(result)};
+        f.state.pendingJobs.push(next);
+        f.api.dispatch();
+        await flush();
+        assert.equal(next.tabId, 11, 'Queued work uses the surviving idle tab');
+        assert.equal(f.job.finished, false, 'Losing another tab does not interrupt the first job');
+        assert.equal(h.pool.size, 2, 'Ordinary loss does not create a replacement');
+        f.api.finish(next, {verdict:'candidate'});
+        f.api.finish(f.job, {verdict:'candidate'});
+        await flush();
+    }
     {
         const { f, h, flush } = await integratedMobileFixture(2);
         f.state.settings = () => ({ enabled: true, simultaneousInspections: 3 });
@@ -441,18 +498,32 @@ try {
     }
     for ( const transitionType of [ 'typed', 'auto_bookmark', 'keyword' ] ) {
         const { f, h, flush } = await integratedMobileFixture();
-        const probes = h.calls.filter(call => call[0] === 'probe').length;
+        const tabId = f.job.tabId;
+        const old = 'https://search-result.example/article';
+        const chosen = 'https://personal.example/chosen';
+        Object.assign(f.job, { url: old, destinationURL: chosen, observedURL: chosen,
+            exclusionReasons: [{ kind:'advertising' }], contributionEpoch:1 });
+        Object.assign(f.state, { now:Date.now, deterministicProfile:{} });
+        vm.runInNewContext(section('function record(', 'function cachedRecord('), f.state);
+        await h.activate(tabId);
+        assert.equal(f.job.finished, false, 'Watching is not manual navigation');
+        const before = h.calls.length;
         await h.browser.webNavigation.onCommitted.emit({
-            tabId: 10, frameId: 0, transitionType, url: 'https://personal.example/chosen',
+            tabId, frameId: 0, transitionType, url: chosen,
         });
+        assert.equal(f.job.finished, true);
+        await h.browser.webNavigation.onCommitted.emit({ tabId, frameId:0, transitionType:'link', url:chosen + '/more' });
         await flush();
-        assert.equal(f.job.finished, true, 'The later pool listener releases the controller job');
-        assert.equal(f.results[0].reasons[0].kind, 'inspection_taken_over');
-        assert.equal(f.state.inspectionTabs.has(10), false);
-        assert.equal(h.current.has(10), true, 'The user keeps the tab');
-        assert.equal(h.calls.filter(call => call[0] === 'probe').length, probes,
-            'No controller scripts are injected into the user-selected destination');
-        assert.equal(h.calls.some(call => call[0] === 'remove' && call[1] === 10), false);
+        const [result] = f.results;
+        assert.equal(f.results.length, 1);
+        assert.equal(result.url, old);
+        assert.equal(result.verdict, 'unresolved');
+        assert.equal(result.reasons[0].kind, 'manual_navigation');
+        assert.equal(result.inspection_tab_id, undefined, 'Not retained even in debug mode');
+        assert.equal(h.calls.slice(before).filter(c => c[0] === 'update' && c[1] === tabId && c[2].url).length, 1);
+        assert.equal(h.current.get(tabId).url, h.browser.runtime.getURL('queree-inspection.html'));
+        await h.activate(1);
+        assert.equal(h.pool.acquire(), tabId);
     }
     {
         const { f, h, flush } = await integratedMobileFixture();
@@ -528,26 +599,41 @@ console.log('Passed: unresolved tabs accumulate outside working capacity; real m
 
 {
     const queries = [], messages = [];
-    let changed;
+    let changed, storageChanged;
+    let cleared = 0;
     const kept = { kept: true };
     const state = {
-        µb: { hiddenSettings: { quereeKeepUnresolvedTabs: false } },
+        µb: { hiddenSettings: { quereeKeepUnresolvedTabs: true } },
         inspectionTabGeneration: 0, settingsRevision: 0, inspectionTabs: new Map([[10, kept]]),
         settings: () => ({ enabled: true }),
+        retainedTabs: { clear() { cleared += 1; } },
         settingsSnapshot: () => ({ inspectionTabGeneration: state.inspectionTabGeneration, revision: state.settingsRevision }),
         releaseKeptInspection: job => { job.kept = false; },
-        browser: { tabs: { query: () => new Promise(resolve => queries.push(resolve)),
+        resetMalwareEngine() {}, resetTrackingEngine() {}, resetProfile() {},
+        browser: { storage: { onChanged: { addListener: listener => { storageChanged = listener; } } },
+            tabs: { query: () => new Promise(resolve => queries.push(resolve)),
             sendMessage: async (_id, message) => { messages.push(message); } } },
         onBroadcast: listener => { changed = listener; },
     };
     vm.runInNewContext(section('async function notifyEnabledChanged(', 'async function refreshProfile(') +
+        section('browser.storage.onChanged.addListener(', 'onBroadcast(message => {') +
         section('onBroadcast(message => {', 'const recoverInspectionTabs ='), state);
+    storageChanged({ quereeEnabled: { newValue: false } }, 'local');
+    queries.shift()([{id:1}]);
+    await settle();
+    assert.equal(kept.kept, true, 'Filtering off leaves retained evidence open');
+    assert.equal(cleared, 0, 'Filtering off preserves recovery metadata');
+    assert.equal(messages[0].enabled, false);
+    assert.equal(messages[0].inspectionTabGeneration, 0, 'Filtering off does not invalidate retained links');
+    messages.length = 0;
+    state.µb.hiddenSettings.quereeKeepUnresolvedTabs = false;
     changed({what:'hiddenSettingsChanged'});
     state.µb.hiddenSettings.quereeKeepUnresolvedTabs = true;
     changed({what:'hiddenSettingsChanged'});
     queries.forEach(resolve => resolve([{id:1}]));
     await settle();
     assert.equal(kept.kept, false);
+    assert.equal(cleared, 1, 'Debug off still clears recovery metadata');
     assert.equal(messages.length, 1, 'The earlier off notice can be coalesced');
     assert.equal(messages[0].inspectionTabGeneration, 1, 'The surviving on notice still invalidates old retained-tab links');
 }

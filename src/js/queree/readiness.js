@@ -13,6 +13,29 @@
         checkOpacity: true,
         checkVisibilityCSS: true,
     });
+    const visibleContentsText = (node, parent, doc) => {
+        const view = doc.defaultView;
+        let style = view.getComputedStyle(parent);
+        if ( style.display !== 'contents' ) { return false; }
+        let element = node.assignedSlot || parent;
+        if ( element !== parent ) { style = view.getComputedStyle(element); }
+        if ( style.visibility !== 'visible' ) { return false; }
+        // Native visibility on the boxed ancestor cannot see the skipped wrappers.
+        while ( style.display === 'contents' ) {
+            if ( style.opacity === '0' || style.contentVisibility === 'hidden' ) { return false; }
+            element = element.assignedSlot || element.parentElement || element.getRootNode().host;
+            if ( !element ) { return false; }
+            style = view.getComputedStyle(element);
+        }
+        // The text's computed visibility already accounts for inherited values and overrides.
+        if ( element.checkVisibility({ checkOpacity: true }) === false ) { return false; }
+        const range = doc.createRange();
+        range.selectNodeContents(node);
+        for ( const rect of range.getClientRects() ) {
+            if ( rect.width > 0 && rect.height > 0 ) { return true; }
+        }
+        return false;
+    };
     const hasContent = root => {
         const doc = root.ownerDocument || root;
         const body = root.host || doc.body;
@@ -29,7 +52,7 @@
             if (
                 node.textContent.trim() !== '' &&
                 parent.closest('script, style, noscript, template') === null &&
-                visible(parent)
+                (visible(parent) || visibleContentsText(node, parent, doc))
             ) {
                 return true;
             }

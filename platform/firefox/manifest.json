@@ -108,7 +108,10 @@
       "include_globs": [
         "*://www.google.*/*",
         "*://www.bing.com/*",
+        "*://www.ecosia.org/search*",
         "*://duckduckgo.com/*",
+        "*://search.brave.com/search*",
+        "*://kagi.com/search*",
         "*://yandex.*/*",
         "*://www.mojeek.com/*",
         "*://quer.ee/*"
@@ -123,11 +126,11 @@
       "matches": [
         "https://www.google.com/search*",
         "https://www.google.com.pe/search*",
-        "https://www.google.com/sorry/*",
-        "https://www.google.com.pe/sorry/*",
         "https://www.bing.com/search*",
         "https://www.bing.com/news/search*",
-        "https://www.bing.com/turing/*"
+        "https://www.ecosia.org/search*",
+        "https://search.brave.com/search",
+        "https://search.brave.com/search?*"
       ],
       "js": [
         "/js/queree/search-results.js"
@@ -162,6 +165,7 @@
     "menus",
     "privacy",
     "sessions",
+    "publicSuffix",
     "storage",
     "tabHide",
     "tabs",

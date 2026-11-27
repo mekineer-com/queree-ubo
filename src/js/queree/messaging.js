@@ -16,6 +16,7 @@ import {
     openInspectionTab,
     prepareMobileInspections,
     settingsSnapshot,
+    takeRestoredInspectionDecisions,
     toggleKeepUnresolvedTabs,
 } from './controller.js';
 import {
@@ -23,6 +24,12 @@ import {
     setContributionConsent,
     setContributionKey,
 } from './contribution.js';
+import {
+    getVerificationURL,
+    openVerificationPage,
+    verifiedSearchPage,
+    watchVerificationTabs,
+} from './verification-tabs.js';
 import { validatePersonalCategories } from './personal-categories.js';
 import µb from '../background.js';
 
@@ -46,6 +53,12 @@ const onMessage = function(request, sender, callback) {
             const mobileInspection = await getMobileInspectionState().catch(() => undefined);
             callback({ ...settingsSnapshot(), mobileInspection });
         });
+    case 'openVerificationPage':
+        return openVerificationPage(sender, request).then(callback, () => callback(false));
+    case 'getVerificationURL':
+        return getVerificationURL(sender).then(callback, () => callback());
+    case 'verifiedSearchPage':
+        return verifiedSearchPage(sender, request).then(callback, () => callback(false));
     case 'setUserSetting':
         if ( extensionPage === false ) { return vAPI.messaging.UNHANDLED; }
         settingWrite = settingWrite.then(( ) => µb.isReadyPromise).then(async ( ) => {
@@ -93,6 +106,8 @@ const onMessage = function(request, sender, callback) {
         return toggleKeepUnresolvedTabs().then(callback);
     case 'openInspectionTab':
         return openInspectionTab(sender.tabId, request.tabId).then(callback);
+    case 'takeRestoredInspectionDecisions':
+        return takeRestoredInspectionDecisions(sender.tabId, request.sourceURL).then(callback, () => callback([]));
     case 'prepareMobileInspections':
         return prepareMobileInspections(sender.tabId).then(callback,
             reason => callback({ problem: String(reason) }));
@@ -120,4 +135,5 @@ export function registerQuereeMessaging() {
         name: 'queree',
         listener: onMessage,
     });
+    watchVerificationTabs();
 }

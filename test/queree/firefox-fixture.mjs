@@ -139,17 +139,23 @@ try {
     const rewrites = source.slice(source.indexOf('    const backgroundPath ='),
         source.indexOf("    execFileSync('zip',"));
     for ( const mode of [ {}, { historyNavigationOnly: true }, { malwareOnly: true }, { routesOnly: true } ] ) {
-        for ( const path of [ 'background.js', 'scriptlet-filtering.js',
+        for ( const path of [ 'background.js',
             'queree/search-results.js', 'queree/contribution.js', 'queree/controller.js',
             'queree/contribution-core.js', 'queree/community-domains.js', 'queree/inspection-context.js' ] ) {
             await put(resolve(extension, 'js', path), await readFile(resolve(root, 'src/js', path)));
         }
+        await put(resolve(extension, 'js/vapi-scripting.js'),
+            await readFile(resolve(root, 'platform/firefox/vapi-scripting.js')));
         await vm.runInNewContext(`(async () => { ${rewrites} })()`, {
             readFile, writeFile, resolve, extension, replaceOnce,
             historyNavigationOnly: false, malwareOnly: false, retentionOnly: false, routesOnly: false,
             ...mode, server: { address: () => ({ port: 1234 }) },
         });
         assert.ok((await readFile(resolve(extension, 'js/background.js'), 'utf8')).includes('autoUpdate: false'));
+        const scripting = await readFile(resolve(extension, 'js/vapi-scripting.js'), 'utf8');
+        assert.ok(scripting.includes('registerFixtureContentScript({'));
+        assert.equal(scripting.includes('browser.contentScripts.register({'), false,
+            'Firefox registration must pass through the fixture counter');
         const results = await readFile(resolve(extension, 'js/queree/search-results.js'), 'utf8');
         const hookStart = results.indexOf('    function captureDuplicateCountDiagnostics()');
         const hookEnd = results.indexOf("    window.addEventListener('pageshow', onPageShow);", hookStart);
@@ -309,9 +315,9 @@ try {
     }
     console.log('Passed: native malware feeds are validated before fixture reload; cleanup covers every inspection store');
 
-    const statuses = [ '0 of 3 results inspected...', '2 excluded, 0 unresolved (still checking)',
-        '2 excluded, 0 unresolved' ];
-    const waiting = vm.createContext({ sleep: async () => {}, execute: async () => ({ status: statuses.shift() }) });
+    const statuses = [ { status: '0 of 3 results inspected...' },
+        { status: '2 excluded, 0 unresolved', busy: true }, { status: '2 excluded, 0 unresolved', busy: false } ];
+    const waiting = vm.createContext({ sleep: async () => {}, execute: async () => statuses.shift() });
     vm.runInContext(section('async function waitForResults(', 'async function waitForValue('), waiting);
     assert.equal((await waiting.waitForResults('fixture', 'session')).status, '2 excluded, 0 unresolved');
     assert.equal(statuses.length, 0, 'Intermediate summaries cannot masquerade as completed inspections');

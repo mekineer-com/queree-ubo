@@ -57,6 +57,19 @@ body {
     align-items: flex-start;
 }
 
+.queree-single-domain-options {
+    gap: 0.8em;
+}
+
+.queree-single-domain-options .input.checkbox:has(> input:focus-visible) {
+    outline: 2px solid var(--link-ink);
+    outline-offset: 2px;
+}
+
+.queree-single-domain-options:not(:has([data-setting-name="quereeRequireSingleDomain"]:checked)) > .queree-lenient-option {
+    display: none;
+}
+
 .queree-personal-categories {
     margin: 1rem 0;
 }

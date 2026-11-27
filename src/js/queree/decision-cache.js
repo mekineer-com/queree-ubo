@@ -12,12 +12,15 @@
 
 import { decisionPolicyRevision } from './policy.js';
 
+// Test against a parsed HTTP(S) URL's href, not a relative or raw input URL.
+export const braveRelayURL = /^https?:\/\/search\.brave\.com\.?(?::\d+)?\/go\/v1(?:[/?#]|$)/;
+
 const trackingParameter = /^(?:utm_.+|gclid|dclid|gbraid|wbraid|fbclid|msclkid|mc_cid|mc_eid|srsltid|_ga|_gl)$/i;
 const cacheKeyPrefix = 'quereeDecision/1/';
 const currentKeyPattern = /^quereeDecision\/1\/([0-9a-f]{64})\/([0-9a-f]{64})$/;
 const allKeyPattern = /^quereeDecision\//;
 const millisecondsPerDay = 24 * 60 * 60 * 1000;
-const lifetimeDays = {
+export const lifetimeDays = {
     candidate: 90,
     exclude: 180,
 };
@@ -27,7 +30,7 @@ export const sharedReasonKinds = new Set([
 ]);
 
 export function needsCharacteristicChecks(decision, settings) {
-    if ( decision?.personal_category !== undefined ||
+    if ( decision?.domain_only === true || decision?.personal_category !== undefined ||
         (decision?.verdict !== 'candidate' && decision?.verdict !== 'exclude') ) { return false; }
     const advertising = settings.excludeAdvertisingSignals !== false;
     const tracking = settings.excludeCrossSiteTracking !== false;
@@ -44,11 +47,14 @@ export function needsCharacteristicChecks(decision, settings) {
             }
         }) ) { return false; }
     }
+    const singleDomain = settings.lenientSingleDomain === true && decision.single_domain !== true
+        ? decision.single_domain_lenient
+        : decision.single_domain;
     if ( (shopping && decision.shopping_signals === true) ||
-        (settings.requireSingleDomain === true && decision.single_domain === false) ) { return false; }
+        (settings.requireSingleDomain === true && singleDomain === false) ) { return false; }
     return (decision.verdict === 'exclude' && decision.checks_complete !== true && (advertising || tracking)) ||
         (shopping && typeof decision.shopping_signals !== 'boolean') ||
-        (settings.requireSingleDomain === true && typeof decision.single_domain !== 'boolean');
+        (settings.requireSingleDomain === true && typeof singleDomain !== 'boolean');
 }
 
 function reasonCodes(reasons = []) {
@@ -84,6 +90,21 @@ export function withoutTextDirective(rawURL) {
     return rawURL.slice(0, directive === hash + 1 ? hash : directive);
 }
 
+export function isSearchRelay(url) {
+    return (/^(?:www\.)?google\.com(?:\.pe)?\.?$/.test(url.hostname) && /^\/(?:goto|url)$/.test(url.pathname)) ||
+        (url.hostname === 'www.bing.com' && url.pathname === '/ck/a') ||
+        braveRelayURL.test(url.origin + url.pathname);
+}
+
+export function isSearchResultsPage(input) {
+    const url = typeof input === 'string' ? URL.parse(input) : input;
+    if ( !url ) { return false; }
+    const host = url.hostname.replace(/\.$/, '');
+    if ( /^(?:www\.)?bing\.com$/.test(host) ) { return /^\/(?:(?:news|images|videos)\/)?search\/?$/.test(url.pathname); }
+    return /^\/search\/?$/.test(url.pathname) &&
+        (/^(?:www\.)?(?:google\.com(?:\.pe)?|ecosia\.org)$/.test(host) || host === 'search.brave.com');
+}
+
 export function canonicalPageURL(rawURL) {
     let url;
     try {
@@ -91,17 +112,7 @@ export function canonicalPageURL(rawURL) {
     } catch {
         return;
     }
-    if ( /^https?:$/.test(url.protocol) === false ) { return; }
-    if (
-        (
-            /(^|\.)google\./.test(url.hostname) &&
-            /^\/(?:goto|url)$/.test(url.pathname)
-        ) || (
-            url.hostname === 'www.bing.com' && url.pathname === '/ck/a'
-        )
-    ) {
-        return;
-    }
+    if ( /^https?:$/.test(url.protocol) === false || isSearchRelay(url) || isSearchResultsPage(url) ) { return; }
     if ( url.search === '' ) { return url.href; }
     const parts = url.search.slice(1).split('&');
     const kept = parts.filter(part => {
@@ -124,16 +135,39 @@ export function canonicalPageURL(rawURL) {
         : `${base.href}?${kept.join('&')}${url.hash}`;
 }
 
+function validReasonCodes(codes) {
+    return Array.isArray(codes) && codes.length <= sharedReasonKinds.size &&
+        new Set(codes).size === codes.length &&
+        Array.from(codes).every(code => cachedReason(code) !== undefined);
+}
+
+function encodeSingleDomain(strict, lenient) {
+    if ( strict === true ) { return true; }
+    strict = strict === false ? false : null;
+    return typeof lenient === 'boolean' ? [ strict, lenient ] : strict;
+}
+
+function decodeSingleDomain(value) {
+    return Array.isArray(value) ? value : [ value ];
+}
+
+function optionalBoolean(value) {
+    return value === null || typeof value === 'boolean';
+}
+
+function validSingleDomain(value) {
+    return optionalBoolean(value) || (Array.isArray(value) && value.length === 2 &&
+        (value[0] === null || value[0] === false) && typeof value[1] === 'boolean');
+}
+
 function liveEntry(value, now) {
     return Array.isArray(value) &&
         ((value[0] === 'p' && value.length === 5 &&
-            [ value[3], value[4] ].every(item => item === null || typeof item === 'boolean')) ||
+            validSingleDomain(value[3]) && optionalBoolean(value[4])) ||
+            (value[0] === 'f' && value.length === 4 && validReasonCodes(value[3])) ||
             (value[0] === 'x' && (value.length === 6 || (value.length === 7 && value[6] === true)) &&
-                Array.isArray(value[3]) &&
-                value[3].length <= sharedReasonKinds.size &&
-                new Set(value[3]).size === value[3].length &&
-                Array.from(value[3]).every(code => cachedReason(code) !== undefined) &&
-                value.slice(4).every(item => item === null || typeof item === 'boolean'))) &&
+                validReasonCodes(value[3]) &&
+                validSingleDomain(value[4]) && optionalBoolean(value[5]))) &&
         Number.isInteger(value[1]) &&
         value[1] > Math.floor(now / millisecondsPerDay) &&
         Number.isFinite(value[2]) &&
@@ -268,12 +302,24 @@ class DecisionCache {
                     await this.storage.remove(key);
                     return;
                 }
+                if ( value[0] === 'f' ) {
+                    const reasons = value[3].map(cachedReason);
+                    return {
+                        verdict: reasons.length === 0 ? 'uninspected' : 'exclude',
+                        domain_only: true,
+                        observed_at: new Date(value[2]).toISOString(),
+                        ...(reasons.length !== 0 ? { reasons } : {}),
+                    };
+                }
+                const offset = value[0] === 'p' ? 3 : 4;
+                const [ strict, lenient ] = decodeSingleDomain(value[offset]);
+                const shopping = value[offset + 1];
                 return {
                     verdict: value[0] === 'p' ? 'candidate' : 'exclude',
                     observed_at: new Date(value[2]).toISOString(),
-                    ...Object.fromEntries([ 'single_domain', 'shopping_signals' ]
-                        .map((field, index) => [ field, value[index + (value[0] === 'p' ? 3 : 4)] ])
-                        .filter(([ , measured ]) => typeof measured === 'boolean')),
+                    ...(typeof strict === 'boolean' ? { single_domain: strict } : {}),
+                    ...(typeof lenient === 'boolean' ? { single_domain_lenient: lenient } : {}),
+                    ...(typeof shopping === 'boolean' ? { shopping_signals: shopping } : {}),
                     ...(value[0] === 'x' && value[3].length !== 0 ? { reasons: value[3].map(cachedReason) } : {}),
                     ...(value[0] === 'x' && value[6] ? { checks_complete: true } : {}),
                 };
@@ -285,7 +331,7 @@ class DecisionCache {
         }
     }
 
-    async put(decisions, policyFingerprint) {
+    async put(decisions, policyFingerprint, correctedVerdict) {
         const writtenAt = this.now();
         this.writeGeneration += 1;
         const run = this.serial.then(async ( ) => {
@@ -294,36 +340,57 @@ class DecisionCache {
             const additions = {};
             for ( const decision of decisions ) {
                 if ( decision.reasons?.some(reason => reason.kind === 'malware') ) { continue; }
+                const file = decision.domain_only === true;
+                if ( file && decision.verdict !== 'uninspected' && decision.verdict !== 'exclude' ) { continue; }
                 // Category checkboxes choose a view; they are not page observations.
-                if ( decision.reasons?.length && decision.reasons.every(reason =>
+                if ( file === false && decision.reasons?.length && decision.reasons.every(reason =>
                     reason.kind === 'source_category'
                 ) ) { continue; }
-                const lifetime = lifetimeDays[decision.verdict];
+                const codes = decision.verdict === 'exclude' ? reasonCodes(decision.reasons) : [];
+                const outcome = file ? (codes.length === 0 ? 'candidate' : 'exclude') : decision.verdict;
+                const lifetime = lifetimeDays[outcome];
                 if ( lifetime === undefined ) { continue; }
-                const key = await decisionKey(decision.url, policyFingerprint);
+                const key = await decisionKey(file ? decision.final_url || decision.url : decision.url, policyFingerprint);
                 if ( key === undefined ) { continue; }
+                const stored = entries.get(key);
+                const previous = liveEntry(stored, this.now()) ? stored : undefined;
+                if ( correctedVerdict !== undefined ) {
+                    // Correct only the matching saved observation, retaining its age and other evidence.
+                    if ( previous?.[0] !== (correctedVerdict === 'candidate' ? 'p' : 'x') ||
+                        previous[2] !== Date.parse(decision.observed_at) ) { continue; }
+                    const offset = previous[0] === 'p' ? 3 : 4;
+                    const [ strict, lenient ] = decodeSingleDomain(previous[offset]);
+                    if ( strict !== false || lenient === false ) { continue; }
+                    const value = previous.slice();
+                    value[offset] = [ false, false ];
+                    entries.set(key, value);
+                    additions[key] = value;
+                    continue;
+                }
                 const parsed = Date.parse(decision.observed_at);
                 const observed = Math.min(Number.isFinite(parsed) ? parsed : writtenAt, writtenAt, this.now());
                 const value = [
-                    decision.verdict === 'candidate' ? 'p' : 'x',
+                    file ? 'f' : decision.verdict === 'candidate' ? 'p' : 'x',
                     Math.min(day, Math.floor(observed / millisecondsPerDay)) + lifetime,
                     observed,
                 ];
-                if ( decision.verdict === 'exclude' ) {
-                    value.push(reasonCodes(decision.reasons));
+                if ( file || decision.verdict === 'exclude' ) { value.push(codes); }
+                if ( file === false ) {
+                    value.push(encodeSingleDomain(decision.single_domain, decision.single_domain_lenient),
+                        typeof decision.shopping_signals === 'boolean' ? decision.shopping_signals : null);
+                    if ( decision.verdict === 'exclude' && decision.checks_complete === true ) { value.push(true); }
                 }
-                value.push(...[ 'single_domain', 'shopping_signals' ]
-                    .map(field => typeof decision[field] === 'boolean' ? decision[field] : null));
-                if ( decision.verdict === 'exclude' && decision.checks_complete === true ) { value.push(true); }
                 if ( value[1] <= day ) { continue; }
-                const stored = entries.get(key);
-                const previous = liveEntry(stored, this.now()) ? stored : undefined;
                 if ( previous !== undefined && observed < previous[2] ) { continue; }
                 if ( previous !== undefined && observed === previous[2] &&
                     value[0] === 'x' && previous[0] === 'x' ) {
                     value[3] = Array.from(new Set([ ...previous[3], ...value[3] ]));
                     // Equal-time partial reports cannot erase completed checks.
-                    if ( previous[6] === true && value.length === 6 ) { value.push(true); }
+                    const [ strict, lenient ] = decodeSingleDomain(value[4]);
+                    const [ previousStrict, previousLenient ] = decodeSingleDomain(previous[4]);
+                    value[4] = encodeSingleDomain(strict ?? previousStrict, lenient ?? previousLenient);
+                    value[5] ??= previous[5];
+                    if ( previous[6] === true ) { value[6] = true; }
                 }
                 entries.set(key, value);
                 additions[key] = value;

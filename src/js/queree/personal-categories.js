@@ -1,10 +1,10 @@
 /* Quer.ee personal categories; GPL-3.0-or-later. */
 
+import { isSearchRelay, withoutTextDirective } from './decision-cache.js';
 import { communityDomains } from './community-domains.js';
-import { withoutTextDirective } from './decision-cache.js';
 
 export const defaultPersonalCategories = [ {
-    name: 'Social platforms', enabled: true,
+    name: 'Social platforms', enabled: false,
     entries: communityDomains.map(domain => `${domain}/*`),
 } ];
 
@@ -78,6 +78,8 @@ export function validatePersonalCategories(value) {
 export function matchPersonalCategory(rawURL, categories) {
     let url;
     try { url = pageURL(rawURL); } catch { return; }
+    // Opaque search relays are transport addresses, not result pages.
+    if ( isSearchRelay(url) ) { return; }
     return categories.find(category => category.entries.some(raw => {
         // Entries are canonicalized by the editor's privileged save boundary.
         return raw.endsWith('/*') ? siteContains(raw.slice(0, -2), url.hostname) : raw === url.href;
@@ -85,6 +87,10 @@ export function matchPersonalCategory(rawURL, categories) {
 }
 
 export function personalDisplayRecord(result, categories) {
-    const match = matchPersonalCategory(result.original_url || result.url, categories);
+    const hide = result.reasons?.find(reason => reason.kind === 'personal_category');
+    const match = hide === undefined
+        ? matchPersonalCategory(result.original_url || result.url, categories) ||
+            matchPersonalCategory(result.final_url || result.url, categories)
+        : { name: hide.category, enabled: false };
     return { ...result, personal_category: match && { name: match.name, enabled: match.enabled } };
 }

@@ -19,9 +19,9 @@
     Home: https://github.com/gorhill/uBlock
 */
 
-/******************************************************************************/
+/* global browser */
 
-/* globals browser */
+/******************************************************************************/
 
 import {
     domainFromHostname,
@@ -30,6 +30,7 @@ import {
 } from './uri-utils.js';
 
 import { FilteringContext } from './filtering-context.js';
+import { TrustedSiteManager } from './trusted-sites.js';
 import { defaultPersonalCategories } from './queree/personal-categories.js';
 import logger from './logger.js';
 import { ubologSet } from './console.js';
@@ -65,8 +66,8 @@ const hiddenSettingsDefault = {
     cnameReplayFullURL: false,
     consoleLogLevel: 'unset',
     debugAssetsJson: false,
-    debugScriptlets: false,
-    debugScriptletInjector: false,
+    debugMainScriptlets: false,
+    debugIsolatedScriptlets: false,
     differentialUpdate: true,
     disableWebAssembly: false,
     dnsCacheTTL: 600,
@@ -124,6 +125,7 @@ const userSettingsDefault = {
     prefetchingDisabled: true,
     quereeEnabled: true,
     quereeRequireSingleDomain: false,
+    quereeLenientSingleDomain: false,
     quereeExcludeAdvertisingSignals: true,
     quereeExcludeCrossSiteTracking: true,
     quereeExcludeShoppingSignals: true,
@@ -181,10 +183,9 @@ const µBlock = {  // jshint ignore:line
     canFilterResponseData: typeof browser.webRequest.filterResponseData === 'function',
 
     // https://github.com/chrisaljoudi/uBlock/issues/180
-    // Whitelist directives need to be loaded once the PSL is available
-    netWhitelist: new Map(),
-    netWhitelistModifyTime: 0,
-    netWhitelistDefault: [
+    //   Trusted-site directives need to be loaded once the PSL is available
+    trustedSites: new TrustedSiteManager(),
+    defaultTrustedSiteDirectives: [
         'chrome-extension-scheme',
         'moz-extension-scheme',
     ],
@@ -279,10 +280,6 @@ const µBlock = {  // jshint ignore:line
     parsedTrustedListPrefixes: [],
     uiAccentStylesheet: '',
 };
-
-µBlock.isReadyPromise = new Promise(resolve => {
-    µBlock.isReadyResolve = resolve;
-});
 
 µBlock.domainFromHostname = domainFromHostname;
 µBlock.hostnameFromURI = hostnameFromURI;

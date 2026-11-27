@@ -17,10 +17,11 @@ import {
 } from '../../src/js/queree/contribution-core.js';
 import assert from 'node:assert/strict';
 import { canonicalPageURL } from '../../src/js/queree/decision-cache.js';
+import { decisionPolicyRevision } from '../../src/js/queree/policy.js';
 
 const producer = suffix => ({
-    extension_release: `test-${suffix}`,
-    policy_revision: 'test-policy',
+    extension_release: suffix === 'a' ? '2.2.86+queree.1' : '2.2.88+queree.1',
+    policy_revision: decisionPolicyRevision,
     ad_profile_digest: `sha256:${'a'.repeat(64)}`,
     deterministic_manifest_digest: `sha256:${'b'.repeat(64)}`,
 });
@@ -126,7 +127,7 @@ state = enqueue(state, [
     exclusionEntry('new', 'https://new.example/', 'b', 2000),
 ], 2000);
 assert.deepEqual(state.outbox.map(entry => entry.id), [ 'old', 'new' ]);
-assert.equal(state.outbox[0].producer.extension_release, 'test-a');
+assert.deepEqual(state.outbox[0].producer, producer('a'));
 
 state = sanitizeState(state, 1000 + maxAge + 1);
 assert.deepEqual(state.outbox.map(entry => entry.id), [ 'new' ]);
@@ -171,7 +172,7 @@ state = enqueue(state, Array.from({ length: 25 }, (_, index) =>
 ), 4000);
 const batch = nextBatch(state);
 assert.equal(batch.entries.length, 20);
-assert(batch.entries.every(entry => entry.producer.extension_release === 'test-a'));
+assert(batch.entries.every(entry => entry.producer.extension_release === producer('a').extension_release));
 assert.equal(batch.payload.schema, 2);
 assert.deepEqual(batch.payload.exclusions.map(entry => entry.submission_id), batch.entries.map(entry => entry.id));
 assert.deepEqual(batch.payload.exclusions.map(entry => entry.result.url), batch.entries.map(entry => entry.url));
@@ -210,14 +211,15 @@ assert.equal(corporateExclusion.document, undefined);
 assert.equal(corporateExclusion.decision.reasons[0].kind, 'advertising',
     'Independent page exclusions remain shareable on company pages');
 const nulText = contributionObservation({ ...capture,
-    result_title: '\0Result\0 title', result_description: 'Result\0 description\0',
+    result_title: '\0Result\0 title \uD800',
+    result_description: 'Result\0 description\0 \uDC00 \u{1f331}',
     document: { ...capture.document, title: '\0Page\0 title', body: '\0Page\0 body\0' },
 }, producer('a'));
 assert.equal(nulText.document.title, 'Page title');
 assert.equal(nulText.document.body, 'Page body');
 assert.equal(nulText.document.truncated, false);
-assert.equal(nulText.result.title, 'Result title');
-assert.equal(nulText.result.description, 'Result description');
+assert.equal(nulText.result.title, 'Result title \uFFFD');
+assert.equal(nulText.result.description, 'Result description \uFFFD \u{1f331}');
 assert.equal(contributionObservation({ ...capture,
     document: { ...capture.document, body: '\0\0' },
 }, producer('a')), undefined, 'NUL-only text cannot become an empty indexed document');
@@ -332,37 +334,19 @@ for ( const directives of [
         ...capture.document, indexing_directives: directives,
     } }, producer('a')), undefined);
 }
-for ( const directives of [
+for ( const indexing_directives of [
     { complete: true, meta_robots: [ 'noindex, follow' ], x_robots_tag: [] },
     { complete: true, meta_robots: [ '\tnoindex\f' ], x_robots_tag: [] },
     { complete: true, meta_robots: [], x_robots_tag: [ 'queree: noindex' ] },
-] ) {
-    const noindex = contributionDocument({ ...capture, document: {
-        ...capture.document, indexing_directives: directives,
-    } }, producer('a'));
-    assert.equal(noindex.body, '');
-    assert.equal(noindex.title, '');
-}
-for ( const directives of [
-    { complete: false, meta_robots: [ 'noindex, follow' ], x_robots_tag: [] },
+    { complete: true, meta_robots: [], x_robots_tag: [ 'googlebot: index, queree: none' ] },
+    { complete: true, meta_robots: [], x_robots_tag: [ 'max-snippet: 50, noindex' ] },
     { complete: false, meta_robots: [ 'NONE' ], x_robots_tag: [] },
     { complete: false, meta_robots: [], x_robots_tag: [ 'noindex' ] },
-    { complete: false, meta_robots: [], x_robots_tag: [ 'googlebot: index, queree: none' ] },
-    { complete: false, meta_robots: [], x_robots_tag: [ 'max-snippet: 50, noindex' ] },
 ] ) {
-    const source = { ...capture.document, indexing_directives: directives };
-    const observation = contributionObservation({ ...capture, document: source }, producer('a'));
-    assert.equal(observation.document.title, '');
-    assert.equal(observation.document.body, '');
-    assert.deepEqual(observation.document.indexing_directives,
-        { complete: true, meta_robots: [ 'noindex' ], x_robots_tag: [] },
-        'Incomplete captures carry only conclusive withdrawal evidence');
-    assert.equal(source.indexing_directives.complete, false, 'The capture is not relabeled complete');
-    assert.equal(source.body, capture.document.body, 'The original capture is not mutated');
-    const queued = enqueue(emptyState(), [{ id: 'noindex', ...observation }], 5000);
-    const payload = nextBatch(sanitizeState(queued, 5000)).payload;
-    assert.deepEqual(payload.document, observation.document,
-        'The text-free withdrawal survives queue persistence and upload serialization');
+    assert.equal(contributionObservation({ ...capture,
+        result_title: 'Search result title', result_description: 'Search result description',
+        document: { ...capture.document, indexing_directives },
+    }, producer('a')), undefined, 'Noindex skips contribution rather than sending a blank document');
 }
 for ( const separator of [ '\uFEFF', '\x1c', '\x1d', '\x1e', '\x1f' ] ) {
     const document = contributionDocument({ ...capture, document: {
@@ -461,17 +445,19 @@ for ( const verdict of [ 'candidate', 'exclude' ] ) {
         const observation = contributionObservation({
             ...capture, verdict, observed_at: new Date(5000).toISOString(),
             reasons: verdict === 'exclude' ? [ { kind: 'commercial_store' } ] : [],
-            single_domain: flag, shopping_signals: flag, checks_complete: flag, shopping_evidence,
+            single_domain: flag, single_domain_lenient: flag, shopping_signals: flag, checks_complete: flag, shopping_evidence,
         }, producer('a'));
         const queued = enqueue(emptyState(), [ { id: `${verdict}-${flag}`, ...observation } ], 5000);
         const batch = nextBatch(sanitizeState(JSON.parse(JSON.stringify(queued)), 5000));
         const decision = verdict === 'candidate' ? batch.payload.decision : batch.payload.exclusions[0].decision;
         assert.equal(Object.hasOwn(decision, 'referral_signals'), false);
         assert.deepEqual(decision.shopping_evidence, shopping_evidence);
-        for ( const field of [ 'single_domain', 'shopping_signals', 'checks_complete' ] ) {
+        for ( const field of [ 'single_domain', 'single_domain_lenient', 'shopping_signals', 'checks_complete' ] ) {
             assert.equal(decision[field], flag);
             assert.equal(Object.hasOwn(decision, field), flag !== undefined);
         }
+        queued.outbox[0].decision.single_domain_lenient = 'false';
+        assert.equal(sanitizeState(queued, 5000).outbox.length, 0);
         if ( verdict === 'exclude' ) {
             assert.equal(batch.payload.exclusions[0].document, undefined,
                 'Known shopping flags must not admit an excluded store into the index');
@@ -510,6 +496,20 @@ const redirectExclusion = {
     observed_at: new Date(5000).toISOString(),
     reasons: [ { kind: 'advertising' } ],
 };
+for ( const url of [
+    'https://search.brave.com/go/v1/example',
+    'https://search.brave.com/go/v1#example',
+] ) {
+    assert.equal(normalizeShareableURL(url), undefined);
+    const observation = contributionObservation({
+        ...redirectExclusion, original_url: url, final_url: redirectExclusion.url,
+    }, producer('a'));
+    assert.deepEqual(observation.result, { url: redirectExclusion.url });
+    assert.equal(observation.decision.final_url, redirectExclusion.url);
+    assert.equal(contributionObservation({
+        ...redirectExclusion, final_url: url,
+    }, producer('a')), undefined);
+}
 for ( const final_url of [
     'https://destination.example/%GG',
     `https://destination.example/${'x'.repeat(2100)}`,
@@ -611,7 +611,13 @@ assert.equal(state.outbox[0].id, 'newer-pass', 'Older exclusions cannot replace 
 
 const persisted = { ...captured, id: 'captured', addedAt: observationTime };
 const persistedExclusion = { ...adult, id: 'adult', addedAt: observationTime };
+const searchPage = 'https://www.bing.com/search?q=private';
+assert.equal(contributionObservation({ ...redirectExclusion, original_url: searchPage }, producer('a')), undefined);
+assert.equal(contributionObservation({ ...redirectExclusion, final_url: searchPage }, producer('a')), undefined);
+assert.equal(contributionObservation({ ...capture, document: { ...capture.document, url: searchPage } }, producer('a')), undefined);
 const malformed = [
+    { ...persisted, result: { url: searchPage } },
+    { ...persistedExclusion, url: searchPage, decision: { ...persistedExclusion.decision, final_url: searchPage } },
     null, {},
     { id: 'retired', url: captured.url, producer: producer('a'), addedAt: observationTime },
     { ...persisted, id: '' },
@@ -642,4 +648,21 @@ assert.equal(sanitizeState(state, observationTime).discarded, state.discarded,
 assert.equal(nextBatch(state).entries.length, 1, 'Documents still upload individually');
 state.outbox.reverse();
 assert.equal(nextBatch(state).payload.exclusions.length, 1, 'Exclusion batches skip captured documents');
+
+for ( const obsolete of [
+    { extension_release: '2.2.66+queree.1' },
+    { policy_revision: 'queree-policy-31' },
+] ) {
+    const old = { ...persisted, producer: { ...persisted.producer, ...obsolete } };
+    const oldExclusion = { ...persistedExclusion, producer: old.producer };
+    const restored = sanitizeState({ outbox: [ old, oldExclusion ] }, observationTime);
+    assert.equal(restored.outbox.length, 1, 'An old inspection cannot supply page text');
+    assert.deepEqual(restored.outbox, [ oldExclusion ],
+        'Old exclusions keep their original producer and observation');
+    assert.equal(restored.discarded, 1);
+}
+for ( const extension_release of [ '2.2.68+queree.1', '2.2.100+queree.1' ] ) {
+    const usable = { ...persisted, producer: { ...persisted.producer, extension_release } };
+    assert.deepEqual(sanitizeState({ outbox: [ usable ] }, observationTime).outbox, [ usable ]);
+}
 console.log('Passed: bounded document and exclusion contribution queue');

@@ -52,6 +52,7 @@ export async function checkServerTaxonomy(root, manifestPath, databasePath) {
         'tools/queree-taxonomy.mjs', 'tools/queree-ownership-sources.mjs',
         'tools/queree-adult-sources.mjs', 'tools/queree-release-sources.lock',
         'tools/vendor/wikidata-broad-domains.js',
+        'tools/vendor/v2fly-streaming',
         'src/lib/publicsuffixlist/publicsuffixlist.js', 'src/js/queree/nonexclusive-hosts.js',
         'src/js/queree/community-domains.js', 'src/js/queree/restricted-namespaces.js',
         'assets/queree/adult-lists',

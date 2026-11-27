@@ -7,7 +7,7 @@ import {
     loadDomainIndexFromBuffer,
 } from '../../src/js/queree/domain-index.js';
 import { matchPersonalCategory, personalDisplayRecord, validatePersonalCategories } from '../../src/js/queree/personal-categories.js';
-import { createDecisionCache, needsCharacteristicChecks, withoutTextDirective } from '../../src/js/queree/decision-cache.js';
+import { braveRelayURL, canonicalPageURL, createDecisionCache, isSearchResultsPage, needsCharacteristicChecks, withoutTextDirective } from '../../src/js/queree/decision-cache.js';
 import { affiliateLinkSources, promotionSources, storefrontSources } from '../../src/js/queree/vendor/website-lists.js';
 import { Buffer } from 'node:buffer';
 import assert from 'node:assert/strict';
@@ -171,11 +171,18 @@ const settingsScript=readFileSync(root + '/src/js/settings.js','utf8');
 const contributionScript=readFileSync(root + '/src/js/queree/contribution.js','utf8');
 const scriptletFiltering=readFileSync(root + '/src/js/scriptlet-filtering.js','utf8');
 const inspectionContext=readFileSync(root + '/src/js/queree/inspection-context.js','utf8');
-const inspectionHistory=readFileSync(root + '/src/js/queree/inspection-history.js','utf8');
 const startup=readFileSync(root + '/src/js/start.js','utf8');
 assert.equal(decisionPolicyRevision, 'queree-policy-32');
 assert.deepEqual(communityDomains, [
-    'askubuntu.com', 'facebook.com', 'instagram.com', 'linkedin.com', 'mathoverflow.net',
+    'askubuntu.com', 'facebook.com', 'instagram.com', 'linkedin.com', 'mathoverflow.net', 'medium.com',
+    'pinterest.at', 'pinterest.be', 'pinterest.ca', 'pinterest.ch', 'pinterest.cl', 'pinterest.co',
+    'pinterest.co.at', 'pinterest.co.in', 'pinterest.co.kr', 'pinterest.co.nz', 'pinterest.co.uk',
+    'pinterest.com', 'pinterest.com.au', 'pinterest.com.bo', 'pinterest.com.ec', 'pinterest.com.mx',
+    'pinterest.com.pe', 'pinterest.com.py', 'pinterest.com.uy', 'pinterest.com.vn', 'pinterest.de',
+    'pinterest.dk', 'pinterest.ec', 'pinterest.es', 'pinterest.fr', 'pinterest.hu', 'pinterest.id',
+    'pinterest.ie', 'pinterest.in', 'pinterest.it', 'pinterest.jp', 'pinterest.kr', 'pinterest.mx',
+    'pinterest.nl', 'pinterest.nz', 'pinterest.pe', 'pinterest.ph', 'pinterest.pt', 'pinterest.ru',
+    'pinterest.se', 'pinterest.th', 'pinterest.tw', 'pinterest.uk', 'pinterest.vn',
     'quora.com', 'reddit.com', 'serverfault.com', 'stackapps.com',
     'stackexchange.com', 'stackoverflow.com', 'superuser.com', 'threads.com', 'threads.net', 'tiktok.com',
     'twitter.com', 'x.com', 'youtube.com',
@@ -214,7 +221,9 @@ const messageReplies = [];
 const messageResponse = { status: 'ok' };
 const messageRegistrations = [];
 const unhandledMessage = Symbol('unhandled');
+const verificationTabEvents = {};
 const quereeMessagingContext = {
+    URL,
     settingsRevision: 0, inspectionTabGeneration: 0,
     maxSimultaneousInspections: 8,
     ...Object.fromEntries(privilegedOperations.map(([ what ]) => [
@@ -238,6 +247,10 @@ const quereeMessagingContext = {
         UNHANDLED: unhandledMessage,
         listen: registration => messageRegistrations.push(registration),
     } },
+    browser: { tabs: {
+        onRemoved: { addListener: listener => { verificationTabEvents.removed = listener; } },
+        onUpdated: { addListener: listener => { verificationTabEvents.updated = listener; } },
+    } },
 };
 quereeMessagingContext.settingsSnapshot = vm.runInNewContext(
     controller.match(/^function settings\(\) \{[\s\S]*?^\}/m)[0] + '\n' +
@@ -245,7 +258,9 @@ quereeMessagingContext.settingsSnapshot = vm.runInNewContext(
     '\nsettingsSnapshot', quereeMessagingContext
 );
 const registerQuereeMessaging = vm.runInNewContext(
-    quereeMessaging.replace(/^import[\s\S]*?;\n/gm, '')
+    controller.slice(controller.indexOf('function searchPageURL('), controller.indexOf('export async function inspectResults(')) +
+    (readFileSync(root + '/src/js/queree/verification-tabs.js', 'utf8') + quereeMessaging)
+        .replace(/^import[\s\S]*?;\n/gm, '')
         .replace(/^export /gm, '') + ';registerQuereeMessaging',
     quereeMessagingContext
 );
@@ -254,6 +269,247 @@ registerQuereeMessaging();
 assert.equal(messageRegistrations.length, 1);
 assert.equal(messageRegistrations[0].name, 'queree');
 const quereeMessageListener = messageRegistrations[0].listener;
+for ( const [ route, offset, filter, challenges ] of [
+    [ 'https://www.ecosia.org/search', 'p', 'freshness', [ '/search?q=pond&freshness=day&p=2&__cf_chl_tk=opaque' ] ],
+    [ 'https://www.google.com/search', 'start', 'tbs', [ '/sorry/index?continue=opaque' ] ],
+    [ 'https://www.google.com.pe/search', 'start', 'hl', [ '/sorry/index?continue=opaque' ] ],
+    [ 'https://www.bing.com/search', 'first', 'filters', [ '/turing/captcha?token=opaque' ] ],
+    [ 'https://www.bing.com/news/search', 'first', 'qft', [ '/turing/challenge?token=opaque' ] ],
+    [ 'https://search.brave.com/search', 'offset', 'country', [ '/captcha', '/captcha/slider?token=opaque' ] ],
+] ) {
+    const sourceURL = `${route}?q=pond&${filter}=day`;
+    const target = `${sourceURL}&${offset}=2`;
+    const actual = target + (offset === 'start' ? '&google_abuse=opaque' : '&method=index');
+    const source = { tabId: 1, frameId: 0, frameURL: sourceURL };
+    const helper = { tabId: 2, frameId: 0, frameURL: actual };
+    let expectedTarget = target;
+    const call = (what, sender, data) => new Promise(resolve => {
+        quereeMessageListener({ what, ...data }, sender, resolve);
+    });
+    let relays = 0;
+    let incognito = true;
+    let cookieStoreId = 'firefox-default';
+    let startup;
+    let imported = false;
+    let sourceActive = true;
+    let helperActive = true;
+    let helperURL = actual;
+    let liveSourceURL = sourceURL;
+    let helperMissing = false;
+    let removeFails = false;
+    let holdCreate;
+    let duringRelay;
+    let creates = 0;
+    let lastRelay;
+    const returns = [];
+    Object.assign(quereeMessagingContext.browser.tabs, {
+        get: async id => {
+            if ( id === 2 && helperMissing ) { throw new Error('No such tab'); }
+            return {
+                url: id === 1 ? liveSourceURL : helperURL, active: id === 1 ? sourceActive : helperActive,
+                incognito: false,
+                cookieStoreId: id === 1 ? 'firefox-default' : cookieStoreId,
+            };
+        },
+        create: async options => {
+            creates += 1;
+            assert.deepEqual({ ...options }, {
+                url: expectedTarget, windowId: undefined, active: true, cookieStoreId: 'firefox-default',
+            });
+            await Promise.resolve();
+            startup = call('getVerificationURL', expectedTarget === target ? helper : { ...helper, frameURL: expectedTarget });
+            await holdCreate;
+            return { id: 2, incognito, cookieStoreId };
+        },
+        update: async (id, options) => {
+            assert.deepEqual({ ...options }, { active: true }, 'Never navigate after creating the helper');
+            returns.push(['select', id]);
+        },
+        sendMessage: async (id, message, { frameId }) => {
+            assert.equal(id, 1);
+            assert.equal(frameId, 0);
+            assert.equal(message.url, expectedTarget);
+            lastRelay = { ...message };
+            relays += 1;
+            await duringRelay?.();
+            return imported;
+        },
+        remove: async id => {
+            if ( removeFails ) { throw new Error('Could not close tab'); }
+            returns.push(['close', id]);
+        },
+    });
+    assert.equal(await call('openVerificationPage', source, { sourceURL, url: target.replace('pond', 'river') }), false);
+    if ( offset !== 'offset' ) {
+        assert.equal(await call('openVerificationPage', source, {
+            sourceURL, url: target.replace('pond', 'river'), correctedQuery: 'river',
+        }), false, 'Only Brave may change query via an explicit correction');
+    }
+    assert.equal(await call('openVerificationPage', source, { sourceURL, url: target.replace('day', 'week') }), false);
+    assert.equal(await call('openVerificationPage', source, { sourceURL, url: target + `&${offset}=3` }), false);
+    assert.equal(await call('openVerificationPage', source, { sourceURL, url: target }), false);
+    assert.equal(await startup, undefined, 'Do not claim a private helper');
+    incognito = false;
+    cookieStoreId = 'firefox-container-1';
+    assert.equal(await call('openVerificationPage', source, { sourceURL, url: target }), false);
+    assert.equal(await startup, undefined, 'Do not claim a helper in a different cookie store');
+    cookieStoreId = 'firefox-default';
+    const payload = {
+        html: '<html><head><style>.result { color: red; }</style></head><body><div></div></body></html>',
+        baseURI: route + '/base/', next: `${sourceURL}&${offset}=3`,
+    };
+    for ( const sourceClosed of [ false, true ] ) {
+        assert.equal(await call('openVerificationPage', source, { sourceURL, url: target }), true);
+        assert.equal(await startup, target, 'Startup lookup before create resolves must see the owned helper');
+        assert.equal(await call('verifiedSearchPage', { ...helper, tabId: 3 }, payload), false);
+        if ( sourceClosed ) { verificationTabEvents.removed(1); }
+        assert.equal(await call('verifiedSearchPage', helper, payload), false);
+        assert.equal(await call('getVerificationURL', helper), undefined);
+    }
+    assert.equal(relays, 1, 'Only the owned helper with a live source may relay HTML');
+    assert.deepEqual(returns, [], 'A rejected import must not select or close a tab');
+    imported = true;
+    for ( helperActive of [ true, false ] ) {
+        assert.equal(await call('openVerificationPage', source, { sourceURL, url: target }), true);
+        for ( const path of challenges ) {
+            helperURL = new URL(path, route).href;
+            verificationTabEvents.updated(2, { url: helperURL });
+            const challenge = { ...helper, frameURL: helperURL };
+            assert.equal(await call('getVerificationURL', challenge), undefined, 'Do not bootstrap on challenges');
+            assert.equal(await call('verifiedSearchPage', challenge, payload), false);
+            assert.equal(await call('verifiedSearchPage', helper, payload), false, 'The live tab is still on a challenge');
+        }
+        helperURL = actual;
+        verificationTabEvents.updated(2, { url: helperURL });
+        assert.equal(await call('getVerificationURL', helper), target, 'The helper still owns the returned results');
+        const next = helperActive ? payload.next : new URL(challenges[0], route).href;
+        assert.equal(await call('verifiedSearchPage', helper, { ...payload, next }), true);
+        assert.deepEqual(lastRelay, {
+            what: 'quereeVerifiedSearchPage', url: target, ...payload, next: helperActive ? payload.next : null,
+        });
+        assert.deepEqual(returns.splice(0), helperActive ? [['select', 1], ['close', 2]] : [['close', 2]]);
+    }
+    if ( route.startsWith('https://search.brave.com/') ) {
+        assert.equal(await call('openVerificationPage', source, { sourceURL, url: target }), true);
+        verificationTabEvents.updated(2, { url: 'https://search.brave.com/captcha-debug' });
+        assert.equal(await call('getVerificationURL', helper), undefined, 'Debug routes are not verification redirects');
+        assert.deepEqual(returns, []);
+
+        const corrected = target.replace('pond', 'ponds');
+        const openCorrected = (url, correctedQuery = 'ponds') =>
+            call('openVerificationPage', source, { sourceURL, url, correctedQuery });
+        assert.equal(await openCorrected(corrected, 'river'), false);
+        assert.equal(await openCorrected(corrected.replace('country=day', 'country=week')), false);
+        assert.equal(await openCorrected(corrected.replace('offset=2', 'offset=0')), false);
+        assert.equal(await openCorrected(corrected.replace('search.brave.com', 'www.google.com')), false);
+        assert.equal(await openCorrected(corrected + '#results'), false);
+        expectedTarget = helperURL = corrected;
+        const correctedHelper = { ...helper, frameURL: corrected };
+        assert.equal(await openCorrected(corrected), true);
+        assert.equal(await startup, corrected);
+        assert.equal(await call('verifiedSearchPage', helper, payload), false, 'Helper must show the corrected query');
+        liveSourceURL = sourceURL.replace('pond', 'ponds');
+        assert.equal(await call('verifiedSearchPage', correctedHelper, payload), false,
+            'The live source must still be the original search, not the correction');
+        liveSourceURL = sourceURL;
+        const next = payload.next.replace('pond', 'ponds');
+        assert.equal(await call('verifiedSearchPage', correctedHelper, { ...payload, next }), true);
+        assert.equal(lastRelay.next, next);
+        assert.deepEqual(returns, [['close', 2]]);
+    }
+    if ( offset !== 'p' ) { continue; }
+
+    const stalePort = { ...source, frameURL: sourceURL.replace('pond', 'old-query') };
+    const open = () => call('openVerificationPage', stalePort, { sourceURL, url: target });
+    let finishCreate;
+    holdCreate = new Promise(resolve => { finishCreate = resolve; });
+    const before = creates;
+    const pending = open();
+    const repeated = open();
+    finishCreate();
+    assert.deepEqual(await Promise.all([ pending, repeated ]), [ true, true ]);
+    assert.equal(creates, before + 1, 'Overlapping Verify taps share creation even with a stale port URL');
+    assert.equal(await call('openVerificationPage', stalePort, { sourceURL, url: payload.next }), false);
+    assert.equal(creates, before + 1, 'A different target cannot replace a usable helper');
+    sourceActive = false;
+    assert.equal(await open(), false, 'An inactive source cannot refocus a helper');
+    assert.deepEqual(returns, []);
+    sourceActive = true;
+    helperMissing = true;
+    assert.equal(await open(), true, 'Retry replaces a dead helper even without onRemoved');
+    assert.equal(creates, before + 2);
+    helperMissing = false;
+    helperURL = 'https://www.ecosia.org/';
+    assert.equal(await open(), true, 'Retry also replaces a live helper that left its target');
+    assert.equal(creates, before + 3);
+    assert.deepEqual(returns, [], 'Replacing ownership never closes the old tab');
+    helperURL = actual;
+
+    const submit = data => call('verifiedSearchPage', helper, data);
+    const empty = { html: '', next: null };
+    const unreadable = { ...empty, html: null };
+    const beforeRelay = relays;
+    liveSourceURL = sourceURL + '&p=1';
+    assert.equal(await submit(empty), false, 'A live source at another offset cannot receive a handback');
+    liveSourceURL = sourceURL + '&method=index#results';
+    verificationTabEvents.updated(1, { url: liveSourceURL });
+    assert.equal(await open(), true, 'A fragment and tracking parameter do not change source ownership');
+    returns.length = 0;
+    assert.equal(await submit({ ...empty, next: payload.next }), false);
+    assert.equal(await submit({ ...unreadable, next: undefined }), false);
+    assert.equal(await submit({ ...payload, baseURI: undefined }), false);
+    assert.equal(await submit({ ...empty, html: [] }), false);
+    assert.equal(await call('verifiedSearchPage', { ...helper, frameId: 1 }, unreadable), false);
+    assert.equal(relays, beforeRelay);
+    imported = false;
+    assert.equal(await submit(unreadable), false, 'The receiver can restore ordinary Retry and reject import');
+    assert.deepEqual(lastRelay, { what: 'quereeVerifiedSearchPage', url: target, ...unreadable });
+    assert.deepEqual(returns, []);
+
+    assert.equal(await open(), true);
+    imported = true;
+    assert.equal(await submit({ ...empty, baseURI: payload.baseURI }), true);
+    assert.deepEqual(lastRelay, { what: 'quereeVerifiedSearchPage', url: target, ...empty });
+    assert.deepEqual(returns.splice(0), [['close', 2]]);
+
+    assert.equal(await open(), true);
+    let overlapping;
+    duringRelay = () => {
+        overlapping = submit(empty);
+        helperURL = actual + '#results';
+        verificationTabEvents.updated(2, { url: helperURL });
+    };
+    assert.equal(await submit(payload), true);
+    assert.equal(await overlapping, true, 'Overlapping handbacks share the acknowledgement');
+    assert.equal(lastRelay.html, payload.html, 'Only the first handback supplies content');
+    assert.deepEqual(returns.splice(0), [['close', 2]], 'A same-target URL change does not strand the helper');
+    assert.equal(relays, beforeRelay + 3);
+
+    assert.equal(await open(), true);
+    duringRelay = () => {
+        helperURL = 'https://www.ecosia.org/';
+        verificationTabEvents.updated(2, { url: helperURL });
+    };
+    assert.equal(await submit(payload), true, 'Acknowledgement survives ownership loss after import');
+    assert.deepEqual(returns, [], 'Do not close a navigated helper');
+
+    helperURL = actual;
+    assert.equal(await open(), true);
+    duringRelay = () => verificationTabEvents.removed(1);
+    assert.equal(await submit(payload), true, 'Closing the source does not revoke its acknowledgement');
+    assert.deepEqual(returns, [], 'Closing the source leaves the helper open');
+
+    duringRelay = undefined;
+    assert.equal(await open(), true);
+    removeFails = true;
+    assert.equal(await submit(payload), true, 'A failed close does not undo the import acknowledgement');
+    assert.equal(await call('getVerificationURL', helper), undefined);
+
+    assert.equal(await open(), true);
+    verificationTabEvents.updated(1, { url: sourceURL + '&p=1' });
+    verificationTabEvents.updated(1, { url: liveSourceURL });
+    assert.equal(await call('getVerificationURL', helper), undefined, 'Changing source offset revokes ownership');
+}
 const messageCallback = reply => { messageReplies.push(reply); };
 await quereeMessageListener({ what: 'openInspectionTab', tabId: 10, sourceTabId: 999 },
     { tabId: 1 }, messageCallback);
@@ -305,7 +561,7 @@ for ( const enabled of [ true, false, 'true' ] ) {
     finishStartup();
     await pending;
     assert.deepEqual(messageReplies.splice(0).map(value => JSON.parse(JSON.stringify(value))), [ {
-        enabled: false, requireSingleDomain: true, excludeAdvertisingSignals: false, excludeCrossSiteTracking: false,
+        enabled: false, requireSingleDomain: true, lenientSingleDomain: false, excludeAdvertisingSignals: false, excludeCrossSiteTracking: false,
         excludeShoppingSignals: false, keepUnresolvedTabs: false, personalCategories: [],
         simultaneousInspections: 6,
         cleanHistory: false, revision: 0, inspectionTabGeneration: 0,
@@ -403,12 +659,22 @@ console.log('Passed: inspection rejection answers the caller and native category
 }
 console.log('Passed: native storage-key removal re-enables inspection-history cleanup');
 const manifest=JSON.parse(firefoxManifest);
-for ( const [ href, supported ] of [
+for ( const [ href, supported, inIncognitoContext = false ] of [
     [ 'https://www.google.com/search?q=test', true ],
+    [ 'https://www.google.com/search?q=test', false, true ],
     [ 'https://www.google.com.pe/search?q=test', true ],
-    [ 'https://www.google.com/sorry/index', true ],
+    [ 'https://www.google.com/sorry/index', false ],
     [ 'https://www.bing.com/search?q=test', true ],
-    [ 'https://www.bing.com/turing/captcha', true ],
+    [ 'https://www.ecosia.org/search?q=test', true ],
+    [ 'https://www.ecosia.org/images?q=test', false ],
+    [ 'https://www.ecosia.org.evil.test/search?q=test', false ],
+    [ 'https://search.brave.com/search?q=test', true ],
+    [ 'https://search.brave.com/search?q=test&offset=1', true ],
+    [ 'https://search.brave.com/images?q=test', false ],
+    [ 'https://search.brave.com/search/extra?q=test', false ],
+    [ 'https://search.brave.com.evil.test/search?q=test', false ],
+    [ 'http://search.brave.com/search?q=test', false ],
+    [ 'https://www.bing.com/turing/captcha', false ],
     [ 'https://mail.google.com/mail/u/0/', false ],
     [ 'https://docs.google.com/document/d/test', false ],
     [ 'https://www.google.com/maps', false ],
@@ -417,7 +683,7 @@ for ( const [ href, supported ] of [
     [ 'https://www.bing.com/news', false ],
     [ 'http://www.google.com/search?q=test', false ],
 ] ) {
-    const context = { vAPI: {}, location: new URL(href), reached: false };
+    const context = { vAPI: {}, browser: { extension: { inIncognitoContext } }, location: new URL(href), reached: false };
     const prefix = source.slice(0, source.indexOf('    let processed ='));
     await vm.runInNewContext(`${prefix} reached = true; })());`, context);
     assert.equal(context.reached, supported, href);
@@ -438,7 +704,7 @@ for ( const [ href, supported ] of [
         },
         window: { addEventListener() {}, removeEventListener: name => removed.push(name) },
         document: { addEventListener() {}, removeEventListener: name => removed.push(name) },
-        retryMobileInspection() {}, maybeLoadMore() {},
+        maybeLoadMore() {},
         browser: { runtime: { onMessage: {
             addListener() {}, removeListener: () => removed.push('message'),
         } } },
@@ -450,7 +716,7 @@ for ( const [ href, supported ] of [
     const pending = vm.runInNewContext(`(async () => { ${refresh} ${boot} })()`, context);
     shutdown();
     assert.equal(stopped, 1);
-    assert.deepEqual(removed, [ 'pageshow', 'click', 'visibilitychange', 'visibilitychange', 'message' ]);
+    assert.deepEqual(removed, [ 'pageshow', 'pagehide', 'click', 'visibilitychange', 'message' ]);
     reply({ enabled: true, requireSingleDomain: true });
     await pending;
     assert.equal(synced, 0, 'A settings reply after shutdown cannot restart scanning');
@@ -508,7 +774,7 @@ console.log('Passed: startup settings retry once and cannot overwrite a newer no
         [ 'https://www.google.com/search?q=x', true ],
         [ 'https://mail.google.com/mail/u/0/', false ],
     ] ) {
-        const context = { vAPI: {}, location: new URL(href), reached: false };
+        const context = { vAPI: {}, browser: { extension: { inIncognitoContext: false } }, location: new URL(href), reached: false };
         const prefix = fixtureSource.slice(0, fixtureSource.indexOf('    let processed ='));
         await vm.runInNewContext(`${prefix} reached = true; })());`, context);
         assert.equal(context.reached, supported, href);
@@ -539,7 +805,6 @@ assert.match(quereeScript, /checkbox\.disabled = state\.hasKey === false/);
 assert.match(quereePage, /id="quereeContribute" type="checkbox" disabled/);
 assert.match(dashboardPage, /data-pane="queree\.html"[^>]*>Quer\.ee</);
 assert.match(popupPage, /href="https:\/\/quer\.ee\/"/);
-assert.match(popupPage, /src="img\/queree-mark\.svg"/);
 assert.match(
     readFileSync(root + '/src/js/popup-fenix.js','utf8'),
     /dom\.attr\(ev\.currentTarget, 'href'\)/
@@ -586,7 +851,6 @@ const { syncSearchMode, onPageShow: restoredPage } = vm.runInNewContext(
         send: async () => { modeChanges.push('settings'); return { enabled: true }; },
     } },
     onMessage: () => modeChanges.push('received'),
-    retryMobileInspection() {},
     scheduleScan: () => modeChanges.push('scan'),
     });
 syncSearchMode();
@@ -609,7 +873,6 @@ assert.match(
     readFileSync(root + '/src/js/queree/controller.js', 'utf8'),
     /onHistoryStateUpdated\.addListener/
 );
-assert.match(source, /message\?\.what === 'quereeSearchURLChanged'/);
 console.log('Passed: Google Images is skipped and search modes can resume');
 const collectCode=source.slice(
     source.indexOf('    function searchEngineAdapter('),
@@ -620,6 +883,7 @@ function resultElement(tagName, text = '', selectors = []) {
     let textNode = { textContent: text };
     return {
         tagName: tagName.toUpperCase(), children: [], dataset: {},
+        checkVisibility: () => true,
         get textContent() { return text + this.children.map(child => child.textContent).join(''); },
         set textContent(value) { text = value; textNode = { textContent: value }; this.children = []; },
         get firstChild() { return text ? textNode : this.children[0] || null; },
@@ -673,11 +937,17 @@ const rawURLs=[
  'https://www.google.com/search?q=other',
  'https://sites.google.com/view/personal-page',
  'https://example.org/direct',
+ 'https://google.com.pe/url?q=https%3A%2F%2Fexample.net%2Fprimary&url=https%3A%2F%2Fexample.net%2Fsecondary',
+ 'https://www.google.com.pe/goto?q=CAESopaque',
+ 'https://google.example/url?q=birding',
+ 'https://www.google.com.example/goto?url=birding',
 ];
 const headings=rawURLs.map(href=>{
     const container={querySelector:()=>({textContent:'Search description'}),querySelectorAll:()=>[{}]};
     const anchor={href,closest:()=>container,setAttribute(name,value){assert.equal(name,'href');this.href=value;}};
-    return Object.assign(resultElement('h3', 'Search title'), { closest:()=>anchor });
+    return Object.assign(resultElement('h3', 'Search title'), {
+        closest: selector => selector === '.MjjYud' ? container : anchor,
+    });
 });
 headings.push({closest:()=>({href:'https://not-a-result.example/',closest:()=>null})});
 const context={
@@ -688,8 +958,12 @@ vm.createContext(context);
 const results=vm.runInContext('(function(){'+collectCode+';return collect()})()',context);
 assert.deepEqual(Array.from(results,x=>x.url),[
  rawURLs[0], 'https://example.net/page',rawURLs[3],rawURLs[4],
+ 'https://example.net/primary', ...rawURLs.slice(6),
 ]);
 assert.equal(results[1].anchor.href,'https://example.net/page');
+assert.deepEqual(Array.from(results.slice(4), item => item.anchor.href), [
+    'https://example.net/primary', ...rawURLs.slice(6),
+], 'Decode supported Google relay hosts, but do not rewrite ordinary external addresses');
 assert.equal(results[1].result_title,'Search title');
 assert.equal(results[1].result_description,'Search description');
 console.log('Passed: only links inside Google result containers are collected');
@@ -702,14 +976,31 @@ for ( const [ href, expected ] of [
         source.indexOf('    function hasResultAnchor('),
         source.indexOf('    function scheduleEmptyResult(')
     ) + ';return hasResultAnchor();})()', {
-        document: { querySelectorAll: () => [ Object.assign(resultElement('h3'), {
-            closest: () => ({ href, closest: () => ({}) }),
-        }) ], querySelector: () => null },
-        location: new URL('https://www.google.com/search?q=test'), URL,
+        document: { querySelectorAll: () => {
+            const container = {};
+            const anchor = { href, closest: () => container };
+            return [ Object.assign(resultElement('h3'), {
+                closest: selector => selector === '.MjjYud' ? container : anchor,
+            }) ];
+        }, querySelector: () => null },
+        location: new URL('https://www.google.com/search?q=test'), processed: new WeakMap(), URL,
     });
     assert.equal(hasAnchor, expected, href);
 }
 console.log('Passed: unusable heading links cannot suppress the empty-search status');
+{
+    const container = { querySelector: () => null, querySelectorAll: () => [ heading ] };
+    const anchor = { href: 'https://search.brave.com/go/v1#token', closest: () => container };
+    const heading = Object.assign(resultElement('div', 'Brave web result'), {
+        closest: selector => selector === 'a[href]' ? anchor : container,
+    });
+    const collect = vm.runInNewContext('(function(){' + collectCode + ';return collect;})()', {
+        document: { querySelectorAll: () => [ heading ] },
+        location: new URL('https://search.brave.com/search?q=test'), processed: new WeakMap(), URL, Date,
+    });
+    assert.deepEqual(Array.from(collect(), item => item.url), [ anchor.href ],
+        'A Brave relay resolves in the inspection tab');
+}
 const bingURLs=[
     'https://example.org/birding',
     'https://www.nps.gov/articles/birding-for-beginners.htm',
@@ -721,13 +1012,14 @@ const bingHeadings=[bingRedirect,bingURLs[1],bingURLs[2],malformedBingRedirect].
     const container={querySelector:()=>({textContent:'Bing description'}),querySelectorAll:()=>[{}]};
     const anchor={href,closest:()=>container,setAttribute(name,value){assert.equal(name,'href');this.href=value;}};
     const heading = resultElement('h2', 'Bing title');
+    heading.closest = () => container;
     const querySelector = heading.querySelector;
     heading.querySelector = selector => selector === 'a[href]' ? anchor : querySelector.call(heading, selector);
     return heading;
 });
 bingHeadings.push({querySelector:()=>null});
 const bingResults=vm.runInNewContext('(function(){'+collectCode+';return collect()})()',{
-    document:{querySelectorAll:()=>bingHeadings,querySelector:()=>null},
+    document:{querySelectorAll:s=>s === '#b_results > li.b_algo h2' ? bingHeadings : [],querySelector:()=>null},
     location:new URL('https://www.bing.com/search?q=test'),processed:new WeakMap(),URL,Date,
     atob,TextDecoder,Uint8Array,
 });
@@ -742,83 +1034,154 @@ assert.deepEqual(
     [ { kind:'search_advertising',engine:'bing',medium:'cpc' } ]
 );
 console.log('Passed: Bing adapter collects only direct organic result links');
+for ( const [ host, containerSelector, titleSelector, anchorSelector, headingSelector ] of [
+    [ 'search.brave.com', '.snippet[data-type="web"]', '.search-snippet-title',
+        'a[href]', '#mixed-main > .snippet[data-type="web"] .search-snippet-title' ],
+    [ 'www.ecosia.org', '[data-test-id="mainline-result-web"]', '[data-test-id="result-title"]',
+        'a[data-test-id="result-link"][href]', '[data-test-id="mainline-result-web"] [data-test-id="result-title"]' ],
+] ) {
+    const page = resultElement('div');
+    const urls = [ 'first', 'wrapped', 'nested', 'last' ].map(name => `https://personal.example/${name}`);
+    for ( const [ index, url ] of urls.entries() ) {
+        const card = resultElement('div', '', [ containerSelector ]);
+        card.checkVisibility = () => true;
+        const title = resultElement('span', 'Result', [ titleSelector, headingSelector ]);
+        const anchor = resultElement('a', '', [ anchorSelector ]);
+        anchor.href = url;
+        if ( index === 1 || index === 2 ) {
+            // An outer card must not lend its own boundary to this inner result.
+            const outer = resultElement('div', '', index === 2 ? [ containerSelector ] : []);
+            outer.append(anchor);
+            anchor.append(card);
+            card.append(title);
+            page.append(outer);
+        } else {
+            card.append(anchor);
+            anchor.append(title);
+            page.append(card);
+        }
+    }
+    const { collect, resultCounts } = vm.runInNewContext('(function(){' + collectCode +
+        ';return { collect, resultCounts };})()', {
+        document: page,
+        location: new URL(`https://${host}/search?q=test`),
+        processed: new WeakMap(), URL, Date,
+        recorded: new Map(urls.slice(0, 3).map(url => [ url, { verdict: 'candidate' } ])),
+        requireSingleDomain: false, excludeShoppingSignals: false,
+        needsCharacteristicMeasurement: () => false,
+    });
+    assert.deepEqual(Array.from(collect(), item => item.url), [ urls[0], urls[3] ], host);
+    const { retained, pending } = resultCounts();
+    assert.equal(retained, 1, 'The wrapped link is not counted as its outer card');
+    assert.equal(pending, 1, 'The ordinary sibling still counts as pending');
+}
 assert.doesNotMatch(source, /Google blocked this automated search|No Google results/);
 assert.match(source, /`No \$\{adapter\.name\} results`/);
 const emptyStatusCode=source.slice(
     source.indexOf('    function emptySourceStatus('),
     source.indexOf('    function scheduleEmptyResult(')
 );
-const sourceStatus=(title,text,pathname='/search',noResults=/no results found for/i)=>vm.runInNewContext(
+const sourceStatus=(title,text,pathname='/search',noResults=/no results found for/i,engine,bravePage)=>vm.runInNewContext(
     emptyStatusCode+';emptySourceStatus()',
     {
         document:{
             title,
             body:{textContent:text},
-            querySelector:()=>null,
+            querySelector:selector=>selector === '#mixed-main' ? bravePage :
+                selector === '.search-snippet-title' && bravePage?.hasTitles ? {} : null,
             querySelectorAll:()=>[],
         },
-        adapter:{noResults:value=>noResults.test(value)},
+        adapter:{name:engine,noResults:value=>noResults.test(value),resultRoot:'#mixed-main',headingSelector:'.search-snippet-title'},
         location:{pathname},
     }
 );
 assert.equal(sourceStatus('Google','No results found for this query'),'no_results');
 assert.equal(sourceStatus('Google','Our systems detected unusual traffic','/sorry/index'),'challenge');
 assert.equal(sourceStatus('Google','Unexpected page'),'unrecognized_markup');
+for ( const [hasTitles, innerText, expected] of [
+    // A result snippet may itself say "No results found".
+    [true, 'Study: No results found in trials', 'unreadable_links'],
+    [false, '', 'unrecognized_markup'],
+    [false, 'No results found', 'no_results'],
+] ) {
+    assert.equal(sourceStatus('Brave', 'script: No results found', '/search', /no results found/i,
+        'Brave', { hasTitles, innerText }), expected);
+}
 assert.equal(sourceStatus(
     'Bing', 'There are no results for this query', '/search',
     /there are no results for/i
 ),'no_results');
 assert.equal(sourceStatus('Bing','Checking your browser','/turing/captcha'),'challenge');
+for ( const title of [ 'Ecosia Firewall', 'Just a moment...' ] ) {
+    assert.equal(sourceStatus(title, '', '/search', undefined, 'Ecosia'), 'challenge');
+}
 console.log('Passed: empty Google and Bing pages classify to a terminal state');
-function escapedSelectorValues(hostname, href, rawHref = href) {
-    const escaped = [];
-    vm.runInNewContext(
-        `(function(){${collectCode};hrefAttributeSelectors(anchor)})()`,
+function linkSelectors(hostname, href, rawHref = href) {
+    return Array.from(vm.runInNewContext(
+        `(function(){${collectCode};return hrefAttributeSelectors(anchor)})()`,
         {
             anchor: { href, getAttribute: ( ) => rawHref },
             atob,
-            CSS: { escape: value => {
-                escaped.push(value);
-                return `escaped-${escaped.length}`;
-            } },
+            CSS: { escape: JSON.stringify },
             document: { querySelector: ( ) => null },
             location: new URL(`https://${hostname}/search?q=test`),
             TextDecoder,
             Uint8Array,
             URL,
         }
-    );
-    return Array.from(new Set(escaped));
+    ));
 }
 assert.deepEqual(
-    escapedSelectorValues(
+    linkSelectors(
         'www.google.com', 'https://different.example/find?q=lamp'
     ),
-    [ 'https://different.example/find?q=lamp' ]
+    [ '[href="https://different.example/find?q=lamp"]' ]
 );
-assert.deepEqual(
-    escapedSelectorValues(
-        'www.bing.com',
-        'https://www.bing.com/ck/a?p=volatile&u=a1TARGET&x=1'
-    ).sort(),
-    [ '?u=a1TARGET&', '?u=a1TARGET', '&u=a1TARGET&', '&u=a1TARGET' ].sort()
-);
-assert.deepEqual(
-    escapedSelectorValues(
-        'www.google.com', 'https://www.google.com/url?q=&source=web'
-    ),
-    []
-);
-console.log('Passed: redirect selectors are scoped, terminated and non-empty');
+{
+    const [ host, path, param ] = [ 'www.bing.com', '/ck/a', 'u=a1TARGET' ];
+    const origin = `https://${host}`;
+    const raw = `${path}?p=volatile&${param}&x=1`;
+    const selectors = linkSelectors(host, origin + raw, raw);
+    const guarded = ':not([href*="#"])';
+    assert.deepEqual(selectors, [ path, origin + path ].flatMap(endpoint => {
+        const scope = `[href^="${endpoint}?"]${guarded}`;
+        return [
+            `[href="${endpoint}?${param}"]`,
+            `[href^="${endpoint}?${param}&"]${guarded}`,
+            `${scope}[href*="&${param}&"]`,
+            `${scope}[href$="&${param}"]`,
+        ];
+    }));
+}
+for ( const raw of [ '/ck/a?p=missing-target', '/ck/a?u=&p=empty-target' ] ) {
+    const href = 'https://www.bing.com' + raw;
+    assert.deepEqual(linkSelectors('www.bing.com', href, raw), [ raw, href ].map(value => `[href="${value}"]`));
+}
+{
+    const host = 'www.google.com';
+    const googleSelectors = raw => linkSelectors(host, `https://${host}${raw}`, raw);
+    for ( const prefix of [ '/goto?q=first', '/goto?source=web&q=first' ] ) {
+        const selectors = googleSelectors(prefix + '&url=shared&tracking=old');
+        assert.deepEqual(selectors, [ prefix, `https://${host}${prefix}` ].flatMap(base => [
+            `[href="${base}"]`, `[href^="${base}&"]:not([href*="#"])`,
+        ]));
+        assert.deepEqual(googleSelectors(prefix + '&url=shared&tracking=new'), selectors,
+            'Changes after the primary q preserve hiding');
+        for ( const other of [ '/goto?q=second&url=shared', '/goto?q=second&q=first&url=shared' ] ) {
+            assert.ok(googleSelectors(other).every(selector => !selectors.includes(selector)),
+                'A secondary url or a later q must not hide a different result');
+        }
+    }
+    for ( const raw of [ '/goto?url=opaque', '/goto?q=&url=opaque', '/goto?q=first&url=shared#section' ] ) {
+        assert.deepEqual(googleSelectors(raw), [ raw, `https://${host}${raw}` ].map(value => `[href="${value}"]`));
+    }
+}
+console.log('Passed: relay selectors preserve safe tracking changes and fall back to exact links without a primary parameter');
 assert.doesNotMatch(source, /quereeLastResults|setInterval/);
-assert.match(source, /function scheduleScan\(\)/);
 assert.doesNotMatch(source, /container\.hidden|const excluded = new Set/);
-assert.match(source, /function changeStylesheets\(add, remove = \[\]\)/);
-assert.match(source, /vAPI\.userStylesheet\.apply\(resolve\)/);
 assert.doesNotMatch(source, /queree-filter-active|queree-show-excluded/);
 assert.match(source, /content: "Excluded by Quer\.ee" !important/);
 assert.match(source, /align-items: center; display: flex/);
-assert.match(source, /button \{ flex: none; margin-left: auto; \}/);
 assert.match(source, /max-width: 680px/);
 assert.match(source, /position: sticky/);
 assert.match(source, /:is\(\$\{adapter.panelRoot\}\):has\(> #queree-results-control\) \{ isolation: isolate; \}/,
@@ -828,7 +1191,7 @@ assert.match(source.match(/#queree-results-control \{[^}]*\}/)[0], /z-index: 1;/
 assert.match(source, /panel\.offsetHeight \* 1\.8/);
 assert.match(source, /const summaryHoldDuration = 2000/);
 console.log('Passed: search pages use ephemeral CSS without persisting results');
-assert.match(firefoxManifest, /https:\/\/www\.google\.com\/sorry\/\*/);
+assert.doesNotMatch(firefoxManifest, /https:\/\/www\.(?:google\.com(?:\.pe)?\/sorry|bing\.com\/turing)\/\*/);
 assert.match(firefoxManifest, /https:\/\/www\.bing\.com\/search\*/);
 assert.match(source, /const unknownSourceDeadline = 120000;/);
 console.log('Passed: delayed Google challenges replace provisional unknown markup');
@@ -861,14 +1224,9 @@ assert.match(inspectionContext, /supported === false/);
 assert.match(controller, /removeInspectionCookieStore\(cookieStoreId\)/);
 assert.match(firefoxManifest, /"permissions": \[[\s\S]*"history"/);
 assert.doesNotMatch(firefoxManifest, /"optional_permissions"/);
-assert.match(inspectionHistory, /history\.getVisits\(\{ url \}\)/);
-assert.match(inspectionHistory, /visits\.length !== 1/);
-assert.match(inspectionHistory, /history\.deleteUrl\(\{ url: entry\.url \}\)/);
 assert.match(privacy, /Desktop inspections do not use your ordinary cookies or logins/);
 assert.match(privacy, /simultaneous visit to the same address could also be removed/);
-assert.match(controller, /kind: 'download_response'/);
 console.log('Passed: Firefox inspections have disposable state and guarded history');
-assert.match(controller, /const maxSimultaneousInspections = 8;/);
 assert.match(background, /quereeSimultaneousInspections: 6/);
 assert.match(quereePage, /max="8"[^>]+quereeSimultaneousInspections/);
 assert.match(quereePage, /disposable containers on desktop, reusable private tabs on Android/);
@@ -893,7 +1251,7 @@ for ( const requireSingleDomain of [ false, true ] ) {
         const heading = resultElement('h3');
         const labels = heading.children;
         const context = {
-            requireSingleDomain, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
+            requireSingleDomain, lenientSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
             selectorsForExcludedResult: () => [ '#result' ],
             document: { createElement: resultElement },
         };
@@ -919,6 +1277,7 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
     const title = `${engine} result title`;
     const containerSelector = google ? '.MjjYud' : '#b_results > li.b_algo';
     const container = resultElement(google ? 'div' : 'li', '', [ containerSelector ]);
+    container.checkVisibility = () => true;
     const heading = resultElement(google ? 'h3' : 'h2');
     const anchor = resultElement('a');
     anchor.href = 'https://personal.example/article';
@@ -932,22 +1291,27 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         heading.append(anchor);
         anchor.append(titleSpan);
     }
+    let parses = 0;
     const context = {
-        requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
+        requireSingleDomain: false, lenientSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
         selectorsForExcludedResult: () => [],
         document: {
             createElement: resultElement,
             querySelectorAll: selector => {
+                if ( !google && selector === '#b_results > li.queree-appended-result[data-queree-bing-first]' ) { return []; }
                 assert.equal(selector, google ? 'h3, [role="heading"]' : '#b_results > li.b_algo h2');
                 return [ heading ];
             },
         },
         location: new URL(`https://www.${google ? 'google' : 'bing'}.com/search?q=test`),
-        processed: new WeakMap(), URL, Date,
+        processed: new WeakMap(), Date,
+        URL: class extends URL {
+            constructor(...args) { super(...args); parses += 1; }
+        },
     };
     vm.createContext(context);
-    const { collect, resultTitle } = vm.runInContext(
-        '(function(){' + collectCode + ';return { collect, resultTitle };})()', context
+    const { collect, resultTitle, resultCounts } = vm.runInContext(
+        '(function(){' + collectCode + ';return { collect, resultTitle, resultCounts };})()', context
     );
     const apply = vm.runInContext(source.slice(source.indexOf('    function reasonApplies('),
         source.indexOf('    async function refreshCharacteristic(')) + '; apply', context);
@@ -971,6 +1335,9 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
     assert.equal(label.title, '');
     for ( const [ reason, text, detail = '' ] of [
         [ { kind: 'challenge_page' }, 'Site verification did not finish' ],
+        [ { kind: 'challenge_page', challenge_provider: 'aws' }, 'AWS verification did not finish' ],
+        [ { kind: 'http_error', detail: '405', challenge_provider: 'aws' },
+            'AWS verification did not finish', '405' ],
         [ { kind: 'http_error', detail: '403', challenge_provider: 'cloudflare' },
             'Cloudflare verification did not finish', '403' ],
         [ { kind: 'http_error', detail: '429', retry_after: '60' },
@@ -1095,6 +1462,70 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         assert.deepEqual(heading.children.slice(0, -1), originalChildren);
     };
     assertCleanTitle();
+    context.recorded = new Map();
+    const queryHeadings = context.document.querySelectorAll;
+    context.document.querySelectorAll = selector => selector === '.queree-unresolved'
+        ? heading.querySelectorAll(selector) : queryHeadings(selector);
+    Object.assign(context, {
+        status: resultElement('span'), activeBatches: new Set(), emptyStored: false, toggle: undefined,
+        stylesheetOperationsPending: 0, excludedVisible: false, hidingUnavailable: false,
+        matchedExcludedContainers: () => [],
+    });
+    const updateStatus = vm.runInContext(source.slice(source.indexOf('    function updateStatus('),
+        source.indexOf('    function renderProgress(')) + ';updateStatus', context);
+    context.excludeAdvertisingSignals = false;
+    context.vAPI.messaging.send = async (channel, request) => {
+        focusMessages.push([ channel, { ...request } ]);
+        return true;
+    };
+    for ( const decision of [
+        { ...unresolved, inspection_tab_id: 10, inspection_tab_generation: 0 },
+        { verdict: 'exclude', reasons: [ { kind: 'advertising' } ], shopping_signals: false },
+        { verdict: 'candidate', inspection_error: { kind: 'tracking_profile_unavailable' } },
+    ] ) {
+        apply(item, decision, []);
+        assert.equal(label.className, 'queree-unresolved');
+        context.recorded.set(item.url, decision);
+        label.remove();
+        assert.equal(collect().length, 0, 'A title redraw never queues another inspection');
+        const repaired = heading.querySelector(statusSelector);
+        assert.equal(repaired?.className, label.className, decision.verdict);
+        assert.equal(repaired.textContent, label.textContent, 'A title redraw restores the recorded warning');
+        updateStatus();
+        assert.equal(context.status.textContent, '0 excluded, 1 unresolved');
+        assert.equal(collect().length, 0);
+        assert.equal(heading.querySelectorAll(statusSelector).length, 1);
+        if ( decision.verdict === 'unresolved' ) {
+            focusMessages.length = 0;
+            assert.equal(repaired.role, 'button');
+            assert.equal(repaired.tabIndex, 0);
+            await repaired.onclick(tap({ currentTarget: repaired }));
+            await repaired.onkeydown(tap({ type: 'keydown', key: 'Enter', currentTarget: repaired }));
+            assert.deepEqual(focusMessages, Array(2).fill([ 'queree', { what: 'openInspectionTab', tabId: 10 } ]));
+            context.inspectionTabGeneration += 1;
+            repaired.remove();
+            assert.equal(collect().length, 0);
+            const stale = heading.querySelector(statusSelector);
+            assert.equal(stale.role, undefined, 'A redraw cannot revive a stale debug link');
+            await stale.onclick(tap({ currentTarget: stale }));
+            assert.equal(focusMessages.length, 2);
+            context.inspectionTabGeneration = 0;
+        } else {
+            assert.equal(repaired.role, undefined);
+        }
+        heading.querySelector(statusSelector).remove();
+        heading.append(label);
+    }
+    context.excludeAdvertisingSignals = true;
+    const candidate = { verdict: 'candidate' };
+    apply(item, candidate, []);
+    context.recorded.set(item.url, candidate);
+    const before = parses;
+    anchor.setAttribute = () => assert.fail('An unchanged link must not be rewritten');
+    assert.equal(collect().length, 0);
+    assert.equal(resultCounts().retained, 1);
+    assert.equal(parses, before, 'An unchanged result is neither reparsed nor requeued');
+    heading.append(label);
     apply(item, unresolved, []);
     assert.equal(heading.querySelector(statusSelector), label, 'Repeated decisions reuse the same label');
     assertCleanTitle();
@@ -1136,11 +1567,18 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
     }
     context.requireSingleDomain = true;
     context.selectorsForExcludedResult = () => [ '#personal-result' ];
+    const socialAd = { verdict: 'uninspected', reasons: [ { kind: 'search_advertising' },
+        { kind: 'source_category', category: 'community_contribution' } ] };
+    const adItem = { ...item, sourceReasons: [ socialAd.reasons[0] ] };
+    const hiddenAd = [];
+    apply(adItem, socialAd, hiddenAd);
+    assert.equal(hiddenAd[0][1], 'Ad result');
+    apply(adItem, { ...socialAd, personal_category: { enabled: true } }, []);
+    assert.equal(heading.querySelector(statusSelector).textContent, 'Ad result');
     for ( const [ kind, expected ] of [
         [ 'advertising', 'Advertising' ], [ 'commercial_store', 'Shopping' ],
         [ 'cross_site_tracking', 'Cross-site tracking' ],
         [ 'adult_domain', 'Adult content' ], [ 'scam', 'Fake store / scam' ],
-        [ 'malware', 'Malware' ],
     ] ) {
         // Disabled signal controls must not erase evidence on a personally shown page.
         context.excludeAdvertisingSignals = false;
@@ -1162,6 +1600,10 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         assert.equal(selectors[0][1], 'Hidden by setting: My pages');
         assert.equal(heading.querySelector(statusSelector), null, 'Hidden matches do not claim an unfinished inspection');
     }
+    const malwareSelectors = [];
+    apply(item, { verdict: 'exclude', reasons: [ { kind: 'malware' } ],
+        personal_category: { name: 'My pages', enabled: true } }, malwareSelectors);
+    assert.equal(malwareSelectors[0]?.[1], 'Malware', 'Known malware stays hidden even in a checked category');
     context.excludeShoppingSignals = true;
     const selectors = [];
     for ( const verdict of [ 'candidate', 'uninspected' ] ) {
@@ -1171,7 +1613,6 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         assert.equal(heading.querySelector(statusSelector), null);
     }
 }
-assert.match(source, /\.queree-unresolved, \.queree-characteristic\s*\{\s*display: block;/);
 console.log('Passed: Google and Bing statuses are heading children, update without duplicates and never pollute recollected titles');
 const presentationLimits = vm.runInNewContext(source.slice(
     source.indexOf('    const maxExcludedSelectors ='),
@@ -1179,7 +1620,7 @@ const presentationLimits = vm.runInNewContext(source.slice(
 ) + ';({ maxExcludedSelectors, maxExclusionCSSLength })');
 const exclusionLabel = vm.runInNewContext(source.slice(
     source.indexOf('    function reasonApplies('), source.indexOf('    function apply(')
-) + ';exclusionLabel', { excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true });
+) + ';exclusionLabel', { lenientSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true });
 for ( const [ kind, expected ] of [
     [ 'advertising', 'Advertising' ], [ 'search_advertising', 'Ad result' ],
     [ 'affiliate_link', 'Affiliate links' ],
@@ -1211,8 +1652,7 @@ for ( const decision of [ {}, { reasons: [] }, { reasons: [ { kind: 'source_cate
     assert.equal(exclusionLabel(decision, false, {}), 'Excluded by Quer.ee');
 }
 assert.equal(exclusionLabel({ single_domain: false }, true, {}), 'Not single-domain');
-assert.equal(exclusionLabel(undefined, true, {}), 'Single-domain unconfirmed');
-console.log('Passed: exclusion explanations use fixed labels and distinguish settings, ads and provisional results');
+console.log('Passed: exclusion explanations distinguish settings and observed reasons');
 {
     let text = '';
     let writes = 0;
@@ -1269,16 +1709,16 @@ function resultPresentationFixture({
     const scheduledScans = [];
     let onMessage;
     const context = {
-        enabled: true, settingEnabled: true, requireSingleDomain, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true, shuttingDown: false,
-        keepUnresolvedTabs: false, personalCategories: undefined, sourceControls: undefined,
+        enabled: true, settingEnabled: true, requireSingleDomain, lenientSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true, shuttingDown: false,
+        keepUnresolvedTabs: false, inspectionTabGeneration: 0, personalCategories: undefined, sourceControls: undefined,
         settingsRevision: -1, renderInspectionDebugMode() {},
         mobileInspection: { mobile: false, ready: false }, mobileQ: undefined, mobileHelp: undefined,
         renderMobileInspection() {},
-        generation: 1, restoreGeneration: 0, batchSequence: 0, settingsGeneration: 0, simultaneousInspections: 6, running: false, rescan: false,
+        generation: 1, restoreGeneration: 0, restoring: undefined, batchSequence: 0, settingsGeneration: 0, simultaneousInspections: 6, running: false, rescan: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         scanTimer: undefined, summaryTimer: undefined, activeBatches: new Set(),
         observer: undefined, panel: undefined, status: undefined, style: undefined, toggle: undefined,
-        paginationTarget: 10, paginationAuto: true, paginationComplete: false, paginationLoading: false,
+        paginationTarget: 8, paginationAuto: true, paginationComplete: false, paginationLoading: false,
         paginationNext: undefined, paginationCancel: undefined, paginationButton: undefined,
         paginationSource: undefined,
         maybeLoadMore() {}, renderPagination() {},
@@ -1313,6 +1753,7 @@ function resultPresentationFixture({
                     resolve(context.backgroundSettings);
                     return;
                 }
+                if ( request.what === 'takeRestoredInspectionDecisions' ) { resolve([]); return; }
                 assert.equal(request.what, 'inspectResults');
                 replies.push({ request, resolve });
             }) },
@@ -1330,12 +1771,62 @@ function resultPresentationFixture({
         source.slice(source.indexOf('    function reasonApplies('),
             source.indexOf('    function emptySourceStatus(')) +
         source.slice(source.indexOf('    async function scan('),
-            source.indexOf("    window.addEventListener('pageshow', onPageShow);")) +
+            source.indexOf('    async function handBackVerificationPage(')) +
         'browser.runtime.onMessage.addListener(onMessage);' +
-        ';({ scan, stop, onPageShow, refreshCharacteristic, addExclusionSelectors, exclusionMarkerCSS })', context);
+        ';({ scan, stop, start, onPageShow, refreshCharacteristic, addExclusionSelectors, exclusionMarkerCSS })', context);
     return { context, items, styles, applied, replies, scheduledScans, ...lifecycle, onMessage };
 }
-for ( const engine of [ 'Google', 'Bing' ] ) {
+{
+    const f = resultPresentationFixture({ names: [ 'retained', 'fresh' ] });
+    f.context.enabled = false;
+    f.context.keepUnresolvedTabs = true;
+    let deliver;
+    const requests = [];
+    f.context.vAPI.messaging.send = (_channel, request) => {
+        if ( request.what === 'takeRestoredInspectionDecisions' ) {
+            return new Promise(resolve => { deliver = resolve; });
+        }
+        requests.push(request);
+        return Promise.resolve(request.items.map(item => ({ id: item.id, verdict: 'candidate' })));
+    };
+    f.start();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests.length, 0, 'The first scan waits for update restoration');
+    const restored = { url: f.items[0].url, verdict: 'unresolved', reasons: [{ kind: 'incomplete_load' }],
+        inspection_tab_id: 10, inspection_tab_generation: 0 };
+    deliver([{ ...restored, recheck: false }]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(Array.from(requests[0].items, item => item.url), [ f.items[1].url ],
+        'Rebuilding the label never reinspects retained evidence');
+    assert.equal(f.context.recorded.get(f.items[0].url).inspection_tab_id, 10);
+
+    const reload = resultPresentationFixture({ names: [ 'retained' ] });
+    reload.context.enabled = false;
+    reload.context.keepUnresolvedTabs = true;
+    const send = reload.context.vAPI.messaging.send;
+    reload.context.vAPI.messaging.send = (channel, request) =>
+        request.what === 'takeRestoredInspectionDecisions'
+            ? Promise.resolve([{ ...restored, recheck: true }])
+            : send(channel, request);
+    reload.start();
+    await new Promise(resolve => setImmediate(resolve));
+    const [ item ] = reload.items;
+    const label = item.heading.querySelector(statusSelector);
+    assert.equal(label.role, 'button', 'The retained link is clickable while the fresh check runs');
+    assert.equal(label.dataset.inspectionTabId, '10');
+    assert.equal(reload.replies.length, 1);
+    assert.equal(reload.replies[0].request.items[0].url, restored.url);
+    reload.context.processed = new WeakMap();
+    await reload.scan();
+    assert.equal(reload.replies.length, 1, 'A rescan does not duplicate the in-flight check');
+    reload.replies[0].resolve([{ id: item.id, verdict: 'candidate' }]);
+    await new Promise(resolve => setImmediate(resolve));
+    await reload.scan();
+    assert.equal(reload.context.recorded.get(item.url).verdict, 'candidate');
+    assert.equal(item.heading.querySelector(statusSelector), null, 'The fresh verdict replaces the old link');
+    assert.equal(reload.replies.length, 1, 'A settled recheck is not repeated on this page');
+}
+for ( const engine of [ 'Google', 'Bing', 'Bing mobile' ] ) {
     const f = resultPresentationFixture({ names: [ 'first', 'waiting' ] });
     const page = resultElement('div');
     page.prepend = page.append;
@@ -1343,16 +1834,32 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
     const adapterFor = vm.runInNewContext(source.slice(source.indexOf('    function searchEngineAdapter('),
         source.indexOf('    let adapter =')) + ';searchEngineAdapter', f.context);
     f.context.adapter = adapterFor(engine === 'Google' ? 'www.google.com' : 'www.bing.com', '/search');
+    const resultAnchor = vm.runInNewContext(source.slice(source.indexOf('    function resultAnchor('),
+        source.indexOf('    function resultContent(')) + ';resultAnchor', f.context);
     f.context.selectorsForExcludedResult = vm.runInNewContext(
         source.slice(source.indexOf('    function hrefAttributeSelectors('),
             source.indexOf('    // Next-link selectors')) + ';selectorsForExcludedResult', f.context);
     for ( const item of f.items ) {
-        const anchor = resultElement('a');
+        const mobile = engine === 'Bing mobile';
+        const anchor = resultElement('a', '', mobile ? [ '.b_algoheader > a[href]' ] : []);
         anchor.href = item.url;
         anchor.getAttribute = name => name === 'href' ? anchor.href : null;
         item.anchor = anchor;
-        if ( engine === 'Google' ) { anchor.append(item.heading); }
-        else { item.heading.append(anchor); }
+        const row = resultElement('li', '', [ f.context.adapter.containerSelector ]);
+        if ( engine === 'Google' ) {
+            row.append(anchor);
+            anchor.append(item.heading);
+        } else if ( mobile ) {
+            const header = resultElement('div');
+            header.className = 'b_algoheader';
+            row.append(header);
+            header.append(anchor);
+            anchor.append(item.heading);
+        } else {
+            row.append(item.heading);
+            item.heading.append(anchor);
+        }
+        assert.equal(resultAnchor(item.heading), anchor, `${engine}: use the ordinary title link`);
     }
     Object.assign(f.context.document, {
         documentElement: page, querySelector: () => page, getElementById: () => null,
@@ -1382,6 +1889,9 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
     const [ selector ] = f.context.selectorsForExcludedResult(f.items[0].anchor);
     const [ otherSelector ] = f.context.selectorsForExcludedResult(f.items[1].anchor);
     assert.ok(selector.includes(engine === 'Google' ? '.MjjYud' : '#b_results > li.b_algo'));
+    if ( engine === 'Bing mobile' ) {
+        assert.match(selector, /\.b_algoheader > a\[href=.*\] > h2/);
+    }
     const hidden = [...f.styles].join('');
     assert.ok(hidden.includes(selector), `${engine}: actual result selector is in the applied CSS`);
     assert.equal(hidden.includes(otherSelector), false, 'The unfinished result is not hidden');
@@ -1478,7 +1988,8 @@ console.log('Passed: Google and Bing apply exclusion CSS before batch completion
     await clock.advance(800);
     assert.equal(f.context.status.textContent, '1 of 2 results inspected...');
     await f.context.toggle.click({ isTrusted: true });
-    assert.equal(f.context.status.textContent, '1 excluded, 0 unresolved (still checking)',
+    assert.equal(f.context.status.ariaBusy, 'true');
+    assert.equal(f.context.status.textContent, '1 excluded, 0 unresolved',
         'A manual visibility toggle briefly shows the current summary');
     assert.equal(f.context.toggle.disabled, false);
     await clock.advance(2000);
@@ -1498,6 +2009,7 @@ console.log('Passed: Google and Bing apply exclusion CSS before batch completion
     await restored;
     assert.equal(f.context.toggle.disabled, false);
     assert.equal(f.context.status.textContent, '1 excluded, 0 unresolved');
+    assert.equal(f.context.status.ariaBusy, 'false');
     assert.equal(f.context.recorded.get(f.items[0].url).cached, true);
 
     f.items.push({ id: 'new', url: 'https://personal.example/new', sourceHref: 'https://personal.example/new',
@@ -1549,6 +2061,7 @@ for ( const background of [ 'unchecked', 'checking', 'paused' ] ) {
     strong.after=node=>panel.append(node);
     panel.append(strong);
     const copied=[];
+    const requests=[];
     const context={
         panel, mobileInspection:{mobile:true,ready:false,tabsReady:true,background},
         mobileQ:undefined,mobileHelp:undefined,backgroundSettingsCopied:false,enabled:false,
@@ -1564,27 +2077,30 @@ for ( const background of [ 'unchecked', 'checking', 'paused' ] ) {
                 };},
             });
         }},
-        vAPI:{messaging:{send:async()=>context.mobileInspection}},
+        vAPI:{messaging:{send:async(channel, message)=>{
+            requests.push({ channel, ...message });
+            return context.mobileInspection;
+        }}},
     };
     const ui=vm.runInNewContext(source.slice(source.indexOf('    function showBackgroundSetup('),
         source.indexOf('    function updateStatus('))+
-        source.slice(source.indexOf('    function retryMobileInspection('),source.indexOf('    function syncSearchMode('))+
-        ';({renderMobileInspection,setMobileInspection,retryMobileInspection})',context);
+        ';({renderMobileInspection,setMobileInspection})',context);
     ui.renderMobileInspection();
     assert.equal(context.mobileQ.dataset.needed,'true');
     if ( background === 'paused' ) {
         assert.match(context.mobileHelp.textContent,/set dom.suspend_inactive.enabled to false/);
     }
     await context.mobileQ.click({ isTrusted: true });
+    assert.deepEqual(requests, [ { channel: 'queree', what: 'prepareMobileInspections' } ]);
     assert.deepEqual(copied,[context.backgroundSettingsURL],'The same Q copies the filtered settings address');
     if ( background === 'paused' ) {
         assert.match(context.mobileHelp.textContent,/Settings address copied/);
         assert.match(context.mobileHelp.textContent,/set dom.suspend_inactive.enabled to false/);
+        assert.match(context.mobileHelp.textContent,/return to your search and tap Q again/);
     } else {
         assert.match(context.mobileHelp.textContent,/Could not check background execution/,
             'An incomplete probe must not diagnose a preference failure');
     }
-    assert.doesNotMatch(context.mobileHelp.textContent,/Checking background execution on the next/);
     if ( background !== 'paused' ) {
         assert.doesNotMatch(context.mobileHelp.textContent,/Background pages are not running/,
             'An untested background page is not a diagnosed failure');
@@ -1592,63 +2108,34 @@ for ( const background of [ 'unchecked', 'checking', 'paused' ] ) {
     ui.setMobileInspection({mobile:true,tabsReady:true,background:'running',ready:true});
     assert.equal(context.mobileQ.dataset.needed,'false');
     assert.equal(context.mobileHelp.hidden,true,'A successful timer dismisses setup without a confirmation tap');
+    context.vAPI.messaging.send = async () => ({ problem: 'source_unavailable' });
+    await context.mobileQ.click({ isTrusted: true });
+    assert.equal(context.mobileHelp.hidden, false, 'A previous pass cannot hide a failed retest');
+    assert.match(context.mobileHelp.textContent, /Return to your search and tap Q again/);
+    context.vAPI.messaging.send = async () => context.mobileInspection;
     ui.setMobileInspection({mobile:true,tabsReady:true,background:'paused',ready:false});
     context.navigator.clipboard.writeText=async()=>{throw Error('Clipboard unavailable');};
     await context.mobileQ.click({ isTrusted: true });
     assert.ok(context.mobileHelp.textContent.includes(context.backgroundSettingsURL));
     assert.doesNotMatch(context.mobileHelp.textContent,/Settings address copied/);
-    context.enabled=true;
-    context.document.hidden=false;
-    ui.setMobileInspection({mobile:true,tabsReady:true,background:'paused',ready:false});
-    let automatic=0;
-    context.navigator.clipboard.writeText=async()=>assert.fail('Returning from settings must not overwrite the clipboard');
-    context.vAPI.messaging.send=async()=>{
-        automatic++;
-        return {mobile:true,tabsReady:true,background:'running',ready:true};
-    };
-    context.mobileQ.disabled=true;
-    await ui.retryMobileInspection();
-    assert.equal(automatic,0,'The setup action ignores its own foreground return while busy');
-    context.mobileQ.disabled=false;
-    await ui.retryMobileInspection();
-    assert.equal(automatic,0,'A plain tab return while paused must not start another test');
-    ui.setMobileInspection({mobile:true,tabsReady:false,background:'unchecked',ready:false});
-    ui.setMobileInspection({mobile:true,tabsReady:true,background:'unchecked',ready:false});
-    await ui.retryMobileInspection();
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(automatic,1,'An untested initial setup runs once');
-    assert.equal(context.mobileQ.dataset.needed,'false');
-    await ui.retryMobileInspection();
-    assert.equal(automatic,1,'Ordinary loads and tab switches retain the pass');
-    context.navigator.clipboard.writeText=async value=>{copied.push(value);};
-    await context.mobileQ.click({ isTrusted: true });
-    assert.equal(automatic,2,'A green Q can be tapped for a genuine manual retest');
 }
-console.log('Passed: amber Q copies setup instructions, tolerates denied clipboard and turns green automatically');
-for ( const hidden of [ false, true ] ) {
-    const f = resultPresentationFixture({ names: [ 'cached' ] });
-    f.context.document.hidden = hidden;
-    f.context.mobileInspection = { mobile: true, tabsReady: false, ready: false };
-    let checks = 0;
-    f.context.retryMobileInspection = () => { checks += 1; };
-    f.context.recorded.set(f.items[0].url, { verdict: 'candidate', cached: true });
-    f.onMessage({ what: 'quereeMobileInspectionState', mobile: true, revision: 1,
-        ready: false, tabsReady: true, background: 'unchecked' });
-    assert.equal(checks, hidden ? 0 : 1, 'A visible cached search starts the late-ready background check');
-    f.onMessage({ what: 'quereeMobileInspectionState', mobile: true, revision: 2,
-        ready: false, tabsReady: true, background: 'unchecked' });
-    assert.equal(checks, hidden ? 0 : 1, 'Ordinary pool updates do not repeat the diagnostic');
-}
-for ( const ready of [ false, true ] ) {
-    const f = resultPresentationFixture({ names: [ 'phone' ] });
+console.log('Passed: mobile Q copies the settings address and explains how to retest manually');
+for ( const [ ready, late ] of [[ false, false ], [ false, true ], [ true, true ]] ) {
+    const f = resultPresentationFixture({ names: [ 'phone' ], requireSingleDomain: true });
     f.context.mobileInspection = { mobile: true, ready: false, tabsReady: false };
     const pending = f.scan();
     await new Promise(resolve => setImmediate(resolve));
-    f.onMessage({ what: 'quereeMobileInspectionState', mobile: true, ready, tabsReady: true });
+    const setup = () => f.onMessage({ what: 'quereeMobileInspectionState',
+        mobile: true, ready, tabsReady: true, needsRefill: true });
+    if ( late ) { setup(); }
     f.replies.shift().resolve([ {
         id: 'phone', verdict: 'unresolved', reasons: [ { kind: 'private_tab_needed' } ],
     } ]);
     await pending;
+    assert.equal(f.context.selectorReasons.size, 0, 'Single-domain leaves setup-needed results visible');
+    assert.equal(f.items[0].heading.querySelector('.queree-unresolved')?.textContent,
+        late ? undefined : 'Private inspection tab needed');
+    if ( !late ) { setup(); }
     assert.equal(f.context.recorded.has(f.items[0].url), false,
         'A late setup-needed reply must not overwrite a usable pool, even before its timer check');
     assert.equal(f.context.processed.has(f.items[0].anchor), false);
@@ -1705,7 +2192,7 @@ for ( const finalVerdict of [ 'unresolved', 'uninspected' ] ) {
     }
     resolve([ { id: 'changed', verdict: finalVerdict } ]);
     await scanning;
-    assert.equal(fixture.styles.size, 0, 'A nonexcluded result removes a provisional exclusion');
+    assert.equal(fixture.styles.size, 0, 'A nonexcluded result removes the earlier exclusion');
     assert.equal(fixture.context.selectorReasons.size, 0);
     if ( finalVerdict === 'uninspected' ) {
         assert.equal(fixture.items[0].heading.querySelector(statusSelector), null,
@@ -1826,14 +2313,18 @@ for ( const previouslyEnabled of [ false, true ] ) {
     const fixture = resultPresentationFixture({ names: [ 'restored' ] });
     fixture.context.enabled = previouslyEnabled;
     fixture.context.settingEnabled = previouslyEnabled;
-    fixture.context.backgroundSettings = { enabled: !previouslyEnabled };
+    fixture.context.backgroundSettings = {
+        enabled: !previouslyEnabled, requireSingleDomain: true, lenientSingleDomain: true,
+    };
     await fixture.onPageShow({ persisted: true });
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(fixture.context.enabled, !previouslyEnabled,
         'Back refreshes settings even when the content script was disabled');
+    assert.equal(fixture.context.lenientSingleDomain, true);
     assert.equal(fixture.replies.length, previouslyEnabled ? 0 : 1);
-    fixture.replies[0]?.resolve([ { id: 'restored', verdict: 'candidate' } ]);
+    fixture.replies[0]?.resolve([ { id: 'restored', verdict: 'candidate', single_domain: false, single_domain_lenient: true } ]);
     await new Promise(resolve => setImmediate(resolve));
+    assert.equal(fixture.context.selectorReasons.has('#restored'), false);
 }
 console.log('Passed: Back applies settings changed while the page was cached, including re-enabling');
 {
@@ -2036,6 +2527,36 @@ for ( const completion of [ 'advertising', 'clear', 'failed' ] ) {
     assert.equal(f.replies.length, 1, 'Settled or failed fresh work is not retried in a loop');
 }
 console.log('Passed: characteristic toggles remeasure partial exclusions, enforce remaining Advertising and distinguish failed checks');
+{
+    const f = resultPresentationFixture({ names: [ 'tracking-unavailable', 'detected-ad' ] });
+    const [ clear, ad ] = f.items;
+    f.context.excludeCrossSiteTracking = false;
+    f.context.recorded.set(clear.url, {
+        verdict: 'candidate', checks_complete: false, shopping_signals: false,
+        inspection_error: { kind: 'tracking_profile_unavailable', detail: 'TrackerDB unavailable' },
+    });
+    f.context.recorded.set(ad.url, {
+        verdict: 'exclude', checks_complete: false, reasons: [ { kind: 'advertising' } ],
+    });
+    await f.refreshCharacteristic(false);
+    assert.equal(clear.heading.querySelector(statusSelector), null, 'Tracking off allows the display check to finish');
+    assert.equal(f.context.selectorReasons.get('#detected-ad'), 'Advertising');
+    await f.scan();
+    assert.equal(f.replies.length, 0);
+    f.onMessage({ what: 'quereeSettingsChanged', enabled: true,
+        excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true });
+    await f.context.stylesheetOperation;
+    assert.equal(clear.heading.querySelector(statusSelector).className, 'queree-unresolved');
+    assert.equal(f.context.selectorReasons.get('#detected-ad'), 'Advertising');
+    const pending = f.scan();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.replies.length, 1);
+    assert.deepEqual(Array.from(f.replies[0].request.items, item => item.id), [ clear.id ],
+        'Turning Tracking back on rechecks only the result missing tracking evidence');
+    f.replies[0].resolve([ { id: clear.id, verdict: 'exclude', reasons: [ { kind: 'cross_site_tracking' } ] } ]);
+    await pending;
+    assert.equal(f.context.selectorReasons.get('#tracking-unavailable'), 'Cross-site tracking');
+}
 for ( const cached of [ false, true ] ) {
     const f = resultPresentationFixture({ names: [ 'late-tracking' ] });
     const item = f.items[0];
@@ -2068,11 +2589,6 @@ console.log('Passed: settings changes during fresh or cached work recheck late p
     assert.match(marker, /:is\(#first\):not\(:is\(#shared,\n#second\)\)::before/);
     assert.match(marker, /:is\(#second\):not\(:is\(#shared,\n#first\)\)::before/);
     assert.equal(styles.size, 1, 'Incremental updates replace the previous marker stylesheet');
-    const before = [...styles];
-    await addExclusionSelectors([ [ '#' + 'x'.repeat(presentationLimits.maxExclusionCSSLength), 'Advertising' ] ], true);
-    assert.equal(context.hidingUnavailable, true);
-    assert.deepEqual([...styles], before, 'Oversized marker rules leave the previous stylesheet intact');
-    assert.equal(context.selectorReasons.size, 3);
     await addExclusionSelectors([ [ '#replacement', 'Adult content' ] ], true);
     assert.deepEqual([...context.selectorReasons], [ [ '#replacement', 'Adult content' ] ]);
     assert.match([...styles].join(''), /Adult content/);
@@ -2121,15 +2637,26 @@ console.log('Passed: personal category marker labels escape quotes, backslashes 
     assert.equal(context.selectorReasons.size, entries.length);
     assert.equal(context.hidingUnavailable, false);
 
-    const previous = [...styles];
     const markerOverflow = `#${'x'.repeat(33000)}`;
     assert.ok(markerOverflow.length < presentationLimits.maxExclusionCSSLength);
     assert.ok(exclusionMarkerCSS(new Map([ [ markerOverflow, 'Advertising' ] ])).length >
         presentationLimits.maxExclusionCSSLength);
-    assert.equal(await addExclusionSelectors([ [ markerOverflow, 'Advertising' ] ], true), false);
-    assert.equal(context.hidingUnavailable, true);
-    assert.deepEqual([...styles], previous, 'A genuinely oversized single rule retains the previous rules');
-    assert.equal(context.selectorReasons.size, entries.length);
+    const malware = `#${'y'.repeat(presentationLimits.maxExclusionCSSLength)}`;
+    const replacement = [ [ '#first', 'Advertising' ], [ markerOverflow, 'Advertising' ],
+        [ malware, 'Malware' ], [ '#last', 'Adult content' ] ];
+    await addExclusionSelectors(replacement, true);
+    assert.equal(context.hidingUnavailable, false);
+    assert.deepEqual([...context.selectorReasons], replacement);
+    for ( const [ selector, label ] of replacement ) {
+        assert.ok([...context.exclusionStylesheets].some(([ hidden, marker ]) =>
+            styles.has(hidden) && hidden.includes(selector) && marker.includes(selector) &&
+            marker.includes(`content: "${label}"`)));
+    }
+    assert.ok(entries.every(([ selector ]) => [...styles].every(css => !css.includes(selector))),
+        'Replacing oversized rules still removes obsolete styles');
+    await addExclusionSelectors([ [ '#later', 'Advertising' ] ]);
+    assert.ok([...styles].some(css => css.includes(malware)), 'Later batches keep malware hidden');
+    assert.ok([...styles].some(css => css.includes('#later')));
 
     await addExclusionSelectors([ [ '#short', 'Advertising' ] ], true);
     assert.match([...context.exclusionStylesheets.values()][0], /content: "Advertising"/,
@@ -2143,22 +2670,19 @@ for ( const [ requireSingleDomain, maxSelectors ] of [ [ false, 256 ], [ true, 2
     });
     const { context, items, applied } = fixture;
     for ( const [ index, decision ] of [
-        { verdict: 'candidate', single_domain: false }, { verdict: 'candidate' }, { verdict: 'exclude' },
+        { verdict: 'candidate', cached: true, single_domain: false }, { verdict: 'candidate' }, { verdict: 'exclude' },
     ].entries() ) { context.recorded.set(items[index].url, { shopping_signals: false, ...decision }); }
     context.running = true;
     await fixture.refreshCharacteristic();
     assert.deepEqual([...context.recorded.keys()], items.map(item => item.url));
-    if ( requireSingleDomain && maxSelectors === 1 ) {
-        assert.equal(context.hidingUnavailable, true);
-        assert.equal(context.selectorReasons.has('#old'), true);
-        assert.equal(context.exclusionStylesheets.get('old hide'), 'old mark');
-        assert.equal(applied.length, 0, 'A rejected oversized replacement retains tracked rules');
-        continue;
-    }
+    assert.equal(context.hidingUnavailable, false);
+    assert.equal(context.selectorReasons.has('#old'), false);
+    assert.equal(context.exclusionStylesheets.has('old hide'), false);
     assert.equal(context.selectorReasons.has('#excluded'), true);
-    assert.equal(context.selectorReasons.has('#measured'), requireSingleDomain);
-    assert.equal(context.selectorReasons.has('#unknown'), requireSingleDomain,
-        'A missing measurement stays hidden while waiting for a busy batch');
+    assert.equal(context.selectorReasons.has(`#${items[0].id}`), requireSingleDomain);
+    assert.equal(context.selectorReasons.has('#unknown'), false,
+        'A cached result with no known mismatch stays visible during remeasurement');
+    assert.equal(items[1].heading.querySelector(statusSelector), null);
     assert.equal(context.processed.has(items[1].anchor), requireSingleDomain === false);
     assert.equal(context.processed.has(items[0].anchor), true,
         'Measured observations need no new inspection during presentation rebuilding');
@@ -2179,12 +2703,15 @@ for ( const refresh of [ false, true ] ) {
     assert.equal(f.replies.length, 1);
     assert.deepEqual(Array.from(f.replies[0].request.items, item => item.id), [ 'ordinary' ],
         'Only ordinary candidates lacking single-domain are remeasured');
+    assert.equal(f.context.selectorReasons.size, 0);
+    assert.equal(f.items[1].heading.querySelector(statusSelector), null);
     assert.equal(f.context.recorded.get(f.items[0].url), personal);
     assert.equal(f.context.processed.has(f.items[0].anchor), true);
     assert.equal(f.context.selectorReasons.has('#personal'), false);
     assert.equal(f.items[0].heading.querySelector(statusSelector), null);
-    f.replies[0].resolve([ { id: 'ordinary', verdict: 'candidate', single_domain: true } ]);
+    f.replies[0].resolve([ { id: 'ordinary', verdict: 'candidate', single_domain: false } ]);
     await scanning;
+    assert.equal(f.context.selectorReasons.get('#ordinary'), 'Not single-domain');
 }
 console.log('Passed: scan and characteristic refresh never remeasure personally shown candidates for missing single-domain');
 for ( const initiallyRequired of [ false, true ] ) {
@@ -2212,25 +2739,25 @@ for ( const initiallyRequired of [ false, true ] ) {
         await flush();
         assert.equal(replies.length, 1);
         assert.equal(context.running, true, 'Inspection is deliberately still pending');
-        assertHidden(initiallyRequired ? items.map(item => item.id) : []);
+        assertHidden([]);
         if ( initiallyRequired === false ) {
             settings(true);
             await flush();
         }
-        assertHidden(items.map(item => item.id));
-        assert.equal(context.recorded.size, 0, 'Provisional hiding is not an intrinsic/cache decision');
+        assertHidden([]);
+        assert.ok(items.every(item => item.heading.querySelector(statusSelector) === null));
+        assert.equal(context.recorded.size, 0);
         assert.deepEqual(Array.from(replies[0].request.items, item => item.id), items.map(item => item.id));
         assert.ok(replies[0].request.items.every(item => item.verdict === undefined && item.cached === undefined));
 
         settings(false);
         await flush();
         assertHidden([]);
-        assert.equal(context.recorded.size, 0, 'Turning off pending presentation creates no exclusions');
         await fixture.scan();
         assert.equal(replies.length, 1, 'Turning off during a batch starts no new inspection');
         settings(true);
         await flush();
-        assertHidden(items.map(item => item.id));
+        assertHidden([]);
 
         const decisions = [
             { id: 'match', verdict: 'candidate', single_domain: true, shopping_signals: false },
@@ -2243,17 +2770,21 @@ for ( const initiallyRequired of [ false, true ] ) {
                 onMessage({ what: 'quereeInspectionProgress', batchId: Array.from(context.activeBatches).at(-1),
                     completed: index + 1, total: decisions.length, decision });
                 await flush();
-                assertHidden([ 'nonmatch', 'unknown' ]);
+                assertHidden(decisions.slice(0, index + 1)
+                    .filter(item => item.single_domain === false).map(item => item.id));
             }
-            assert.equal(context.running, true, 'Confirmed matches reveal before the batch finishes');
+            assert.equal(context.running, true, 'Live decisions apply before the batch finishes');
         }
         replies[0].resolve(decisions);
         await scanning;
         await flush();
-        assertHidden([ 'nonmatch', 'unknown' ]);
-        assert.equal(items[0].heading.querySelector(statusSelector), null, 'Confirmation removes the provisional label');
+        assertHidden([ 'nonmatch' ]);
+        assert.equal(items[0].heading.querySelector(statusSelector), null);
         assert.equal(items[1].heading.querySelector(statusSelector).textContent, 'Not single-domain');
-        assert.equal(items[2].heading.querySelector(statusSelector).textContent, 'Single-domain unconfirmed');
+        assert.equal(context.recorded.get(items[2].url).cached, true,
+            'An incomplete decision from before the settings change still needs measurement');
+        assert.equal(context.processed.has(items[2].anchor), false);
+        assert.equal(items[2].heading.querySelector(statusSelector), null);
 
         settings(false);
         await flush();
@@ -2271,31 +2802,47 @@ for ( const initiallyRequired of [ false, true ] ) {
         assert.equal(JSON.stringify(decisions), unchanged, 'Presentation never mutates cached/intrinsic observations');
     }
 }
-console.log('Passed: delayed inspections hide pending results, reveal only confirmed matches and restore without reinspection');
+console.log('Passed: delayed inspections apply only actual decisions and can reveal results without reinspection');
 {
-    const fixture = resultPresentationFixture({ requireSingleDomain: true, names: [ 'pending' ] });
-    const { context, styles, replies, onMessage } = fixture;
-    context.excludedVisible = true;
-    const scanning = fixture.scan();
-    await new Promise(resolve => setTimeout(resolve, 0));
-    assert.match([...styles].join(''), /Single-domain unconfirmed/);
-    const decision = { id: 'pending', verdict: 'exclude', reasons: [ { kind: 'advertising' } ] };
-    onMessage({ what: 'quereeInspectionProgress', batchId: Array.from(context.activeBatches).at(-1),
-        completed: 1, total: 1, decision });
+    const f = resultPresentationFixture({
+        requireSingleDomain: true, names: [ 'strict', 'lenient', 'unknown', 'neither' ],
+    });
+    const { context, items } = f;
+    for ( const [ index, [ single_domain, single_domain_lenient ] ] of [
+        [ true ], [ false, true ], [ false ], [ false, false ],
+    ].entries() ) {
+        context.recorded.set(items[index].url, { verdict: 'candidate', single_domain, single_domain_lenient });
+    }
+    await f.refreshCharacteristic(false);
+    assert.deepEqual([...context.selectorReasons.keys()], [ '#lenient', '#unknown', '#neither' ]);
+    const settings = (requireSingleDomain, lenientSingleDomain) => f.onMessage({
+        what: 'quereeSettingsChanged', enabled: true, requireSingleDomain, lenientSingleDomain,
+    });
+    settings(true, true);
     await context.stylesheetOperation;
-    assert.match([...styles].join(''), /content: "Advertising"/);
-    assert.doesNotMatch([...styles].join(''), /Single-domain unconfirmed/);
-    replies[0].resolve([ decision ]);
+    assert.deepEqual([...context.selectorReasons.keys()], [ '#neither' ]);
+    assert.equal(context.selectorReasons.get('#neither'), 'Not single-domain');
+    assert.equal(context.recorded.get(items[2].url).cached, true);
+    assert.equal(context.processed.has(items[2].anchor), false);
+    assert.equal(items[2].heading.querySelector(statusSelector), null, 'Pending lenient measurement stays visible');
+
+    const scanning = f.scan();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(Array.from(f.replies[0].request.items, item => item.id), [ 'unknown' ]);
+    f.replies[0].resolve([ { id: 'unknown', verdict: 'candidate', single_domain: false } ]);
     await scanning;
-    onMessage({ what: 'quereeSettingsChanged', enabled: false, requireSingleDomain: true });
+    assert.equal(context.selectorReasons.get('#unknown'), 'Single-domain unconfirmed');
+
+    settings(true, false);
     await context.stylesheetOperation;
-    assert.equal(styles.size, 0);
-    assert.equal(context.selectorReasons.size, 0);
+    assert.deepEqual([...context.selectorReasons.keys()], [ '#lenient', '#unknown', '#neither' ]);
+    settings(false, true);
+    await context.stylesheetOperation;
+    assert.equal(context.selectorReasons.size, 0, 'Lenient mode has no effect with the filter off');
 }
-console.log('Passed: a provisional marker becomes the completed exclusion reason and is cleaned up');
 {
     const fixture = resultPresentationFixture({ requireSingleDomain: true, names: [ 'first' ] });
-    const { context, items, styles, replies } = fixture;
+    const { context, items, replies } = fixture;
     const flush = async () => {
         await new Promise(resolve => setTimeout(resolve, 0));
         await context.stylesheetOperation;
@@ -2310,45 +2857,27 @@ console.log('Passed: a provisional marker becomes the completed exclusion reason
     items.push(later);
     const laterScan = fixture.scan();
     await flush();
-    assert.equal(context.selectorReasons.has('#later'), true,
-        'A result inserted during another inspection is hidden immediately');
-    assert.equal(later.heading.querySelector(statusSelector).textContent, 'Single-domain unconfirmed');
+    assert.equal(context.selectorReasons.has('#later'), false);
+    assert.equal(later.heading.querySelector(statusSelector), null);
     assert.equal(context.processed.has(later.anchor), true, 'The later result enters the existing queue immediately');
     assert.equal(context.recorded.size, 0);
     assert.equal(replies.length, 2, 'The new batch joins without waiting for or replacing the earlier one');
-    let labelWrites = 0;
-    const label = later.heading.querySelector(statusSelector);
-    let text = label.textContent;
-    Object.defineProperty(label, 'textContent', {
-        get: () => text, set: value => { text = value; labelWrites += 1; },
-    });
-    await fixture.scan();
-    assert.equal(labelWrites, 0, 'Unchanged pending labels must not cause repeated DOM-mutation rescans');
     replies[0].resolve([{ id: 'first', verdict: 'candidate', single_domain: true }]);
     await firstScan;
     await flush();
     assert.equal(context.running, true, 'Finishing the older batch does not stop the new one');
     assert.equal(replies.length, 2);
     assert.deepEqual(Array.from(replies[1].request.items, item => item.id), [ 'later' ]);
-    fixture.onMessage({ what: 'quereeSettingsChanged', enabled: true, requireSingleDomain: false });
-    await flush();
-    assert.equal(styles.size, 0, 'Turning off restores the deferred result while its inspection continues');
-    fixture.onMessage({ what: 'quereeSettingsChanged', enabled: true, requireSingleDomain: true });
-    await flush();
-    assert.equal(context.selectorReasons.has('#later'), true);
     replies[1].resolve([{ id: 'later', verdict: 'candidate', single_domain: true }]);
     await laterScan;
-    await flush();
-    assert.equal(styles.size, 0, 'Confirmation restores the dynamically inserted result');
-    assert.equal(later.heading.querySelector(statusSelector), null);
     assert.equal(replies.length, 2);
 }
-console.log('Passed: results inserted during a batch hide immediately without replacing inspection or mutating unchanged labels');
+console.log('Passed: results inserted during a batch are queued without hiding or replacing the earlier inspection');
 for ( const refreshAlreadyRunning of [ false, true ] ) {
     assert.equal(presentationLimits.maxExcludedSelectors, 256, 'Exercise the real production selector limit');
     const fixture = resultPresentationFixture({
         oldRules: true,
-        // Batching handles 257 ordinary selectors; one oversized selector must still reject atomically.
+        // Exercise both count and size limits in an in-flight replacement.
         names: Array.from({ length: presentationLimits.maxExcludedSelectors + 1 }, (_, i) =>
             `nonmatch-${i}${i === presentationLimits.maxExcludedSelectors
                 ? 'x'.repeat(presentationLimits.maxExclusionCSSLength / 2) : ''}`),
@@ -2361,11 +2890,9 @@ for ( const refreshAlreadyRunning of [ false, true ] ) {
     if ( refreshAlreadyRunning ) {
         context.requireSingleDomain = true;
         refreshing = fixture.refreshCharacteristic();
-        assert.equal(context.hidingUnavailable, true);
-        assert.deepEqual([...context.selectorReasons.keys()], [ '#old' ], 'Rejected replacement keeps tracked selectors synchronously');
-        assert.deepEqual([...context.exclusionStylesheets], [ [ 'old hide', 'old mark' ] ],
-            'Stop must still be able to find old CSS before refresh resumes');
-        assert.equal(applied.length, 0, 'An oversized replacement never queues CSS changes');
+        assert.equal(context.hidingUnavailable, false);
+        assert.equal(context.selectorReasons.size, items.length, 'Replacement tracks every new selector');
+        assert.equal(applied.length, 0, 'Replacement has not reached the native stylesheet API yet');
     }
     onMessage({ what: 'quereeSettingsChanged', enabled: false, requireSingleDomain: true });
     assert.equal(context.enabled, false);
@@ -2384,7 +2911,7 @@ for ( const refreshAlreadyRunning of [ false, true ] ) {
     assert.ok(items.every(item => item.heading.querySelector(statusSelector) === null));
     assert.deepEqual(applied, [ [] ], 'Only the stop cleanup reaches the native stylesheet API');
 }
-console.log('Passed: combined disable and in-flight rejected refresh cannot resurrect CSS or tracked maps at 257 results');
+console.log('Passed: combined disable and in-flight oversized refresh cannot resurrect CSS or tracked maps at 257 results');
 {
     const fixture = resultPresentationFixture({ oldRules: true });
     let release;
@@ -2399,43 +2926,9 @@ console.log('Passed: combined disable and in-flight rejected refresh cannot resu
     assert.equal(fixture.styles.size, 0, 'Queued work cannot touch a destroyed native API or restore hiding');
 }
 console.log('Passed: shutdown clears retired applied styles and prevents queued replacement CSS');
-for ( const single_domain of [ false, true ] ) {
-    let onMessage;
-    const refreshes = [];
-    const item = { id: 'measured', url: 'https://personal.example/' };
-    const context = {
-        running: true, requireSingleDomain: true, activeBatches: new Set(['measurement']), shuttingDown: false,
-        excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
-        mobileInspection: { mobile: false, ready: false },
-        activeItems: new Map([[item.id, item]]),
-        recorded: new Map([[item.url, { verdict: 'candidate', cached: true }]]),
-        refreshCharacteristic: remeasure => { refreshes.push(remeasure); },
-        updateProgress() {}, maybeLoadMore() {}, apply() {}, addExclusionSelectors: async () => {},
-        browser: { runtime: { onMessage: { addListener: listener => { onMessage = listener; } } } },
-    };
-    vm.runInNewContext(source.slice(source.indexOf('    function reasonApplies('),
-        source.indexOf('    function hiddenBySettings(')) + source.slice(source.indexOf('    function rememberDecision('),
-        source.indexOf('    async function refreshCharacteristic(')) +
-        source.slice(source.indexOf('    function onMessage('),
-            source.indexOf("    window.addEventListener('pageshow', onPageShow);")) +
-        'browser.runtime.onMessage.addListener(onMessage);', context);
-    onMessage({ what: 'quereeInspectionProgress', batchId: 'measurement', completed: 1, total: 1,
-        decision: { id: item.id, verdict: 'candidate', single_domain },
-    });
-    assert.deepEqual(refreshes, [ false ], 'New measurement replaces the old unconfirmed hiding/label');
-    assert.equal(context.recorded.get(item.url).single_domain, single_domain);
-}
 const inspectionBatch = controllerSection('export async function inspectResults(', 'export function isInspectionTab(');
 assert.match(inspectionBatch, /source\.generation !== sourceGeneration/);
 assert.match(inspectionBatch, /policyGeneration !== expectedPolicyGeneration/);
-assert.match(
-    source,
-    /\$\{progressCompleted\} of \$\{progressTotal\} results inspected/
-);
-assert.match(source, /progressDots = \(progressDots \+ 1\) % 4/);
-assert.match(controller, /what: 'quereeInspectionProgress'/);
-assert.match(controller, /decision: \{\s*id: result\.id/);
-console.log('Passed: each settled decision reports bounded batch progress');
 for ( const restoring of [ false, true ] ) {
     const items = [
         { id: 'done', url: 'https://personal.example/done', anchor: {} },
@@ -2453,7 +2946,7 @@ for ( const restoring of [ false, true ] ) {
         source.indexOf('    function stop(')
     );
     const scanContext = {
-        settingsGeneration: 0,
+        settingsGeneration: 0, restoring: undefined,
         location: { href: 'https://www.google.com/search?q=fixture' },
         enabled: true, requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true, generation: 1, restoreGeneration: 0, batchSequence: 0, running: false, rescan: false, shuttingDown: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
@@ -2513,14 +3006,15 @@ for ( const phase of [ 'preparation', 'reply', 'presentation' ] ) {
     let onMessage;
     let progressUpdates = 0;
     const scanContext = {
-        settingsGeneration: 0,
-        enabled: true, requireSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true, generation: 1, restoreGeneration: 0, batchSequence: 0, running: false, rescan: false, shuttingDown: false,
+        settingsGeneration: 0, restoring: undefined,
+        enabled: true, requireSingleDomain: false, lenientSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true, generation: 1, restoreGeneration: 0, batchSequence: 0, running: false, rescan: false, shuttingDown: false,
         emptyTimer: undefined, emptyStartedAt: undefined, emptyStored: false,
         activeBatches: new Set(), scanTimer: undefined, summaryTimer: undefined,
         location: { href: 'https://www.google.com/search?q=fixture' },
+        searchIdentity: href => href,
         panel: undefined, status: undefined, style: undefined, toggle: undefined,
         observer: undefined, excludedVisible: false, hidingUnavailable: false,
-        paginationTarget: 10, paginationAuto: true, paginationComplete: false, paginationLoading: false,
+        paginationTarget: 8, paginationAuto: true, paginationComplete: false, paginationLoading: false,
         paginationNext: undefined, paginationCancel: undefined, paginationButton: undefined,
         paginationSource: undefined,
         maybeLoadMore() {}, renderPagination() {},
@@ -2552,6 +3046,7 @@ for ( const phase of [ 'preparation', 'reply', 'presentation' ] ) {
         MutationObserver: class { observe() {} disconnect() {} },
         browser: { runtime: { onMessage: { addListener: listener => { onMessage = listener; } } } },
         vAPI: { messaging: { send: (_channel, request) => new Promise(resolve => {
+            if ( request.what === 'takeRestoredInspectionDecisions' ) { resolve([]); return; }
             replies.push({ request, resolve });
         }) } },
     };
@@ -2561,7 +3056,7 @@ for ( const phase of [ 'preparation', 'reply', 'presentation' ] ) {
         source.slice(source.indexOf('    async function scan('),
             source.indexOf('    function syncSearchMode(')) +
         source.slice(source.indexOf('    function onMessage('),
-            source.indexOf("    window.addEventListener('pageshow', onPageShow);")) +
+            source.indexOf('    async function handBackVerificationPage(')) +
         'browser.runtime.onMessage.addListener(onMessage);' +
         ';({ scan, stop, start })', scanContext
     );
@@ -2728,15 +3223,15 @@ const capturedDocument = {
     indexing_directives: { complete: true, meta_robots: [], x_robots_tag: [] },
 };
 const candidateRecordCode = controller.slice(
-    controller.indexOf('async function candidateRecord('),
+    controller.indexOf('const lenientResourceHosts ='),
     controller.indexOf('function detachFromSource(')
 );
 const challengePatterns = vm.runInNewContext(controller.slice(
     controller.indexOf('const challengeTitle'),
     controller.indexOf('const shoppingDomainLists')
-) + ';({ challengeTitle, challengeURL })');
-const captureCandidate = vm.runInNewContext('(' + candidateRecordCode + ')', {
-    ...challengePatterns,
+) + ';({ challengeTitle })');
+const captureCandidate = vm.runInNewContext(candidateRecordCode + ';candidateRecord', {
+    ...challengePatterns, isSearchResultsPage,
     malwareDecision: () => undefined, recheckMalwareResult: result => result,
     browser: { tabs: {
         executeScript: async () => {
@@ -2781,6 +3276,12 @@ assert.deepEqual(
 );
 assert.equal(captureResult.document.indexing_directives.complete, true);
 const beforeCorporateCapture = captureCalls;
+captureTabURL = 'https://bing.com/news/search?q=example';
+const searchResult = await captureCandidate({ ...captureJob, destinationURL: captureTabURL }, 1, captureTabURL);
+assert.equal(searchResult.verdict, 'candidate');
+assert.equal(searchResult.document, undefined);
+assert.equal(captureCalls, beforeCorporateCapture, 'A redirect to search results does not run document capture');
+captureTabURL = url;
 for ( const sourceCategories of [ [ 'commercial_corporate' ], [ 'government_education' ], [] ] ) {
     const result = await captureCandidate({ ...captureJob, sourceCategories }, 1, url);
     assert.equal(result.verdict, 'candidate', 'Index admission must not hide external company results');
@@ -2803,15 +3304,30 @@ console.log('Passed: worker capture is opt-in and bound to the inspected documen
 
 captureTabURL = url;
 publicSuffixList.parse('net\norg\ncom\nio\ngithub.io\n', value => value);
-for ( const [ finalURL, hosts, expected ] of [
-    [ url, [ 'example.net', 'images.example.net' ], true ],
-    [ url, [ 'example.net', 'fonts.example.org' ], false ],
+for ( const [ finalURL, hosts, strict, lenient ] of [
+    [ url, [ 'example.net', 'images.example.net' ], true, true ],
+    [ url, [ 'example.net', 'fonts.example.org' ], false, false ],
+    ...[
+        'fonts.googleapis.com', 'fonts.gstatic.com', 'fonts.bunny.net', 'upload.wikimedia.org',
+        'tile.openstreetmap.org', 'vector.openstreetmap.org', 'api.iconify.design', 'code.jquery.com',
+        'live.staticflickr.com', 'c8.staticflickr.com', 'farm6.staticflickr.com', 'farm66.staticflickr.com',
+        'static.flickr.com', 'farm1.static.flickr.com', 'farm66.static.flickr.com',
+    ].map(host => [ url, [ 'example.net', host ], false, true ]),
+    [ url, [ 'example.net', 'combo.static.flickr.com' ], false, false ],
+    [ url, [ 'example.net', 'combo.staticflickr.com' ], false, false ],
+    [ url, [ 'example.net', 'farm42.staticflickr.com' ], false, false ],
+    [ url, [ 'example.net', 'fonts.gstatic.com.example.org' ], false, false ],
+    [ url, [ 'example.net', 'cdn.fonts.gstatic.com' ], false, false ],
+    [ url, [ 'example.net', 'fonts.gstatic.com', 'cdn.example.org' ], false, false ],
+    [ url, [ 'example.net', 'cdn.example.org', 'fonts.gstatic.com' ], false, false ],
+    [ url, [ 'fonts.gstatic.com' ], false, undefined ],
+    [ url, [ 'images.example.net' ], undefined, undefined ],
     [ url, [], undefined ],
-    [ 'https://alice.github.io/page', [ 'alice.github.io' ], true ],
-    [ 'https://alice.github.io/page', [ 'alice.github.io', 'bob.github.io' ], false ],
+    [ 'https://alice.github.io/page', [ 'alice.github.io' ], true, true ],
+    [ 'https://alice.github.io/page', [ 'alice.github.io', 'bob.github.io' ], false, false ],
     ...communityDomains.flatMap(host => [
-        [ `https://${host}/article`, [ host, `images.${host}` ], true ],
-        [ `https://${host}/article`, [ host, 'cdn.example.org' ], false ],
+        [ `https://${host}/article`, [ host, `images.${host}` ], true, true ],
+        [ `https://${host}/article`, [ host, 'cdn.example.org' ], false, false ],
         [ `https://${host}/article`, [], undefined ],
     ]),
 ] ) {
@@ -2821,8 +3337,10 @@ for ( const [ finalURL, hosts, expected ] of [
         destinationURL: finalURL, requestHosts: new Set(hosts),
     }, 1, finalURL);
     assert.equal(result.verdict, 'candidate');
-    assert.equal(result.single_domain, expected, `${finalURL}: ${hosts}`);
-    assert.equal(Object.hasOwn(result, 'single_domain'), expected !== undefined);
+    for ( const [ field, expected ] of [ [ 'single_domain', strict ], [ 'single_domain_lenient', lenient ] ] ) {
+        assert.equal(result[field], expected, `${field} for ${finalURL}: ${hosts}`);
+        assert.equal(Object.hasOwn(result, field), expected !== undefined);
+    }
 }
 for ( const targetURL of [ url, 'https://ordinary.example/article' ] ) {
     captureTabURL = targetURL;
@@ -2925,7 +3443,7 @@ for ( const failure of [ 'mobile_navigation', 'desktop_navigation', 'desktop_con
     const job = { url, finished: false };
     const failNavigation = async () => { throw new Error('Navigation failed'); };
     const start = vm.runInNewContext(startCode + ';start', {
-        ...clock, activeJobs: 0, inspectionTimeout: 70000,
+        ...clock, activeJobs: 0, inspectionTimeout: 80000,
         mobileTabs: { android: failure === 'mobile_navigation', acquire: () => 10 },
         inspectionTabs: new Map(),
         createInspectionCookieStore: async () => {
@@ -2988,7 +3506,7 @@ for ( const stalled of [ false, true ] ) {
         controller.slice(controller.indexOf('function cancelJobs('), controller.indexOf('function cancelSource(')) +
         ';dispatch', context);
     dispatch();
-    await clock.advance(80000);
+    await clock.advance(90000);
     if ( stalled ) {
         assert.equal(results.get(1).reasons[0].kind, 'inspection_queue_stalled');
         assert.equal(results.get(2).reasons[0].kind, 'inspection_queue_stalled');
@@ -2998,8 +3516,8 @@ for ( const stalled of [ false, true ] ) {
         assert.equal(jobs[1].started, true, 'The second search starts after the first slot is released');
         assert.equal(jobs[1].finished, false, 'Queue time does not shorten an inspection');
         assert.equal(jobs[2].started, false, 'Only one inspection occupies the slot');
-        await clock.advance(64999);
-        assert.equal(jobs[1].finished, false, 'The second search gets its full 70 seconds');
+        await clock.advance(74999);
+        assert.equal(jobs[1].finished, false, 'The second search gets its full 80 seconds');
         await clock.advance(100001);
         assert.equal(results.size, 3);
         assert.ok([...results.values()].every(result => result.reasons[0].kind === 'incomplete_load'));
@@ -3008,15 +3526,20 @@ for ( const stalled of [ false, true ] ) {
 }
 console.log('Passed: overlapping searches get full per-page deadlines; stalled queues still finish');
 
+const inspectionDeadlineCode = controller.match(/job\.timeout = setTimeout\(\( \) => \{[\s\S]*?\}, inspectionTimeout\);/)[0];
 for ( const reason of [ { kind: 'http_error', detail: '429', retry_after: '120' },
     { kind: 'challenge_page', challenge_provider: 'cloudflare' }, { kind: 'navigation_failed' } ] ) {
+    const clock = recoveryClock();
     const job = { recovery: { reason } };
-    let expire, result;
-    vm.runInNewContext(controller.match(/job\.timeout = setTimeout\(\( \) => \{[\s\S]*?\}, inspectionTimeout\);/)[0], {
-        job, inspectionTimeout: 70000, setTimeout: callback => { expire = callback; },
+    let result;
+    vm.runInNewContext(inspectionDeadlineCode, {
+        ...clock, job,
+        inspectionTimeout: Number(controller.match(/const inspectionTimeout = (\d+);/)[1]),
         record: (_job, verdict, reasons) => ({ verdict, reasons }), finish: (_job, recorded) => { result = recorded; },
     });
-    expire();
+    await clock.advance(79999);
+    assert.equal(result, undefined, 'The overall inspection allowance lasts the full eighty seconds');
+    await clock.advance(1);
     assert.equal(result.reasons[0], reason, 'The overall deadline preserves a late failure and its diagnostics');
 }
 
@@ -3032,8 +3555,10 @@ function recoveryFixture(targetURL = url, realScroll = false) {
         commerce: async () => undefined,
         reload: async () => {},
         safety: () => [],
+        source: () => undefined,
         record: (_job, verdict, reasons = []) => ({ verdict, reasons: [ ...(_job.exclusionReasons || []), ...reasons ] }),
         scripts: [], scrolls: 0, reloads: [], cleanups: 0, detachments: 0, advertising: false,
+        frame: async () => undefined, malware: false,
         tracking: false, settings: {},
         sectionIDs: new Set(),
         sectionCheck: code => [ vm.runInNewContext(code, {
@@ -3053,8 +3578,11 @@ function recoveryFixture(targetURL = url, realScroll = false) {
         scrollDone: true, resolve: result => results.push(result),
     };
     const hooks = vm.runInNewContext(
-        controller.slice(controller.indexOf('function exclusionRecord('), controller.indexOf('function cachedRecord(')) +
+        controller.slice(controller.indexOf('function inspectionDestinationURL('), controller.indexOf('function cachedRecord(')) +
         controller.slice(controller.indexOf('function rememberExclusion('), controller.indexOf('function malwareDecision(')) +
+        controller.slice(controller.indexOf('function malwareReason('), controller.indexOf('function rememberMalware(')) +
+        controller.slice(controller.indexOf('export async function filterInspectionPopup('),
+            controller.indexOf('export async function getDecisionCacheState(')).replace(/^export /gm, '') +
         controller.slice(controller.indexOf('const inspectionPollInterval'), controller.indexOf('const queueStallTimeout')) +
         controller.slice(controller.indexOf('const challengeTitle'), controller.indexOf('const shoppingDomainLists')) +
         controller.slice(controller.indexOf('function clearRecovery('), controller.indexOf('async function advanceScroll(')) +
@@ -3070,17 +3598,18 @@ function recoveryFixture(targetURL = url, realScroll = false) {
             controller.indexOf('browser.tabs.onRemoved.addListener(')) +
         (realScroll ? controller.slice(controller.indexOf('async function advanceScroll('),
             controller.indexOf('async function commerceDecision(')) : '') +
-        ';({ clearRecovery, resumeAfterChallenge, recoverBeforeFailure, candidateRecord, finish, completed, scheduleCompletion, advanceScroll, cancelJobs, filterInspectionRequest, filterInspectionHeaders, inspectionRequestFinished })', {
-            ...clock, URL, withoutTextDirective, domainFromHostname, communityDomainFromHostname,
+        ';({ clearRecovery, resumeAfterChallenge, recoverBeforeFailure, candidateRecord, finish, completed, scheduleCompletion, advanceScroll, cancelJobs, filterInspectionRequest, filterInspectionHeaders, filterInspectionPopup, inspectionRequestFinished })', {
+            ...clock, URL, braveRelayURL, canonicalPageURL, isSearchResultsPage, withoutTextDirective, domainFromHostname, communityDomainFromHostname,
             needsCharacteristicChecks, personalDisplayRecord,
             firefoxRestrictedHosts,
             matchPersonalCategory, settings: () => ({ personalCategories: [], ...state.settings }),
             µb: { hiddenSettings: {} },
-            matchMalwareRequest: () => ({ result: 0 }),
-            matchMalwareHeaders: () => ({ result: 0 }),
+            matchMalwareRequest: () => ({ result: state.malware ? 1 : 0 }),
+            matchMalwareHeaders: () => ({ result: state.malware ? 1 : 0 }),
             matchTrackingRequest: () => ({ result: state.tracking ? 1 : 0 }),
             malwareDecision: () => undefined, recheckMalwareResult: result => result,
             rememberMalware() {},
+            savedDecision: async () => undefined, cacheFingerprintPromise: undefined,
             isLANAddress: () => false,
             browser: {
                 tabs: {
@@ -3102,6 +3631,7 @@ function recoveryFixture(targetURL = url, realScroll = false) {
                     sendMessage: async () => {},
                 },
                 webNavigation: {
+                    getFrame: () => state.frame(),
                     onCommitted: { addListener: callback => { handlers.committed = callback; } },
                     onHistoryStateUpdated: { addListener: callback => { handlers.history = callback; } },
                 },
@@ -3114,14 +3644,17 @@ function recoveryFixture(targetURL = url, realScroll = false) {
             finalizeJobResources: async () => { state.cleanups += 1; return true; },
             dispatchPaused: false, dispatch: () => {},
             sourceDecision: rawURL => communityDomainFromHostname(new URL(rawURL).hostname)
-                ? { categories: [ 'community_contribution' ] } : undefined,
-            deterministicExclusionReasons: listedPromotionalURLReasons,
+                ? { categories: [ 'community_contribution' ] } : state.source(rawURL),
+            listedPromotionalURLReasons,
             listedSourceDomainReasons: () => [], shoppingDomainLists: [],
             contextDetails: () => ({}),
-            policyCommand: () => ({ result: state.advertising ? 1 : 0 }),
+            policyCommand: ({ what }) => {
+                if ( what === 'matchHeaders' && state.failAdHeaders ) { throw new Error('Ad header check failed'); }
+                return { result: state.advertising ? 1 : 0 };
+            },
             advertisingReason: fctxt => ({ kind: 'advertising', request_type: fctxt.type }),
             trackingReason: fctxt => ({ kind: 'cross_site_tracking', request_type: fctxt.type }),
-            observeHistoryCommit: () => {}, updateSourceLocation: () => {},
+            observeHistoryCommit: () => {}, updateSourceLocation: () => {}, trackInspectionRedirect: () => {},
             commerceDecision: (...args) => state.commerce(...args),
             advanceScroll: async job => {
                 state.scrolls += 1;
@@ -3140,6 +3673,58 @@ function recoveryFixture(targetURL = url, realScroll = false) {
     };
     return { clock, results, handlers, state, job: target, hooks, request, fail };
 }
+
+for ( const [ event, destination ] of [
+    [ 'request', 'https://hidden.example/article' ],
+    [ 'request', 'https://www.reddit.com/article' ],
+    [ 'redirect', url + '#private' ],
+    [ 'committed', 'https://hidden.example/article' ],
+    [ 'updated', url + '#private' ],
+    [ 'history', 'https://example.net/private' ],
+    [ 'poll', url + '#private' ],
+    [ 'request', 'https://company.example/article' ],
+] ) {
+    const h = recoveryFixture();
+    const corporate = destination === 'https://company.example/article';
+    const category = corporate ? 'commercial_corporate' : 'Private';
+    const kind = corporate ? 'source_category' : 'personal_category';
+    const rules = validatePersonalCategories([
+        { name: 'My pages', enabled: true, entries: [ url ] },
+        { name: 'Private', enabled: false, entries: corporate ? [] : [ destination ] },
+    ]);
+    h.state.settings.personalCategories = rules;
+    h.state.record = (job, verdict, reasons = []) => ({ original_url: job.url, verdict,
+        reasons: [ ...(job.exclusionReasons || []), ...reasons ] });
+    h.state.sectionCheck = () => assert.fail('Do not probe a hidden fragment as a section jump');
+    h.state.source = () => corporate ? { verdict: 'exclude', categories: [ category ],
+        reasons: [ { kind, category } ] } : undefined;
+    h.job.observedURL = url;
+    if ( event === 'request' ) {
+        assert.equal(h.hooks.filterInspectionRequest({ ...h.request('main_frame'), url: destination },
+            { requestId: 'root' }).cancel, true);
+    } else if ( event === 'redirect' ) {
+        h.hooks.filterInspectionRequest(h.request('main_frame'), { requestId: 'root' });
+        h.fail({ requestId: 'root', statusCode: 302, redirectUrl: destination });
+    } else if ( event === 'updated' ) {
+        await h.handlers.updated(1, { url: destination });
+    } else if ( event === 'poll' ) {
+        h.state.tab.url = destination;
+        await h.hooks.completed(h.job, h.job.navigationId);
+    } else {
+        await h.handlers[event]({ tabId: 1, frameId: 1, url: destination });
+        assert.equal(h.results.length, 0, 'A subframe navigation must not hide the result');
+        await h.handlers[event]({ tabId: 1, frameId: 0, url: destination });
+    }
+    const [ result ] = h.results;
+    assert.equal(result.verdict, corporate ? 'uninspected' : 'exclude', event);
+    assert.equal(result.original_url, url, event);
+    assert.equal(result.final_url, destination, event);
+    assert.deepEqual(Array.from(result.reasons, reason => ({ ...reason })), [ { kind, category } ], event);
+    assert.deepEqual(personalDisplayRecord(result, rules).personal_category,
+        corporate ? { name: 'My pages', enabled: true } : { name: 'Private', enabled: false }, event);
+    assert.deepEqual(h.state.scripts, []);
+}
+console.log('Passed: personal Hide stops top-frame destinations; personal Show skips known corporate destinations');
 
 {
     const h = recoveryFixture();
@@ -3307,7 +3892,7 @@ for ( const phase of [ 'completed', 'candidateRecord' ] ) {
     await clock.advance(4000);
     handlers.history({ tabId: 1, frameId: 0, url: new URL('/new-route', url).href });
     assert.equal(job.recovery, recovery, 'A history change cannot erase a failed request in the same document');
-    await clock.advance(16000);
+    await clock.advance(26000);
     assert.equal(results[0].reasons[0].kind, 'http_error');
 }
 console.log('Passed: same-document history changes retain evidence, invalidate snapshots and settle at the final route');
@@ -3434,6 +4019,61 @@ for ( const order of [ 'check-first', 'scroll-first' ] ) {
     await h.clock.advance(1);
     assert.equal(h.results[0].verdict, 'candidate');
 }
+{
+    const h = recoveryFixture(url, true);
+    Object.assign(h.job, { scrollDone: false, scrollSteps: 0, contentReadyAt: undefined });
+    h.state.scroll = () => [ { moved: true } ];
+    const readiness = () => h.state.scripts.filter(file => file.endsWith('/readiness.js')).length;
+    const ready = h.state.readiness;
+    h.state.readiness = () => [ { url, complete: true, content: false } ];
+    await h.hooks.completed(h.job, h.job.navigationId);
+    await h.clock.advance(3000);
+    assert.equal(readiness(), 2);
+    assert.equal(h.job.scrollSteps, 0, 'Unready content never marks the document ready for scrolling');
+    h.state.readiness = ready;
+    await h.clock.advance(3000);
+    await h.clock.advance(18 * 750);
+    assert.equal(h.job.scrollSteps, 19);
+    assert.equal(readiness(), 3, 'Scroll steps reuse readiness that passed for this document');
+    h.state.readiness = () => [ { url, complete: true, content: false } ];
+    await h.clock.advance(30000);
+    assert.equal(h.job.scrollDone, true);
+    assert.ok(readiness() > 1);
+    assert.equal(h.job.contentReadyAt, undefined, 'Readiness gates observation again once scrolling ends');
+    assert.equal(h.results.length, 0);
+}
+{
+    const h = recoveryFixture(url, true);
+    Object.assign(h.job, { scrollDone: false, scrollSteps: 0, contentReadyAt: undefined });
+    let visible = true;
+    h.state.readiness = () => [ { url, complete: true, content: visible } ];
+    h.state.scroll = () => [ { moved: visible && h.job.scrollSteps < 2 } ];
+    h.state.commerce = async () => ({ kind: 'shopping_signals', shopping_signals: false, shopping_evidence: {},
+        reasons: h.job.scrollSteps === 2 ? [ { kind: 'affiliate_link' } ] : [] });
+    await h.hooks.completed(h.job, h.job.navigationId);
+    visible = false;
+    await h.clock.advance(4500);
+    visible = true;
+    await h.clock.advance(45000);
+    assert.equal(h.job.scrollSteps, 2, 'A temporary blank is not the bottom of the page');
+    assert.equal(h.results[0].verdict, 'exclude', 'The second scroll exposes the affiliate link');
+}
+{
+    const h = recoveryFixture(url, true);
+    Object.assign(h.job, { scrollDone: false, scrollSteps: 0, contentReadyAt: undefined });
+    h.state.scroll = () => [ { moved: true } ];
+    const readiness = () => h.state.scripts.filter(file => file.endsWith('/readiness.js')).length;
+    await h.hooks.completed(h.job, h.job.navigationId);
+    await h.clock.advance(2 * 750);
+    h.state.tab.title = 'Just a moment';
+    await h.clock.advance(750);
+    assert.equal(h.job.recovery.reason.kind, 'challenge_page');
+    assert.equal(readiness(), 1);
+    h.state.tab.title = 'Personal article';
+    await h.clock.advance(3000);
+    assert.equal(h.job.recovery.reason, undefined);
+    assert.equal(readiness(), 2, 'A challenge cleared in place reruns readiness before scrolling again');
+}
 for ( const interruption of [ 'hash-route', 'path', 'document', 'recovery' ] ) {
     const h = recoveryFixture(url, true);
     Object.assign(h.job, { scrollDone: false, scrollSteps: 7, contentReadyAt: undefined });
@@ -3519,6 +4159,7 @@ console.log('Passed: native section IDs preserve scrolling/observation, refresh 
 for ( const restoredURL of [ url, 'https://reddit.com/restored' ] ) {
     const { clock, handlers, hooks, job, results, state } = recoveryFixture();
     job.rootHeaders = { server: 'old-document' };
+    job.challengeProvider = 'aws';
     job.xRobotsTags = [ 'noindex' ];
     job.shoppingSignals = true;
     job.shoppingEvidence = { software: true, product_offer: true, purchase: true };
@@ -3536,6 +4177,7 @@ for ( const restoredURL of [ url, 'https://reddit.com/restored' ] ) {
     assert.equal(job.committedNavigationId, job.navigationId);
     assert.equal(job.statusCode, undefined, 'A request-less commit must not fabricate a response');
     assert.deepEqual(Object.keys(job.rootHeaders), []);
+    assert.equal(Boolean(job.challengeProvider), false, 'A new destination cannot inherit AWS verification');
     assert.equal(job.xRobotsTags.length, 0);
     assert.equal(job.shoppingSignals, undefined);
     assert.equal(job.shoppingEvidence, undefined, 'A new document cannot inherit a previous store observation');
@@ -3554,7 +4196,7 @@ for ( const recovered of [ false, true ] ) {
     job.statusCode = undefined;
     job.scrollDone = false;
     job.timeout = clock.setTimeout(() => hooks.finish(job,
-        { verdict: 'unresolved', reasons: [ { kind: 'incomplete_load' } ] }), 70000);
+        { verdict: 'unresolved', reasons: [ { kind: 'incomplete_load' } ] }), 80000);
     const deadline = clock.timers.get(job.timeout).at;
     hooks.scheduleCompletion(job);
     await clock.advance(2999);
@@ -3574,7 +4216,7 @@ for ( const recovered of [ false, true ] ) {
     }
     handlers.committed({ tabId: 1, frameId: 0, url: state.tab.url });
     hooks.inspectionRequestFinished({ ...details, tabId: 1, type: 'main_frame', statusCode: 200 });
-    await clock.advance(recovered ? 26000 : 67000);
+    await clock.advance(recovered ? 26000 : 77000);
     assert.equal(state.reloads.length, 1, 'Another response-less commit never starts a reload loop');
     assert.equal(results.length, 1);
     assert.equal(results[0].verdict, recovered ? 'candidate' : 'unresolved');
@@ -3611,7 +4253,7 @@ for ( const stale of [ false, true ] ) {
     if ( stale ) { assert.equal(job.recovery, undefined, 'A stale reload failure cannot reject a replacement document'); }
     else {
         assert.equal(job.recovery.reason.kind, 'navigation_failed');
-        await clock.advance(20000);
+        await clock.advance(30000);
         assert.equal(results[0].verdict, 'unresolved');
     }
 }
@@ -3842,10 +4484,13 @@ for ( const [ type, download, status = 200, attachment = false, verdict ] of [
     [ 'application/x-msdownload', true, 200, false, 'uninspected' ],
     [ 'text/html; charset=utf-8', false ],
     [ 'application/xhtml+xml; charset=utf-8', false ],
-    [ 'text/html', true, 200, true ],
+    [ 'text/html', true, 200, true, 'uninspected' ],
+    [ 'application/xhtml+xml', true, 200, true, 'uninspected' ],
+    [ '', true, 200, true, 'uninspected' ],
     [ 'text/html', false, 302, true ],
     [ 'application/octet-stream', false, 307, true ],
     [ 'text/html', true, 404, true ],
+    [ 'application/octet-stream', true, 429, true ],
     [ 'text/plain', true, 200, false, 'uninspected' ],
     [ 'image/svg+xml', true, 200, false, 'uninspected' ],
     [ 'video/webm', true, 200, false, 'uninspected' ],
@@ -3866,6 +4511,7 @@ for ( const [ type, download, status = 200, attachment = false, verdict ] of [
     hooks.filterInspectionRequest(root, details);
     const headers = [ { name: 'Content-Type', value: type } ];
     if ( attachment ) { headers.push({ name: 'Content-Disposition', value: 'attachment' }); }
+    if ( status === 429 ) { headers.push({ name: 'Retry-After', value: '120' }); }
     const reply = hooks.filterInspectionHeaders(root, headers, [], status, undefined, details);
     assert.equal(reply.cancel === true, download, type);
     assert.equal(job.finished, download, type);
@@ -3875,12 +4521,69 @@ for ( const [ type, download, status = 200, attachment = false, verdict ] of [
         if ( verdict ) {
             assert.equal(results[0].domain_only, true);
             assert.deepEqual(state.scripts, []);
+        } else if ( status >= 400 ) {
+            const [ reason ] = results[0].reasons;
+            assert.equal(reason.kind, 'http_error');
+            assert.equal(reason.detail, String(status));
+            assert.equal(reason.retry_after, status === 429 ? '120' : undefined);
         } else {
             assert.equal(results[0].reasons[0].kind, 'download_response');
         }
     }
 }
-console.log('Passed: successful non-HTML responses finish without probes; errors and HTML attachments retain download handling');
+console.log('Passed: download cancellation retains HTTP errors and Retry-After without changing successful file handling');
+
+for ( const adHeaders of [ 'clear', 'match', 'throw' ] ) {
+    const { hooks, job, request, results, state } = recoveryFixture();
+    state.record = vm.runInNewContext(controllerSection('function record(', 'function cachedRecord(') +
+        ';record', { deterministicProfile: {}, now: Date.now });
+    const root = { ...request('main_frame'), getIPAddress: () => '' };
+    const details = { requestId: 'redirected-download' };
+    hooks.filterInspectionRequest(root, details);
+    const target = 'https://files.example/missing';
+    hooks.inspectionRequestFinished({ ...details, tabId: job.tabId, type: 'main_frame', statusCode: 302, redirectUrl: target });
+    root.url = target;
+    hooks.filterInspectionRequest(root, details);
+    state.advertising = adHeaders === 'match';
+    state.failAdHeaders = adHeaders === 'throw';
+    assert.equal(hooks.filterInspectionHeaders(root, [{ name: 'Content-Disposition', value: 'attachment' }],
+        [], 404, undefined, details).cancel, true);
+    const [result] = results;
+    assert.ok(result, `${adHeaders}: a canceled download must resolve immediately`);
+    assert.equal(result.original_url, job.url);
+    assert.equal(result.final_url, target, 'Record the address that actually returned the error');
+    assert.equal(result.url, target);
+    assert.equal(result.verdict, 'unresolved');
+    assert.equal(result.reasons[0].kind, 'http_error');
+    assert.equal(result.reasons[0].detail, '404');
+}
+
+{
+    const relay = 'https://search.brave.com/go/v1/token';
+    const file = 'https://files.example/guide.pdf';
+    const destination = file + '#chapter';
+    const h = recoveryFixture(relay);
+    const categories = validatePersonalCategories([
+        { name: 'Relay host', enabled: false, entries: [ 'brave.com/*' ] },
+        { name: 'Chapter', enabled: true, entries: [ destination ] },
+    ]);
+    h.state.settings.personalCategories = categories;
+    h.state.record = (job, verdict) => ({ verdict, original_url: job.url });
+    const details = { requestId: 'relay' };
+    assert.notEqual(h.hooks.filterInspectionRequest(h.request('main_frame'), details)?.cancel, true);
+    h.fail({ requestId: 'relay', statusCode: 302, redirectUrl: destination });
+    const root = { ...h.request('main_frame'), url: file, getIPAddress: () => '203.0.113.10' };
+    const response = { requestId: 'pdf' };
+    h.hooks.filterInspectionRequest(root, response);
+    assert.equal(h.hooks.filterInspectionHeaders(root,
+        [ { name: 'Content-Type', value: 'application/pdf' } ], [], 200, undefined, response).cancel, true);
+    const [ result ] = h.results;
+    assert.equal(result.verdict, 'uninspected');
+    assert.equal(result.url, destination);
+    assert.equal(result.final_url, destination);
+    assert.equal(personalDisplayRecord(result, categories).personal_category.name, 'Chapter');
+    assert.deepEqual(h.state.scripts, []);
+}
 
 {
     const { hooks, job, results, clock } = recoveryFixture();
@@ -3891,7 +4594,7 @@ console.log('Passed: successful non-HTML responses finish without probes; errors
     hooks.filterInspectionHeaders(root, [ { name: 'Content-Type', value: 'application/pdf' } ], [], 404, undefined, details);
     hooks.inspectionRequestFinished({ ...details, statusCode: 404 });
     assert.equal(job.finished, false, 'A file HTTP error gets normal failure recovery');
-    await clock.advance(20000);
+    await clock.advance(30000);
     assert.equal(results[0].verdict, 'unresolved');
     assert.equal(results[0].reasons[0].kind, 'http_error');
 }
@@ -3986,6 +4689,96 @@ console.log('Passed: inspected pages share readiness, settling, scrolling, obser
     assert.ok(job.requests.size > 0, 'The page can finish inspection while background requests remain open');
 }
 console.log('Passed: continuous background activity cannot restart the inspection clock');
+
+for ( const steps of [ 0, 19 ] ) {
+    const { clock, hooks, job, state, request } = recoveryFixture(url, true);
+    Object.assign(job, { scrollDone: false, scrollSteps: steps, contentReadyAt: undefined });
+    let release;
+    state.scroll = () => new Promise(resolve => { release = resolve; });
+    const pending = hooks.completed(job, job.navigationId);
+    while ( release === undefined ) { await Promise.resolve(); }
+    hooks.filterInspectionRequest(request(), { requestId: 'optional-script' });
+    hooks.inspectionRequestFinished({ tabId: 1, requestId: 'optional-script', type: 'script' });
+    assert.equal(job.requests.size, 0, 'A completed script still releases request tracking');
+    release([ { moved: true } ]);
+    await pending;
+    state.scroll = () => [ { moved: true } ];
+    if ( steps === 0 ) {
+        await clock.advance(749);
+        assert.equal(job.scrollSteps, 1, 'The next sample waits for the scroll interval');
+        await clock.advance(1);
+        assert.equal(job.scrollSteps, 2, 'Request completion cannot delay the next scroll sample');
+    } else {
+        await clock.advance(0);
+        assert.equal(job.contentReadyAt, clock.Date.now(),
+            'Request completion cannot delay observation after the final scroll');
+    }
+}
+console.log('Passed: request completion does not delay the next scroll sample or observation');
+
+for ( const initial of [ 'observation', 'tab-lookup-error', 'missing-response' ] ) {
+    const { clock, hooks, job, state, request, results } = recoveryFixture();
+    job.contentReadyAt = undefined;
+    if ( initial === 'tab-lookup-error' ) {
+        state.lookup = () => { throw new Error('Transient tab lookup failure'); };
+    } else if ( initial === 'missing-response' ) {
+        job.statusCode = undefined;
+        job.responseReloaded = true;
+    }
+    await hooks.completed(job, job.navigationId);
+    const timer = job.settleTimer;
+    assert.equal(timer !== undefined, initial === 'observation', initial);
+    state.lookup = () => state.tab;
+    job.statusCode = 200;
+    hooks.filterInspectionRequest(request(), { requestId: 'wakeup' });
+    hooks.inspectionRequestFinished({ tabId: 1, requestId: 'wakeup', type: 'script' });
+    assert.notEqual(job.settleTimer, undefined, initial);
+    if ( initial === 'observation' ) {
+        assert.equal(job.settleTimer, timer, 'Request completion does not pull observation forward');
+        await clock.advance(20000);
+    } else {
+        await clock.advance(3000);
+        assert.equal(job.contentReadyAt, clock.Date.now(), initial);
+        await clock.advance(20000);
+    }
+    assert.equal(results[0].verdict, 'candidate', initial);
+}
+console.log('Passed: request completion wakes stalled polls without preempting observation');
+
+for ( const interruption of [ 'navigation', 'recovery' ] ) {
+    const { clock, hooks, handlers, job, state, request } = recoveryFixture(url, true);
+    Object.assign(job, { scrollDone: false, scrollSteps: 0, contentReadyAt: undefined });
+    let release;
+    state.scroll = () => new Promise(resolve => {
+        assert.equal(release, undefined, 'A pending probe must not overlap another probe');
+        release = resolve;
+    });
+    const stale = hooks.completed(job, job.navigationId);
+    while ( release === undefined ) { await Promise.resolve(); }
+    if ( interruption === 'navigation' ) {
+        const root = { ...request('main_frame'), getIPAddress: () => '203.0.113.10' };
+        const details = { requestId: 'replacement-root' };
+        hooks.filterInspectionRequest(root, details);
+        hooks.filterInspectionHeaders(root, [], [], 200, undefined, details);
+        handlers.committed({ tabId: 1, frameId: 0, url });
+    } else {
+        state.tab.title = 'Just a moment';
+        await hooks.completed(job, job.navigationId);
+        state.tab.title = 'Personal article';
+    }
+    await clock.advance(3000);
+    assert.equal(job.scrollPending, true, interruption);
+    assert.equal(job.scrollSteps, 0, interruption);
+    state.scroll = () => [ { moved: true } ];
+    release([ { moved: true } ]);
+    await stale;
+    assert.equal(job.scrollSteps, 0, 'The stale reply must not consume a step');
+    await clock.advance(3000);
+    assert.equal(job.scrollSteps, 1, `${interruption}: the queued retry wakes the current sample`);
+    await clock.advance(750);
+    assert.equal(job.scrollSteps, 2, `${interruption}: normal scroll cadence resumes`);
+}
+console.log('Passed: pending scroll retries wake the current sample after navigation or recovery');
 
 {
     const { clock, hooks, handlers, job, results, state, request } = recoveryFixture();
@@ -4107,15 +4900,48 @@ for ( const category of [ 'public_interest_organization', 'government_education'
         }
     }
 }
-for ( const kind of [ 'scam', 'adult_domain' ] ) {
-    const { clock, hooks, job, state, results } = recoveryFixture('https://personal.example/article');
-    state.safety = () => [ { kind } ];
-    state.commerce = async () => { throw new Error('Excluded pages need no commerce processing'); };
-    await hooks.completed(job, 1);
-    await clock.advance(0);
-    assert.equal(results[0].verdict, 'exclude');
-    assert.equal(results[0].reasons[0].kind, kind);
-    assert.equal(state.scripts.length, 0, 'Mandatory safety stops before page probes');
+const checkSafetyDestination = vm.runInNewContext(
+    controllerSection('function safetyExclusionReasons(', 'function searchPageURL(') + ';safetyExclusionReasons', {
+        listedDomainReasons, adultDomainLists: adultLists, scamDomainLists: domainIndexData.categories.scam_domain,
+    }
+);
+for ( const [ kind, destination ] of [
+    [ 'scam', `https://${storefrontSources[0].domains[0]}/` ],
+    [ 'adult_domain', 'https://i.4cdn.org/article' ],
+] ) {
+    for ( const path of [ 'redirect', 'commit without request' ] ) {
+        for ( const advertising of [ false, true ] ) {
+            const original = 'https://personal.example/article';
+            const { clock, hooks, handlers, job, state, results, request, fail } = recoveryFixture(original);
+            const label = `${kind}, ${path}, advertising=${advertising}`;
+            state.settings = {
+                excludeAdvertisingSignals: advertising, excludeCrossSiteTracking: !advertising,
+                excludeShoppingSignals: !advertising, requireSingleDomain: true,
+            };
+            state.safety = checkSafetyDestination;
+            state.record = vm.runInNewContext(controllerSection('function record(', 'function cachedRecord(') +
+                ';record', { deterministicProfile: {}, now: Date.now });
+            state.commerce = async () => assert.fail('Excluded pages need no commerce processing');
+            if ( path === 'redirect' ) {
+                const details = { requestId: 'safety-redirect' };
+                assert.notEqual(hooks.filterInspectionRequest(request('main_frame'), details)?.cancel, true);
+                fail({ ...details, statusCode: 302, redirectUrl: destination });
+                assert.equal(results.length, 0, 'A redirect hint alone must not settle the job');
+                assert.equal(hooks.filterInspectionRequest({ ...request('main_frame'), url: destination }, details).cancel,
+                    true, label);
+            } else {
+                handlers.committed({ frameId: 0, tabId: job.tabId, url: destination });
+            }
+            assert.equal(results.length, 1, label);
+            const [ decision ] = results;
+            assert.equal(decision.verdict, 'exclude', label);
+            assert.equal(decision.reasons[0].kind, kind, label);
+            assert.equal(decision.original_url, original, label);
+            assert.equal(decision.final_url, destination, label);
+            await clock.advance(0);
+            assert.deepEqual(state.scripts, [], `${label}: mandatory safety stops before page probes`);
+        }
+    }
 }
 console.log('Passed: informational categories cannot exempt product-plus-purchase; evidence survives contribution and ordinary index exclusions precede page probes');
 
@@ -4144,7 +4970,6 @@ const checkCompletion = vm.runInNewContext('(' + completionCode + ')', {
     inspectionPollInterval: 3000,
     observationPeriod: 20000,
     challengeTitle: /never-matches/,
-    challengeURL: /never-matches/,
     scheduleCompletion: () => {},
     record: (_job, outcome) => outcome,
     finish: (_job, outcome) => { verdict = outcome; },
@@ -4191,9 +5016,13 @@ vm.runInNewContext(recoveryHelpersCode + destinationHelpersCode + controller.sli
 ), {
     browser,
     URL,
+    braveRelayURL,
     firefoxRestrictedHosts,
+    matchPersonalCategory,
+    settings: () => ({ personalCategories: [] }),
     safetyExclusionReasons: () => [],
-    sourceDecision: () => undefined, deterministicExclusionReasons: () => [],
+    sourceDecision: () => undefined, listedPromotionalURLReasons: () => [],
+    savedDecision: async () => undefined, cacheFingerprintPromise: undefined,
     inspectionTabs: new Map([[1, job]]),
     updateSourceLocation: () => {},
     observeHistoryCommit: () => {},
@@ -4230,7 +5059,7 @@ for ( const probe of [ 'scroll', 'readiness' ] ) {
                 executeScript: () => new Promise((_resolve, no) => { reject = no; }),
             } },
             safetyExclusionReasons: () => [], withoutTextDirective,
-            challengeTitle: /never-matches/, challengeURL: /never-matches/,
+            challengeTitle: /never-matches/,
             record: (_job, verdict, reasons) => ({ verdict, reasons }),
             finish: (job, result) => { job.finished = true; outcome = result; },
         });
@@ -4318,8 +5147,8 @@ for ( const failure of [ 'http', 'navigation', 'completion' ] ) {
     hooks.finish(job, { verdict: 'candidate' });
     assert.equal(job.finished, false, `${failure}: pending recovery cannot pass`);
     assert.equal(state.scripts.length, 0, 'A known failure must not start normal page probes');
-    await clock.advance(19999);
-    assert.equal(results.length, 0, `${failure}: the full twenty seconds remain available`);
+    await clock.advance(29999);
+    assert.equal(results.length, 0, `${failure}: the full thirty seconds remain available`);
     await clock.advance(1);
     assert.equal(results.length, 1);
     assert.equal(results[0].verdict, 'unresolved');
@@ -4327,7 +5156,105 @@ for ( const failure of [ 'http', 'navigation', 'completion' ] ) {
     assert.equal(job.recovery, undefined);
     assert.equal(state.cleanups, 1);
 }
-console.log('Passed: HTTP and navigation failures wait twenty seconds without passing');
+console.log('Passed: HTTP and navigation failures wait thirty seconds without passing');
+
+for ( const [ status, outcome ] of [
+    [ 404, 'expire' ], [ 503, 'expire' ], [ 404, 'abort' ], [ 503, 'replace' ], [ 200, 'healthy' ],
+] ) {
+    const { clock, handlers, hooks, job, request, results, state } = recoveryFixture();
+    const root = { ...request('main_frame'), getIPAddress: () => '' };
+    const resource = { ...request(), url: 'https://resource.example/script' };
+    const openRoot = (requestId, statusCode) => {
+        const details = { requestId };
+        hooks.filterInspectionRequest(root, details);
+        state.advertising = outcome === 'abort';
+        const { cancel } = hooks.filterInspectionHeaders(root, [], [], statusCode, undefined, details);
+        state.advertising = false;
+        assert.equal(cancel === true, outcome === 'abort', outcome);
+        if ( !cancel ) { handlers.committed({ tabId: 1, frameId: 0, url: root.url }); }
+    };
+    const finishRoot = details => hooks.inspectionRequestFinished({
+        tabId: 1, requestId: 'error-root', type: 'main_frame', ...details,
+    });
+    const expectNormalAdEvidence = () => {
+        state.advertising = true;
+        assert.equal(hooks.filterInspectionRequest(resource, { requestId: 'article-ad' }).cancel, true);
+        assert.equal(results[0].verdict, 'exclude');
+        assert.equal(results[0].reasons[0].kind, 'advertising');
+    };
+    openRoot('error-root', status);
+    if ( outcome === 'healthy' ) {
+        hooks.filterInspectionRequest(resource, { requestId: 'failed-resource' });
+        hooks.inspectionRequestFinished({ tabId: 1, type: 'script', requestId: 'failed-resource', statusCode: 404 });
+        assert.equal(job.recovery, undefined);
+        expectNormalAdEvidence();
+        continue;
+    }
+    if ( outcome === 'abort' ) {
+        finishRoot({ error: 'NS_ERROR_ABORT' });
+    } else {
+        state.tracking = true;
+        assert.equal(hooks.filterInspectionRequest(resource, { requestId: 'tracker' }).cancel, true);
+        state.tracking = false;
+        const headerAd = { requestId: 'header-ad' };
+        hooks.filterInspectionRequest(resource, headerAd);
+        state.advertising = true;
+        assert.equal(hooks.filterInspectionHeaders(resource, [], [], 200, undefined, headerAd).cancel, true);
+        assert.equal(hooks.filterInspectionRequest(resource, { requestId: 'request-ad' }).cancel, true);
+        assert.equal(await hooks.filterInspectionPopup(1, 10, 'https://resource.example/popup'), true);
+        assert.equal(hooks.filterInspectionRequest({ tabId: 10 }, {}).cancel, true);
+        state.advertising = false;
+        finishRoot({ statusCode: status });
+    }
+    assert.equal(job.exclusionReasons?.length ?? 0, 0, `${status}/${outcome}: no ad or tracker labels`);
+    assert.equal(results.length, 0);
+    if ( outcome === 'replace' ) {
+        state.tab.url = root.url = 'https://article.example/replacement';
+        openRoot('good-root', 200);
+        expectNormalAdEvidence();
+        continue;
+    }
+    await clock.advance(1000);
+    await hooks.completed(job, job.navigationId);
+    await clock.advance(28999);
+    assert.equal(results.length, 0, `${status}/${outcome}: wait until the original recovery deadline`);
+    await clock.advance(1);
+    assert.equal(results.length, 1, `${status}/${outcome}: completion must not extend recovery`);
+    assert.equal(results[0].verdict, 'unresolved');
+    assert.deepEqual(results[0].reasons.map(({ kind, detail }) => [ kind, detail ]),
+        [ [ 'http_error', String(status) ] ]);
+}
+console.log('Passed: HTTP error documents block traffic without labeling it and retain their original status and deadline');
+
+for ( const order of [ 'before-commit', 'at-commit', 'after-commit' ] ) {
+    const relay = 'https://search.brave.com/go/v1?url=example';
+    const { clock, handlers, hooks, job, request, results } = recoveryFixture(relay);
+    const details = { requestId: 'relay' };
+    const root = { ...request('main_frame'), getIPAddress: () => '203.0.113.10' };
+    hooks.filterInspectionRequest(root, details);
+    if ( order !== 'after-commit' ) {
+        hooks.filterInspectionHeaders(root, [], [], 503, undefined, details);
+    }
+    const fail = () => hooks.inspectionRequestFinished({
+        ...details, tabId: 1, type: 'main_frame', statusCode: 503,
+    });
+    if ( order === 'before-commit' ) {
+        fail();
+        await clock.advance(1000);
+    }
+    handlers.committed({ tabId: 1, frameId: 0, url: relay });
+    if ( order === 'after-commit' ) {
+        await clock.advance(1000);
+        hooks.filterInspectionHeaders(root, [], [], 503, undefined, details);
+        fail();
+    }
+    await clock.advance(order === 'at-commit' ? 30000 : 29000);
+    assert.equal(results[0].verdict, 'unresolved');
+    assert.equal(results[0].reasons[0].kind, 'http_error', order);
+    assert.equal(results[0].reasons[0].detail, '503', order);
+    assert.equal(job.statusCode, 503, order);
+}
+console.log('Passed: Brave relay HTTP failures retain their status and recovery deadline across commit orderings');
 
 for ( const [ headers, status, evidence ] of [
     [ { 'cf-mitigated': 'challenge' }, 403, { challenge_provider: 'cloudflare' } ],
@@ -4338,12 +5265,160 @@ for ( const [ headers, status, evidence ] of [
 ] ) {
     const { clock, job, results, fail } = recoveryFixture();
     job.rootHeaders = headers;
+    job.challengeProvider = evidence.challenge_provider;
     fail({ statusCode: status });
-    await clock.advance(20000);
+    await clock.advance(30000);
     assert.deepEqual(JSON.parse(JSON.stringify(results[0].reasons[0])), {
         kind: 'http_error', detail: String(status), ...evidence,
     }, 'Response evidence clarifies the failure without changing its kind or deadline');
 }
+
+for ( const [ response, status, marker, provider ] of [
+    ...[ 'html', 'pdf', 'attachment', 'late' ].map(response =>
+        [ response, 200, { name: 'CF-Mitigated', value: 'challenge' }, 'cloudflare' ]),
+    [ 'AWS challenge', 202, { name: 'X-Amzn-Waf-Action', value: 'challenge' }, 'aws' ],
+    [ 'AWS captcha', 405, { name: 'X-Amzn-Waf-Action', value: 'captcha' }, 'aws' ],
+] ) {
+    const { clock, handlers, hooks, job, results, request, state } = recoveryFixture();
+    job.captureDocument = true;
+    vm.runInNewContext(inspectionDeadlineCode, {
+        ...clock, job, inspectionTimeout: 80000, record: state.record, finish: hooks.finish,
+    });
+    if ( response === 'late' ) { await clock.advance(75000); }
+    const details = { requestId: 'verification' };
+    const root = { ...request('main_frame'), getIPAddress: () => '' };
+    hooks.filterInspectionRequest(root, details);
+    const cancelled = response === 'pdf' || response === 'attachment';
+    const headers = [
+        marker,
+        { name: 'Content-Type', value: response === 'pdf' ? 'application/pdf' : 'text/html' },
+    ];
+    if ( response === 'attachment' ) { headers.push({ name: 'Content-Disposition', value: 'attachment' }); }
+    assert.equal(hooks.filterInspectionHeaders(root, headers, [], status, undefined, details).cancel === true,
+        cancelled, response);
+    const recovery = job.recovery;
+    const reasonKind = status === 405 ? 'http_error' : 'challenge_page';
+    assert.equal(recovery?.reason.kind, reasonKind, response);
+    if ( cancelled ) {
+        hooks.inspectionRequestFinished({ ...details, tabId: 1, type: 'main_frame', error: 'NS_ERROR_ABORT' });
+    } else {
+        await clock.advance(1000);
+        handlers.committed({ tabId: 1, frameId: 0, url });
+        assert.equal(job.recovery, recovery, 'Committing marked content cannot restart recovery');
+        await hooks.completed(job, job.navigationId);
+        await hooks.candidateRecord(job, job.navigationId, url);
+    }
+    assert.deepEqual(state.scripts, [], 'Marked content must not be probed or captured');
+    const remaining = response === 'late' ? 4000 : cancelled ? 30000 : 29000;
+    await clock.advance(remaining - 1);
+    assert.equal(results.length, 0, 'Marked content waits only within the original deadlines');
+    await clock.advance(1);
+    assert.equal(results[0].verdict, 'unresolved');
+    assert.equal(results[0].reasons[0].kind, reasonKind, response);
+    assert.equal(results[0].reasons[0].challenge_provider, provider, response);
+    if ( status === 405 ) { assert.equal(results[0].reasons[0].detail, '405', response); }
+    assert.equal(results[0].document, undefined);
+}
+console.log('Passed: explicitly marked responses cannot pass or capture, including files and at the overall deadline');
+
+for ( const [ type, value ] of [ [ 'sub_frame', 'challenge' ], [ 'main_frame', 'unknown' ] ] ) {
+    const { hooks, job, request } = recoveryFixture();
+    const context = { ...request(type), getIPAddress: () => '' };
+    const details = { requestId: 'ignored-marker' };
+    hooks.filterInspectionRequest(context, details);
+    hooks.filterInspectionHeaders(context, [ { name: 'X-Amzn-Waf-Action', value } ],
+        [], 202, undefined, details);
+    assert.equal(job.recovery, undefined, `${type}/${value}: must not start verification recovery`);
+    assert.equal(Boolean(job.challengeProvider), false, `${type}/${value}: must not set a provider`);
+}
+
+for ( const signal of [ 'header', 'title' ] ) {
+    const { hooks, handlers, job, results, request, state } = recoveryFixture();
+    const root = { ...request('main_frame'), getIPAddress: () => '' };
+    const resource = { ...request(), url: 'https://transit.example/resource' };
+    const evidence = (id, documentId = 'verification') => ({ requestId: id, frameId: 0, documentId });
+    const mark = { name: 'CF-Mitigated', value: 'challenge' };
+    const open = (id, headers, documentId) => {
+        const details = { requestId: id };
+        hooks.filterInspectionRequest(root, details);
+        hooks.filterInspectionHeaders(root, headers, [], 200, undefined, details);
+        if ( documentId ) { handlers.committed({ tabId: 1, frameId: 0, url, documentId }); }
+    };
+    open('first', signal === 'header' ? [ mark ] : [], signal === 'title' ? 'verification' : undefined);
+    if ( signal === 'title' ) {
+        state.settings.excludeCrossSiteTracking = false;
+        state.tracking = true;
+        assert.equal(hooks.filterInspectionRequest(resource, evidence('early-tracker')).cancel, true);
+        assert.equal(job.exclusionReasons[0].kind, 'cross_site_tracking');
+        state.settings.excludeCrossSiteTracking = true;
+        state.tab.title = 'Verify you are human';
+        await hooks.completed(job, job.navigationId);
+    }
+    const attribution = details => signal === 'header' ? { requestId: details.requestId } : details;
+    state.tracking = true;
+    assert.equal(hooks.filterInspectionRequest(resource, attribution(evidence('tracker'))).cancel, true);
+    state.tracking = false;
+    state.advertising = true;
+    assert.equal(hooks.filterInspectionRequest(resource, attribution(evidence('advertising'))).cancel, true);
+    assert.equal(await hooks.filterInspectionPopup(1, 10, 'https://transit.example/popup'), true);
+    assert.equal(hooks.filterInspectionRequest({ tabId: 10 }, {}).cancel, true, 'The popup remains blocked');
+    assert.equal(results.length, 0, 'Known verification traffic does not decide the article');
+    assert.equal(job.exclusionReasons?.length ?? 0, 0, 'Earlier transit tracking is not retained');
+    assert.equal(job.requestHosts.size, 0, 'Transit hosts are not part of the article sample');
+    state.advertising = false;
+    const headerRequest = attribution(evidence('header-match'));
+    hooks.filterInspectionRequest(resource, headerRequest);
+    state.advertising = true;
+    assert.equal(hooks.filterInspectionHeaders(resource, [], [], 200, undefined, headerRequest).cancel, true);
+    assert.equal(results.length, 0, 'A blocked verification response header also leaves the article undecided');
+    state.advertising = false;
+    const delayed = attribution(evidence('delayed'));
+    hooks.filterInspectionRequest(resource, delayed);
+    const frame = Promise.withResolvers();
+    state.frame = () => frame.promise;
+    const popup = hooks.filterInspectionPopup(1, 11, 'https://transit.example/popup', 3);
+    if ( signal === 'header' ) {
+        handlers.committed({ tabId: 1, frameId: 0, url, documentId: 'verification' });
+        open('article-root', [], 'article');
+    } else {
+        state.tab.title = 'Personal article';
+        await hooks.completed(job, job.navigationId);
+    }
+    state.advertising = true;
+    frame.resolve({ url });
+    assert.equal(await popup, true, 'A delayed verification popup is still closed');
+    assert.equal(hooks.filterInspectionRequest(resource, delayed, true).cancel, true);
+    assert.equal(hooks.filterInspectionHeaders(resource, [], [], 200, undefined, delayed).cancel, true);
+    assert.equal(results.length, 0, 'Delayed transit callbacks cannot decide the article');
+    assert.equal(job.requestHosts.has('transit.example'), false);
+    const article = { ...resource, url: 'https://article.example/advertising' };
+    assert.equal(hooks.filterInspectionRequest(article, evidence('article-ad',
+        signal === 'header' ? 'article' : 'verification')).cancel, true);
+    assert.equal(results[0].reasons[0].kind, 'advertising', 'Article requests retain normal filtering and attribution');
+}
+
+for ( const kind of [ 'request', 'headers', 'popup' ] ) {
+    const { hooks, results, request, state } = recoveryFixture();
+    const details = { requestId: 'verification' };
+    const root = { ...request('main_frame'), getIPAddress: () => '' };
+    hooks.filterInspectionRequest(root, details);
+    hooks.filterInspectionHeaders(root, [ { name: 'CF-Mitigated', value: 'challenge' } ],
+        [], 200, undefined, details);
+    const resource = { ...request(), url: 'https://resource.example/script' };
+    const sub = { requestId: 'resource' };
+    if ( kind === 'headers' ) { hooks.filterInspectionRequest(resource, sub); }
+    state.malware = true;
+    if ( kind === 'popup' ) {
+        assert.equal(await hooks.filterInspectionPopup(1, 10, resource.url), true);
+    } else {
+        const reply = kind === 'headers'
+            ? hooks.filterInspectionHeaders(resource, [], [], 200, undefined, sub)
+            : hooks.filterInspectionRequest(resource, sub);
+        assert.equal(reply.cancel, true);
+    }
+    assert.equal(results[0].reasons[0].kind, 'malware', 'Verification does not change malware precedence');
+}
+console.log('Passed: verification traffic is blocked without article attribution; stale traffic and malware keep their boundaries');
 
 {
     const { clock, hooks, job, results, fail } = recoveryFixture();
@@ -4357,7 +5432,7 @@ for ( const [ headers, status, evidence ] of [
     assert.equal(job.recovery, first, 'Repeated failures retain the original recovery');
     assert.equal(clock.timers.size, 1, 'Repeated failures do not add timers');
     assert.equal(clock.timers.get(first.timer).at, expiry);
-    await clock.advance(15999);
+    await clock.advance(25999);
     assert.equal(job.finished, false);
     await clock.advance(1);
     assert.equal(results[0].reasons[0].kind, 'http_error');
@@ -4390,7 +5465,7 @@ for ( const phase of [ 'readiness', 'commerce', 'candidate' ] ) {
     assert.equal(job.finished, false, `${phase}: late async completion cannot pass during recovery`);
     assert.equal(results.length, 0);
     assert.equal(state.cleanups, 0, 'A suppressed candidate must not clean up the recovering tab');
-    await clock.advance(20000);
+    await clock.advance(30000);
     assert.equal(results.length, 1);
     assert.equal(results[0].verdict, 'unresolved');
     assert.equal(results[0].reasons[0].kind, 'http_error');
@@ -4398,9 +5473,9 @@ for ( const phase of [ 'readiness', 'commerce', 'candidate' ] ) {
 console.log('Passed: late readiness, commerce and candidate completions cannot bypass recovery');
 
 for ( const phase of [ 'commerce', 'capture' ] ) {
-    for ( const signal of [ 'title', 'url' ] ) {
-        const { clock, hooks, job, results, state } = recoveryFixture();
-        job.captureDocument = phase === 'capture';
+    for ( const signal of [ 'title', 'header' ] ) {
+        const { clock, hooks, job, results, request, state } = recoveryFixture();
+        job.captureDocument = phase === 'capture' || signal === 'header';
         const gate = Promise.withResolvers();
         const entered = Promise.withResolvers();
         const value = state[phase]();
@@ -4409,19 +5484,29 @@ for ( const phase of [ 'commerce', 'capture' ] ) {
         await entered.promise;
         assert.equal(job.recovery, undefined, 'There has been no earlier recovery event');
         if ( signal === 'title' ) { state.tab.title = 'Verify you are human'; }
-        else { state.tab.url = `${url}?challenge=1`; }
+        else {
+            const requestId = job.rootRequestId = 'verification';
+            job.requests.add(requestId);
+            const root = { ...request('main_frame'), getIPAddress: () => '' };
+            hooks.filterInspectionHeaders(root, [ { name: 'CF-Mitigated', value: 'challenge' } ],
+                [], 200, undefined, { requestId });
+        }
         gate.resolve(await value);
         await pending;
         assert.equal(job.finished, false, `${phase}/${signal}: the final tab lookup must not pass a new challenge`);
         assert.equal(job.recovery.reason.kind, 'challenge_page');
         assert.equal(results.length, 0);
         assert.equal(state.cleanups, 0);
-        await clock.advance(20000);
+        await clock.advance(30000);
         assert.equal(results[0].verdict, 'unresolved');
         assert.equal(results[0].reasons[0].kind, 'challenge_page');
+        assert.equal(results[0].document, undefined);
+        if ( signal === 'header' && phase === 'commerce' ) {
+            assert.ok(state.scripts.every(file => !file.endsWith('document-capture.js')));
+        }
     }
 }
-console.log('Passed: final candidate lookup detects title/URL challenges first appearing during commerce or capture');
+console.log('Passed: challenges first detected during commerce or capture cannot yield candidates');
 
 for ( const navigation of [ 'request', 'commit' ] ) {
     const { clock, hooks, handlers, job, results, request, fail } = recoveryFixture();
@@ -4445,7 +5530,7 @@ for ( const navigation of [ 'request', 'commit' ] ) {
     assert.equal(job.recovery, replacement);
     await clock.advance(6000);
     assert.equal(results.length, 0, 'The old deadline does not apply to the replacement');
-    await clock.advance(14000);
+    await clock.advance(24000);
     assert.equal(results.length, 1);
     assert.equal(results[0].reasons[0].detail, 'NS_ERROR_NET_TIMEOUT');
 }
@@ -4458,7 +5543,7 @@ console.log('Passed: root requests and commits cancel recovery; stale callbacks 
     handlers.updated(1, { status: 'loading' });
     assert.equal(job.recovery, recovery, 'Tab loading is not evidence of a replacement document');
     assert.equal(clock.timers.has(recovery.timer), true);
-    await clock.advance(20000);
+    await clock.advance(30000);
     assert.equal(results.length, 1);
     assert.equal(results[0].reasons[0].detail, '403', 'The original document failure keeps its deadline');
 }
@@ -4466,6 +5551,8 @@ console.log('Passed: root requests and commits cancel recovery; stale callbacks 
 for ( const outcome of [ 'candidate', 'exclude' ] ) {
     const { clock, hooks, handlers, job, results, state, request, fail } = recoveryFixture();
     fail({ type: 'main_frame' });
+    await clock.advance(29000);
+    assert.equal(job.finished, false, 'A successful response at 29 seconds still has time to recover');
     hooks.filterInspectionRequest(request('main_frame'), { requestId: 'replacement' });
     job.statusCode = 200;
     handlers.committed({ tabId: 1, frameId: 0, url });
@@ -4490,7 +5577,7 @@ for ( const outcome of [ 'exclude', 'cancel' ] ) {
     const { clock, hooks, job, results, state, request, fail } = recoveryFixture();
     fail();
     const staleCallback = clock.timers.get(job.recovery.timer).callback;
-    job.timeout = clock.setTimeout(() => assert.fail('Overall timeout survived completion'), 70000);
+    job.timeout = clock.setTimeout(() => assert.fail('Overall timeout survived completion'), 80000);
     hooks.scheduleCompletion(job);
     if ( outcome === 'exclude' ) {
         state.advertising = true;
@@ -4506,26 +5593,30 @@ for ( const outcome of [ 'exclude', 'cancel' ] ) {
     assert.equal(results[0].verdict, outcome === 'exclude' ? 'exclude' : 'unresolved');
     assert.equal(results[0].reasons[0].kind, outcome === 'exclude' ? 'advertising' : 'source_closed');
     staleCallback();
-    await clock.advance(70000);
+    await clock.advance(80000);
     assert.equal(results.length, 1, 'Queued callbacks cannot resolve a finished job twice');
     assert.equal(state.cleanups, 1);
     assert.equal(state.detachments, 1);
 }
 console.log('Passed: immediate exclusions and cancellation clear timers and finalize once');
 
-{
-    const { clock, hooks, job, results, state } = recoveryFixture();
+for ( const [ address, title ] of [
+    [ url, 'Attention required for the budget vote' ],
+    [ `${url}?challenge=30-days&captcha=settings`, 'Training calendar' ],
+] ) {
+    const { clock, hooks, job, results, state } = recoveryFixture(address);
+    state.tab.title = title;
     await hooks.completed(job, 1);
     await clock.advance(0);
+    assert.equal(job.recovery?.reason, undefined, 'Article titles and query parameters are not verification screens');
     assert.equal(results[0].verdict, 'candidate', 'Clean pages do not acquire an extra twenty-second delay');
     assert.equal(state.reloads.length, 0, 'Ordinary responses do not cause a second page load');
     assert.equal(clock.timers.size, 0);
     assert.equal(state.cleanups, 1);
 }
-for ( const signal of [ 'title', 'url' ] ) {
+for ( const title of [ 'Just a moment...', 'Attention Required! | Cloudflare' ] ) {
     const { clock, hooks, job, results, state } = recoveryFixture();
-    if ( signal === 'title' ) { state.tab.title = 'Just a moment...'; }
-    else { state.tab.url = job.destinationURL = `${url}?challenge=1`; }
+    state.tab.title = title;
     await hooks.completed(job, 1);
     const recovery = job.recovery;
     const timer = job.recovery.timer;
@@ -4538,7 +5629,7 @@ for ( const signal of [ 'title', 'url' ] ) {
     await hooks.completed(job, 1);
     assert.equal(job.recovery.reason, undefined, 'Challenge-only recovery can clear in the same document');
     assert.notEqual(job.recovery, recovery, 'Challenge clearance invalidates work from the old recovery episode');
-    assert.equal(job.recovery.deadline, 120000, 'Challenge clearance retains the first deadline');
+    assert.equal(job.recovery.deadline, 130000, 'Challenge clearance retains the first deadline');
     assert.equal(clock.timers.has(timer), false);
     assert.equal(state.scrolls, 1, 'Recovered content must be scrolled again');
     assert.equal(job.contentReadyAt, undefined, 'Recovered content needs a fresh observation window');
@@ -4549,7 +5640,7 @@ for ( const signal of [ 'title', 'url' ] ) {
     assert.equal(results[0].verdict, 'candidate');
     assert.equal(clock.timers.size, 0);
 }
-console.log('Passed: challenge-only title/URL recovery resumes scrolling and normal observation without a grace penalty');
+console.log('Passed: verification clearing in place resumes scrolling and normal observation');
 
 for ( const failure of [ 'http', 'navigation' ] ) {
     const { clock, hooks, job, results, state, fail } = recoveryFixture();
@@ -4563,7 +5654,7 @@ for ( const failure of [ 'http', 'navigation' ] ) {
     await hooks.completed(job, 1);
     assert.equal(state.scripts.length, 0, 'Title disappearance cannot erase actual failure evidence');
     assert.notEqual(job.recovery, undefined);
-    await clock.advance(15999);
+    await clock.advance(25999);
     assert.equal(results.length, 0);
     await clock.advance(1);
     assert.equal(results[0].verdict, 'unresolved');
@@ -4583,7 +5674,11 @@ for ( const relapse of [ 'challenge', 'navigation', 'expired' ] ) {
     assert.notEqual(cleared, original);
     assert.equal(cleared.reason, undefined);
     assert.equal(cleared.deadline, original.deadline);
-    if ( relapse === 'expired' ) { await clock.advance(17000); }
+    if ( relapse === 'expired' ) {
+        // Keep the document unready so normal completion cannot precede the relapse.
+        state.readiness = () => [ { url, complete: true, content: false } ];
+        await clock.advance(27000);
+    }
     if ( relapse === 'challenge' ) {
         state.tab.title = 'Attention required';
         await hooks.completed(job, 1);
@@ -4593,7 +5688,7 @@ for ( const relapse of [ 'challenge', 'navigation', 'expired' ] ) {
     assert.equal(clock.timers.get(job.recovery.timer).at,
         Math.max(clock.Date.now(), original.deadline));
     if ( relapse !== 'expired' ) {
-        await clock.advance(15999);
+        await clock.advance(25999);
         assert.equal(results.length, 0);
         await clock.advance(1);
     } else { await clock.advance(0); }
@@ -4656,7 +5751,7 @@ for ( const interruption of [ 'clear', 'replacement', 'cancel', 'navigation' ] )
     state.tab.title = 'Just a moment';
     await hooks.completed(job, 1);
     const recovery = job.recovery;
-    await clock.advance(19999);
+    await clock.advance(29999);
     const gate = Promise.withResolvers();
     const entered = Promise.withResolvers();
     state.lookup = () => { entered.resolve(); return gate.promise; };
@@ -4690,7 +5785,7 @@ for ( const interruption of [ 'clear', 'replacement', 'cancel', 'navigation' ] )
             await clock.advance(23000);
             assert.equal(results[0].verdict, 'candidate');
         } else {
-            await clock.advance(19999);
+            await clock.advance(29999);
             assert.equal(results.length, 0, 'Replacement recovery keeps its own deadline');
             await clock.advance(1);
             assert.equal(results[0].reasons[0].detail, 'NS_ERROR_NET_TIMEOUT');
@@ -4703,7 +5798,7 @@ console.log('Passed: awaiting challenge expiry rechecks recovery identity and re
     const { clock, hooks, job, results, state } = recoveryFixture();
     state.tab.title = 'Just a moment';
     await hooks.completed(job, 1);
-    await clock.advance(19999);
+    await clock.advance(29999);
     state.tab.title = 'Personal article';
     await clock.advance(1);
     assert.equal(job.finished, false, 'Expiry must re-read the tab instead of rejecting an already-cleared challenge');
@@ -4722,7 +5817,7 @@ console.log('Passed: expiry observes a last-moment challenge clearance and resum
     assert.equal(job.recovery, undefined, 'Untracked navigation errors must not start recovery');
     state.tab.title = 'Attention required';
     await hooks.completed(job, 1);
-    await clock.advance(20000);
+    await clock.advance(30000);
     assert.equal(results[0].verdict, 'unresolved');
     assert.equal(results[0].reasons[0].kind, 'challenge_page');
     assert.equal(clock.timers.size, 0, 'Persistent challenge expiry also clears its polling timer');
@@ -4764,7 +5859,7 @@ let bundledContext = {
     profile: { version: 'a'.repeat(64) },
     getContributionEpoch: () => 1,
     sourceDecision: () => undefined,
-    deterministicExclusionReasons: () => [{ kind: 'commercial_store' }],
+    listedPromotionalURLReasons: () => [{ kind: 'commercial_store' }],
     decisionCache: {
         get: async (url, fingerprint) => bundledCache.get(fingerprint + url),
         getObservation: async (url, fingerprint) => {
@@ -4784,7 +5879,8 @@ let bundledContext = {
     setTimeout: () => 1, clearTimeout() {},
     profilePreparationTimeout: 90000,
 };
-const bundledControllerCode = controllerSection('export async function inspectResults(',
+const bundledControllerCode = controllerSection('function mobilePoolUnavailable(', 'function enqueue(') +
+    controllerSection('export async function inspectResults(',
     'export function isInspectionTab(').slice('export '.length) + ';inspectResults';
 let inspectBundled = vm.runInNewContext(bundledControllerCode, bundledContext);
 const bundledItem = { id: 'bundled', url: 'https://store.example/item' };
@@ -4865,7 +5961,7 @@ for ( const flags of [
         ...bundledContext,
         sourceAdmissions: new Map(), sourceStates: new Map(), sourceJobs: new Map(),
         settings: () => ({ personalCategories: [], enabled: true, requireSingleDomain: false, simultaneousInspections: 2, sourceControls: {} }),
-        deterministicExclusionReasons: () => [],
+        listedPromotionalURLReasons: () => [],
         decisionCache: {
             getObservation: async () => ({ verdict: 'candidate', ...flags }),
             put: async () => {},
@@ -4888,7 +5984,7 @@ for ( const flags of [
 console.log('Passed: full candidate cache reuse requires a Shopping signals observation');
 {
     const queued = [];
-    bundledContext.deterministicExclusionReasons = () => [];
+    bundledContext.listedPromotionalURLReasons = () => [];
     bundledContext.decisionCache.get = async () => undefined;
     bundledContext.normalizeShareableURL = () => undefined;
     let classifications = 0;
@@ -5015,21 +6111,13 @@ const sourceCode = controller.slice(
     controller.indexOf('function sourceDecision('),
     controller.indexOf('function searchPageURL(')
 );
-const determineExclusions = vm.runInNewContext(
-    sourceCode + ';deterministicExclusionReasons', {
-        URL, listedDomainReasons, listedSourceDomainReasons, listedPromotionalURLReasons,
-        shoppingDomainLists: domainIndexData.categories.shopping_domain,
-    }
-);
-assert.equal(determineExclusions('https://amazon.com/').length, 0,
+assert.equal(listedPromotionalURLReasons('https://amazon.com/').length, 0,
     'Shopping-list matches never stop a page before inspection');
-assert.equal(determineExclusions('https://goodilmp.click/').length, 0,
+assert.equal(listedPromotionalURLReasons('https://goodilmp.click/').length, 0,
     'Scam domains are handled by mandatory safety, not optional shopping');
-assert.ok(determineExclusions('https://slashdot.org/content/sponsor/').some(reason =>
+assert.ok(listedPromotionalURLReasons('https://slashdot.org/content/sponsor/').some(reason =>
     reason.list === promotionSources[0].name && reason.kind === 'advertising'));
-assert.match(controller, /const reasons = deterministicExclusionReasons\(item\.url\)/);
-assert.match(controller, /: deterministicExclusionReasons\(url\)/);
-console.log('Passed: preflight and redirect exclusion share both website-list inputs');
+console.log('Passed: promotional URL matches do not include shopping or scam domains');
 
 const safetyExclusions = vm.runInNewContext(sourceCode + ';safetyExclusionReasons', {
     listedDomainReasons, adultDomainLists: adultLists,
@@ -5077,8 +6165,8 @@ const redirectHooks = vm.runInNewContext(
         controller.indexOf('function cancelJobs(')).replace(/^export /gm, '') +
     ';({ filterInspectionRequest, filterInspectionHeaders, scheduleCompletion, inspectionRequestFinished })', {
         inspectionTabs: redirectTabs, inspectionPopups: new Set(),
-        Date, URL, communityDomainFromHostname, firefoxRestrictedHosts,
-        matchPersonalCategory, personalDisplayRecord, needsCharacteristicChecks,
+        Date, URL, braveRelayURL, communityDomainFromHostname, firefoxRestrictedHosts, withoutTextDirective,
+        matchPersonalCategory, personalDisplayRecord, needsCharacteristicChecks, trackInspectionRedirect() {},
         settings: () => ({ personalCategories: [] }), inspectionPollInterval: 3000,
         matchMalwareRequest: () => ({ result: 0 }),
         matchMalwareHeaders: () => ({ result: 0 }),
@@ -5096,11 +6184,12 @@ const redirectHooks = vm.runInNewContext(
         } ] },
         sharedCompatibility: { adult_domain: `sha256:${'b'.repeat(64)}` },
         sourceDecision: rawURL => communityDomainFromHostname(new URL(rawURL).hostname)
-            ? { categories: [ 'community_contribution' ] }
+            ? { categories: [ 'community_contribution' ],
+                reasons: [ { kind: 'source_category', category: 'community_contribution' } ] }
             : redirectMode === 'category'
                 ? { verdict: 'exclude', reasons: [ { kind: 'source_category' } ] }
                 : undefined,
-        deterministicExclusionReasons: () => redirectMode === 'domain'
+        listedPromotionalURLReasons: () => redirectMode === 'domain'
             ? [ { kind: 'commercial_store', matched_hostname: 'store.example' } ] : [],
         policyCommand: request => ({
             result: (
@@ -5220,6 +6309,7 @@ console.log('Passed: an ordinary redirect to a listed Social destination ends in
     redirectMode = 'socket';
     const job = {
         id: 1, url: redirectSource, observedURL: redirectSource,
+        documentURLs: new Set([ redirectSource ]),
         requests: new Set(), requestHosts: new Set(), navigationId: 1,
         loaded: true, finished: false, sourceCategories: [],
     };
@@ -5967,6 +7057,15 @@ console.log('Passed: shopping software observation ignores generic cart evidence
     assert.equal(contribution.decision.reasons[0].list, 'soteria_affiliate_endpoints');
     assert.equal(contribution.decision.reasons[0].host, 'affiliate.godaddy.com');
     assert.equal(JSON.stringify(contribution).includes('outboundURLs'), false);
+    probe.outboundURLs.push('https://go.banggood.com/one');
+    const both = recoveryFixture();
+    Object.assign(both.job, { url, rootHeaders: {}, setCookies: [] });
+    both.state.commerce = observe;
+    await both.hooks.completed(both.job, 1);
+    await both.clock.advance(0);
+    const combined = contributionObservation({ ...both.results[0], url, observed_at: new Date().toISOString() }, {});
+    assert.deepEqual(combined.decision.reasons.map(reason => reason.list),
+        [ 'soteria_affiliate_endpoints', 'dropship_affiliate_redirects' ]);
     for ( const target of [ 'https://go.banggood.com/one', 'https://s.click.aliexpress.com/two' ] ) {
         probe.outboundURLs = [ target ];
         const observed = await observe({
@@ -6032,7 +7131,7 @@ console.log('Passed: sponsored links exclude while ordinary Spotify and newslett
 }
 
 for ( const stalledEngine of [ 'advertising', 'tracking' ] ) {
-    let expire;
+    const timers = new Set();
     let finishLoad;
     let loadFinished = false;
     const sharedLoad = new Promise(resolve => { finishLoad = resolve; })
@@ -6044,13 +7143,14 @@ for ( const stalledEngine of [ 'advertising', 'tracking' ] ) {
         settings: () => ({ personalCategories: [], enabled: true, simultaneousInspections: 2, sourceControls: {} }),
         loadEngine: () => stalledEngine === 'advertising' ? sharedLoad : Promise.resolve(),
         loadTrackingEngine: () => stalledEngine === 'tracking' ? sharedLoad : Promise.resolve(),
-        setTimeout: callback => { expire = callback; return 1; },
+        setTimeout: callback => { timers.add(callback); return callback; },
+        clearTimeout: callback => timers.delete(callback),
     };
     const inspect = vm.runInNewContext(bundledControllerCode, context);
     const pending = inspect(1, [bundledItem], 'profile-deadline');
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(typeof expire, 'function');
-    expire();
+    assert.equal(timers.size, 1);
+    for ( const expire of timers ) { expire(); }
     const results = await pending;
     assert.equal(results[0].verdict, 'unresolved');
     assert.equal(results[0].reasons[0].kind, 'profile_unavailable');
@@ -6090,12 +7190,14 @@ console.log('Passed: profile deadlines, drain-before-release and native root red
     assert.equal(registration.all_frames, false);
     assert.equal(registration.run_at, 'document_idle');
     assert.deepEqual(registration.include_globs, [
-        '*://www.google.*/*', '*://www.bing.com/*', '*://duckduckgo.com/*',
+        '*://www.google.*/*', '*://www.bing.com/*', '*://www.ecosia.org/search*', '*://duckduckgo.com/*',
+        '*://search.brave.com/search*', '*://kagi.com/search*',
         '*://yandex.*/*', '*://www.mojeek.com/*', '*://quer.ee/*',
     ]);
-    function searchLinksPage(url) {
+    function searchLinksPage(url, inIncognitoContext = false) {
         const body = resultElement('body');
         const cleanup = [];
+        const window = new EventTarget();
         const document = {
             body,
             getElementById: id => body.querySelector(`#${id}`),
@@ -6108,20 +7210,24 @@ console.log('Passed: profile deadlines, drain-before-release and native root red
             },
         };
         const context = vm.createContext({
-            document, location: new URL(url), URL, URLSearchParams,
+            document, window, location: new URL(url), URL, URLSearchParams, browser: { extension: { inIncognitoContext } },
             vAPI: { shutdown: { add: callback => cleanup.push(callback) } },
         });
         const inject = () => vm.runInContext(script, context);
         inject();
         return { body, document, context, cleanup, inject };
     }
+    assert.equal(searchLinksPage('https://www.bing.com/search?q=cats', true).body.children.length, 0);
     const query = 'cats & dogs + 50%';
     const incoming = [
         [ 'Google', 'https://www.google.com/search', 'q' ],
         [ 'Google', 'https://www.google.com.pe/search', 'q' ],
         [ 'Google', 'https://www.google.co.uk/search', 'q' ],
         [ 'Bing', 'https://www.bing.com/search', 'q' ],
+        [ 'Ecosia', 'https://www.ecosia.org/search', 'q' ],
         [ 'DuckGo', 'https://duckduckgo.com/', 'q' ],
+        [ 'Brave', 'https://search.brave.com/search', 'q' ],
+        [ 'Kagi', 'https://kagi.com/search', 'q' ],
         [ 'Yandex', 'https://yandex.ru/search/', 'text' ],
         [ 'Mojeek', 'https://www.mojeek.com/search', 'q' ],
         [ 'Quer.ee', 'https://quer.ee/', 'q' ],
@@ -6133,16 +7239,17 @@ console.log('Passed: profile deadlines, drain-before-release and native root red
         const f = searchLinksPage(url.href);
         const box = f.body.children[0];
         const links = box.querySelectorAll('a');
-        assert.equal(links.length, 5, current);
-        assert.equal(links.some(link => link.textContent === current), false);
-        assert.equal(links.some(link => link.textContent === 'DuckDuckGo'), false);
+        assert.deepEqual(links.map(link => link.textContent),
+            [ 'Google', 'Bing', 'Brave', 'Kagi', 'Yandex', 'Mojeek', 'Quer.ee' ].filter(name => name !== current));
         assert.equal(box.style.position, 'fixed');
-        assert.equal(box.style.top, '6px');
+        assert.equal(box.style.top, '0');
         assert.equal(box.style.right, '10px');
         assert.equal(box.style.background, 'transparent');
         assert.equal(box.style.pointerEvents, 'none');
         for ( const link of links ) {
             const target = new URL(link.href);
+            if ( link.textContent === 'Brave' ) { assert.equal(target.origin + target.pathname, 'https://search.brave.com/search'); }
+            if ( link.textContent === 'Kagi' ) { assert.equal(target.origin + target.pathname, 'https://kagi.com/search'); }
             const params = link.textContent === 'Quer.ee'
                 ? new URLSearchParams(target.hash.slice(1)) : target.searchParams;
             assert.equal(params.get(link.textContent === 'Yandex' ? 'text' : 'q'), query);
@@ -6169,7 +7276,25 @@ console.log('Passed: profile deadlines, drain-before-release and native root red
         'https://www.google.evil.example/search?q=test', 'https://yandex.evil.example/?text=test' ] ) {
         assert.equal(searchLinksPage(url).body.children.length, 0, url);
     }
+    const search = new URL('https://www.google.com.pe/search');
+    search.searchParams.set('q', query);
+    for ( const continuation of [ search.href, null, 'https://[',
+        'https://example.com/search?q=not-the-query',
+        'https://www.google.com.pe/sorry/index?q=another-token' ] ) {
+        const challenge = new URL('/sorry/index?q=verification-token', search);
+        if ( continuation !== null ) { challenge.searchParams.set('continue', continuation); }
+        const f = searchLinksPage(challenge.href);
+        const links = f.body.querySelectorAll('a');
+        assert.equal(links.length, 6);
+        for ( const link of links ) {
+            const target = new URL(link.href);
+            const params = link.textContent === 'Quer.ee'
+                ? new URLSearchParams(target.hash.slice(1)) : target.searchParams;
+            assert.equal(params.get(link.textContent === 'Yandex' ? 'text' : 'q'),
+                continuation === search.href ? query : null);
+        }
+    }
     const empty = searchLinksPage('https://duckduckgo.com/');
     assert.ok(empty.body.querySelectorAll('a').every(link => new URL(link.href).search === ''));
-    console.log('Passed: floating search links preserve queries, native link actions, transparent placement and reinjection across six engines');
+    console.log('Passed: floating search links preserve queries, native link actions, transparent placement and reinjection');
 }

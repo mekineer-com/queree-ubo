@@ -10,18 +10,31 @@ import { shouldStrictBlock } from '../../src/js/strict-blocking.js';
 import staticNetFilteringEngine from '../../src/js/static-net-filtering.js';
 
 // Exercise the frame's synchronous command boundary with the real native engine.
-const root = { dataset: {}, addEventListener(type, fn) { this[type] = fn; } };
 const parent = {};
-let receiveMessage;
 const frameSource = readFileSync(new URL(
     '../../src/js/queree/engine-frame.js', import.meta.url
 ), 'utf8');
-runInNewContext(frameSource.replace(/^import .*;\n/gm, ''), {
-    CompiledListReader, FilteringContext, publicSuffixList,
-    staticNetFilteringEngine, shouldStrictBlock,
-    document: { documentElement: root }, parent,
-    addEventListener(type, fn) { receiveMessage = fn; },
-});
+function createFrame(psl) {
+    const root = { dataset: {}, addEventListener(type, fn) { this[type] = fn; } };
+    let receiveMessage;
+    runInNewContext(frameSource.replace(/^import .*;\n/gm, ''), {
+        CompiledListReader, FilteringContext, publicSuffixList: psl,
+        staticNetFilteringEngine, shouldStrictBlock,
+        document: { documentElement: root }, parent,
+        addEventListener(type, fn) { receiveMessage = fn; },
+    });
+    return { root, load(pslSelfie, compiledLists) {
+        let result;
+        receiveMessage({ source: parent, ports: [{
+            postMessage(reply) { result = reply; },
+            close() {},
+        }], data: { what: 'load', pslSelfie, compiledLists } });
+        return result;
+    } };
+}
+
+const frame = createFrame(publicSuffixList);
+const { root } = frame;
 
 const filters = [];
 const cases = [];
@@ -93,12 +106,9 @@ for ( const filter of filters ) {
 compiler.finish(writer);
 parser.finish();
 publicSuffixList.parse('example\ncom\nblogspot.com\n', domainToASCII);
-receiveMessage({ source: parent, data: {
-    what: 'load',
-    pslSelfie: publicSuffixList.toSelfie(),
-    compiledLists: [ writer.toString() ],
-} });
-assert.equal(root.dataset.quereeLoadState, 'ready', root.dataset.quereeLoadResult);
+const loadResult = frame.load(publicSuffixList.toSelfie(), [ writer.toString() ]);
+assert.equal(root.dataset.quereeLoadState, 'ready', loadResult?.error);
+assert.ok(loadResult.filterCount > 0);
 
 function match(url, type = 'main_frame', originURL = url) {
     root.dataset.quereeCommand = JSON.stringify({
@@ -152,5 +162,66 @@ assert.equal(match('https://path.example/advertising', 'script').result, 1,
     'subresources retain ordinary matching, not strict-block hostname validation');
 assert.equal(match('about:blank', 'popup', 'https://peliculasmega1k.com/').raw,
     '/about:blank.*/$popup,from=peliculasmega1k.com', 'Native popup rules support non-HTTP targets');
+
+const traffic = readFileSync(new URL('../../src/js/traffic.js', import.meta.url), 'utf8');
+const trafficSection = (start, end) => traffic.slice(traffic.indexOf(start), traffic.indexOf(end));
+const blockedTabs = [];
+const requestResults = [];
+const rootContext = (url, tabId) => new FilteringContext()
+    .fromDetails({ url, originURL: url, type: 'main_frame' }).setTabId(tabId);
+const pageStore = {
+    isTrusted: () => false,
+    journalAddRootFrame() {},
+    journalAddRequest: (context, result) => requestResults.push([ context.tabId, result ]),
+    redirectNonBlockedRequest() {},
+    skipMainDocument() {},
+};
+const hooks = runInNewContext(
+    trafficSection('function onBeforeRootFrameRequest(', 'function onBeforeBehindTheSceneRequest(') +
+    trafficSection('function onResponseStarted(', 'onResponseStarted.start =') +
+    '({ onBeforeRootFrameRequest, onResponseStarted });', {
+        shouldStrictBlock,
+        logger: { enabled: false },
+        sessionSwitches: { evaluateZ: () => false },
+        strictBlockBypasser: { isBypassed: () => false },
+        µb: {
+            isTrustedSite: url => url.endsWith('/trusted'),
+            bindTabToPageStore: () => pageStore,
+            pageStoreFromTabId: () => pageStore,
+            filteringContext: { fromWebrequestDetails: ({ url, tabId }) => rootContext(url, tabId) },
+        },
+        vAPI: { getURL: path => 'moz-extension://fixture/' + path,
+            tabs: { replace: (tabId, url) => blockedTabs.push([tabId, url]) } },
+        isGecko: false,
+    }
+);
+assert.equal(hooks.onBeforeRootFrameRequest(rootContext('https://blocked.example/', 1)).cancel, true);
+assert.match(blockedTabs[0][1], /document-blocked\.html/);
+assert.equal(hooks.onBeforeRootFrameRequest(rootContext('https://blocked.example/trusted', 1)), undefined);
+assert.deepEqual(requestResults, [[ 1, 1 ], [ 1, 2 ]]);
+hooks.onResponseStarted({ tabId: 3, type: 'main_frame', url: 'https://blocked.example/' });
+assert.deepEqual(requestResults.at(-1), [ 3, 1 ], 'Ordinary browsing retains the upstream fallback');
+
+{
+    assert.match(frame.load('', []).error, /public suffix data is unavailable/);
+    assert.equal(root.dataset.quereeLoadState, 'error', 'A missing legacy selfie must not make the frame ready');
+
+    globalThis.browser = { publicSuffix: { getDomain(hostname, options) {
+        assert.equal(options.allowUnknownSuffix, true);
+        assert.equal(hostname, 'www.tenant.blogspot.com');
+        return 'tenant.blogspot.com';
+    } } };
+    try {
+        const { default: nativePSL } = await import('../../src/js/publicsuffix.js?native-fixture');
+        assert.equal(nativePSL.toSelfie, undefined);
+        assert.equal(nativePSL.getDomain('www.tenant.blogspot.com'), 'tenant.blogspot.com');
+        const nativeFrame = createFrame(nativePSL);
+        const loaded = nativeFrame.load(null, [ writer.toString() ]);
+        assert.equal(nativeFrame.root.dataset.quereeLoadState, 'ready', loaded?.error);
+        assert.equal(loaded.filterCount, loadResult.filterCount);
+    } finally {
+        delete globalThis.browser;
+    }
+}
 
 console.log(`Strict blocking: ${cases.length} root cases with logging on/off, native modifiers and frame command boundary passed`);

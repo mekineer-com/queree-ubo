@@ -1,4 +1,5 @@
-import { adultSourceProfile, canonicalPageURL, sharedReasonKinds } from './decision-cache.js';
+import { adultSourceProfile, canonicalPageURL, isSearchResultsPage, sharedReasonKinds } from './decision-cache.js';
+import { decisionPolicyRevision } from './policy.js';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -10,6 +11,7 @@ export const maxBatchBytes = 32 * 1024;
 export const maxDocumentBodyBytes = 128 * 1024;
 export const maxDocumentBytes = 160 * 1024;
 export const maxAge = 24 * 60 * 60 * 1000;
+export const decisionFlags = [ 'single_domain', 'single_domain_lenient', 'shopping_signals', 'checks_complete' ];
 
 const bytes = value => encoder.encode(JSON.stringify(value)).length;
 const submissionID = /^[A-Za-z0-9._:+-]{1,128}$/;
@@ -37,7 +39,6 @@ function validReasonHost(host) {
 
 export function emptyState() {
     return {
-        schema: 1,
         consent: false,
         key: '',
         outbox: [],
@@ -60,8 +61,8 @@ export function normalizeShareableURL(raw) {
     const hostname = url.hostname.toLowerCase().replace(/\.$/, '');
     if (
         validHostname(hostname) === false ||
-        hostname === 'localhost' ||
-        localSuffixes.some(suffix => hostname === suffix.slice(1) || hostname.endsWith(suffix)) ||
+        hostname === 'home.arpa' ||
+        localSuffixes.some(suffix => hostname.endsWith(suffix)) ||
         [ 'routerlogin.net', 'routerlogin.com', 'tplinkwifi.net' ].includes(hostname.replace(/^www\./, '')) ||
         hostname.includes('.') === false ||
         /^\d+(?:\.\d+){3}$/.test(hostname)
@@ -80,6 +81,13 @@ function hasNoIndex(value) {
 }
 
 function mayIndex(directives) {
+    if (
+        directives?.complete !== true ||
+        Array.isArray(directives.meta_robots) === false ||
+        Array.isArray(directives.x_robots_tag) === false ||
+        directives.meta_robots.some(value => typeof value !== 'string') ||
+        directives.x_robots_tag.some(value => typeof value !== 'string')
+    ) { return false; }
     if ( directives.meta_robots.some(hasNoIndex) ) { return false; }
     const valueDirectives = new Set([
         'max-image-preview', 'max-snippet', 'max-video-preview', 'unavailable_after',
@@ -115,29 +123,18 @@ export function contributionDocument(decision, producer, metadata = {}) {
         typeof source.body !== 'string' ||
         typeof source.extraction_version !== 'string' ||
         typeof source.truncated !== 'boolean' ||
-        typeof source.indexing_directives?.complete !== 'boolean' ||
-        Array.isArray(source.indexing_directives.meta_robots) === false ||
-        Array.isArray(source.indexing_directives.x_robots_tag) === false ||
-        source.indexing_directives.meta_robots.some(value => typeof value !== 'string') ||
-        source.indexing_directives.x_robots_tag.some(value => typeof value !== 'string')
+        mayIndex(source.indexing_directives) === false
     ) { return; }
-    let directives = source.indexing_directives;
-    const indexable = mayIndex(directives);
-    if ( directives.complete === false ) {
-        if ( indexable ) { return; }
-        // Omitted directives cannot undo a retained noindex; send only that evidence.
-        directives = { complete: true, meta_robots: [ 'noindex' ], x_robots_tag: [] };
-    }
     const document = {
         schema: 1,
         url,
-        title: indexable ? decoder.decode(encoder.encode(source.title.replace(/\0/g, ''))) : '',
-        body: indexable ? decoder.decode(encoder.encode(source.body.replace(/\0/g, ''))) : '',
+        title: decoder.decode(encoder.encode(source.title.replace(/\0/g, ''))),
+        body: decoder.decode(encoder.encode(source.body.replace(/\0/g, ''))),
         extraction_version: source.extraction_version,
         truncated: source.truncated,
-        indexing_directives: directives,
+        indexing_directives: source.indexing_directives,
     };
-    if ( indexable && document.body === '' ) { return; }
+    if ( document.body === '' ) { return; }
     const { read } = encoder.encodeInto(
         document.body, new Uint8Array(maxDocumentBodyBytes)
     );
@@ -161,8 +158,6 @@ export function contributionDocument(decision, producer, metadata = {}) {
     return document;
 }
 
-export { sharedReasonKinds };
-
 function normalizeContributionReason(reason) {
     if ( contributionReasonKinds.has(reason?.kind) === false ) { return; }
     const clean = { kind: reason.kind };
@@ -181,6 +176,7 @@ export function normalizeSharedReason(reason) {
 
 export function contributionObservation(value, producer) {
     if ( value.cached || value.server_sourced ) { return; }
+    if ( isSearchResultsPage(value.original_url) || isSearchResultsPage(value.final_url || value.document?.url || value.url) ) { return; }
     const observed = Date.parse(value.observed_at);
     if ( Number.isFinite(observed) === false ) { return; }
     const finalURL = normalizeShareableURL(value.verdict === 'exclude'
@@ -197,7 +193,7 @@ export function contributionObservation(value, producer) {
     if ( value.shopping_evidence !== undefined ) {
         decision.shopping_evidence = value.shopping_evidence;
     }
-    for ( const field of [ 'single_domain', 'shopping_signals', 'checks_complete' ] ) {
+    for ( const field of decisionFlags ) {
         if ( typeof value[field] === 'boolean' ) { decision[field] = value[field]; }
     }
     if ( value.verdict === 'exclude' ) {
@@ -223,12 +219,22 @@ export function contributionObservation(value, producer) {
         [ 'title', 'result_title', 512 ], [ 'description', 'result_description', 1024 ],
     ] ) {
         if ( typeof value[field] === 'string' && value[field] !== '' ) {
-            result[name] = Array.from(value[field].replace(/\0/g, '')).slice(0, limit).join('');
+            result[name] = Array.from(value[field].replace(/\0/g, '').toWellFormed()).slice(0, limit).join('');
         }
     }
     const document = contributionDocument(value, producer, { result, decision });
     if ( document === undefined ) { return; }
     return { url: document.url, result, decision, document, producer };
+}
+
+function currentDocumentProducer(producer) {
+    if ( producer.policy_revision !== decisionPolicyRevision ) { return false; }
+    // 2.2.68 shipped the corporate and HTML-only gates without a policy bump.
+    // An older install can still enqueue just before upgrading, within maxAge.
+    const release = /^(\d+)\.(\d+)\.(\d+)\+queree\.1$/.exec(producer.extension_release);
+    if ( release === null ) { return false; }
+    const [ , major, minor, patch ] = release.map(Number);
+    return major > 2 || (major === 2 && (minor > 2 || (minor === 2 && patch >= 68)));
 }
 
 export function sanitizeState(raw, now = Date.now()) {
@@ -253,16 +259,18 @@ export function sanitizeState(raw, now = Date.now()) {
                 ((entry.producer.ad_profile_digest === null && entry.decision?.verdict === 'exclude') ||
                     (typeof entry.producer.ad_profile_digest === 'string' && entry.producer.ad_profile_digest !== '')) &&
                 typeof entry.result?.url === 'string' && entry.result.url !== '' &&
+                !isSearchResultsPage(entry.result.url) && !isSearchResultsPage(entry.url) &&
                 typeof entry.decision?.observed_at === 'string' &&
                 Number.isFinite(Date.parse(entry.decision.observed_at)) &&
-                [ 'single_domain', 'shopping_signals', 'checks_complete' ].every(field =>
+                decisionFlags.every(field =>
                     entry.decision[field] === undefined || typeof entry.decision[field] === 'boolean'
                 ) &&
                 (
                     (entry.decision.verdict === 'candidate' &&
                         entry.document?.schema === 1 && entry.document.url === entry.url &&
                         typeof entry.document.title === 'string' &&
-                        typeof entry.document.body === 'string') ||
+                        typeof entry.document.body === 'string' &&
+                        entry.document.body !== '' && currentDocumentProducer(entry.producer)) ||
                     (entry.decision.verdict === 'exclude' && entry.document === undefined &&
                         Array.isArray(entry.decision.reasons) &&
                         entry.decision.reasons.length > 0 && entry.decision.reasons.length <= 8 &&
@@ -306,7 +314,7 @@ export function enqueue(state, entries, now = Date.now()) {
     return sanitizeState(state, now);
 }
 
-export function nextBatch(state, now = Date.now()) {
+export function nextBatch(state, now = Date.now(), limit = maxBatchEntries) {
     const ready = entry => (entry.retryAt || 0) <= now;
     const first = state.outbox.find(ready);
     if ( first === undefined ) { return; }
@@ -323,7 +331,7 @@ export function nextBatch(state, now = Date.now()) {
     const payload = { schema: 2, producer: first.producer, exclusions: [] };
     const producerKey = JSON.stringify(first.producer);
     for ( const entry of state.outbox ) {
-        if ( entries.length === maxBatchEntries ) { break; }
+        if ( entries.length === limit ) { break; }
         if ( ready(entry) === false || entry.decision.verdict !== 'exclude' || JSON.stringify(entry.producer) !== producerKey ) { continue; }
         const exclusions = [ ...payload.exclusions, {
             submission_id: entry.id, result: entry.result, decision: entry.decision,

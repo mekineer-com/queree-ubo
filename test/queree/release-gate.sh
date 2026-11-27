@@ -73,6 +73,7 @@ for path in \
     src/js/hntrie.js \
     src/js/jsonpath.js \
     src/js/messaging.js \
+    src/js/publicsuffix.js \
     src/js/regex-analyzer.js \
     src/js/resources/scriptlets.js \
     src/js/s14e-serializer.js \
@@ -387,7 +388,8 @@ EOF
 sed -i 's/queree-policy-3/queree-policy-4/' "$work/src/js/queree/policy.js"
 git -C "$work" add .
 git -C "$work" commit -qm release-fixture
-git -C "$work" branch upstream/master
+git -C "$work" branch upstream/master HEAD^
+git -C "$work" tag 1.77.0
 
 # A same-version tag on an unrelated commit must fail before tests or building.
 orphan=$(printf 'unrelated release\n' | git -C "$work" commit-tree \
@@ -462,6 +464,8 @@ PATH="$work/bin:$PATH" TEST_RELEASE_CONCURRENT=1 TEST_RELEASE_ROOT="$work" \
 [ "$(git -C "$work" rev-parse queree-v2.2.10)" = \
     "$(git -C "$work" rev-parse HEAD)" ]
 release=$(find "$work/dist/releases" -name SHA256SUMS)
+grep -Fxq "uBlock Origin base: $(git -C "$work" rev-parse '1.77.0^{commit}') (1.77.0)" \
+    "$(dirname "$release")/SOURCE-MANIFEST.txt"
 grep -Fq 'Link data: test_links | test terms | sha256:fixture | https://example.invalid/links' \
     "$(dirname "$release")/SOURCE-MANIFEST.txt"
 (cd "$(dirname "$release")" && sha256sum -c SHA256SUMS)
@@ -541,6 +545,14 @@ for metadata in ([], [('META-INF/', b'')], [('META-INF/x', b'dummy')]):
     check('not a signature', payload, payload + metadata, 'signature file set')
 check('changed payload', payload, [payload[0], ('payload.js', b'changed')] + jar,
       'changed payload file')
+newline = [('manifest.json', b'{"a": true}\n'), payload[1]]
+check('AMO drops directories and the manifest final newline',
+      [('js/', b'')] + newline, [('manifest.json', b'{"a": true}'), payload[1]] + jar)
+for changed in (b'{"a": 1}', b'{"a": true}\n\n', b'{ "a": true}\n'):
+    check('changed manifest', newline, [('manifest.json', changed), payload[1]] + jar,
+          'changed payload file: manifest.json')
+check('removed newline elsewhere', [payload[0], ('payload.js', b'release bytes\n')],
+      payload + jar, 'changed payload file: payload.js')
 check('missing payload', payload, payload[:1] + jar, 'payload file list differs')
 check('added payload', payload, payload + [('extra.js', b'extra')] + jar,
       'payload file list differs')

@@ -2,154 +2,147 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
-const source = readFileSync(new URL(
-    '../../src/js/scriptlet-filtering.js', import.meta.url
-), 'utf8');
-// Execute the production registerer without loading the background engine.
-const registererSource = source.slice(
-    source.indexOf('const contentScriptRegisterer ='),
-    source.indexOf('onOrdinaryCookieStoresChanged(')
-);
-
-function fixture({ cookieStoreId = [ 'firefox-default' ] } = {}) {
-    const requests = [];
-    const registerer = runInNewContext(
-        `${registererSource}\ncontentScriptRegisterer;`, {
-            Promise,
-            ordinaryCookieStoreIds: () => cookieStoreId,
-            browser: { contentScripts: { register(options) {
-                let resolve, reject;
-                const promise = new Promise((res, rej) => {
-                    resolve = res;
-                    reject = rej;
-                });
-                const handle = {
-                    unregisterCalls: 0,
-                    unregister() { this.unregisterCalls++; },
-                };
-                requests.push({ options, resolve, reject, handle });
-                return promise;
-            } } },
-        }
-    );
-    return { registerer, requests, cookieStoreId };
-}
-
-const hostname = 'example.test';
-
-{
-    const { registerer, requests } = fixture({ cookieStoreId: null });
-    assert.equal(registerer.register(hostname, 'code'), false,
-        'Mobile uses the tab-specific injection fallback');
-    assert.equal(requests.length, 0,
-        'Automatic scripts must not reach shared-private inspection tabs');
-    assert.equal(registerer.hostnameToDetails.size, 0);
-
+const read = path => readFileSync(new URL('../../' + path, import.meta.url), 'utf8');
+const source = read('platform/firefox/vapi-scripting.js')
+    .replace(/^import .*\n/gm, '').replace(/^export /gm, '');
+const url = 'https://example.test/';
+const navigation = (tabId, frameId = 0, frameURL = url) => ({
+    tabId, frameId, parentFrameId: frameId === 0 ? -1 : 0, url: frameURL,
+});
+const tabs = [
+    { id: 1, url: 'https://inspection.test/' }, { id: 2, url },
+    { id: 3, url: 'https://discarded.test/', discarded: true },
+    { id: 4, url: 'https://unloaded.test/', status: 'unloaded' },
+];
+function fixture(major, stores) {
+    const inspections = new Set([ 1 ]);
     const injections = [];
-    const method = source.slice(source.indexOf('    injectNow(details) {'),
-        source.indexOf('    toLogger(request, details) {'));
-    const engine = runInNewContext(`new (class { ${method} })()`, {
-        contentScriptRegisterer: registerer,
-        hostnameFromURI: url => new URL(url).hostname,
-        domainFromHostname: host => host,
-        logger: { enabled: false },
-        µb: { hiddenSettings: {} },
-        vAPI: { tabs: { executeScript: (...args) => injections.push(args) } },
+    const registrations = [];
+    const callbacks = {};
+    const event = name => ({ addListener: fn => { callbacks[name] = fn; } });
+    const engine = runInNewContext(source + '\n({ start, reset });', {
+        URL, Promise,
+        hostnameFromURI: value => new URL(value).hostname,
+        self: { crypto },
+        vAPI: { webextFlavor: { major } },
+        browser: {
+            tabs: {
+                query: async () => tabs,
+                executeScript: async (...args) => { injections.push(args); },
+                onRemoved: event('removed'),
+            },
+            webNavigation: {
+                onBeforeNavigate: event('before'), onCommitted: event('committed'),
+                onCreatedNavigationTarget: event('created'),
+            },
+            contentScripts: { register(options) {
+                const handle = { removed: false, unregister() { this.removed = true; } };
+                const { promise, resolve } = Promise.withResolvers();
+                registrations.push({ options, handle, resolve: () => resolve(handle) });
+                return promise;
+            } },
+        },
     });
-    engine.retrieve = () => ({ code: 'ordinary-tab-script' });
-    const traffic = readFileSync(new URL('../../src/js/traffic.js', import.meta.url), 'utf8');
-    const respond = runInNewContext(traffic.slice(traffic.indexOf('function onResponseStarted('),
-        traffic.indexOf('onResponseStarted.start =')) + ';onResponseStarted', {
-        isInspectionTab: id => id === 91,
-        isGecko: true,
-        µb: { pageStoreFromTabId: () => ({
-            getNetFilteringSwitch: () => true,
-            getFrameAncestorDetails: () => [],
-        }) },
-        scriptletFilteringEngine: engine,
-    });
-    respond({ tabId: 91, frameId: 0, url: 'https://example.test/inspection' });
-    assert.equal(injections.length, 0, 'Inspection tabs receive no page-altering scripts');
-    respond({ tabId: 92, frameId: 0, url: 'https://example.test/ordinary' });
-    assert.equal(injections.length, 1, 'Ordinary mobile tabs retain scriptlet filtering');
-    assert.equal(injections[0][0], 92);
-    assert.equal(injections[0][1].code, 'ordinary-tab-script');
+    const compiled = [];
+    const start = () => engine.start((value, options) => {
+        compiled.push([value, options]);
+        return { hostname: new URL(value).hostname, isolatedCode: 'isolated();',
+            mainCode: 'main();', earlyBailoutCode: 'if (trusted) { return; }' };
+    }, { isInspectionTab: id => inspections.has(id), ordinaryCookieStoreIds: () => stores });
+    return { start, engine, injections, registrations, callbacks, compiled };
 }
 
-for ( const action of [ 'reset', 'unregister' ] ) {
-    const { registerer, requests, cookieStoreId } = fixture();
-    assert.equal(registerer.register(hostname, 'old code'), false);
-    const pending = registerer.hostnameToDetails.get(hostname).handle;
-    const request = requests[0];
-    assert.equal(request.options.cookieStoreId, cookieStoreId);
-    assert.deepEqual(Array.from(request.options.matches), [ '*://*.example.test/*' ]);
-    assert.equal(request.options.js[0].code, 'old code');
-    assert.equal(request.options.allFrames, true);
-    assert.equal(request.options.matchAboutBlank, true);
-    assert.equal(request.options.runAt, 'document_start');
-    registerer[action](hostname);
-    request.resolve(request.handle);
-    await pending;
-    assert.equal(request.handle.unregisterCalls, 1, `${action}: late handle removed`);
-    assert.equal(registerer.hostnameToDetails.size, 0);
+for ( const stores of [ null, undefined, [] ] ) {
+    const { start, injections, registrations, callbacks, compiled } = fixture(140, stores);
+    await start();
+    assert.deepEqual(compiled.map(([value]) => value), [url], 'Only eligible startup tabs compile');
+    callbacks.created(navigation(1));
+    callbacks.before(navigation(1));
+    callbacks.committed(navigation(1));
+    assert.equal(injections.length, 0, 'Inspection tabs cannot receive manual scriptlets');
+    for ( const details of [navigation(2), navigation(2, 5, 'about:blank'), navigation(2)] ) {
+        callbacks.before(details);
+        callbacks.committed(details);
+    }
+    assert.equal(registrations.length, 0, 'Unscoped registration could affect inspection tabs');
+    assert.deepEqual(injections.map(([id, options]) => [id, options.frameId]), [[2, 0], [2, 5], [2, 0]]);
+    assert.match(injections[0][1].code, /if \(trusted\) \{ return; \}/);
 }
 
-for ( const action of [ 'replace', 'refreshCookieStores' ] ) {
-    const { registerer, requests } = fixture();
-    registerer.register(hostname, 'old code');
-    const pending = registerer.hostnameToDetails.get(hostname).handle;
-    if ( action === 'replace' ) {
-        registerer.register(hostname, 'new code');
+for ( const major of [ 127, 140 ] ) {
+    const stores = ['firefox-default', 'firefox-private'];
+    const { start, engine, injections, registrations, callbacks } = fixture(major, stores);
+    await start();
+    const first = registrations.slice();
+    assert.equal(first.length, major >= 128 ? 2 : 1);
+    for ( const { options } of first ) {
+        assert.equal(options.cookieStoreId, stores);
+        assert.deepEqual(Array.from(options.matches), ['http://example.test/*', 'https://example.test/*']);
+        assert.equal(options.allFrames, true);
+        assert.equal(options.runAt, 'document_start');
+        assert.match(options.js[0].code, /if \(trusted\) \{ return; \}/);
+    }
+    if ( major >= 128 ) {
+        assert.equal(first[0].options.matchOriginAsFallback, true);
+        assert.equal(first[1].options.world, 'MAIN');
     } else {
-        registerer.refreshCookieStores();
+        assert.equal(first[0].options.matchAboutBlank, true);
     }
-    const replacement = registerer.hostnameToDetails.get(hostname);
-    const replacementPending = replacement.handle;
-    requests[1].resolve(requests[1].handle);
-    await replacementPending;
-    requests[0].resolve(requests[0].handle);
-    await pending;
-    assert.equal(requests[0].handle.unregisterCalls, 1, `${action}: old handle removed`);
-    assert.equal(registerer.hostnameToDetails.get(hostname), replacement);
-    assert.equal(replacement.handle, requests[1].handle);
-    assert.equal(requests[1].handle.unregisterCalls, 0);
-    assert.equal(registerer.register(hostname, replacement.code), true);
-    registerer.unregister(hostname);
-    assert.equal(requests[1].handle.unregisterCalls, 1);
-}
-
-for ( const resolved of [ false, true ] ) {
-    const { registerer, requests } = fixture();
-    registerer.register(hostname, 'old code');
-    const pending = registerer.hostnameToDetails.get(hostname).handle;
-    registerer.reset();
-    registerer.register(hostname, 'new code');
-    const replacement = registerer.hostnameToDetails.get(hostname);
-    const replacementPending = replacement.handle;
-    if ( resolved ) {
-        requests[1].resolve(requests[1].handle);
-        await replacementPending;
-    }
-    requests[0].reject(new Error('stale registration failure'));
-    await pending;
-    assert.equal(registerer.hostnameToDetails.get(hostname), replacement,
-        'stale rejection preserves the replacement, pending or resolved');
-    if ( resolved === false ) {
-        requests[1].resolve(requests[1].handle);
-        await replacementPending;
-    }
-    assert.equal(replacement.handle, requests[1].handle);
-    registerer.reset();
-    assert.equal(requests[1].handle.unregisterCalls, 1);
+    engine.reset();
+    callbacks.committed(navigation(2));
+    assert.equal(injections.length, 1, 'First navigation after reset receives the immediate fallback');
+    const replacements = registrations.slice(first.length);
+    for ( const request of replacements ) { request.resolve(); }
+    for ( const request of first ) { request.resolve(); }
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(first.every(({ handle }) => handle.removed), 'Late registrations are unregistered after reset');
+    assert.ok(replacements.every(({ handle }) => !handle.removed), 'Replacement registrations survive');
 }
 
 {
-    const { registerer, requests } = fixture();
-    registerer.register(hostname, 'code');
-    const pending = registerer.hostnameToDetails.get(hostname).handle;
-    requests[0].reject(new Error('current registration failure'));
-    await pending;
-    assert.equal(registerer.hostnameToDetails.has(hostname), false);
+    const startup = read('src/js/start.js');
+    const body = startup.slice(startup.indexOf('const initializeTabs ='), startup.indexOf('const onVersionReady ='));
+    const manifest = JSON.parse(read('platform/firefox/manifest.json'));
+    const scripts = [];
+    const searchURL = 'https://www.google.com/search?q=test';
+    const startupTabs = [...tabs, { id: 5, url: 'file:///example' },
+        { id: 6, url: searchURL, incognito: true, cookieStoreId: 'firefox-private' },
+        { id: 7, url }, { id: 8, url: searchURL }, { id: 9, url }];
+    const inspections = new Set([1]);
+    const initialize = runInNewContext(body + '\ninitializeTabs;', {
+        browser: { runtime: { getManifest: () => manifest } },
+        isInspectionTab: id => inspections.has(id),
+        scriptletFilteringEngine: { start: async () => {} },
+        µb: { tabContextManager: { commit() {} }, bindTabToPageStore() {} },
+        vAPI: { tabs: {
+            query: async ({ url: matches }) => {
+                assert.equal(matches, '<all_urls>');
+                return startupTabs;
+            },
+            executeScript: async (id, options) => {
+                scripts.push([id, options]);
+                if ( id === 9 ) { inspections.add(id); } // Adopted during the startup probe.
+                if ( id === 6 && options.file.startsWith('/js/queree/') ) {
+                    await runInNewContext(read(options.file.slice(1).replace(/^js\//, 'src/js/')), {
+                        vAPI: {},
+                        browser: { extension: { inIncognitoContext: true } },
+                        get location() { assert.fail('The private guard must run before any URL checks'); },
+                        get document() { assert.fail('Private search must not change the page'); },
+                    });
+                }
+                return [id !== 7];
+            },
+        } },
+    });
+    await initialize();
+    await new Promise(resolve => setImmediate(resolve));
+    for ( const id of [2, 6, 7, 8, 9] ) {
+        const files = scripts.filter(([tabId]) => tabId === id).map(([, options]) => options.file);
+        assert.deepEqual(files, ['js/scriptlets/should-inject-contentscript.js',
+            ...(id === 7 || id === 9 ? [] : ['/js/vapi.js', '/js/vapi-client.js', '/js/contentscript.js',
+                '/js/queree/search-links.js', '/js/queree/search-results.js'])]);
+    }
+    assert.ok(scripts.every(([id]) => [2, 6, 7, 8, 9].includes(id)), 'Skip inspection, unloaded, and non-web tabs');
 }
 
-console.log('Passed: mobile inspection isolation, ordinary injection fallback and scriptlet registration races');
+console.log('Passed: Firefox scriptlet isolation, scoped registrations, reset races and startup reinjection');

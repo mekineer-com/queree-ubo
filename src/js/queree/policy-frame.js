@@ -23,19 +23,23 @@ export async function waitForPolicyEngine(id = 'quereePolicyEngine') {
 }
 
 export async function loadPolicyFrame(frame, details) {
-    const root = frame.document.documentElement;
-    root.dataset.quereeLoadState = '';
-    frame.postMessage({ what: 'load', ...details }, location.origin);
-    for ( let i = 0; i < 1200; i++ ) {
-        const state = root.dataset.quereeLoadState;
-        if ( state === 'ready' || state === 'error' ) {
-            const result = JSON.parse(root.dataset.quereeLoadResult || '{}');
-            if ( result.error ) { throw new Error(result.error); }
-            return result;
-        }
-        await new Promise(resolve => setTimeout(resolve, 25));
+    const { port1, port2 } = new MessageChannel();
+    let timer;
+    try {
+        const result = await new Promise((resolve, reject) => {
+            port1.onmessage = event => resolve(event.data);
+            timer = setTimeout(() => {
+                reject(new Error('Quer.ee policy profile did not finish loading'));
+            }, 30000);
+            frame.postMessage({ what: 'load', ...details }, location.origin, [ port2 ]);
+        });
+        if ( result.error ) { throw new Error(result.error); }
+        return result;
+    } finally {
+        clearTimeout(timer);
+        port1.close();
+        port2.close();
     }
-    throw new Error('Quer.ee policy profile did not finish loading');
 }
 
 export function policyCommand(command, id = 'quereePolicyEngine') {
@@ -46,7 +50,7 @@ export function policyCommand(command, id = 'quereePolicyEngine') {
     const event = frame.document.createEvent('Event');
     event.initEvent('quereePolicyCommand', false, false);
     root.dispatchEvent(event);
-    const response = JSON.parse(root.dataset.quereeResponse || '{}');
+    const response = JSON.parse(root.dataset.quereeResponse);
     if ( response.error ) { throw new Error(response.error); }
     return response;
 }

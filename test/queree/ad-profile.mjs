@@ -791,6 +791,7 @@ const startSource = read('src/js/start.js');
             getUpdateAges: async () => [],
         },
         initializeAdProfileAssets: () => assert.fail('Ordinary startup must not initialize Quer.ee profiles'),
+        restoreRetainedInspectionsAtStartup: async () => {},
         initializeTabs: async () => {},
         webRequest: { start() { events.push('filtering'); } },
         contextMenu: { update() {} },
@@ -1399,3 +1400,41 @@ console.log('Passed: failed derived cache writes fall back to compiling the save
     assert.deepEqual(fixture.context.µb.selectedFilterLists, []);
 }
 console.log('Passed: native candidate sweep retains enabled warm profile caches before the first query');
+
+{
+    const loadPolicyFrame = runInNewContext(
+        read('src/js/queree/policy-frame.js').replace(/^export /gm, '') + '\n;loadPolicyFrame',
+        { MessageChannel, location: { origin: 'moz-extension://fixture' }, setTimeout, clearTimeout }
+    );
+    const messages = [];
+    const dataset = {};
+    const frame = {
+        document: { documentElement: { dataset } },
+        postMessage(data, _origin, ports = []) {
+            messages.push(structuredClone({ data, ports }, { transfer: ports }));
+        },
+    };
+    const deliver = () => {
+        const { data, ports: [ reply ] } = messages.shift();
+        dataset.quereeLoadState = data.what === 'reset' ? 'reset' : 'ready';
+        const result = { filterCount: data.count };
+        dataset.quereeLoadResult = JSON.stringify(result);
+        reply?.postMessage(result);
+        reply?.close();
+    };
+    const original = loadPolicyFrame(frame, { count: 1 });
+    frame.postMessage({ what: 'reset' });
+    let replacementResult;
+    const replacement = loadPolicyFrame(frame, { count: 2 }).then(result => {
+        replacementResult = result;
+    });
+    deliver();
+    assert.equal((await original).filterCount, 1);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(replacementResult, undefined, 'Old ready must not complete the replacement');
+    deliver();
+    deliver();
+    await replacement;
+    assert.equal(replacementResult.filterCount, 2);
+}
+console.log('Passed: same-frame replacement accepts only its own load result');

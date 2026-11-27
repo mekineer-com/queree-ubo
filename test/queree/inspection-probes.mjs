@@ -42,7 +42,13 @@ const makeElement = (doc, localName = 'div') => ({
     localName,
     shown: true,
     busy: false,
-    checkVisibility: function() { return this.shown; },
+    style: { display: 'block', visibility: 'visible', opacity: '1', contentVisibility: 'visible' },
+    getRootNode: () => doc,
+    checkVisibility({ checkVisibilityCSS }) {
+        const { display, visibility, opacity, contentVisibility } = this.style;
+        return this.shown && display !== 'none' && opacity !== '0' &&
+            contentVisibility !== 'hidden' && (!checkVisibilityCSS || visibility === 'visible');
+    },
     closest: () => null,
     matches: function() { return this.busy; },
     querySelectorAll: () => [],
@@ -65,7 +71,14 @@ const makeScope = (doc, host) => {
     };
     if ( doc === undefined ) {
         scope.readyState = 'complete';
-        scope.defaultView = { frameElement: null };
+        scope.defaultView = {
+            frameElement: null,
+            getComputedStyle: element => element.style,
+        };
+        scope.createRange = () => ({
+            selectNodeContents(node) { this.node = node; },
+            getClientRects() { return this.node.rects; },
+        });
         scope.body = makeElement(scope, 'body');
         scope.body.querySelectorAll = selector => scope.querySelectorAll(selector);
         scope.createTreeWalker = container => {
@@ -183,3 +196,75 @@ top.body.shown = false;
 top.text = [ { textContent: 'Visible child of a boxless body', parentElement: makeElement(top, 'p') } ];
 assert.equal(vm.runInContext(readinessSource, context).content, true,
     'A body without its own visible box does not hide visible children');
+top.body.shown = true;
+
+const content = () => vm.runInContext(readinessSource, context).content;
+const wrapper = makeElement(top);
+const inner = makeElement(top);
+for ( const element of [ wrapper, inner ] ) {
+    element.shown = false;
+    element.style.display = 'contents';
+}
+wrapper.parentElement = top.body;
+inner.parentElement = wrapper;
+const text = {
+    textContent: 'Text in nested boxless wrappers',
+    parentElement: inner,
+    rects: [ { width: 100, height: 16 } ],
+};
+top.text = [ text ];
+assert.equal(content(), true, 'Rendered text needs no box on its parent');
+inner.style.visibility = 'hidden';
+assert.equal(content(), false, 'Hidden text cannot establish readiness');
+inner.style.visibility = 'collapse';
+assert.equal(content(), false, 'Collapsed text cannot establish readiness');
+inner.style.visibility = 'visible';
+top.body.style.visibility = 'hidden';
+assert.equal(content(), true, 'An explicit visible descendant can override inherited visibility');
+top.body.style.visibility = 'visible';
+wrapper.style.opacity = '0';
+assert.equal(content(), false, 'Opacity on a boxless ancestor still hides text');
+wrapper.style.opacity = '1';
+wrapper.style.display = 'none';
+assert.equal(content(), false, 'Display-none ancestors hide contents text');
+wrapper.style.display = 'contents';
+top.body.style.contentVisibility = 'hidden';
+assert.equal(content(), false, 'Content-visibility-hidden ancestors hide contents text');
+top.body.style.contentVisibility = 'visible';
+text.rects = [];
+assert.equal(content(), false, 'Unrendered text cannot establish readiness');
+top.text = [];
+
+const shadowHost = makeElement(replacement);
+const shadow = makeScope(replacement, shadowHost);
+shadowHost.openOrClosedShadowRoot = shadow;
+replacement.elements = [ shadowHost ];
+const shadowWrapper = makeElement(replacement);
+shadowWrapper.shown = false;
+shadowWrapper.style.display = 'contents';
+shadowWrapper.getRootNode = () => shadow;
+shadow.text = [ { ...text, parentElement: shadowWrapper, rects: [ { width: 100, height: 16 } ] } ];
+assert.equal(content(), true, 'Boxless text in a shadow root inside a frame counts');
+shadowHost.style.opacity = '0';
+assert.equal(content(), false, 'The opacity check crosses shadow roots');
+shadowHost.style.opacity = '1';
+frameElement.shown = false;
+assert.equal(content(), false, 'A hidden embedding frame still blocks contents text');
+frameElement.shown = true;
+shadow.text = [];
+
+const normal = makeElement(top, 'p');
+top.text = [ { textContent: 'Ordinary visible text', parentElement: normal } ];
+top.defaultView.getComputedStyle = () => assert.fail('Ordinary visible text needs no fallback style reads');
+top.createRange = () => assert.fail('Ordinary visible text needs no range');
+assert.equal(content(), true);
+normal.shown = false;
+let styleReads = 0;
+top.defaultView.getComputedStyle = element => {
+    assert.equal(element, normal, 'Ordinary hidden text does not walk ancestors');
+    styleReads += 1;
+    return element.style;
+};
+assert.equal(content(), false);
+assert.equal(styleReads, 1);
+console.log('Passed: rendered display: contents text counts without changing the ordinary text path');

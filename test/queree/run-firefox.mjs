@@ -24,7 +24,7 @@ import { tmpdir } from 'node:os';
 
 const root = resolve(import.meta.dirname, '../..');
 const socialFixtureCategories = defaultPersonalCategories.map(category => ({
-    ...category, entries: [ ...category.entries, 'community.localhost/*' ],
+    ...category, enabled: true, entries: [ ...category.entries, 'community.localhost/*' ],
 }));
 const sourceXPI = resolve(root, process.env.QUEREE_TEST_XPI || 'dist/build/uBlock0.firefox.xpi');
 const geckodriver = process.env.GECKODRIVER || 'geckodriver';
@@ -45,7 +45,8 @@ const sharedOnly = process.argv.includes('--shared-only');
 const retentionOnly = process.argv.includes('--retention-only');
 const personalOnly = process.argv.includes('--personal-only');
 const paginationStayOnly = process.argv.includes('--pagination-stay-only');
-const paginationOnly = process.argv.includes('--pagination-only') || paginationStayOnly;
+const braveOnly = process.argv.includes('--brave-only');
+const paginationOnly = process.argv.includes('--pagination-only') || paginationStayOnly || braveOnly;
 const routesOnly = process.argv.includes('--routes-only');
 const startupSettings = {
     ...(startupOnly ? { quereeEnabled: false } : {}),
@@ -189,7 +190,7 @@ const server = createServer((request, response) => {
         const key = `${request.headers.host}${request.url}`;
         singleDomainVisits.set(key, (singleDomainVisits.get(key) || 0) + 1);
         if ( request.url.startsWith('/single-domain/resource.js?') ) {
-            // Hold actual resources until the browser has asserted pending hiding.
+            // Hold these inspections until the browser has checked the results on screen.
             response.setHeader('content-type', 'application/javascript');
             singleDomainResources.add(response);
             response.on('close', () => singleDomainResources.delete(response));
@@ -589,6 +590,57 @@ const server = createServer((request, response) => {
                 </script>`, 'Bing News native pagination fixture'));
         }
         return;
+    }
+    if ( request.url?.startsWith('/search-ecosia') ) {
+        const url = new URL(request.url, `http://localhost:${server.address().port}`);
+        const offset = Number(url.searchParams.get('p'));
+        response.setHeader('content-security-policy', "frame-ancestors 'none'");
+        const rows = Array.from({ length: offset === 0 ? 7 : 6 }, (_, i) => {
+            const host = i === 5 ? 'blocked' : 'community';
+            const href = i === 6 ? 'https://support.mozilla.org/en-US/questions/1303336'
+                : `http://${host}.localhost:${url.port}/entry/${offset}-${i}`;
+            return `<div data-test-id="mainline-result-web" class="mainline__result-wrapper ${offset === 0 ? 'mainline__result-wrapper--visible' : ''}"><article data-test-id="organic-result"><a data-test-id="result-link" href="${href}"><h2 data-test-id="result-title">Notebook ${i}</h2></a><p data-test-id="result-description">Bicycle repair</p></article></div>`;
+        }).join('');
+        url.searchParams.set('p', String(offset + 1));
+        response.end(page(`<style>[data-test-id="mainline-content"]{max-width:654px;margin-inline:auto}
+            .mainline__result-wrapper:not(.mainline__result-wrapper--visible){visibility:hidden}
+            [data-test-id="result-title"]{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1;overflow:hidden}</style>
+            <section data-test-id="mainline"><div data-test-id="mainline-content"><div>${rows}</div></div>
+            <a data-test-id="next-button" href="${url.pathname}${url.search}">Next</a></section>`, 'Ecosia fixture'));
+        return;
+    }
+    if ( request.url?.startsWith('/search?') ) {
+        const url = new URL(request.url, `http://localhost:${server.address().port}`);
+        if ( url.searchParams.get('engine') === 'brave' ) {
+            const offset = Number(url.searchParams.get('offset'));
+            paginationVisits.push({ engine: 'Brave', index: offset });
+            response.setHeader('X-Frame-Options', 'SAMEORIGIN');
+            const body = (host, path, title) => `<div class="result-body"><div class="result-wrapper"><div class="result-content">
+                <a href="http://${host}.localhost:${url.port}/entry/${path}"><div class="title search-snippet-title line-clamp-1">${title}</div></a>
+                <div class="generic-snippet"><div class="content">Bicycle repair</div></div>
+            </div></div></div>`;
+            const web = (pos, host, path, title) =>
+                `<div class="snippet" data-pos="${pos}" data-type="web" data-keynav="true">${body(host, path, title)}</div>`;
+            const rows = offset === 0 ? [
+                web(0, 'community', 'brave-first', 'First shop'),
+                web(2, 'blocked', 'brave-blocked', 'Excluded shop'),
+                web(3, 'blocked', 'brave-blocked', 'Same excluded URL'),
+                `<div class="snippet" id="locations">${body('blocked', 'brave-map', 'Map listing')}</div>`,
+            ] : [
+                web(0, 'community', 'brave-first', 'Page-two duplicate'),
+                web(1, 'community', 'brave-next', 'Second shop'),
+                web(2, 'blocked', 'brave-next-blocked', 'Excluded second shop'),
+            ];
+            rows.splice(1, 0, `<div class="snippet" data-pos="1" data-type="cluster" data-keynav="true">
+                <header>Related results</header>${body('blocked', 'brave-cluster', 'Cluster item')}</div>`);
+            url.searchParams.set('offset', offset === 0 ? '1' : '0');
+            response.end(page(`<style>button{border:0;background:transparent;color:inherit;padding:0}</style>
+                <main id="search-page"><main class="main-column"><section id="mixed-main">
+                ${rows.join('')}<div class="snippet" id="pagination-snippet"><div class="pagination">
+                <a href="${url.pathname}${url.search.replaceAll('&', '&amp;')}">${offset === 0 ? 'Next' : 'Previous'}</a>
+                </div></div></section></main></main>`, 'Brave fixture'));
+            return;
+        }
     }
     if ( request.url?.startsWith('/search-pagination') ) {
         const url = new URL(request.url, `http://localhost:${server.address().port}`);
@@ -1181,7 +1233,8 @@ async function waitForResults(endpoint, session, timeout = 180000) {
                     : getComputedStyle(node).display === 'none';
             };
             return {
-                status: panel?.querySelector('span')?.textContent || '',
+                status: panel?.querySelector('[role="status"]')?.textContent || '',
+                busy: panel?.querySelector('[role="status"]')?.ariaBusy === 'true',
                 adHidden: hidden('#ad-result'),
                 cleanHidden: hidden('#clean-result'),
                 challengeHidden: hidden('#challenge-result'),
@@ -1213,7 +1266,7 @@ async function waitForResults(endpoint, session, timeout = 180000) {
         `);
         if (
             /^\d+ of \d+ results inspected\.{0,3}$/.test(result.status) === false &&
-            result.status.endsWith('(still checking)') === false &&
+            !result.busy &&
             result.status !== ''
         ) {
             return result;
@@ -1574,6 +1627,49 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
     // First-install UI can select another tab; this test exercises the visible search.
     await execute(endpoint, session,
         `return browser.tabs.getCurrent().then(tab => browser.tabs.update(tab.id, {active:true}));`);
+    if ( braveOnly ) {
+        const searchURL = `${origin}/search?q=bicycle+repair&engine=brave&spellcheck=0`;
+        await navigate(endpoint, session, searchURL);
+        const state = await waitForValue(endpoint, session, `
+            const root = document.querySelector('#mixed-main');
+            const rows = [...root.querySelectorAll('.snippet[data-type="web"]')];
+            const appended = [...document.querySelectorAll('.queree-appended-result')];
+            const next = root.querySelector('#pagination-snippet a[href]');
+            const visible = node => node.checkVisibility({ visibilityProperty: true });
+            const title = row => row.querySelector('.search-snippet-title').textContent;
+            return {
+                url: location.href,
+                status: root.querySelector('#queree-results-control [role="status"]')?.textContent,
+                shown: rows.filter(visible).map(title),
+                hidden: rows.filter(row => !visible(row)).map(title),
+                verticals: [...root.querySelectorAll('[data-type="cluster"], #locations')].filter(visible).map(title),
+                appended: appended.map(title),
+                nextOffset: new URL(next.href).searchParams.get('offset'),
+                nextBelow: appended.length > 0 && appended.every(row =>
+                    row.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING),
+                frames: document.querySelectorAll('iframe').length,
+                more: root.querySelector('.queree-more-results')?.textContent,
+            };
+        `, value => value.status === '3 excluded, 0 unresolved' &&
+            value.more === 'No more results' && value.frames === 0, 30000);
+        if ( state.url !== searchURL || state.shown.join('|') !== 'First shop|Second shop' ||
+            state.hidden.join('|') !== 'Excluded shop|Same excluded URL|Excluded second shop' ||
+            state.verticals.join('|') !== 'Cluster item|Map listing' ||
+            state.appended.join('|') !== 'Second shop|Excluded second shop' ||
+            state.nextOffset !== '1' || state.nextBelow === false ||
+            paginationVisits.map(visit => visit.index).join(',') !== '0,1' ||
+            communityVisits !== 0 ) {
+            throw Error(`Wrong Brave results: ${JSON.stringify({ state, paginationVisits, communityVisits })}`);
+        }
+        const buttons = await execute(endpoint, session, `return Array.from(
+            document.querySelectorAll('#queree-results-control button:not(.queree-mobile-q)'), button => {
+                const css = getComputedStyle(button);
+                return parseFloat(css.borderTopWidth) > 0 && parseFloat(css.paddingInlineStart) > 0;
+            });`);
+        if ( buttons.length !== 2 || buttons.includes(false) ) { throw Error('Brave stripped the panel button styling'); }
+        console.log('Firefox Brave: organic-only append, grouped exclusions, native Next and panel buttons preserved');
+        return;
+    }
     const stateScript = `return {
         status:document.querySelector('#queree-results-control span')?.textContent || '',
         button:document.querySelector('.queree-more-results')?.textContent || '',
@@ -1585,6 +1681,30 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
             h.closest('a')?.href.includes('community.localhost') || h.querySelector('a')?.href.includes('community.localhost')).length,
     };`;
     const results = [];
+    if ( paginationStayOnly === false ) {
+        await navigate(endpoint, session, `${origin}/search-ecosia?q=notebook&engine=ecosia`);
+        await waitForValue(endpoint, session, stateScript, state => state.good === 10 &&
+            state.status === '2 excluded, 1 unresolved' && state.button === 'More results');
+        // The native title can redraw without changing the result's link.
+        await execute(endpoint, session, `document.querySelector('.queree-unresolved').remove();`);
+        await waitForValue(endpoint, session, `return {
+            labels: document.querySelectorAll('.queree-unresolved').length,
+            status: document.querySelector('#queree-results-control [role="status"]')?.textContent
+        };`, state => state.labels === 1 && state.status === '2 excluded, 1 unresolved');
+        const visible = await execute(endpoint, session, `return [...document.querySelectorAll('[data-test-id="mainline-result-web"]')]
+            .filter(row => row.checkVisibility({ visibilityProperty: true })).map(row => row.querySelector('a').hostname);`);
+        if ( visible.length !== 11 || visible.filter(host => host === 'community.localhost').length !== 10 ) {
+            throw Error(`Wrong visible Ecosia results: ${JSON.stringify(visible)}`);
+        }
+        const labelFits = await execute(endpoint, session, `const label = document.querySelector('.queree-unresolved');
+            return label.offsetHeight > 0 && label.getBoundingClientRect().bottom <= label.parentElement.getBoundingClientRect().bottom + 1;`);
+        if ( !labelFits ) { throw Error('Ecosia clipped the unresolved label below its title'); }
+        const aligned = await execute(endpoint, session, `const panel = document.querySelector('#queree-results-control').getBoundingClientRect();
+            const card = document.querySelector('[data-test-id="mainline-result-web"]').getBoundingClientRect();
+            return panel.left === card.left && panel.right === card.right;`);
+        if ( !aligned ) { throw Error('Ecosia panel does not align with the result cards'); }
+        console.log('Firefox Ecosia: ten retained across two pages, one visible unresolved label, both excluded cards hidden');
+    }
     for ( const [ engine, layout, width ] of [
         [ 'google', 'desktop', 1100 ], [ 'google', 'mobile', 420 ],
         [ 'bing', 'desktop', 1100 ], [ 'bing', 'mobile', 420 ],
@@ -1776,7 +1896,7 @@ try {
     );
     let fixtureResults = replaceOnce(fixtureScope,
         'function searchEngineAdapter(hostname, pathname) {',
-        "function searchEngineAdapter(hostname, pathname) {\n        if (['localhost', '127.0.0.1'].includes(hostname)) { const engine = new URL(location.href).searchParams.get('engine'); hostname = engine?.startsWith('bing') ? 'www.bing.com' : 'www.google.com'; if (engine === 'bing-news') { pathname = '/news/search'; } }"
+        "function searchEngineAdapter(hostname, pathname) {\n        if (['localhost', '127.0.0.1'].includes(hostname)) { const engine = new URL(location.href).searchParams.get('engine'); hostname = engine?.startsWith('bing') ? 'www.bing.com' : engine === 'ecosia' ? 'www.ecosia.org' : engine === 'brave' ? 'search.brave.com' : 'www.google.com'; if (engine === 'bing-news') { pathname = '/news/search'; } if (engine === 'ecosia') { pathname = '/search'; } }"
     );
     fixtureResults = replaceOnce(fixtureResults,
         "    window.addEventListener('pageshow', onPageShow);",
@@ -1864,7 +1984,7 @@ try {
         // Filter preparation has its own unchanged production deadline.
         for ( const [ from, to ] of [
             [ 'const observationPeriod = 20000;', 'const observationPeriod = 2000;' ],
-            [ 'const inspectionTimeout = 70000;', `const inspectionTimeout = ${retentionOnly || routesOnly ? 15000 : 6000};` ],
+            [ 'const inspectionTimeout = 80000;', `const inspectionTimeout = ${retentionOnly || routesOnly ? 15000 : 6000};` ],
             [ 'const inspectionPollInterval = 3000;', 'const inspectionPollInterval = 250;' ],
             [ 'const scrollInterval = 750;', 'const scrollInterval = 100;' ],
             [ 'const scrollLimit = 20;', 'const scrollLimit = 3;' ],
@@ -1926,12 +2046,12 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
                 ].join('\\n'), {
                     assetKey: 'queree-ad-exception-fixture',
                 }) ],
-            pslSelfie: publicSuffixList.toSelfie(),
+            pslSelfie: publicSuffixList.toSelfie?.() ?? null,
         });
         const loaded = await loadPolicyFrame(malwareFrame, {
             compiledLists: [ ...lists.map(list => list.content),
                 µb.compileFilters(malwareFixtureRules.join('\\n'), { assetKey: 'queree-malware-fixture' }) ],
-            pslSelfie: publicSuffixList.toSelfie(),
+            pslSelfie: publicSuffixList.toSelfie?.() ?? null,
         });
         if ( before !== JSON.stringify(µb.selectedFilterLists) ) { throw new Error('Selected lists changed'); }
         const details = url => ({ url, method: 'GET', type: 'main_frame', originURL: url, tabOriginURL: url });
@@ -1959,9 +2079,8 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
     const contributionCore = await readFile(contributionCorePath, 'utf8');
     let fixtureContributionCore = contributionCore;
     for ( const [ from, to ] of [
-        [ "hostname === 'localhost' ||", "hostname === 'queree-invalid-fixture' ||" ],
-        [ "localSuffixes.some(suffix => hostname === suffix.slice(1) || hostname.endsWith(suffix)) ||", "localSuffixes.some(suffix => (hostname === suffix.slice(1) || hostname.endsWith(suffix)) && hostname !== 'localhost' && hostname !== 'community.localhost') ||" ],
-        [ "hostname.includes('.') === false ||", "hostname === 'queree-single-label-fixture' ||" ],
+        [ "localSuffixes.some(suffix => hostname.endsWith(suffix)) ||", "(hostname !== 'community.localhost' && localSuffixes.some(suffix => hostname.endsWith(suffix))) ||" ],
+        [ "hostname.includes('.') === false ||", "(hostname !== 'localhost' && hostname.includes('.') === false) ||" ],
     ] ) {
         fixtureContributionCore = replaceOnce(fixtureContributionCore, from, to);
     }
@@ -1991,19 +2110,24 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         activeCookieStoreIds.add(identity.cookieStoreId);`
     );
     await writeFile(inspectionContextPath, fixtureInspectionContext);
-    const scriptletPath = resolve(extension, 'js/scriptlet-filtering.js');
-    const scriptletSource = await readFile(scriptletPath, 'utf8');
-    const fixtureScriptlets = replaceOnce(scriptletSource,
-        'const promise = browser.contentScripts.register(options).then(handle => {',
-        `const promise = browser.contentScripts.register(options).then(handle => {
-            browser.storage.local.get('quereeTestScriptletRegistrations').then(stored =>
-                browser.storage.local.set({
-                    quereeTestScriptletRegistrations:
-                        (stored.quereeTestScriptletRegistrations || 0) + 1,
-                })
-            );`
-    );
-    await writeFile(scriptletPath, fixtureScriptlets);
+    const scriptingPath = resolve(extension, 'js/vapi-scripting.js');
+    const scriptingSource = await readFile(scriptingPath, 'utf8');
+    const registrationCall = 'browser.contentScripts.register({';
+    if ( scriptingSource.includes(registrationCall) === false ) {
+        throw new Error(`Missing Firefox registration seam: ${registrationCall}`);
+    }
+    await writeFile(scriptingPath, scriptingSource.replaceAll(registrationCall, 'registerFixtureContentScript({') + `
+function registerFixtureContentScript(options) {
+    return browser.contentScripts.register(options).then(handle => {
+        browser.storage.local.get('quereeTestScriptletRegistrations').then(stored =>
+            browser.storage.local.set({
+                quereeTestScriptletRegistrations: (stored.quereeTestScriptletRegistrations || 0) + 1,
+            })
+        );
+        return handle;
+    });
+}
+`);
     execFileSync('zip', [ '-qr', testXPI, '.' ], { cwd: extension });
 
     const port = 4461;
@@ -2139,7 +2263,8 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         console.log(JSON.stringify({ passed: true, sharedExclusions }, null, 2));
     } else if ( shoppingOnly ) {
         const trackingEnabled = await execute(endpoint, session, `
-            return document.querySelector('[data-setting-name="quereeExcludeCrossSiteTracking"]')?.checked;
+            return vAPI.messaging.send('queree', { what: 'getSettings' })
+                .then(settings => settings.excludeCrossSiteTracking);
         `);
         const defaultEnabled = await execute(endpoint, session, `
             return document.querySelector('[data-setting-name="quereeExcludeShoppingSignals"]')?.checked;
@@ -2169,11 +2294,13 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         });
         const bothOff = await waitForValue(endpoint, session, stateScript, state =>
             settled(state, []), inspectionTimeout + inspectionCleanupAllowance);
-        // The ad check stopped early while enabled. Turning it off can require
-        // one fresh inspection for tracking, not an instant cache-only redraw.
-        if ( trackingEnabled ) { expectedVisits['/shopping/ad'] += 1; }
+        // Both advertising findings ended inspection before the tracking check finished.
+        if ( trackingEnabled ) {
+            expectedVisits['/shopping/ad'] += 1;
+            expectedVisits['/shopping/sponsored'] += 1;
+        }
         if ( JSON.stringify(Object.fromEntries(shoppingVisits)) !== JSON.stringify(expectedVisits) ) {
-            throw new Error(`Only the incomplete ad observation may be rechecked: ${JSON.stringify({
+            throw new Error(`Only incomplete advertising observations may be rechecked: ${JSON.stringify({
                 expected: expectedVisits, actual: Object.fromEntries(shoppingVisits),
             })}`);
         }
@@ -2328,7 +2455,7 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
     `;
     const pending = await waitForValue(endpoint, session, stateScript, state =>
         state.status.includes('of 4 results inspected') &&
-        state.results.every(result => result.hidden && result.label === 'Single-domain unconfirmed')
+        state.results.filter(result => result.kind !== 'unknown').every(result => !result.hidden && result.label === '')
     );
     if ( singleDomainResources.size !== 3 ) {
         // Wait for all three real resource requests, without releasing any early.
@@ -2357,7 +2484,7 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         state.status === '2 excluded, 1 unresolved' &&
         state.results.every(result => result.hidden === ['external', 'unknown'].includes(result.kind)) &&
         state.results[2].label === 'Not single-domain' &&
-        state.results[3].label === 'Single-domain unconfirmed' &&
+        state.results[3].label === 'Site verification did not finish' &&
         state.results[3].reason === 'challenge_page'
     );
     for ( let attempt = 0; contributionRequests.length < contributionsBefore + 3 && attempt < 100; attempt++ ) {
@@ -2381,7 +2508,7 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
     const shown = await waitForValue(endpoint, session, stateScript, state =>
         state.results.every(result => result.hidden === false) &&
         state.results[2].label === 'Not single-domain' &&
-        state.results[3].label === 'Single-domain unconfirmed'
+        state.results[3].label === completed.results[3].label
     );
     await clickElement(endpoint, session, '#queree-results-control button');
     await waitForValue(endpoint, session, stateScript, state =>
@@ -2880,14 +3007,14 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         settings: { quereePersonalCategories: socialFixtureCategories },
     });
     await navigate(endpoint, session, `${origin}/search-community`);
-    const communityDefault = await waitForResults(endpoint, session);
+    const communityEnabled = await waitForResults(endpoint, session);
     if (
-        communityDefault.communityPlainHidden !== false ||
-        communityDefault.communityAdHidden !== false ||
-        communityDefault.status !== '0 excluded, 0 unresolved' ||
-        communityDefault.unresolved !== 0
+        communityEnabled.communityPlainHidden !== false ||
+        communityEnabled.communityAdHidden !== false ||
+        communityEnabled.status !== '0 excluded, 0 unresolved' ||
+        communityEnabled.unresolved !== 0
     ) {
-        throw new Error(`Social starter visibility failed: ${JSON.stringify(communityDefault)}`);
+        throw new Error(`Checked Social starter visibility failed: ${JSON.stringify(communityEnabled)}`);
     }
     await configureAside(endpoint, session, extensionURL, {
         settings: { quereePersonalCategories: socialFixtureCategories.map(category => ({ ...category, enabled: false })) },
@@ -2955,7 +3082,7 @@ vAPI.messaging.listen({ name: 'quereeMalwareFixture', listener(request, sender, 
         navigation,
         waf,
         readiness,
-        communityDefault,
+        communityEnabled,
         communityDisabled,
         communityRemoved,
         inspectionCleanup: inspectionState,

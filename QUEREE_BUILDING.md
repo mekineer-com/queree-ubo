@@ -212,6 +212,13 @@ lookup, with no ownership inference subsystem or runtime path matching.
 
 ### Other Ownership Inputs
 
+For Netflix, Hulu and Prime Video, refresh the three unmodified files in
+`tools/vendor/v2fly-streaming/` from `data/{netflix,hulu,primevideo}` at the
+same V2Fly domain-list-community commit. Update `streamingRevision` in
+`tools/queree-source-groups.mjs`, review the matched roots, then rebuild the
+compact index and server taxonomy as above. Only literal two-label domains
+whose first label is the service name count; aliases and CDN rules do not.
+
 Organization importers use the pinned Maigret data in `tools/vendor/maigret/` to
 omit account/profile addresses without treating their entire host as a platform.
 This is offline tooling, not browser code or an account scanner. New imports

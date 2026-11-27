@@ -17,7 +17,7 @@
 <section class="queree-intro">
     <div class="queree-relation">uBO+Q</div>
     <h1>Search Filter &amp; Content Blocker</h1>
-    <p>uBlock Origin + Quer.ee (uBO+Q) is a modified version of <a href="https://github.com/gorhill/uBlock" target="_blank" rel="noopener">uBlock Origin</a>, maintained by Team GhostMaker. It keeps uBlock Origin's content blocking and adds Quer.ee filtering to Google and Bing results. We are not affiliated with or endorsed by the uBlock Origin project.</p>
+    <p>uBlock Origin + Quer.ee (uBO+Q) is a modified version of <a href="https://github.com/gorhill/uBlock" target="_blank" rel="noopener">uBlock Origin</a>, maintained by Team GhostMaker. It keeps uBlock Origin's content blocking and adds Quer.ee filtering to Google, Bing, Ecosia and Brave results. We are not affiliated with or endorsed by the uBlock Origin project.</p>
     <p>Filtering opens result websites in background tabs: disposable containers on desktop, reusable private tabs on Android. By default, Quer.ee removes desktop inspection-only visits from history when it can distinguish them from your own browsing.</p>
     <p>Nothing is contributed to Quer.ee unless you save an invitation key and turn contribution on.</p>
     <nav aria-label="Quer.ee information">
@@ -29,7 +29,7 @@
 
 <div class="fieldset">
     <div class="fieldset-header">Quer.ee</div>
-    <div class="li"><label><span class="input checkbox"><input type="checkbox" data-setting-name="quereeEnabled" data-setting-type="bool"><svg viewBox="0 0 24 24"><path d="M1.73,12.91 8.1,19.28 22.79,4.59"/></svg></span><span>Filter Google and Bing results locally</span></label></div>
+    <div class="li"><label><span class="input checkbox"><input type="checkbox" data-setting-name="quereeEnabled" data-setting-type="bool"><svg viewBox="0 0 24 24"><path d="M1.73,12.91 8.1,19.28 22.79,4.59"/></svg></span><span>Filter Google, Bing, Ecosia and Brave results locally</span></label></div>
     <div class="queree-search-options">
     <section aria-labelledby="queree-categories-heading">
     <h2 id="queree-categories-heading" class="fieldset-header">Site categories</h2>
@@ -63,7 +63,10 @@
     <section aria-labelledby="queree-characteristics-heading">
     <h2 id="queree-characteristics-heading" class="fieldset-header">Site characteristics</h2>
     <p class="synopsis">Apply these conditions to whichever categories you include.</p>
-    <div class="li"><label><span class="input checkbox"><input type="checkbox" data-setting-name="quereeRequireSingleDomain" data-setting-type="bool" aria-describedby="queree-single-domain-description"><svg viewBox="0 0 24 24"><path d="M1.73,12.91 8.1,19.28 22.79,4.59"/></svg></span><span>Single-domain pages</span></label></div>
+    <div class="li queree-single-domain-options">
+        <label><span class="input checkbox"><input type="checkbox" data-setting-name="quereeRequireSingleDomain" data-setting-type="bool" aria-describedby="queree-single-domain-description"><svg viewBox="0 0 24 24"><path d="M1.73,12.91 8.1,19.28 22.79,4.59"/></svg></span><span>Single-domain pages</span></label>
+        <label class="queree-lenient-option"><span class="input checkbox"><input type="checkbox" data-setting-name="quereeLenientSingleDomain" data-setting-type="bool" aria-label="Lenient single-domain pages"><svg viewBox="0 0 24 24"><path d="M1.73,12.91 8.1,19.28 22.79,4.59"/></svg></span><span>Lenient</span></label>
+    </div>
     <p id="queree-single-domain-description" class="synopsis">Loads resources only from its own domain. Links to other websites are fine.</p>
     <div class="li"><label><span class="input checkbox"><input type="checkbox" data-setting-name="quereeExcludeAdvertisingSignals" data-setting-type="bool" aria-describedby="queree-advertising-description"><svg viewBox="0 0 24 24"><path d="M1.73,12.91 8.1,19.28 22.79,4.59"/></svg></span><span>Advertising signals</span></label></div>
     <div class="li synopsis" id="queree-advertising-description">Hide pages with ads, links marked as paid, or listed paid articles.</div>
