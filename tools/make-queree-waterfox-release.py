@@ -52,10 +52,9 @@ def make_xpi(original, target, version):
                         copyfileobj(payload, stream)
 
 
-def include_source(destination, source, source_hash, original):
+def include_source(destination, source, original):
     recipe = Path(__file__)
     (destination / source.name).hardlink_to(source)
-    (destination / "SHA256SUMS").write_text(f"{source_hash}  {source.name}\n")
     (destination / recipe.name).write_bytes(recipe.read_bytes())
     (destination / "BUILD-WATERFOX.txt").write_text(f"""The source ZIP is the unchanged Mozilla release source.
 Verify it with sha256sum -c SHA256SUMS, extract it, and follow
@@ -99,8 +98,11 @@ def package(release):
         (staged / prefix).mkdir(parents=True)
         xpi = prefix / f"quer-ee-{variant}-waterfox.xpi"
         make_xpi(original, staged / xpi, version)
-        include_source(staged / prefix, source, source_hash, original)
+        include_source(staged / prefix, source, original)
         digest = sha256(staged / xpi)
+        (staged / prefix / "SHA256SUMS").write_text(
+            f"{digest}  {xpi.name}\n{source_hash}  {source.name}\n"
+        )
         (staged / "updates.json").write_bytes(json_bytes({"addons": {ADDON_ID: {"updates": [{
             "version": variant,
             "update_link": BASE_URL + xpi.as_posix(),
