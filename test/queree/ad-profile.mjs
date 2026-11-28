@@ -548,6 +548,16 @@ for ( const stage of [ 'ready', 'compile', 'hash', 'identity' ] ) {
     await refreshing;
     assert.equal(resets.length, 0, `Stale ${stage} refresh must not reset a newer profile`);
 }
+for ( const stage of [ 'ready', 'compile', 'hash' ] ) {
+    const { context, refresh, resets } = refreshContext();
+    const never = new Promise(() => {});
+    context.profilePreparationTimeout = 1;
+    if ( stage === 'ready' ) { context.engineReady = never; }
+    if ( stage === 'compile' ) { context.µb.getCompiledFilterList = () => never; }
+    if ( stage === 'hash' ) { context.sha256 = () => never; }
+    await refresh({});
+    assert.equal(resets.length, 1, `A stuck ${stage} does not block every later batch`);
+}
 console.log('Passed: profile refresh keeps identical inputs and rejects stale generation/engine races');
 
 const cacheSource = read('src/js/cachestorage.js');

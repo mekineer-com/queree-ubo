@@ -1724,8 +1724,12 @@ console.log('Passed: HTTP and navigation failures wait thirty seconds without pa
     hooks.filterInspectionRequest(resource, headerAd);
     state.advertising = true;
     assert.equal(hooks.filterInspectionHeaders(resource, [], [], 200, undefined, headerAd).cancel, true);
+    assert.equal(hooks.filterInspectionRequest(resource, { requestId: 'request-ad' }).cancel, true);
+    assert.equal(await hooks.filterInspectionPopup(1, 10, 'https://resource.example/popup'), true);
+    assert.equal(hooks.filterInspectionRequest({ tabId: 10 }, {}).cancel, true);
+    state.advertising = false;
     hooks.inspectionRequestFinished({ tabId: 1, type: 'main_frame', statusCode: 404, ...details });
-    assert.equal(job.exclusionReasons?.length ?? 0, 0, 'Error-page header ads do not label the article');
+    assert.equal(job.exclusionReasons?.length ?? 0, 0, 'Error-page advertising must not label the article');
     await clock.advance(29999);
     assert.equal(results.length, 0);
     await clock.advance(1);
