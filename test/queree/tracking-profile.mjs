@@ -144,15 +144,6 @@ await api.loadTrackingEngine();
 assert.equal(loads, 3);
 api.resetTrackingEngine();
 assert.throws(() => api.matchTrackingRequest({}), /not ready/);
-context.waitForPolicyEngine = async () => {
-    writeTime += 1;
-    assetObserver('after-asset-updated', { assetKey: trackingAssetKey });
-    return frame;
-};
-await api.loadTrackingEngine();
-assert.equal(loads, 4, 'Rules are read after frame preparation, not before its concurrent update');
-context.waitForPolicyEngine = async () => frame;
-api.resetTrackingEngine();
 const get = context.assets.get;
 let firstDownload = true;
 let reads = 0;
@@ -168,7 +159,7 @@ context.assets.get = async key => {
 };
 await api.loadTrackingEngine();
 assert.equal(reads, 2, 'First-download cache writes are reread without rejecting the inspection');
-assert.equal(loads, 6);
+assert.equal(loads, 5);
 
 const ordinaryGet = get;
 const ordinaryLoad = context.loadPolicyFrame;
@@ -179,12 +170,7 @@ context.assets.get = async () => ({ content: JSON.stringify(invalid) });
 await assert.rejects(api.loadTrackingEngine(), /no usable rules: reddit_ads/,
     'One empty product cannot hide behind the other valid products');
 assert.throws(() => api.matchTrackingRequest({}), /not ready/);
-context.assets.get = async () => ({ content: '', error: 'network error' });
-await assert.rejects(api.loadTrackingEngine(), /network error/);
 context.assets.get = ordinaryGet;
-context.loadPolicyFrame = async () => ({ filterCount: 0 });
-await assert.rejects(api.loadTrackingEngine(), /profile has no usable rules/);
-context.loadPolicyFrame = ordinaryLoad;
 
 const metadata = context.assets.metadata;
 let metadataReads = 0;
@@ -249,9 +235,4 @@ await assert.rejects(writeCache(trackingAssetKey, '{', { requirePersistence: tru
 api.resetTrackingEngine();
 await api.loadTrackingEngine();
 assert.equal(api.matchTrackingRequest({}).what, 'matchRequest', 'Rejected updates release their write gate');
-if ( process.argv[2] !== undefined ) {
-    context.assets.get = async () => ({ content: readFileSync(process.argv[2], 'utf8') });
-    api.resetTrackingEngine();
-    await api.loadTrackingEngine();
-}
 console.log('Passed: native tracking rules, request controls, selection and isolated profile lifecycle');

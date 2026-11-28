@@ -13,6 +13,19 @@ import process from 'node:process';
 import { tmpdir } from 'node:os';
 import { withStagedOutputs } from '../../tools/queree-generated-files.mjs';
 
+async function rejectPublication(target, publish) {
+    const rename = fs.renameSync;
+    mock.method(fs, 'renameSync', (from, to) => {
+        if ( to === target ) { throw new Error('publication failed'); }
+        return rename(from, to);
+    });
+    try {
+        await assert.rejects(publish, /publication failed/);
+    } finally {
+        mock.restoreAll();
+    }
+}
+
 const work = mkdtempSync(join(tmpdir(), 'queree-generated-files-'));
 try {
     const outputs = [ join(work, 'data'), join(work, 'manifest') ];
@@ -25,19 +38,10 @@ try {
         assert.deepEqual(outputs.map(path => readFileSync(path, 'utf8')), [ 'previous', 'previous' ]);
         assert.deepEqual(readdirSync(work).sort(), [ 'data', 'manifest' ]);
     }
-    const rename = fs.renameSync;
     for ( const existing of [ true, false ] ) {
         if ( existing === false ) { rmSync(outputs[0]); }
-        mock.method(fs, 'renameSync', (from, to) => {
-            if ( to === outputs[1] ) { throw new Error('second rename failed'); }
-            return rename(from, to);
-        });
-        try {
-            await assert.rejects(withStagedOutputs(outputs, paths =>
-                paths.forEach(path => writeFileSync(path, 'new'))), /second rename failed/);
-        } finally {
-            mock.restoreAll();
-        }
+        await rejectPublication(outputs[1], () => withStagedOutputs(outputs, paths =>
+            paths.forEach(path => writeFileSync(path, 'new'))));
         assert.equal(fs.existsSync(outputs[0]), existing);
         if ( existing ) { assert.equal(readFileSync(outputs[0], 'utf8'), 'previous'); }
         assert.equal(readFileSync(outputs[1], 'utf8'), 'previous');
@@ -64,11 +68,10 @@ try {
     // Recover the original domain lists offline, without touching runtime data.
     const domainManifestURL = new URL('../../tools/vendor/website-domains/provenance.json', import.meta.url);
     const domainOutput = join(work, 'domain-output');
-    const runDomainImport = manifest => execFileSync(process.execPath, [
-        'tools/make-queree-website-domains.mjs', manifest, domainOutput,
-    ], { stdio: 'pipe' });
     execFileSync(process.execPath, [ 'tools/make-queree-website-domains.mjs' ]);
-    runDomainImport(fileURLToPath(domainManifestURL));
+    execFileSync(process.execPath, [
+        'tools/make-queree-website-domains.mjs', fileURLToPath(domainManifestURL), domainOutput,
+    ]);
     for ( const name of [ 'commercial-domains.js', 'institutional-domains.js' ] ) {
         assert.equal(readFileSync(join(domainOutput, name), 'utf8'),
             readFileSync(new URL('../../src/js/queree/vendor/' + name, import.meta.url), 'utf8'),
@@ -88,15 +91,7 @@ try {
     const taxonomy = buildTaxonomy(groups, options);
     writeFileSync(output, 'previous database');
     writeFileSync(manifestPath, 'previous manifest');
-    mock.method(fs, 'renameSync', (from, to) => {
-        if ( to === manifestPath ) { throw new Error('manifest publication failed'); }
-        return rename(from, to);
-    });
-    try {
-        await assert.rejects(writeTaxonomy(output, taxonomy, 'test-commit'), /manifest publication failed/);
-    } finally {
-        mock.restoreAll();
-    }
+    await rejectPublication(manifestPath, () => writeTaxonomy(output, taxonomy, 'test-commit'));
     assert.equal(readFileSync(output, 'utf8'), 'previous database');
     assert.equal(readFileSync(manifestPath, 'utf8'), 'previous manifest');
     await writeTaxonomy(output, taxonomy, 'test-commit');

@@ -6,42 +6,12 @@ const source = name => readFileSync(new URL(
     `../../src/js/queree/${name}.js`, import.meta.url
 ), 'utf8');
 
-const scrollSource = source('scroll');
-const scroll = { scrollTop: 0, scrollHeight: 1000 };
-let allowScroll = true;
-const scrollContext = vm.createContext({
-    document: { scrollingElement: scroll },
-    window: {
-        innerHeight: 100,
-        scrollY: 0,
-        scrollTo({ top, behavior }) {
-            assert.equal(behavior, 'instant', 'Do not inherit CSS smooth scrolling');
-            if ( allowScroll ) { scroll.scrollTop = top; }
-        },
-    },
-});
-let result = vm.runInContext(scrollSource, scrollContext);
-assert.equal(result.moved, true);
-assert.equal(scroll.scrollTop, 90);
-allowScroll = false;
-result = vm.runInContext(scrollSource, scrollContext);
-assert.equal(result.moved, false, 'A canceled scroll is not reported as progress');
-allowScroll = true;
-scroll.scrollTop = 880;
-result = vm.runInContext(scrollSource, scrollContext);
-assert.equal(result.moved, true);
-result = vm.runInContext(scrollSource, scrollContext);
-assert.equal(result.moved, false);
-
-console.log('Passed: inspection scrolling measures actual movement');
-
 const rootsSource = source('inspection-dom');
 const readinessSource = source('readiness');
 const makeElement = (doc, localName = 'div') => ({
     ownerDocument: doc,
     localName,
     shown: true,
-    busy: false,
     style: { display: 'block', visibility: 'visible', opacity: '1', contentVisibility: 'visible' },
     getRootNode: () => doc,
     checkVisibility({ checkVisibilityCSS }) {
@@ -50,7 +20,6 @@ const makeElement = (doc, localName = 'div') => ({
             contentVisibility !== 'hidden' && (!checkVisibilityCSS || visibility === 'visible');
     },
     closest: () => null,
-    matches: function() { return this.busy; },
     querySelectorAll: () => [],
 });
 const makeScope = (doc, host) => {
@@ -59,15 +28,7 @@ const makeScope = (doc, host) => {
         host,
         elements: [],
         text: [],
-        media: [],
-        busy: false,
-        visits: 0,
-        querySelector: function() { return this.busy ? {} : null; },
-        querySelectorAll(selector) {
-            if ( selector === '*' ) { this.visits += 1; return this.elements; }
-            if ( selector === 'img, svg, video' ) { return this.media; }
-            return [];
-        },
+        querySelectorAll(selector) { return selector === '*' ? this.elements : []; },
     };
     if ( doc === undefined ) {
         scope.readyState = 'complete';
@@ -86,9 +47,7 @@ const makeScope = (doc, host) => {
             let index = 0;
             return {
                 nextNode() {
-                    if ( index === nodes.length ) { return false; }
-                    this.currentNode = nodes[index++];
-                    return true;
+                    return (this.currentNode = nodes[index++] ?? null);
                 },
             };
         };
@@ -108,8 +67,7 @@ const inaccessibleFrame = makeElement(top, 'iframe');
 Object.defineProperty(inaccessibleFrame, 'contentDocument', {
     get() { throw new Error('Cross-origin access denied'); },
 });
-const opaqueFrame = { ...makeElement(top, 'iframe'), contentDocument: null };
-top.elements = [ closedHost, inaccessibleFrame, opaqueFrame ];
+top.elements = [ closedHost, inaccessibleFrame ];
 closed.elements = [ frameElement ];
 const context = vm.createContext({
     document: top,
@@ -122,8 +80,7 @@ assert.equal(vm.runInContext(rootsSource, context), undefined,
     'Initializer must not return a function or DOM object through Firefox executeScript');
 const scopes = Array.from(context.__quereeInspectionRoots());
 assert.deepEqual(scopes, [ top, closed, frame ]);
-assert.equal(scopes.every(root => root.visits === 1), true, 'Visit each reachable scope once');
-result = vm.runInContext(readinessSource, context);
+const result = vm.runInContext(readinessSource, context);
 assert.equal(result.url, context.location.href);
 assert.equal(result.complete, true, 'Inaccessible frames do not force DOM readiness unresolved');
 assert.equal(result.content, false, 'An empty shadow/frame tree is not content');

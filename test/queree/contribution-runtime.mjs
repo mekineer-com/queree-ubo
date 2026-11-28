@@ -40,7 +40,7 @@ function createRuntime(initialState = {}) {
         requests: [], cleared: [], removed: [], pending: [], pendingErrors: [],
         status: 202, body: undefined,
         lookupStatus: 200, holdLookups: false, holdUploads: false,
-        lookupReply: undefined,
+        lookupReply: undefined, replies: [],
         getPermissions: async () => ({ data_collection: permissions }),
         get state() { return JSON.parse(saved); },
     };
@@ -98,14 +98,16 @@ function createRuntime(initialState = {}) {
                 return response;
             }
             assert.equal(payload.schema, 2);
-            const status = fixture.status;
-            const body = fixture.body ?? (payload.exclusions
+            const { status, body = (payload.exclusions
                 ? { schema: 2, results: payload.exclusions.map((_, index) => ({ index, status: 'acknowledged' })) }
-                : { schema: 2, status: 'acknowledged' });
+                : { schema: 2, status: 'acknowledged' }) } = fixture.replies.shift() ?? fixture;
             const response = {
                 ok: status >= 200 && status < 300, status,
                 headers: { get: () => null },
-                json: async () => body,
+                json: async () => {
+                    if ( status === 413 || status === 415 ) { throw new SyntaxError('Non-JSON rejection'); }
+                    return body;
+                },
             };
             // A response can already be in flight when abort/key replacement happens.
             if ( fixture.holdUploads ) {
@@ -168,7 +170,6 @@ await initial.enqueue(freshDecision);
 assert.equal(initial.requests.length, 1);
 const pageUpload = initial.requests[0].payload;
 assert.equal(pageUpload.document.body, 'Private test text');
-console.log('Passed: consent generation: old consent-epoch data is not sent; fresh consent works.');
 
 const unshareable = [
     'https://search.brave.com/go/v1/example',
@@ -219,12 +220,10 @@ for ( const reused of [ { cached: true }, { server_sourced: true } ] ) {
     await initial.enqueue({ ...adultDecision, ...reused, observed_at: sharedStamp });
 }
 assert.equal(initial.requests.length, 4, 'Reused adult evidence must not be uploaded as a new observation');
-console.log('Passed: adult URL-only upload, compatibility, shared lookup and no re-upload.');
 
 await initial.api.setContributionConsent(false);
 assert.equal((await initial.api.lookupSharedObservations(['https://example.net/other'], {})).length, 0);
 assert.equal(initial.requests.length, 4);
-console.log('Passed: shared lookup preserves observation time and requires opt-in.');
 
 const restartState = {
     consent: true, key: invitationKey,
@@ -264,7 +263,6 @@ const firstExclusion = restartState.outbox[1];
     assert.equal(fixture.state.consent, true);
     assert.equal(fixture.state.key, invitationKey);
 }
-console.log('Passed: an inspection policy change discards queued captures but preserves old exclusions.');
 
 for ( const interruption of [ 'missing', 'consent', 'permission', 'ready' ] ) {
     const restarted = createRuntime({ ...restartState, outbox: interruption === 'ready' ? [] : restartState.outbox });
@@ -293,13 +291,34 @@ for ( const interruption of [ 'missing', 'consent', 'permission', 'ready' ] ) {
     assert.equal(restarted.state.key, invitationKey);
     assert.equal(restarted.requests.length, 0);
 }
-console.log('Passed: startup permissions cannot revive revoked consent; a permitted restart still enables contribution.');
 
 const secondExclusion = {
     ...firstExclusion, id: 'second-exclusion', url: 'https://listed.example/second',
     result: { url: 'https://listed.example/second' },
     decision: { ...firstExclusion.decision, final_url: 'https://listed.example/second' },
 };
+
+// Replay the permanent-rejection cases without enumerating every server code.
+for ( const status of [ 400, 413, 415 ] ) {
+    const document = restartState.outbox[0];
+    const withdrawal = { ...secondExclusion,
+        decision: { ...secondExclusion.decision, reasons: [ { kind: 'malware' } ] } };
+    const batch = status !== 400;
+    const fixture = createRuntime({ outbox: batch
+        ? [ firstExclusion, withdrawal, document ] : [ document, withdrawal ] });
+    const rejection = { status, body: { schema: 1, error: 'document' } };
+    fixture.replies.push(rejection);
+    if ( batch ) { fixture.replies.push(rejection); }
+    await fixture.start();
+    const submissions = fixture.requests.map(({ payload }) =>
+        payload.exclusions?.map(entry => entry.submission_id) ?? [ payload.submission_id ]);
+    assert.deepEqual(submissions, batch
+        ? [[ firstExclusion.id, withdrawal.id ], [ firstExclusion.id ], [ withdrawal.id ], [ document.id ]]
+        : [[ document.id ], [ withdrawal.id ]], `HTTP ${status}: isolate siblings and send later uploads`);
+    assert.deepEqual(fixture.state.outbox, []);
+    assert.equal(fixture.state.discarded, 1, 'Only the rejected entry is lost');
+    assert.equal(fixture.state.retryAt, 0);
+}
 
 {
     const entries = [ firstExclusion, secondExclusion ];
@@ -331,7 +350,6 @@ const secondExclusion = {
     assert.equal(fixture.state.lastError, '');
     assert.equal(fixture.requests.length, 1);
 }
-console.log('Passed: permission removal aborts an active upload without retrying revoked data.');
 
 {
     const fixture = createRuntime();
@@ -364,7 +382,6 @@ console.log('Passed: permission removal aborts an active upload without retrying
     await fixture.enqueue({ ...decision, contribution_epoch: fixture.api.getContributionEpoch(), document: plaintext });
     assert.equal(fixture.requests.length, 2, 'A non-HTML document cannot reach the upload pump');
 }
-console.log('Passed: full-size Unicode captures survive serialization and the actual upload pump.');
 
 for ( const key of [ '', 'invalid-key' ] ) {
     const fixture = createRuntime({ key, consent: false });
@@ -378,7 +395,6 @@ for ( const key of [ '', 'invalid-key' ] ) {
     assert.equal(fixture.digests, 0, 'No key means no document preparation');
     assert.equal(fixture.requests.length, 0);
 }
-console.log('Passed: stale-pane consent cannot enable collection or lookup without a valid key.');
 
 const replacementKey = 'qk_' + 'b'.repeat(43);
 for ( const error of [ 'authentication', 'quota_exhausted' ] ) {
@@ -395,7 +411,6 @@ for ( const error of [ 'authentication', 'quota_exhausted' ] ) {
     await restarted.api.lookupSharedObservations([decision.original_url], {});
     assert.equal(restarted.requests.length, 0, 'Opting out must not resume paused contribution work');
 }
-console.log('Passed: saved key failures stay paused across restart; opt-out clears waiting text.');
 
 const lookupURLs = Array.from({ length: 21 }, (_, index) => `https://example.net/lookup-${index}`);
 {
@@ -411,7 +426,6 @@ const lookupURLs = Array.from({ length: 21 }, (_, index) => `https://example.net
         assert(new TextEncoder().encode(request.options.body).length <= 32 * 1024);
     }
 }
-console.log('Passed: long lookup addresses are split into requests within the body limit.');
 
 for ( const exclusions of [ [], [ { url: 'https://unrequested.example/' } ] ] ) {
     const fixture = createRuntime();
@@ -420,7 +434,6 @@ for ( const exclusions of [ [], [ { url: 'https://unrequested.example/' } ] ] ) 
     assert.equal((await fixture.api.lookupSharedObservations([lookupURLs[0]], {})).length, 0);
     assert.equal(fixture.requests.length, 1, 'A no-progress truncated reply must not loop');
 }
-console.log('Passed: truncated lookup replies without usable hits do not loop.');
 
 for ( const status of [ 401, 403 ] ) {
     const fixture = createRuntime({ outbox: restartState.outbox, retryAt: Date.now() + 60e3 });
@@ -448,7 +461,6 @@ for ( const status of [ 401, 403 ] ) {
     assert.equal(stale.state.lastError, '', 'An old-key rejection cannot pause the replacement key');
     assert.notEqual(stale.api.getContributionEpoch(), undefined);
 }
-console.log('Passed: lookup-only 401/403 pauses all contribution work, stops later groups and ignores stale-key rejections.');
 
 {
     const page = restartState.outbox[0];
@@ -477,7 +489,6 @@ console.log('Passed: lookup-only 401/403 pauses all contribution work, stops lat
     assert.deepEqual(restarted.requests[0].payload.exclusions.map(entry => entry.result), [ firstExclusion.result ]);
     assert.equal(restarted.state.outbox.length, 0);
 }
-console.log('Passed: queued noindex withdrawals are discarded without suppressing URL exclusions.');
 
 {
     const expired = { ...restartState.outbox[0], addedAt: Date.now() - 24 * 60 * 60e3 };
@@ -495,7 +506,6 @@ console.log('Passed: queued noindex withdrawals are discarded without suppressin
     assert.deepEqual(fixture.state, cleaned, 'A read persists expired-text removal without changing key, consent or retry state');
     assert.equal(fixture.writes, 1, 'Expired cleanup is persisted even through read-only access');
 }
-console.log('Passed: reading contribution state persists expired-text removal.');
 
 for ( const [ status, error ] of [ [ 401, 'authentication' ], [ 429, 'quota_exhausted' ] ] ) {
     const fixture = createRuntime({ outbox: [ firstExclusion, secondExclusion ] });
@@ -525,7 +535,6 @@ for ( const [ status, error ] of [ [ 401, 'authentication' ], [ 429, 'quota_exha
         [ secondExclusion.result.url ], 'Persisted acknowledgments stay removed across key replacement');
     assert.equal(fixture.state.outbox.length, 0);
 }
-console.log('Passed: key replacement during partial acknowledgment persistence ignores old authentication/quota failures.');
 
 {
     const fixture = createRuntime({ outbox: [ firstExclusion ], retryAt: Date.now() + 60_000 });
@@ -549,9 +558,7 @@ console.log('Passed: key replacement during partial acknowledgment persistence i
     assert.equal(fixture.api.getContributionEpoch(), undefined);
     assert.equal(fixture.state.outbox.length, 0);
     assert.equal(fixture.requests.length, 0);
-    assert.deepEqual(fixture.removed, [ { data_collection: [
-        'browsingActivity', 'authenticationInfo', 'technicalAndInteraction', 'websiteContent',
-    ] } ]);
+    assert.deepEqual(fixture.removed, [ { data_collection: permissions } ]);
 }
 
 {
@@ -589,7 +596,6 @@ console.log('Passed: key replacement during partial acknowledgment persistence i
         'A lost response must retain receipt identities across restart');
     assert.equal(restarted.state.outbox.length, 0);
 }
-console.log('Passed: lost upload responses retain stable submission IDs across restart.');
 
 for ( const [ status, body ] of [
     [ 202, undefined ], [ 401, undefined ],
@@ -617,7 +623,6 @@ for ( const [ status, body ] of [
     await fixture.enqueue({ ...decision, contribution_epoch: oldEpoch });
     assert.equal(fixture.digests, digests, 'Captures from the old key epoch cannot enter the new queue');
 }
-console.log('Passed: key replacement aborts uploads and ignores stale acknowledgments/auth/quota/rejection responses.');
 
 {
     const fixture = createRuntime({ outbox: restartState.outbox, attempts: 3, retryAt: Date.now() + 60e3, lastError: 'temporary' });
@@ -632,9 +637,7 @@ console.log('Passed: key replacement aborts uploads and ignores stale acknowledg
     assert.equal(fixture.state.key, '');
     assert.equal(fixture.state.consent, false);
     assert.deepEqual(fixture.state.outbox, []);
-    assert.deepEqual(fixture.removed, [ { data_collection: [
-        'browsingActivity', 'authenticationInfo', 'technicalAndInteraction', 'websiteContent',
-    ] } ]);
+    assert.deepEqual(fixture.removed, [ { data_collection: permissions } ]);
     await fixture.enqueue({ ...decision, contribution_epoch: epoch });
     await fixture.api.lookupSharedObservations([decision.original_url], {});
     await fixture.fireAlarm();
@@ -648,7 +651,6 @@ console.log('Passed: key replacement aborts uploads and ignores stale acknowledg
     assert.equal(fixture.requests.length, 1);
     assert.equal(fixture.requests[0].options.headers.Authorization, `Bearer ${replacementKey}`);
 }
-console.log('Passed: invalid keys preserve state; clearing a key clears queued text, retries and permissions and requires fresh consent.');
 
 for ( const clearKey of [ false, true ] ) {
     const fixture = createRuntime({ outbox: restartState.outbox });
@@ -672,7 +674,6 @@ for ( const clearKey of [ false, true ] ) {
     await fixture.fireAlarm();
     assert.equal(fixture.requests.length, 1);
 }
-console.log('Passed: key clear and consent off abort active uploads and ignore their late responses.');
 
 {
     const fixture = createRuntime({ outbox: [ restartState.outbox[0] ] });
@@ -689,4 +690,4 @@ console.log('Passed: key clear and consent off abort active uploads and ignore t
     assert.equal(fixture.state.retryAt, 0);
     assert.equal(fixture.state.lastError, '');
 }
-console.log('Passed: stale transport failures cannot impose backoff on a replacement key.');
+console.log('Passed: contribution runtime, including permanent upload rejection and queue isolation.');

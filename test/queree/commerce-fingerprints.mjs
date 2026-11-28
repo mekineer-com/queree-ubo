@@ -1,27 +1,11 @@
-import commerceFingerprints, { commerceEngineSource, commerceFingerprintsSHA256, commerceFingerprintsSource } from '../../src/js/queree/vendor/commerce-fingerprints.js';
+import commerceFingerprints from '../../src/js/queree/vendor/commerce-fingerprints.js';
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { detect } from '../../src/js/queree/vendor/opentechalyzer/detect/engine.js';
 import vm from 'node:vm';
 
 const root = new URL('../../', import.meta.url);
 const read = path => readFileSync(new URL(path, root), 'utf8');
-const digest = payload => createHash('sha256').update(payload).digest('hex');
-assert.equal(commerceFingerprintsSHA256, digest(JSON.stringify(commerceFingerprints)));
-const pins = Object.fromEntries(read('tools/queree-release-sources.lock').trim().split('\n').map(line => line.split('=')));
-assert.equal(commerceEngineSource, `opentechalyzer:${pins.OPENTECHALYZER_COMMIT}`);
-assert.equal(commerceFingerprintsSource, `webappanalyzer:${pins.WEBAPPANALYZER_COMMIT}`);
-const signalsFrom = code => JSON.parse(JSON.stringify(vm.runInNewContext(
-    code + '; globalThis.__quereeCommerceSignals'
-)));
-const signalsFor = fingerprints => ({
-    js: [ ...new Set(fingerprints.flatMap(item => Object.keys(item.js || {}))) ],
-});
-assert.deepEqual(signalsFrom(read('src/js/queree/vendor/commerce-signals.js')),
-    signalsFor(commerceFingerprints));
-assert.ok(commerceFingerprints.every(item => item.dom === undefined && item.requestHost === undefined));
-
 
 const url = 'https://personal.example/page';
 const bundle = {

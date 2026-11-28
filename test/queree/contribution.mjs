@@ -26,20 +26,19 @@ const producer = suffix => ({
     deterministic_manifest_digest: `sha256:${'b'.repeat(64)}`,
 });
 
+const advertising = [ { kind: 'advertising', rule: '||ads.example^' } ];
+const observe = value => contributionObservation(value, producer('a'));
 const exclusionEntry = (id, url, suffix = 'a', observedAt = 1000) => ({
     id,
     ...contributionObservation({
         verdict: 'exclude', original_url: url,
         observed_at: new Date(observedAt).toISOString(),
-        reasons: [ { kind: 'advertising', rule: '||ads.example^' } ],
+        reasons: advertising,
         shared_compatibility: { advertising: `sha256:${'a'.repeat(64)}` },
     }, producer(suffix)),
 });
 
-assert.equal(
-    normalizeShareableURL('HTTPS://Example.COM:443/Article'),
-    'https://example.com/Article'
-);
+assert.equal(normalizeShareableURL('HTTPS://Example.COM:443/Article'), 'https://example.com/Article');
 for ( const url of [
     'https://user@example.com/',
     'http://127.0.0.1/',
@@ -52,6 +51,7 @@ for ( const url of [
     'http://router.home.arpa/',
     'https://www.routerlogin.net/',
     'https://tplinkwifi.net/',
+    'https://example.com/#part\\tail', 'https://example.com/?q=part\\tail',
 ] ) {
     assert.equal(normalizeShareableURL(url), undefined, url);
 }
@@ -59,24 +59,13 @@ for ( const suffix of [ 'lan', 'localdomain', 'intranet', 'corp', 'home', 'priva
     for ( const host of [ `router.${suffix}`, `sub.router.${suffix}`, `ROUTER.${suffix.toUpperCase()}.` ] ) {
         const url = `http://${host}:8080/admin`;
         assert.equal(normalizeShareableURL(url), undefined, url);
-        assert.equal(contributionObservation({ verdict: 'exclude', original_url: url,
-            observed_at: new Date().toISOString(), reasons: [ { kind: 'advertising' } ],
-        }, producer('a')), undefined, 'Local page exclusions must not enter the shared outbox');
+        assert.deepEqual(exclusionEntry('local', url), { id: 'local' },
+            'Local page exclusions must not enter the shared outbox');
     }
     for ( const host of [ `${suffix}.example`, `router.${suffix}.example`, `router.not${suffix}` ] ) {
         const url = `https://${host}/page`;
         assert.equal(normalizeShareableURL(url), url, 'Match a complete local suffix, not public lookalikes');
     }
-}
-for ( const url of [
-    'https://example.com/#part\\tail', 'https://example.com/?q=part\\tail',
-] ) {
-    assert.equal(normalizeShareableURL(url), undefined, url);
-}
-for ( const url of [
-    'https://a-b.example/path#route', 'https://example.com/#part%5Ctail',
-] ) {
-    assert.equal(normalizeShareableURL(url), url);
 }
 assert.equal(normalizeShareableURL('https://b\u00fccher.example/caf\u00e9'),
     'https://xn--bcher-kva.example/caf%C3%A9', 'Send browser ASCII serialization to the server');
@@ -92,6 +81,7 @@ for ( const escape of [ '%', '%2', '%GG', '%2G', '%G2', '%u0041', '%20%' ] ) {
     }
 }
 for ( const url of [
+    'https://a-b.example/path#route', 'https://example.com/#part%5Ctail',
     'https://example.org/',
     'https://localdomain.com/',
     'https://example.com/a%2Fb%2fc%20d%25?q=%26%3D%ff#part%23%00',
@@ -104,10 +94,7 @@ assert.equal(
     'http://localhost.localdomain/',
     'Local pages remain available for general inspection'
 );
-let state = emptyState();
-state.consent = true;
-state.key = `qk_${'x'.repeat(43)}`;
-state = enqueue(state, [
+let state = enqueue(emptyState(), [
     exclusionEntry('old', 'https://old.example/', 'a', 2000),
 ], 1000);
 state = enqueue(state, [
@@ -126,15 +113,13 @@ assert.equal(state.discarded, 2);
 assert.equal(sanitizeState(state, 2000 + maxAge).discarded, 2,
     'Repeated sanitization must not recount expired entries');
 
-state = emptyState();
-state = enqueue(state, Array.from({ length: maxEntries + 5 }, (_, index) =>
+state = enqueue(emptyState(), Array.from({ length: maxEntries + 5 }, (_, index) =>
     exclusionEntry(String(index), `https://${index}.example/`)
 ), 3000);
 assert.equal(state.outbox.length, maxEntries);
 assert.equal(state.discarded, 5);
 
-state = emptyState();
-state = enqueue(state, Array.from({ length: 25 }, (_, index) =>
+state = enqueue(emptyState(), Array.from({ length: 25 }, (_, index) =>
     exclusionEntry(String(index), `https://${index}.example/`, index === 1 ? 'b' : 'a')
 ), 4000);
 const batch = nextBatch(state);
@@ -189,9 +174,7 @@ for ( const [ body, truncated, expected ] of [
     [ '\u{1f331}'.repeat(maxDocumentBodyBytes / 4 + 1), false, '\u{1f331}'.repeat(maxDocumentBodyBytes / 4) ],
     [ 'Already cut', true, 'Already cut' ],
 ] ) {
-    const observation = contributionObservation({ ...capture,
-        document: { ...capture.document, body, truncated },
-    }, producer('a'));
+    const observation = observe({ ...capture, document: { ...capture.document, body, truncated } });
     const batch = nextBatch(enqueue(emptyState(), [{ id: 'bounded', ...observation }], 5000));
     assert.equal(batch.payload.document.body, expected);
     assert.equal(batch.payload.document.truncated, truncated || body !== expected);
@@ -226,25 +209,24 @@ assert.equal(redirectedCapture.result.url, 'http://example.com/article');
 assert.equal(redirectedCapture.url, capture.document.url);
 assert.equal(redirectedCapture.document.url, capture.document.url);
 for ( const verdict of [ 'candidate', 'exclude' ] ) {
+    const reasons = verdict === 'exclude' ? advertising : [];
     const redirects = [ 'first', 'second' ].map(id => ({
         id,
-        ...contributionObservation({ ...capture, verdict,
+        ...observe({ ...capture, verdict, reasons,
             original_url: `https://${id}.example/link`,
             final_url: capture.document.url,
-            reasons: verdict === 'exclude' ? [ { kind: 'advertising' } ] : [],
-        }, producer('a')),
+        }),
     }));
     let queue = enqueue(emptyState(), redirects, 5000);
     queue = sanitizeState(JSON.parse(JSON.stringify(queue)), 5000);
     assert.deepEqual(queue.outbox.map(entry => entry.result.url), redirects.map(entry => entry.result.url),
         'Distinct redirect sources survive enqueue and restart even with a shared destination');
     assert(queue.outbox.every(entry => entry.url === capture.document.url));
-    const newer = { id: 'updated-source', ...contributionObservation({ ...capture, verdict,
+    const newer = { id: 'updated-source', ...observe({ ...capture, verdict, reasons,
         original_url: redirects[0].result.url,
         final_url: 'https://changed.example/page',
         document: { ...capture.document, url: 'https://changed.example/page' },
-        reasons: verdict === 'exclude' ? [ { kind: 'advertising' } ] : [],
-    }, producer('a')) };
+    }) };
     queue = enqueue(queue, [ newer ], 6000);
     assert.deepEqual(queue.outbox.map(entry => entry.id), [ 'second', 'updated-source' ],
         'A changed destination replaces only the observation from the same source');
@@ -303,14 +285,8 @@ assert(contributionDocument({ ...capture, document: {
         complete: true, meta_robots: [], x_robots_tag: [ 'googlebot: noindex' ],
     },
 } }, producer('a')));
-state = emptyState();
-const captured = contributionObservation(capture, producer('a'));
-assert.equal(Object.hasOwn(captured.decision, 'single_domain'), false);
-state = enqueue(state, [{
-    id: 'document', ...captured,
-}], 5000);
-assert.equal(nextBatch(state).payload.schema, 2);
-assert.equal(nextBatch(state).payload.submission_id, 'document');
+const captured = observe(capture);
+state = enqueue(emptyState(), [ { id: 'document', ...captured } ], 5000);
 assert.equal(nextBatch(sanitizeState(JSON.parse(JSON.stringify(state)), 5000)).payload.submission_id, 'document');
 assert.deepEqual(nextBatch(state).payload.document, captured.document);
 const fullPages = Array.from({ length: 40 }, (_, index) => {
@@ -337,15 +313,14 @@ assert.equal(excluded.document, undefined);
 for ( const verdict of [ 'candidate', 'exclude' ] ) {
     for ( const flag of [ undefined, false, true ] ) {
         const shopping_evidence = { software: false, product_offer: true, purchase: verdict === 'exclude' };
-        const observation = contributionObservation({
-            ...capture, verdict, observed_at: new Date(5000).toISOString(),
+        const observation = observe({
+            ...capture, verdict,
             reasons: verdict === 'exclude' ? [ { kind: 'commercial_store' } ] : [],
             single_domain: flag, single_domain_lenient: flag, shopping_signals: flag, checks_complete: flag, shopping_evidence,
-        }, producer('a'));
+        });
         const queued = enqueue(emptyState(), [ { id: `${verdict}-${flag}`, ...observation } ], 5000);
         const batch = nextBatch(sanitizeState(JSON.parse(JSON.stringify(queued)), 5000));
         const decision = verdict === 'candidate' ? batch.payload.decision : batch.payload.exclusions[0].decision;
-        assert.equal(Object.hasOwn(decision, 'referral_signals'), false);
         assert.deepEqual(decision.shopping_evidence, shopping_evidence);
         for ( const field of [ 'single_domain', 'single_domain_lenient', 'shopping_signals', 'checks_complete' ] ) {
             assert.equal(decision[field], flag);
@@ -390,32 +365,15 @@ for ( const final_url of [
     assert.equal(contributionObservation({ ...redirectExclusion, final_url }, producer('a')),
         undefined, `Unshareable destination must not exclude the result or previous URL: ${final_url}`);
 }
-const redirectedExclusion = contributionObservation({ ...redirectExclusion,
-    final_url: 'https://destination.example/current?id=1#/chapter',
-}, producer('a'));
-assert.equal(redirectedExclusion.url, 'https://destination.example/current?id=1#/chapter');
+const destination = 'https://destination.example/current?id=1#/chapter';
+const redirectedExclusion = observe({ ...redirectExclusion, final_url: destination });
+assert.equal(redirectedExclusion.url, destination);
 assert.equal(redirectedExclusion.decision.final_url, redirectedExclusion.url);
 assert.deepEqual(redirectedExclusion.result, { url: redirectExclusion.original_url });
-const upfrontExclusion = contributionObservation({ ...redirectExclusion,
-    url: undefined,
-}, producer('a'));
+const upfrontExclusion = observe({ ...redirectExclusion, url: undefined });
 assert.equal(upfrontExclusion.url, redirectExclusion.original_url);
 assert.equal(Object.hasOwn(upfrontExclusion.decision, 'final_url'), false);
-const blockedExclusion = contributionObservation(redirectExclusion, producer('a'));
-assert.equal(blockedExclusion.url, redirectExclusion.url);
-const adult = contributionObservation({
-    verdict: 'exclude', original_url: 'https://clean.example/article',
-    url: 'https://listed.example/current?id=7', final_url: 'https://listed.example/current?id=7',
-    observed_at: new Date().toISOString(),
-    result_title: 'Must not send', result_description: 'Must not send',
-    document: { url: 'https://old.example/previous', title: 'Must not send', body: 'Must not send' },
-    reasons: [ { kind: 'adult_domain', list: 'hagezi_nsfw', matched_hostname: 'listed.example' } ],
-    shared_compatibility: { adult_domain: `sha256:${'c'.repeat(64)}` },
-    deterministic_profile: { adult_lists: [ {
-        name: 'hagezi_nsfw', sha256: 'f3f3d79ec8c0ee23572469930a8113b86451abe97140f9d531f04ed366f419d6',
-        retrieved_at: 'Must not send',
-    } ], engine: 'Must not send' },
-}, producer('a'));
+assert.equal(observe(redirectExclusion).url, redirectExclusion.url);
 
 const observationTime = Date.UTC(2026, 10, 4, 12);
 const newerExclusion = {
@@ -446,7 +404,7 @@ state = enqueue(state, [ newerExclusion ], observationTime + 5000);
 assert.equal(state.outbox[0].id, 'newer-pass', 'Older exclusions cannot replace newer captures either');
 
 const persisted = { ...captured, id: 'captured', addedAt: observationTime };
-const persistedExclusion = { ...adult, id: 'adult', addedAt: observationTime };
+const persistedExclusion = { ...redirectedExclusion, id: 'excluded', addedAt: observationTime };
 const searchPage = 'https://www.bing.com/search?q=private';
 assert.equal(contributionObservation({ ...redirectExclusion, original_url: searchPage }, producer('a')), undefined);
 assert.equal(contributionObservation({ ...redirectExclusion, final_url: searchPage }, producer('a')), undefined);

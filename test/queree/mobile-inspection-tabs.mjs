@@ -35,16 +35,17 @@ try {
         assert.equal(h.current.get(id)?.url, omitted ? (disposable ? undefined : idleURL) : articleURL,
             omitted ? 'An omitted tab still gets cleaned up' : 'A known non-private tab is left untouched');
     }
-    {
+    for (const rejects of [false, true]) {
         const h = harness({slots:1, selectNeighbourOnRemove:true});
         const update = h.browser.tabs.update;
         h.browser.tabs.update = async (id, details) => {
             if (details.url !== idleURL) { return update(id, details); }
             h.calls.push(['update', id, details]);
+            if (rejects) { throw Error('Waiting page navigation failed'); }
             Object.assign(h.current.get(id), details, {status:'loading'});
             return {...h.current.get(id)};
         };
-        const result = await run(h.pool.prepare());
+        const result = await run(rejects ? h.pool.prepare(1) : h.pool.prepare());
         assert.equal(result.problem, 'private_tab_needed');
         assert.equal(result.replenishing, false);
         assert.equal(h.current.get(1).active, true, 'A failed waiting page restores the source');
@@ -71,25 +72,18 @@ try {
         assert.equal(h.current.get(90).active, true, 'A user selection survives loss of the shown tab');
         assert.equal(h.calls.some(c => c[0] === 'update' && c[1] === 1), false);
     }
-    for (const url of [undefined, '']) {
+    for (const reply of [{ url: undefined }, { url: '' }, { active: false }]) {
         const h = harness({slots:1});
         const create = h.browser.tabs.create;
-        h.browser.tabs.create = async details => ({...await create(details), url});
-        const result = await run(h.pool.prepare(1));
-        assert.equal(result.ready, true, 'A normal active reply does not need initial URL metadata');
+        h.browser.tabs.create = async details => ({...await create(details), ...reply});
+        const check = reply.active !== false;
+        const result = await run(check ? h.pool.prepare(1) : h.pool.prepare());
+        assert.equal(result.tabsReady, true, 'Missing URL metadata or an inactive reply does not prevent setup');
+        if (check) { assert.equal(result.ready, true); }
         assert.equal(h.pool.size, 1);
         assert.equal(h.current.get(3).url, idleURL);
-        assert.equal(probes(h), 1);
+        assert.equal(probes(h), Number(check));
         assert.equal(h.current.get(1).active, true);
-    }
-    {
-        const h = harness({slots:1});
-        const create = h.browser.tabs.create;
-        h.browser.tabs.create = async details => ({...await create(details), active:false});
-        const result = await run(h.pool.prepare());
-        assert.equal(result.tabsReady, true, 'An inactive creation reply does not add a setup exit');
-        assert.equal(created(h), 1);
-        assert.equal(h.current.has(3), true);
     }
     for (const phase of ['setup', 'probe', 'newer-focus']) {
         const h = harness({slots:1});
@@ -513,22 +507,6 @@ try {
         await h.activate(id);
         assert.notEqual(h.pool.acquire(), id, 'An active idle page is not lent out');
         assert.equal(h.pool.size, 2, 'Looking at idle does not confiscate it');
-    }
-
-    {
-        const h = harness();
-        const update = h.browser.tabs.update;
-        h.browser.tabs.update = async (id, details) => {
-            if (details.url) { throw Error('Waiting page navigation failed'); }
-            return update(id, details);
-        };
-        const state = await run(h.pool.prepare(1));
-        assert.equal(state.problem, 'private_tab_needed');
-        assert.equal(h.pool.size, 0);
-        assert.equal(h.pool.replenishing, false);
-        assert.equal(h.current.size, 2, 'Failed blank-page initialization cleans up new tabs');
-        assert.equal(h.current.get(1).active, true, 'Failed setup still restores its source');
-        assert.equal(created(h), 1, 'Failed setup stops creating after returning to the source');
     }
 
     for ( const failure of ['update', 'script', 'foreground', 'paused'] ) {

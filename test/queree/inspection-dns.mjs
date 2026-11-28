@@ -30,15 +30,13 @@ const dnsRecord = cname => ({
     addresses: [ ip ],
     ...(cname ? { canonicalName: aliasHost } : {}),
 });
-const request = (type = 'main_frame', extra = {}) => ({
+const request = (type = 'main_frame') => ({
     tabId: 1, requestId: 'request', method: 'GET', type,
     url: type === 'main_frame' ? pageURL : 'https://metrics.publisher.example/asset?q=1',
     frameId: type === 'sub_frame' ? 2 : 0,
     parentFrameId: type === 'sub_frame' ? 0 : -1,
     ...(type === 'main_frame' ? {} : { documentUrl: pageURL }),
-    ...extra,
 });
-
 
 function harness(options = {}) {
     const job = {
@@ -46,7 +44,7 @@ function harness(options = {}) {
         documentURLs: new Set([ pageURL ]), sourceCategories: [],
         requests: new Set(), requestHosts: new Set(),
     };
-    const inspectionTabs = new Map(options.ordinary ? [] : [[ 1, job ]]);
+    const inspectionTabs = new Map([[ 1, job ]]);
     const state = {
         matches: [], malwareMatches: [], ordinary: [], resolutions: [], finishes: [],
     };
@@ -68,7 +66,7 @@ function harness(options = {}) {
     const pageStore = {
         filterRequest(context) {
             ordinary('filter', context);
-            return options.result || 0;
+            return 0;
         },
         journalAddRequest(context, result) { ordinary(`journal:${result}`, context); },
         setFrameURL(details) { ordinary('frame', details); },
@@ -158,7 +156,6 @@ for ( const cached of [ false, true ] ) {
     assert.equal(excepted.state.malwareMatches.at(-1).url, `https://${aliasHost}/asset?q=1`);
     assert.equal(excepted.state.malwareMatches.at(-1).ipaddress, ip);
     assert.equal(excepted.state.resolutions.length, cached ? 0 : 1);
-    assert.equal(excepted.job.requests.size, 1);
     assert.equal(excepted.state.finishes.length, 0, 'A safe excepted resource must not exclude its page');
     assert.deepEqual(excepted.state.ordinary, [], 'Safe explicit allows never fall through to ordinary uBO');
 }

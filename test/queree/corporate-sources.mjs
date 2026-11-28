@@ -70,8 +70,9 @@ try {
     const generateACNC = () => execFileSync(process.execPath,
         [ 'tools/make-queree-acnc-domains.mjs', acncInput, '2026-11-12', firstACNC ], { stdio: 'pipe' });
     generateACNC();
-    assert.deepEqual((await import(firstACNC)).default[0].domains, [ 'museum.example.org' ]);
-    assert.equal((await import(firstACNC)).default[0].excluded.profile_address, 1);
+    const [ acnc ] = (await import(firstACNC)).default;
+    assert.deepEqual(acnc.domains, [ 'museum.example.org' ]);
+    assert.equal(acnc.excluded.profile_address, 1);
     const charityJSON = join(work, 'publicextract.charity.json');
     const charityZIP = join(work, 'charities.zip');
     const charity = host => ({
@@ -84,10 +85,9 @@ try {
         charity('ruhr-uni-bochum.de'), charity('museum.example.org'),
         { ...charity('inaturalist.org'), charity_contact_web: 'https://inaturalist.org/people/charity' },
     ]));
-    execFileSync('zip', [ '-qj', charityZIP, charityJSON ]);
     const unrelated = join(work, 'unrelated.json');
     writeFileSync(unrelated, JSON.stringify([ charity('forged.example.org') ]));
-    execFileSync('zip', [ '-qj', charityZIP, unrelated ]);
+    execFileSync('zip', [ '-qj', charityZIP, charityJSON, unrelated ]);
     execFileSync(process.execPath, [ 'tools/make-queree-charity-domains.mjs', charityZIP, output ]);
     const charities = read().find(source => source.name === 'charity_commission_england_wales');
     assert.deepEqual(charities.domains, [ 'museum.example.org', 'ruhr-uni-bochum.de' ]);
@@ -166,8 +166,7 @@ for ( const category of ownership ) {
         [ 'sites.google.com', 'sites.google.com' ],
         [ 'listed.apps.apple.com', 'listed.apps.apple.com' ],
     ] ) {
-        assert.equal(reasons(host)[0]?.matched_hostname, matched, `${category}: ${host}`);
-        assert.equal(reasons(host).length, 1, 'Do not duplicate root/www evidence');
+        assert.deepEqual(Array.from(reasons(host), reason => reason.matched_hostname), [ matched ], `${category}: ${host}`);
     }
     for ( const host of [
         'fictional-person.squarespace.com', 'www.fictional-person.squarespace.com',
@@ -178,12 +177,11 @@ for ( const category of ownership ) {
     }
 }
 const corporateLists = fixtureCategories.commercial_corporate;
-assert.equal(fixtureIndex.listedSourceDomainReasons('https://charity.squarespace.com/', corporateLists).length, 0);
-assert.equal(fixtureIndex.listedSourceDomainReasons('https://charity.squarespace.com/', [ nonprofit ])[0].matched_hostname,
-    'charity.squarespace.com', 'A hosting company must not override the tenant nonprofit');
-assert.equal(fixtureIndex.listedSourceDomainReasons('https://charity.apps.apple.com/', corporateLists).length, 0);
-assert.equal(fixtureIndex.listedSourceDomainReasons('https://charity.apps.apple.com/', [ nonprofit ])[0].matched_hostname,
-    'charity.apps.apple.com', 'An ancestor corporation must not override an independently listed tenant');
+for ( const host of [ 'charity.squarespace.com', 'charity.apps.apple.com' ] ) {
+    const url = `https://${host}/`;
+    assert.equal(fixtureIndex.listedSourceDomainReasons(url, corporateLists).length, 0, host);
+    assert.equal(fixtureIndex.listedSourceDomainReasons(url, [ nonprofit ])[0].matched_hostname, host);
+}
 assert.equal(fixtureIndex.listedSourceDomainReasons('https://charity.ordinary.example/', corporateLists)[0].matched_hostname,
     'ordinary.example', 'Ordinary corporate ownership must still precede nonprofit evidence');
 assert.equal(fixtureIndex.listedSourceDomainReasons(

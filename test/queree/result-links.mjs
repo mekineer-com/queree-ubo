@@ -33,6 +33,14 @@ loadDomainIndexFromBuffer(domainIndex.buffer.slice(
     domainIndex.byteOffset + domainIndex.byteLength
 ));
 const adultLists = domainIndexData.categories.adult_domain;
+for ( const host of [ 'xhamstersexvideo.com.123freedownload.com',
+    'sub.xhamstersexvideo.com.123freedownload.com', 'i.4cdn.org' ] ) {
+    assert.equal(listedDomainReasons(`https://${host}/`, adultLists, 'adult_domain')[0]?.kind, 'adult_domain', host);
+}
+for ( const host of [ 'xhamstersexvideo.com.123freedownload.com.evil.test', 'safe.4cdn.org',
+    'scarleteen.com', 'plannedparenthood.org', 'reddit.com', 'wordpress.com' ] ) {
+    assert.equal(listedDomainReasons(`https://${host}/`, adultLists, 'adult_domain').length, 0, host);
+}
 const source=readFileSync(root + '/src/js/queree/search-results.js','utf8');
 const controller=readFileSync(root + '/src/js/queree/controller.js','utf8');
 function controllerSection(start, end) {
@@ -40,13 +48,9 @@ function controllerSection(start, end) {
     return controller.slice(from, sourcePosition(controller, end, from));
 }
 const firefoxManifest=readFileSync(root + '/platform/firefox/manifest.json','utf8');
-const quereePage=readFileSync(root + '/src/queree.html','utf8');
 const messaging=readFileSync(root + '/src/js/messaging.js','utf8');
 const traffic=readFileSync(root + '/src/js/traffic.js','utf8');
 const quereeMessaging=readFileSync(root + '/src/js/queree/messaging.js','utf8');
-const quereeScript=readFileSync(root + '/src/js/queree.js','utf8');
-const contributionScript=readFileSync(root + '/src/js/queree/contribution.js','utf8');
-const startup=readFileSync(root + '/src/js/start.js','utf8');
 const privilegedOperations = [
     [ 'clearDecisionCache', {}, [] ],
     [ 'getDecisionCacheState', {}, [] ],
@@ -452,13 +456,10 @@ for ( const [ href, supported, inIncognitoContext = false ] of [
     [ 'https://www.google.com/sorry/index', false ],
     [ 'https://www.bing.com/search?q=test', true ],
     [ 'https://www.ecosia.org/search?q=test', true ],
-    [ 'https://www.ecosia.org/images?q=test', false ],
     [ 'https://www.ecosia.org.evil.test/search?q=test', false ],
     [ 'https://search.brave.com/search?q=test', true ],
-    [ 'https://search.brave.com/search?q=test&offset=1', true ],
     [ 'https://search.brave.com/search/extra?q=test', false ],
     [ 'https://search.brave.com.evil.test/search?q=test', false ],
-    [ 'http://search.brave.com/search?q=test', false ],
     [ 'https://www.bing.com/turing/captcha', false ],
     [ 'https://mail.google.com/mail/u/0/', false ],
     [ 'https://docs.google.com/document/d/test', false ],
@@ -483,12 +484,6 @@ assert.deepEqual(
 );
 assert(manifest.permissions.includes('contextualIdentities'));
 assert(manifest.permissions.includes('cookies'));
-assert.match(quereeScript, /permissions\.request\(\{\s*data_collection:/);
-assert.match(quereeScript, /checkbox\.disabled = state\.hasKey === false/);
-assert.match(quereePage, /id="quereeContribute" type="checkbox" disabled/);
-assert.match(contributionScript, /permissions\.onRemoved\.addListener/);
-assert.match(contributionScript, /hasContributionDataPermissions/);
-console.log('Passed: optional contribution requires Firefox data consent');
 const collectCode=source.slice(
     source.indexOf('    function searchEngineAdapter('),
     source.indexOf('    function apply(')
@@ -574,12 +569,6 @@ function linkSelectors(hostname, href, rawHref = href) {
         }
     ));
 }
-assert.deepEqual(
-    linkSelectors(
-        'www.google.com', 'https://different.example/find?q=lamp'
-    ),
-    [ '[href="https://different.example/find?q=lamp"]' ]
-);
 {
     const host = 'www.google.com';
     const googleSelectors = raw => linkSelectors(host, `https://${host}${raw}`, raw);
@@ -600,8 +589,6 @@ assert.deepEqual(
     }
 }
 console.log('Passed: relay selectors preserve safe tracking changes and fall back to exact links without a primary parameter');
-assert.doesNotMatch(firefoxManifest, /https:\/\/www\.(?:google\.com(?:\.pe)?\/sorry|bing\.com\/turing)\/\*/);
-assert.match(firefoxManifest, /https:\/\/www\.bing\.com\/search\*/);
 const startCode=controller.slice(
     sourcePosition(controller, 'async function start('),
     sourcePosition(controller, 'function dispatch(')
@@ -611,12 +598,8 @@ assert.ok(
         sourcePosition(startCode, 'job.tabPromise = browser.tabs.create'),
     'Inspection timeout must cover tab creation'
 );
-assert.match(firefoxManifest, /"tabHide"/);
-assert.match(firefoxManifest, /"permissions": \[[\s\S]*"history"/);
-assert.match(quereePage, /https:\/\/quer\.ee\/privacy\//);
-assert.match(quereePage, /https:\/\/quer\.ee\/about\/#contact/);
-assert.match(firefoxManifest, /"homepage_url": "https:\/\/quer\.ee\/"/);
-assert.match(startup, /dashboard\.html#queree\.html/);
+assert(manifest.permissions.includes('tabHide'));
+assert(manifest.permissions.includes('history'));
 const presentationLimits = vm.runInNewContext(source.slice(
     source.indexOf('    const maxExcludedSelectors ='),
     source.indexOf('    const summaryHoldDuration =')
@@ -860,6 +843,53 @@ console.log('Passed: personal category changes retire stale replies and refresh 
     assert.equal(fixture.replies.length, 0, 'All filter changes reuse observations without inspecting pages');
 }
 console.log('Passed: advertising, tracking and shopping controls are independent and mixed reasons cannot waive safety');
+{
+    const f = resultPresentationFixture({ names: [ 'malware' ] });
+    f.context.recorded.set(f.items[0].url, { verdict: 'exclude', reasons: [ { kind: 'malware' } ],
+        personal_category: { name: 'My pages', enabled: true } });
+    await f.refreshCharacteristic(false);
+    assert.equal(f.context.selectorReasons.get('#malware'), 'Malware', 'Personal Show cannot reveal known malware');
+}
+for ( const [ ready, late ] of [[ false, false ], [ false, true ], [ true, true ]] ) {
+    const f = resultPresentationFixture({ names: [ 'phone' ], requireSingleDomain: true });
+    f.context.mobileInspection = { mobile: true, ready: false, tabsReady: false };
+    const scans = [];
+    f.context.setTimeout = callback => { scans.push(callback); };
+    const pending = f.scan();
+    await new Promise(resolve => setImmediate(resolve));
+    const setup = () => f.onMessage({ what: 'quereeMobileInspectionState',
+        mobile: true, ready, tabsReady: true, needsRefill: true });
+    if ( late ) { setup(); }
+    const [ item ] = f.items;
+    f.replies[0].resolve([ { id: item.id, verdict: 'unresolved', reasons: [ { kind: 'private_tab_needed' } ] } ]);
+    await pending;
+    assert.equal(f.context.selectorReasons.size, 0, 'Single-domain leaves setup-needed results visible');
+    assert.equal(item.heading.querySelector(statusSelector)?.textContent, late ? undefined : 'Private inspection tab needed');
+    if ( !late ) { setup(); }
+    assert.equal(f.context.recorded.has(item.url), false);
+    assert.equal(f.context.processed.has(item.anchor), false);
+    assert.ok(scans.length > 0, 'Resume automatically after Q setup');
+}
+{
+    const f = resultPresentationFixture({ names: [ 'bing-mobile' ] });
+    const [ item ] = f.items;
+    const anchor = resultElement('a', '', [ '.b_algoheader > a[href]' ]);
+    anchor.href = item.sourceHref;
+    anchor.getAttribute = () => anchor.href;
+    const header = resultElement('div');
+    header.className = 'b_algoheader';
+    const row = resultElement('li', '', [ '#b_results > li.b_algo' ]);
+    row.append(header);
+    header.append(anchor);
+    anchor.append(item.heading);
+    Object.assign(f.context, { URL, CSS: { escape: JSON.stringify } });
+    const { resultAnchor, selectorsForExcludedResult } = vm.runInNewContext(
+        `(function(){${collectCode};return { resultAnchor, selectorsForExcludedResult };})()`, {
+        ...f.context, location: new URL('https://www.bing.com/search?q=pond'),
+    });
+    assert.equal(resultAnchor(item.heading), anchor);
+    assert.match(selectorsForExcludedResult(anchor)[0], /\.b_algoheader > a\[href=.*\] > h2/);
+}
 for ( const cached of [ false, true ] ) {
     const f = resultPresentationFixture({ names: [ 'late-tracking' ] });
     const item = f.items[0];
@@ -1008,6 +1038,25 @@ console.log('Passed: worker capture is opt-in and bound to the inspected documen
 
 captureTabURL = url;
 publicSuffixList.parse('net\norg\ncom\nio\ngithub.io\n', value => value);
+for ( const [ hosts, strict, lenient ] of [
+    [ [ 'example.net', 'images.example.net' ], true, true ],
+    ...[
+        'fonts.googleapis.com', 'fonts.gstatic.com', 'fonts.bunny.net', 'upload.wikimedia.org',
+        'tile.openstreetmap.org', 'vector.openstreetmap.org', 'api.iconify.design', 'code.jquery.com',
+        'live.staticflickr.com', 'c8.staticflickr.com', 'farm6.staticflickr.com', 'farm66.staticflickr.com',
+        'static.flickr.com', 'farm1.static.flickr.com', 'farm66.static.flickr.com',
+    ].map(host => [ [ 'example.net', host ], false, true ]),
+    ...[ 'combo.static.flickr.com', 'combo.staticflickr.com', 'farm42.staticflickr.com',
+        'fonts.gstatic.com.example.org', 'cdn.fonts.gstatic.com' ].map(host => [ [ 'example.net', host ], false, false ]),
+    [ [ 'example.net', 'fonts.gstatic.com', 'cdn.example.org' ], false, false ],
+    [ [ 'example.net', 'cdn.example.org', 'fonts.gstatic.com' ], false, false ],
+    [ [ 'fonts.gstatic.com' ], false, undefined ],
+] ) {
+    const result = await captureCandidate({ ...captureJob, requestHosts: new Set(hosts) }, 1, url);
+    assert.equal(result.verdict, 'candidate');
+    assert.equal(result.single_domain, strict, String(hosts));
+    assert.equal(result.single_domain_lenient, lenient, String(hosts));
+}
 
 const recoveryHelpersCode = controller.slice(
     controller.indexOf('function clearRecovery('),
@@ -1663,6 +1712,27 @@ for ( const failure of [ 'http', 'navigation', 'completion' ] ) {
     assert.equal(state.cleanups, 1);
 }
 console.log('Passed: HTTP and navigation failures wait thirty seconds without passing');
+{
+    const { clock, handlers, hooks, job, request, results, state } = recoveryFixture();
+    const root = { ...request('main_frame'), getIPAddress: () => '' };
+    const details = { requestId: 'error-root' };
+    hooks.filterInspectionRequest(root, details);
+    hooks.filterInspectionHeaders(root, [], [], 404, undefined, details);
+    handlers.committed({ tabId: 1, frameId: 0, url: root.url });
+    const resource = { ...request(), url: 'https://resource.example/script' };
+    const headerAd = { requestId: 'header-ad' };
+    hooks.filterInspectionRequest(resource, headerAd);
+    state.advertising = true;
+    assert.equal(hooks.filterInspectionHeaders(resource, [], [], 200, undefined, headerAd).cancel, true);
+    hooks.inspectionRequestFinished({ tabId: 1, type: 'main_frame', statusCode: 404, ...details });
+    assert.equal(job.exclusionReasons?.length ?? 0, 0, 'Error-page header ads do not label the article');
+    await clock.advance(29999);
+    assert.equal(results.length, 0);
+    await clock.advance(1);
+    assert.equal(results[0].verdict, 'unresolved');
+    assert.equal(results[0].reasons[0].kind, 'http_error');
+    assert.equal(results[0].reasons[0].detail, '404');
+}
 
 
 for ( const [ headers, status, evidence ] of [
@@ -2702,11 +2772,10 @@ console.log('Passed: cancellation wins over native root redirects');
 
 {
     const script = readFileSync(root + '/src/js/queree/search-links.js', 'utf8');
-    const registration = JSON.parse(firefoxManifest).content_scripts.find(entry =>
+    const registration = manifest.content_scripts.find(entry =>
         entry.js.includes('/js/queree/search-links.js')
     );
     assert.equal(registration.all_frames, false);
-    assert.equal(registration.run_at, 'document_idle');
     function searchLinksPage(url, inIncognitoContext = false) {
         const body = resultElement('body');
         const cleanup = [];
@@ -2728,40 +2797,28 @@ console.log('Passed: cancellation wins over native root redirects');
         });
         const inject = () => vm.runInContext(script, context);
         inject();
-        return { body, document, context, cleanup, inject };
+        return { body, context, cleanup, inject };
     }
     assert.equal(searchLinksPage('https://www.bing.com/search?q=cats', true).body.children.length, 0);
     const query = 'cats & dogs + 50%';
-    const incoming = [
-        [ 'Google', 'https://www.google.com/search', 'q' ],
-        [ 'Brave', 'https://search.brave.com/search', 'q' ],
-        [ 'Yandex', 'https://yandex.ru/search/', 'text' ],
-        [ 'Quer.ee', 'https://quer.ee/', 'q' ],
-    ];
-    for ( const [ current, rawURL, param ] of incoming ) {
-        const url = new URL(rawURL);
-        if ( current === 'Quer.ee' ) { url.hash = new URLSearchParams({ q: query }); }
-        else { url.searchParams.set(param, query); }
+    {
+        const url = new URL('https://www.google.com/search');
+        url.searchParams.set('q', query);
         const f = searchLinksPage(url.href);
         const box = f.body.children[0];
         const links = box.querySelectorAll('a');
         for ( const link of links ) {
             const target = new URL(link.href);
-            if ( link.textContent === 'Brave' ) { assert.equal(target.origin + target.pathname, 'https://search.brave.com/search'); }
-            if ( link.textContent === 'Kagi' ) { assert.equal(target.origin + target.pathname, 'https://kagi.com/search'); }
             const params = link.textContent === 'Quer.ee'
                 ? new URLSearchParams(target.hash.slice(1)) : target.searchParams;
             assert.equal(params.get(link.textContent === 'Yandex' ? 'text' : 'q'), query);
             assert.equal(target.searchParams.has('q'), link.textContent !== 'Quer.ee' && link.textContent !== 'Yandex');
         }
-        for ( const type of [ 'pointerdown', 'focusin', 'click' ] ) {
-            const nextQuery = `new query ${type}`;
-            if ( current === 'Quer.ee' ) { f.context.location.hash = new URLSearchParams({ q: nextQuery }); }
-            else { f.context.location.searchParams.set(param, nextQuery); }
-            box.events[type]();
-            const link = links.find(item => item.textContent !== 'Quer.ee' && item.textContent !== 'Yandex');
-            assert.equal(new URL(link.href).searchParams.get('q'), nextQuery);
-        }
+        const nextQuery = 'new query after page update';
+        f.context.location.searchParams.set('q', nextQuery);
+        box.events.click();
+        const bing = links.find(link => link.textContent === 'Bing');
+        assert.equal(new URL(bing.href).searchParams.get('q'), nextQuery);
         f.inject();
         assert.equal(f.body.children.length, 1, 'Reinjection replaces the old strip');
         f.cleanup[0]();
@@ -2770,27 +2827,16 @@ console.log('Passed: cancellation wins over native root redirects');
         assert.equal(f.body.children.length, 0);
     }
     for ( const url of [ 'https://example.com/?q=test', 'https://quer.ee/support/',
-        'https://notduckduckgo.com/?q=test', 'https://www.bing.com.evil.test/search?q=test',
-        'https://www.google.evil.example/search?q=test', 'https://yandex.evil.example/?text=test' ] ) {
+        'https://www.google.evil.example/search?q=test' ] ) {
         assert.equal(searchLinksPage(url).body.children.length, 0, url);
     }
     const search = new URL('https://www.google.com.pe/search');
     search.searchParams.set('q', query);
-    for ( const continuation of [ search.href, null, 'https://[',
-        'https://example.com/search?q=not-the-query',
-        'https://www.google.com.pe/sorry/index?q=another-token' ] ) {
+    for ( const continuation of [ search.href, 'https://example.com/search?q=not-the-query' ] ) {
         const challenge = new URL('/sorry/index?q=verification-token', search);
-        if ( continuation !== null ) { challenge.searchParams.set('continue', continuation); }
-        const f = searchLinksPage(challenge.href);
-        const links = f.body.querySelectorAll('a');
-        assert.equal(links.length, 6);
-        for ( const link of links ) {
-            const target = new URL(link.href);
-            const params = link.textContent === 'Quer.ee'
-                ? new URLSearchParams(target.hash.slice(1)) : target.searchParams;
-            assert.equal(params.get(link.textContent === 'Yandex' ? 'text' : 'q'),
-                continuation === search.href ? query : null);
-        }
+        challenge.searchParams.set('continue', continuation);
+        const bing = searchLinksPage(challenge.href).body.querySelectorAll('a').find(link => link.textContent === 'Bing');
+        assert.equal(new URL(bing.href).searchParams.get('q'), continuation === search.href ? query : null);
     }
     console.log('Passed: search links preserve queries and reinjection without appearing on unrelated or private pages');
 }

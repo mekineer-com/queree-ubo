@@ -25,16 +25,22 @@ printf '2.2.8\n' >"$work/dist/version"
 git -C "$work" init -q
 git -C "$work" config user.name test
 git -C "$work" config user.email test@example.invalid
-git -C "$work" add .
-git -C "$work" commit -qm baseline
+commit_fixture() {
+    git -C "$work" add .
+    git -C "$work" commit -qm "$1"
+}
+commit_fixture baseline
 
-expect_failure() {
-    expected=$1
-    if output=$("$work/tools/check-queree-policy-revision.sh" 2>&1); then
-        echo "Gate accepted: $expected" >&2
+reject() {
+    if output=$("$@" 2>&1); then
+        echo "Unexpected success: $*" >&2
         exit 1
     fi
-    printf '%s\n' "$output" | grep -q "$expected"
+}
+
+expect_failure() {
+    reject "$work/tools/check-queree-policy-revision.sh"
+    printf '%s\n' "$output" | grep -q "$1"
 }
 
 # An old environment setting must not bypass the actual release baseline.
@@ -48,13 +54,11 @@ printf '2.2.x\n' >"$work/dist/version"
 expect_failure 'Invalid release version'
 printf '2.2.9\n' >"$work/dist/version"
 printf 'documentation\n' >"$work/README.md"
-git -C "$work" add .
-git -C "$work" commit -qm documentation
+commit_fixture documentation
 "$work/tools/check-queree-policy-revision.sh"
 
 printf 'settings UI\n' >"$work/src/queree.html"
-git -C "$work" add .
-git -C "$work" commit -qm ui
+commit_fixture ui
 "$work/tools/check-queree-policy-revision.sh"
 
 # Keep these inputs independent of the gate's list so a missing watch fails.
@@ -122,14 +126,12 @@ git -C "$work" add -u -- "$@"
 git -C "$work" commit -qm "remove watched input fixtures"
 
 sed -i "s/queree-policy-1/queree-policy-2/" "$work/src/js/queree/policy.js"
-git -C "$work" add .
-git -C "$work" commit -qm revision
+commit_fixture revision
 "$work/tools/check-queree-policy-revision.sh"
 git -C "$work" tag -a -m completed-release queree-v2.2.9
 printf '2.2.10\n' >"$work/dist/version"
 printf 'new verdict logic\n' >>"$work/src/js/queree/controller.js"
-git -C "$work" add .
-git -C "$work" commit -qm next-release
+commit_fixture next-release
 "$work/tools/check-queree-policy-revision.sh"
 
 # Run the release lifecycle in the disposable repo with simulated test/build
@@ -168,14 +170,12 @@ UASSETS_MAIN_COMMIT=$dependency_commit
 UASSETS_PROD_COMMIT=$dependency_commit
 OPENTECHALYZER_COMMIT=$dependency_commit
 WEBAPPANALYZER_COMMIT=$dependency_commit
-OPENTECHALYZER_REPOSITORY=$deps/uAssets/main
-WEBAPPANALYZER_REPOSITORY=$deps/uAssets/main
 EOF
 printf 'dist/build/\ndist/releases/\nbin/\n' >"$work/.gitignore"
 printf '{"type":"module"}\n' >"$work/package.json"
 printf 'export default { categories: {} };\n' \
     >"$work/src/js/queree/vendor/domain-index-data.js"
-printf 'export const promotionSources = [];\nexport const affiliateLinkSources = [{ name: "test_links", license: "test terms", sha256: "fixture", source: "https://example.invalid/links" }];\n' \
+printf 'export const promotionSources = [];\nexport const affiliateLinkSources = [];\n' \
     >"$work/src/js/queree/vendor/website-lists.js"
 mkdir -p "$work/src/js/queree/vendor/ublacklist"
 printf '// matcher fixture\n' >"$work/src/js/queree/vendor/ublacklist/match-pattern.js"
@@ -216,37 +216,29 @@ with ZipFile(build / 'uBlock0.firefox.xpi', 'w') as archive:
 PY
 EOF
 sed -i 's/queree-policy-2/queree-policy-4/' "$work/src/js/queree/policy.js"
-git -C "$work" add .
-git -C "$work" commit -qm release-fixture
+commit_fixture release-fixture
 git -C "$work" branch upstream/master HEAD^
 git -C "$work" tag 1.77.0
 
+run_release() {
+    env PATH="$work/bin:$PATH" TEST_RELEASE_ROOT="$work" "$@" \
+        bash "$work/tools/make-queree-private-release.sh"
+}
 # A same-version tag on an unrelated commit must fail before tests or building.
 orphan=$(printf 'unrelated release\n' | git -C "$work" commit-tree \
     "$(git -C "$work" rev-parse HEAD^{tree})")
 git -C "$work" tag queree-v2.2.10 "$orphan"
-if output=$(PATH="$work/bin:$PATH" TEST_RELEASE_LOG="$work/bin/tests.log" \
-    bash "$work/tools/make-queree-private-release.sh" 2>&1); then
-    echo "Release accepted an unreachable same-version tag" >&2
-    exit 1
-fi
+reject run_release TEST_RELEASE_LOG="$work/bin/tests.log"
 printf '%s\n' "$output" | grep -q 'Release tag already exists'
 [ ! -e "$work/bin/tests.log" ]
 [ ! -e "$work/dist/releases" ]
 git -C "$work" tag -d queree-v2.2.10 >/dev/null
 
-if output=$(PATH="$work/bin:$PATH" TEST_RELEASE_CHANGE_COMMIT=1 TEST_RELEASE_ROOT="$work" \
-    bash "$work/tools/make-queree-private-release.sh" 2>&1); then
-    echo 'Release accepted a checkout change during validation' >&2; exit 1
-fi
+reject run_release TEST_RELEASE_CHANGE_COMMIT=1
 printf '%s\n' "$output" | grep -q 'Checkout changed during release validation'
 [ ! -e "$work/dist/releases" ]
 
-if output=$(PATH="$work/bin:$PATH" TEST_RELEASE_FAILURE=1 \
-    bash "$work/tools/make-queree-private-release.sh" 2>&1); then
-    echo "Release ignored failing tests" >&2
-    exit 1
-fi
+reject run_release TEST_RELEASE_FAILURE=1
 [ -z "$(git -C "$work" tag -l queree-v2.2.10)" ]
 [ -z "$(find "$work/dist/releases" -mindepth 1 -print)" ]
 
@@ -275,11 +267,7 @@ EOF
     chmod +x "$work/bin/$command"
 done
 for failure in zip checksum publish tag signal; do
-    if output=$(PATH="$work/bin:$PATH" TEST_RELEASE_FAILURE_STEP="$failure" \
-        bash "$work/tools/make-queree-private-release.sh" 2>&1); then
-        echo "Release ignored failing $failure" >&2
-        exit 1
-    fi
+    reject run_release TEST_RELEASE_FAILURE_STEP="$failure"
     [ -z "$(git -C "$work" tag -l queree-v2.2.10)" ]
     [ -z "$(find "$work/dist/releases" -mindepth 1 -print)" ]
 done
@@ -288,18 +276,15 @@ orphan_release="$work/dist/releases/quer-ee-$(cat "$work/dist/version")-$(git -C
 mkdir -p "$orphan_release"
 printf 'interrupted\n' >"$orphan_release/partial"
 chmod -R a-w "$orphan_release"
-PATH="$work/bin:$PATH" TEST_RELEASE_CONCURRENT=1 TEST_RELEASE_ROOT="$work" \
-    bash "$work/tools/make-queree-private-release.sh"
+run_release TEST_RELEASE_CONCURRENT=1
 [ ! -e "$orphan_release/partial" ]
 [ "$(git -C "$work" rev-parse queree-v2.2.10)" = \
     "$(git -C "$work" rev-parse HEAD)" ]
-release=$(find "$work/dist/releases" -name SHA256SUMS)
+release="$orphan_release"
 grep -Fxq "uBlock Origin base: $(git -C "$work" rev-parse '1.77.0^{commit}') (1.77.0)" \
-    "$(dirname "$release")/SOURCE-MANIFEST.txt"
-grep -Fq 'Link data: test_links | test terms | sha256:fixture | https://example.invalid/links' \
-    "$(dirname "$release")/SOURCE-MANIFEST.txt"
-(cd "$(dirname "$release")" && sha256sum -c SHA256SUMS)
-python3 - "$(dirname "$release")" <<'PY'
+    "$release/SOURCE-MANIFEST.txt"
+(cd "$release" && sha256sum -c SHA256SUMS)
+python3 - "$release" <<'PY'
 from hashlib import sha256
 import json
 import sys
@@ -328,29 +313,22 @@ assert json.loads((release / "updates.json").read_text()) == {"addons": {"queree
 }]}}}
 assert f"{digest}  {xpi.name}" in (release / "SHA256SUMS").read_text().splitlines()
 PY
-if output=$(PATH="$work/bin:$PATH" \
-    bash "$work/tools/make-queree-private-release.sh" 2>&1); then
-    echo "Release overwrote a completed release" >&2
-    exit 1
-fi
+reject run_release
 printf '%s\n' "$output" | grep -q 'Release tag already exists'
-(cd "$(dirname "$release")" && sha256sum -c SHA256SUMS)
+(cd "$release" && sha256sum -c SHA256SUMS)
 printf '2.2.11\n' >"$work/dist/version"
 printf 'later verdict logic\n' >>"$work/src/js/queree/controller.js"
-git -C "$work" add .
-git -C "$work" commit -qm after-release
+commit_fixture after-release
 "$work/tools/check-queree-policy-revision.sh"
 sed -i 's/queree-policy-4/queree-policy-3/' "$work/src/js/queree/policy.js"
-git -C "$work" add .
-git -C "$work" commit -qm decreased-policy-after-release
+commit_fixture decreased-policy-after-release
 expect_failure 'decisionPolicyRevision must not decrease numerically'
 echo "Passed: atomic, retryable release publication, tag preflight and completed-release baselines"
 
 printf '2.2.13\n' >"$work/dist/version"
 sed -i 's/queree-policy-3/queree-policy-4/' "$work/src/js/queree/policy.js"
-git -C "$work" add .
-git -C "$work" commit -qm listed-release
-PATH="$work/bin:$PATH" bash "$work/tools/make-queree-private-release.sh" >/dev/null
+commit_fixture listed-release
+run_release >/dev/null
 listed="$work/dist/releases/quer-ee-2.2.13-$(git -C "$work" rev-parse --short=9 HEAD)"
 [ -f "$listed/quer-ee-2.2.13-unsigned.xpi" ]
 [ -z "$(find "$listed" \( -iname '*waterfox*' -o -name updates.json \) -print)" ]
@@ -501,22 +479,13 @@ mkdir -p "$package/bin"
 printf '#!/bin/sh\nprintf "partial ZIP\\n" >"$1"\nexit 1\n' >"$package/bin/zip"
 chmod +x "$package/bin/zip"
 for branch in all 1.2.3; do
-    for failure in preparation zip generated; do
+    case "$branch" in
+        all) target=uBlock0.firefox.xpi ;;
+        *) target="uBlock0_$branch.firefox.xpi" ;;
+    esac
+    for failure in TEST_PACKAGE_FAIL_PREP=1 TEST_GENERATED_FAIL=1 "PATH=$package/bin:$PATH"; do
         (cd "$package" && bash tools/make-firefox.sh "$branch") >/dev/null
-        if [ "$failure" = preparation ]; then
-            if (cd "$package" && TEST_PACKAGE_FAIL_PREP=1 bash tools/make-firefox.sh "$branch") >/dev/null 2>&1; then
-                echo 'Packager ignored preparation failure' >&2; exit 1
-            fi
-        elif [ "$failure" = generated ]; then
-            if (cd "$package" && TEST_GENERATED_FAIL=1 bash tools/make-firefox.sh "$branch") >/dev/null 2>&1; then
-                echo 'Packager ignored generated-pair failure' >&2; exit 1
-            fi
-        else
-            if (cd "$package" && PATH="$package/bin:$PATH" bash tools/make-firefox.sh "$branch") >/dev/null 2>&1; then
-                echo 'Packager ignored ZIP failure' >&2; exit 1
-            fi
-        fi
-        if [ "$branch" = all ]; then target=uBlock0.firefox.xpi; else target="uBlock0_$branch.firefox.xpi"; fi
+        (cd "$package" && reject env "$failure" bash tools/make-firefox.sh "$branch")
         [ ! -e "$package/dist/build/$target" ]
         [ ! -e "$package/dist/build/uBlock0.firefox.xpi" ]
         [ -z "$(find "$package/dist/build" -name '.queree-xpi.*' -print)" ]

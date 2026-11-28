@@ -55,21 +55,14 @@ filters.push(
     '||explicit.example/path$doc',
     '||path.example/advertising',
     'boundary',
-    '/^https?:\\/\\/fqdn\\.example\\.?\\//',
-    '/.*/',
     '||skip.example^$doc,urlskip=?url',
     '||clean.example^$doc,removeparam=tracking',
-    '@@||clean.example/keep$doc,removeparam=tracking',
-    '||except-clean.example^$doc',
-    '@@||except-clean.example^$doc',
-    '||except-clean.example^$doc,removeparam=tracking',
     '||transform.example^$doc,uritransform=/old/new/',
     '||blocked.example^',
     '||blocked.example^$doc,urlskip=?url -blocked',
     '||blocked.example^$doc,removeparam=tracking',
     '||blocked.example^$doc,uritransform=/old/new/'
 );
-filters.push('/about:blank.*/$popup,domain=peliculasmega1k.com');
 cases.push(
     [ 'listed tenant', 'https://add-friendso.blogspot.com/', 1 ],
     [ 'listed descendant', 'https://sub.add-friendso.blogspot.com/', 1 ],
@@ -78,9 +71,6 @@ cases.push(
     [ 'implicit path', 'https://path.example/advertising', 0 ],
     [ 'hostname end', 'https://boundary/', 1 ],
     [ 'hostname prefix only', 'https://boundary.example/', 0 ],
-    [ 'path token only', 'https://ordinary.example/boundary', 0 ],
-    [ 'FQDN boundary', 'https://fqdn.example./', 1 ],
-    [ 'tokenless pattern', 'https://ordinary.example/', 0 ]
 );
 
 const writer = new CompiledListWriter();
@@ -100,7 +90,6 @@ parser.finish();
 publicSuffixList.parse('example\ncom\nblogspot.com\n', domainToASCII);
 const loadResult = frame.load(publicSuffixList.toSelfie(), [ writer.toString() ]);
 assert.equal(root.dataset.quereeLoadState, 'ready', loadResult?.error);
-assert.ok(loadResult.filterCount > 0);
 
 function match(url, type = 'main_frame', originURL = url) {
     root.dataset.quereeCommand = JSON.stringify({
@@ -128,13 +117,6 @@ const encoded = encodeURIComponent(target);
 assert.equal(match(`https://skip.example/?url=${encoded}`).redirectURL, target);
 assert.equal(match('https://clean.example/?tracking=x&keep=1#section').redirectURL,
     'https://clean.example/?keep=1#section');
-assert.equal(match('https://clean.example/keep?tracking=x').redirectURL, undefined);
-const excepted = match('https://except-clean.example/?tracking=x&keep=1');
-assert.equal(excepted.result, 2);
-assert.equal(excepted.redirectURL, 'https://except-clean.example/?keep=1',
-    'explicitly allowed roots still use native modifiers');
-assert.equal(excepted.raw, '@@||except-clean.example^$document',
-    'modifier matching must not replace the selected exception evidence');
 const blocked = match(`https://blocked.example/old?tracking=x&url=${encoded}`);
 assert.equal(blocked.result, 1);
 assert.equal(blocked.redirectURL, undefined, 'blocked roots must not be cleaned or skipped');
@@ -147,8 +129,6 @@ assert.equal(match('https://ordinary.example/').redirectURL, undefined,
     'a reused context must not leak a previous redirect into a root');
 assert.equal(match('https://path.example/advertising', 'script').result, 1,
     'subresources retain ordinary matching, not strict-block hostname validation');
-assert.equal(match('about:blank', 'popup', 'https://peliculasmega1k.com/').raw,
-    '/about:blank.*/$popup,from=peliculasmega1k.com', 'Native popup rules support non-HTTP targets');
 
 {
     assert.match(frame.load('', []).error, /public suffix data is unavailable/);

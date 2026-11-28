@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 
 const deletedURLs = [];
 let visitResponses = [];
+let visitReads = 0;
 
 globalThis.browser = {
     history: {
@@ -9,6 +10,7 @@ globalThis.browser = {
             deletedURLs.push(url);
         },
         getVisits: async ( ) => {
+            visitReads += 1;
             const response = visitResponses.shift();
             return typeof response === 'function' ? response() : response;
         },
@@ -71,6 +73,15 @@ await finishInspectionHistory(tabId);
 assert.deepEqual(deletedURLs, [ ownedURL, targetURL ],
     'Only the committed redirect target is eligible, not its uncommitted source');
 console.log('Passed: cleanup requires a single, fresh, proven inspection commit');
+
+for ( const enabled of [ false, true ] ) {
+    tabId += 1;
+    const readsBefore = visitReads;
+    setInspectionHistoryEnabled(enabled === false);
+    await beginInspectionHistory(tabId, baseURL + tabId, enabled);
+    assert.equal(visitReads, readsBefore, 'Both cleanup setting gates are required');
+    assert.equal(trackInspectionRedirect(tabId, baseURL + `${tabId}-late`), undefined);
+}
 
 for ( const interruption of [ 'disable', 'discard', 'ordinary', 'replace' ] ) {
     tabId += 1;

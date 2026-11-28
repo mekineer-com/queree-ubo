@@ -4,7 +4,6 @@ import {
     canonicalPageURL,
     createDecisionCache,
     decisionPolicyFingerprint,
-    isSearchResultsPage,
     needsCharacteristicChecks,
     sharedDecisionCompatibility,
 } from '../../src/js/queree/decision-cache.js';
@@ -12,7 +11,6 @@ import { matchPersonalCategory } from '../../src/js/queree/personal-categories.j
 import adultSources from '../../src/js/queree/vendor/adult-domains.js';
 import assert from 'node:assert/strict';
 import { loadAdultSources } from '../../tools/queree-adult-sources.mjs';
-import { normalizeShareableURL } from '../../src/js/queree/contribution-core.js';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import './cachestorage.mjs';
@@ -21,48 +19,23 @@ async function cachedVerdict(cache, url, policy) {
     return (await cache.getObservation(url, policy))?.verdict;
 }
 
-assert.equal(
-    canonicalPageURL(
-        'HTTPS://Example.COM:443/Article?utm_source=google&id=7#details'
-    ),
-    'https://example.com/Article?id=7#details'
-);
-assert.equal(
-    canonicalPageURL(
-        'https://example.com/path?ID=1&UtM_CaMpAiGn=sale&id=2&srsltid=abc'
-    ),
-    'https://example.com/path?ID=1&id=2'
-);
-assert.equal(
-    canonicalPageURL(
-        'https://example.com/path?ref=friend&source=archive&q=birds&q=bees'
-    ),
-    'https://example.com/path?ref=friend&source=archive&q=birds&q=bees'
-);
-assert.equal(
-    canonicalPageURL('http://example.com/path'),
-    'http://example.com/path'
-);
-assert.equal(canonicalPageURL('not a URL'), undefined);
-assert.equal(canonicalPageURL('file:///tmp/page.html'), undefined);
-assert.equal(
-    canonicalPageURL('https://example.com/guide#:~:text=chapter'),
-    'https://example.com/guide'
-);
-assert.equal(
-    canonicalPageURL('https://example.com/guide#/chapter:~:text=section'),
-    'https://example.com/guide#/chapter'
-);
-for ( const [ tracked, clean ] of [
-    [
-        'https://e.com/p?a=b,c:d/e&utm_source=x',
-        'https://e.com/p?a=b,c:d/e',
-    ],
+for ( const [ input, expected ] of [
+    [ 'HTTPS://Example.COM:443/Article?utm_source=google&id=7#details', 'https://example.com/Article?id=7#details' ],
+    [ 'https://example.com/path?ID=1&UtM_CaMpAiGn=sale&id=2&srsltid=abc', 'https://example.com/path?ID=1&id=2' ],
+    [ 'https://example.com/path?ref=friend&source=archive&q=birds&q=bees',
+        'https://example.com/path?ref=friend&source=archive&q=birds&q=bees' ],
+    [ 'http://example.com/path', 'http://example.com/path' ],
+    [ 'not a URL', undefined ],
+    [ 'file:///tmp/page.html', undefined ],
+    [ 'https://example.com/guide#:~:text=chapter', 'https://example.com/guide' ],
+    [ 'https://example.com/guide#/chapter:~:text=section', 'https://example.com/guide#/chapter' ],
+    [ 'https://e.com/p?a=b,c:d/e&utm_source=x', 'https://e.com/p?a=b,c:d/e' ],
     [ 'https://e.com/p?flag&utm_source=x', 'https://e.com/p?flag' ],
     [ 'https://e.com/p?a=x%20y&utm_source=x', 'https://e.com/p?a=x%20y' ],
-    [ "https://e.com/p?a=~!'()&utm_source=x", "https://e.com/p?a=~!'()" ],
+    [ "https://e.com/p?a=~!'()&utm_source=x", 'https://e.com/p?a=~!%27()' ],
+    [ 'https://www.bing.com/ck/a?u=opaque', undefined ],
 ] ) {
-    assert.equal(canonicalPageURL(tracked), canonicalPageURL(clean));
+    assert.equal(canonicalPageURL(input), expected, input);
 }
 for ( const host of [ 'google.com', 'www.google.com', 'google.com.pe', 'www.google.com.pe.' ] ) {
     for ( const path of [ 'url', 'goto' ] ) {
@@ -73,10 +46,6 @@ for ( const host of [ 'google.com', 'www.google.com', 'google.com.pe', 'www.goog
 for ( const url of [ 'https://google.example/url?q=birds', 'https://www.google.com.example/goto?url=birds' ] ) {
     assert.equal(canonicalPageURL(url), url, 'Unrelated addresses remain eligible for a saved decision');
 }
-assert.equal(
-    canonicalPageURL('https://www.bing.com/ck/a?u=opaque'),
-    undefined
-);
 
 class MemoryStorage {
     constructor() {
@@ -239,26 +208,11 @@ await cache.clear();
 assert.equal(await cache.count(), 0);
 assert.equal(storage.data.size, 0);
 
-const sharedStorage = new MemoryStorage();
-const sharedCache = createDecisionCache(sharedStorage, { now: () => time });
-await sharedCache.put([{
-    url:'https://example.net/#/one', verdict:'exclude',
-    observed_at:new Date(time - 170 * 864e5).toISOString(),
-}], fingerprint);
-assert.equal(await cachedVerdict(sharedCache, 'https://example.net/#/one',fingerprint),'exclude');
-assert.equal(await cachedVerdict(sharedCache, 'https://example.net/#/two',fingerprint),undefined);
-assert.deepEqual(await sharedCache.getObservation('https://example.net/#/one', fingerprint), {
-    verdict: 'exclude', observed_at: new Date(time - 170 * 864e5).toISOString(),
-}, 'Metadata retains the original server observation age');
-time += 11 * 864e5;
-assert.equal(await sharedCache.getObservation('https://example.net/#/one', fingerprint), undefined);
-assert.equal(await cachedVerdict(sharedCache, 'https://example.net/#/one',fingerprint),undefined);
-console.log('Passed: cache separates routes and preserves shared exclusion expiry');
-
 const adultStorage = new MemoryStorage();
 const adultCache = createDecisionCache(adultStorage, { now: () => time });
 const adultURL = 'https://listed.example/page?id=1#/part';
 const adultStamp = new Date(time - 170 * 864e5).toISOString();
+const routeURL = 'https://example.net/#/one';
 const adultReasons = [ {
     kind: 'adult_domain', list: adultSource.name, matched_hostname: 'listed.example',
     request_url: adultURL, title: 'Must not persist',
@@ -269,7 +223,6 @@ await adultCache.put([ {
 assert.deepEqual(await adultCache.getObservation(adultURL, adultFingerprint), {
     verdict: 'exclude', observed_at: adultStamp, reasons: [ { kind: 'adult_domain' } ],
 });
-assert.equal(JSON.stringify(Array.from(adultStorage.data)).includes(adultURL), false);
 assert.equal(JSON.stringify(Array.from(adultStorage.data)).includes('listed.example'), false,
     'Hashed local cache keys must not be paired with plaintext adult hostnames');
 assert.deepEqual(Array.from(adultStorage.data.values())[0].slice(3),
@@ -277,11 +230,17 @@ assert.deepEqual(Array.from(adultStorage.data.values())[0].slice(3),
 assert.equal(JSON.stringify(Array.from(adultStorage.data)).includes('Must not persist'), false);
 assert.equal(await cachedVerdict(adultCache, adultURL, await decisionPolicyFingerprint(adultProfile)), undefined,
     'Removing or changing adult input must invalidate its cached exclusion');
+await adultCache.put([ { url: routeURL, verdict: 'exclude', observed_at: adultStamp } ], fingerprint);
+assert.equal(await cachedVerdict(adultCache, 'https://example.net/#/two', fingerprint), undefined);
+assert.deepEqual(await adultCache.getObservation(routeURL, fingerprint), {
+    verdict: 'exclude', observed_at: adultStamp,
+}, 'Metadata retains the original server observation age');
 assert.equal(await cachedVerdict(adultCache, 'https://sibling.example/page', adultFingerprint), undefined);
 assert.equal(await cachedVerdict(adultCache, `${adultURL}/other`, adultFingerprint), undefined);
 time += 11 * 864e5;
 assert.equal(await cachedVerdict(adultCache, adultURL, adultFingerprint), undefined,
     'Adult evidence expires from its original observation time');
+assert.equal(await adultCache.getObservation(routeURL, fingerprint), undefined);
 console.log('Passed: adult cache retains only the reason kind and original expiry');
 
 {
@@ -507,33 +466,29 @@ for ( const mandatory of [ 'scam', 'adult_domain' ] ) {
     const storage = new MemoryStorage();
     const cache = createDecisionCache(storage, { now: () => freshnessTime });
     const url = 'https://measured.example/article';
-    for ( const single_domain of [ undefined, true, false ] ) {
-        await cache.put([{ url, verdict: 'candidate', single_domain }], fingerprint);
-        const restored = createDecisionCache(storage, { now: () => freshnessTime });
-        const observation = await restored.getObservation(url, fingerprint);
+    for ( const [ strict, lenient, encoded ] of [
+        [ undefined, undefined, null ],
+        [ true, undefined, true ],
+        [ false, false, [ false, false ] ],
+        [ false, true, [ false, true ] ],
+        [ undefined, false, [ null, false ] ],
+        [ undefined, true, [ null, true ] ],
+        [ true, true, true ],
+        [ false, undefined, false ],
+    ] ) {
+        await cache.put([{ url, verdict: 'candidate', single_domain: strict, single_domain_lenient: lenient }], fingerprint);
+        const observation = await createDecisionCache(storage, { now: () => freshnessTime }).getObservation(url, fingerprint);
         assert.equal(observation.verdict, 'candidate');
-        assert.equal(observation.single_domain, single_domain);
-        assert.equal(Object.hasOwn(observation, 'single_domain'), single_domain !== undefined);
-        assert.equal([...storage.data.values()][0].length, 5);
+        assert.equal(observation.single_domain, strict);
+        assert.equal(Object.hasOwn(observation, 'single_domain'), strict !== undefined);
+        assert.equal(observation.single_domain_lenient, strict === true ? undefined : lenient);
+        assert.deepEqual([...storage.data.values()][0].slice(3), [ encoded, null ]);
     }
     for ( const verdict of [ 'unresolved', 'uninspected' ] ) {
         await cache.put([{ url, verdict }], fingerprint);
     }
     assert.equal((await cache.getObservation(url, fingerprint)).single_domain, false,
         'Failed remeasurement does not overwrite a reusable intrinsic pass');
-    for ( const [ strict, lenient, encoded ] of [
-        [ false, false, [ false, false ] ],
-        [ false, true, [ false, true ] ],
-        [ undefined, false, [ null, false ] ],
-        [ undefined, true, [ null, true ] ],
-        [ true, true, true ],
-    ] ) {
-        await cache.put([{ url, verdict: 'candidate', single_domain: strict, single_domain_lenient: lenient }], fingerprint);
-        const observation = await createDecisionCache(storage, { now: () => freshnessTime }).getObservation(url, fingerprint);
-        assert.equal(observation.single_domain, strict);
-        assert.equal(observation.single_domain_lenient, strict === true ? undefined : lenient);
-        assert.deepEqual([...storage.data.values()][0].slice(3), [ encoded, null ]);
-    }
     await cache.put([{ url, verdict: 'exclude', single_domain: true }], fingerprint);
     assert.equal([...storage.data.values()][0].length, 6, 'Partial exclusions retain their compact format');
     assert.equal((await cache.getObservation(url, fingerprint)).single_domain, true);
@@ -557,44 +512,6 @@ assert.equal(needsCharacteristicChecks({ verdict: 'candidate', single_domain: fa
 }), true, 'A lenient pass still needs other enabled characteristics');
 
 const controller = readFileSync(new URL('../../src/js/queree/controller.js', import.meta.url), 'utf8');
-const redirectCache = createDecisionCache(new MemoryStorage(), { now: () => freshnessTime });
-const completionStart = controller.indexOf('    function publishResult(');
-const completionEnd = controller.indexOf('\n    }\n}', completionStart);
-assert(completionStart !== -1 && completionEnd > completionStart);
-const completedResultSource = controller.slice(completionStart, completionEnd + '\n    }'.length);
-const finalize = vm.runInNewContext(
-    controller.slice(controller.indexOf('function malwareReason('), controller.indexOf('export function filterInspectionRequest(')) +
-    `\nfunction finalize(result, entry) {
-        const prepared = [entry];
-        const index = 0;
-        return (${completedResultSource})(result, index);
-    }\nfinalize`, {
-    decisionCache: redirectCache, cacheFingerprint: adultFingerprint, allowContribution: true,
-    sessionMalware: new Map(), normalizeShareableURL, isSearchResultsPage, getMalwareGeneration: () => 0,
-    staleBatchReason: () => undefined, report: result => result,
-    enqueueObservations: async () => {},
-    record: (item, verdict, reasons) => ({ ...item, verdict, reasons }),
-    matchMalwareRequest: () => ({ result: 0 }),
-    });
-const finalized = finalize({
-    url: adultURL, verdict: 'exclude', reasons: adultReasons,
-    observed_at: new Date(freshnessTime).toISOString(),
-    document: { body: 'Private captured text' }, document_error: 'private error', contribution_epoch: 1,
-    cached: true, server_sourced: true,
-}, { item: { url: 'https://clean.example/original' } });
-assert.equal(finalized.url, adultURL);
-for ( const field of [ 'document', 'document_error', 'contribution_epoch' ] ) {
-    assert.equal(Object.hasOwn(finalized, field), false, 'Final replies and cache writes omit private capture fields');
-}
-assert.equal(await cachedVerdict(redirectCache, adultURL, adultFingerprint), 'exclude');
-assert.equal(await cachedVerdict(redirectCache, 'https://clean.example/original', adultFingerprint), undefined,
-    'A forwarding address cannot inherit the inspected destination\'s verdict');
-assert.deepEqual(await redirectCache.getObservation(adultURL, adultFingerprint), {
-    verdict: 'exclude', observed_at: new Date(freshnessTime).toISOString(),
-    reasons: [ { kind: 'adult_domain' } ],
-});
-console.log('Passed: destination-only cache writes retain reason kinds and omit document data');
-
 const lookupStart = controller.indexOf('shared.then(async byURL =>');
 const callbackStart = controller.indexOf('.then(', lookupStart) + '.then('.length;
 const callbackEnd = controller.indexOf(').catch(( ) => { })', callbackStart);

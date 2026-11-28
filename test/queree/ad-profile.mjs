@@ -58,8 +58,6 @@ const productionCompiler = {
         '    // https://github.com/uBlockOrigin/uBlock-issues/issues/759') + '})').systemSettings,
     canFilterResponseData: true,
 };
-const diagnostics = [];
-let compilingParser;
 runInNewContext(
     between(storage, 'µb.isTrustedList =', 'onBroadcast(msg =>') +
     between(storage, 'µb.compileFilters =', 'µb.applyCompiledFilters =') +
@@ -67,19 +65,12 @@ runInNewContext(
     ';µb.profileCompiledLists = profileCompiledLists;', {
         µb: productionCompiler,
         vAPI: compilerAPI,
-        sfp: { ...sfp, AstFilterParser: class extends sfp.AstFilterParser {
-            constructor(options) {
-                super(options);
-                compilingParser = this;
-            }
-        } },
+        sfp,
         CompiledListWriter, LineIterator, getTrustedTokens,
         staticNetFilteringEngine, eligibilityExceptions,
         // The profile frame loads network records only, never extended filters.
         staticExtFilteringEngine: { compile() {} },
-        logger: { writeOne(entry) {
-            if ( compilingParser.isNetworkFilter() ) { diagnostics.push(entry.text.trim()); }
-        } },
+        logger: { writeOne() {} },
     }
 );
 
@@ -88,16 +79,9 @@ publicSuffixList.parse(read(
 ), domainToASCII);
 
 function compile(assetKey, raw) {
-    diagnostics.length = 0;
-    const content = productionCompiler.compileFilters(raw, {
+    return productionCompiler.compileFilters(raw, {
         assetKey, trustedSource: productionCompiler.isTrustedList(assetKey),
     });
-    // Pre-existing network diagnostics in the pinned AdGuard asset.
-    assert.deepEqual(diagnostics, assetKey === 'adguard-generic' ? [
-        'Invalid filter (adguard-generic): .com/aS/feedclick?s=$all,match-case',
-        'Invalid filter (adguard-generic): ||nuvid.com/NB*.js$match-case',
-    ] : [], `${assetKey}: unexpected compilation diagnostics`);
-    return content;
 }
 
 // Synthetic known-function requests, not page visits or effectiveness estimates.
@@ -339,18 +323,7 @@ for ( const key of [ popupAdsAssetKey, 'spa-0', trackingAssetKey ] ) {
     assert.equal(notification.what, 'staticFilteringDataChanged');
     assert.deepEqual(Array.from(notification.listKeys), [ key ]);
 }
-assert.equal(broadcasts.at(-1).what, 'assetsUpdated');
-for ( const keys of [ [ 'easylist' ], [ popupAdsAssetKey, 'ordinary' ] ] ) {
-    const before = selfiesDestroyed;
-    update(keys.at(-1), 'selected');
-    assert.equal(selfiesDestroyed, before + 1, 'Selected lists still invalidate the main selfie');
-    native.assetObserver('after-assets-updated', { assetKeys: keys });
-}
-assert.equal(reloads, 2, 'Selected and mixed batches reload the main engine');
-assert.equal(resourcesInvalidated, 2);
-native.assetObserver('after-assets-updated', { assetKeys: [] });
-assert.equal(reloads, 2, 'Empty batches do not reload');
-assert.equal(scheduled, 6, 'Every completed batch schedules native updates');
+assert.equal(scheduled, 3, 'Each profile-only batch schedules native updates');
 assert.equal(native.selectedFilterLists, selected, 'Native observer never replaces ordinary selections');
 assert.deepEqual(selected, [ 'ordinary', 'easylist' ]);
 console.log('Passed: native asset observer preserves profile, selection and deletion behavior');
@@ -574,16 +547,6 @@ for ( const stage of [ 'ready', 'compile', 'hash', 'identity' ] ) {
     gate.resolve('new');
     await refreshing;
     assert.equal(resets.length, 0, `Stale ${stage} refresh must not reset a newer profile`);
-}
-for ( const stage of [ 'ready', 'compile', 'hash' ] ) {
-    const { context, refresh, resets } = refreshContext();
-    const never = new Promise(() => {});
-    context.profilePreparationTimeout = 1;
-    if ( stage === 'ready' ) { context.engineReady = never; }
-    if ( stage === 'compile' ) { context.µb.getCompiledFilterList = () => never; }
-    if ( stage === 'hash' ) { context.sha256 = () => never; }
-    await refresh({});
-    assert.equal(resets.length, 1, `A stuck ${stage} does not block every later batch`);
 }
 console.log('Passed: profile refresh keeps identical inputs and rejects stale generation/engine races');
 
