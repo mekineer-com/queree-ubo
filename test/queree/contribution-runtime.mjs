@@ -6,87 +6,9 @@ import { readFileSync } from 'node:fs';
 import { setImmediate } from 'node:timers';
 import vm from 'node:vm';
 const root = fileURLToPath(new URL('../..', import.meta.url));
-let stored = JSON.stringify({ schema: 1, consent: false, key: 'qk_' + 'a'.repeat(43), outbox: [] });
-let releaseDigest, signalDigest;
-let holdDigest = true;
-const digestStarted = new Promise(resolve => { signalDigest = resolve; });
-const sent = [];
-const lookupRequests = [];
-let sharedShopping;
-let sharedFlags = {};
-const sharedStamp = new Date(Date.now() - 170 * 864e5).toISOString();
-let sharedKind = 'advertising';
+const invitationKey = 'qk_' + 'a'.repeat(43);
+const permissions = [ 'browsingActivity', 'authenticationInfo', 'technicalAndInteraction', 'websiteContent' ];
 let nextId = 0;
-let uploadStatus = 202;
-let retryAlarm;
-let permissionRemoved;
-let uploadReply;
-let holdUpload = false;
-let uploadSignal;
-const ctx = {
-    URL, TextEncoder, TextDecoder, AbortController, setTimeout, clearTimeout, canonicalPageURL, adultSourceProfile, isSearchResultsPage,
-    decisionPolicyRevision,
-    crypto: {
-        randomUUID: () => `temporary-id-${++nextId}`,
-        subtle: { digest: () => {
-            if ( holdDigest === false ) return Promise.resolve(new ArrayBuffer(32));
-            signalDigest(); return new Promise(resolve => { releaseDigest = resolve; });
-        } },
-    },
-    browser: { storage: { local: {
-        get: async key => { ctx._read = JSON.stringify({ [key]: JSON.parse(stored) }); return vm.runInContext('JSON.parse(_read)', ctx); },
-        set: async value => { stored = JSON.stringify(value.quereeContributionState); },
-    } }, permissions: {
-        getAll: async () => ({ data_collection: [
-            'browsingActivity', 'authenticationInfo', 'technicalAndInteraction', 'websiteContent',
-        ] }),
-        remove: async () => true,
-        onRemoved: { addListener(listener) { permissionRemoved = listener; } },
-    } },
-    vAPI: {
-        app: { version: '2.2.86' },
-        alarms: { create() {}, clear() {}, onAlarm: { addListener(listener) { retryAlarm = listener; } } },
-    },
-    fetch: async (_url, options) => {
-        const payload = JSON.parse(options.body);
-        if ( _url.endsWith('/exclusions') ) {
-            assert.equal(payload.schema, 1);
-            lookupRequests.push(payload);
-            if ( sharedShopping !== undefined ) {
-                return { ok: true, text: async () => JSON.stringify({ schema: 1, exclusions: [{
-                    url: payload.urls[0], observed_at: new Date().toISOString(),
-                    verdict: 'candidate', shopping_signals: sharedShopping, single_domain: false, ...sharedFlags,
-                }] }) };
-            }
-            return { ok: true, text: async () => JSON.stringify({ schema: 1, exclusions: [{
-                url: payload.urls[0], observed_at: sharedStamp, reasons: [{ kind: sharedKind }], ...sharedFlags,
-            }] }) };
-        }
-        assert.equal(payload.schema, 2);
-        sent.push(payload);
-        if ( holdUpload ) {
-            uploadSignal = options.signal;
-            return new Promise((_resolve, reject) => {
-                uploadSignal.addEventListener('abort', () =>
-                    reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
-                );
-            });
-        }
-        if ( uploadStatus !== 202 ) {
-            return { ok: false, status: uploadStatus, headers: { get: () => '60' }, json: async () => ({}) };
-        }
-        if ( uploadReply !== undefined ) {
-            return { ok: true, status: 202, json: async () => uploadReply };
-        }
-        if ( payload.exclusions ) {
-            return { ok: true, status: 202, json: async () => ({ schema: 2, results: payload.exclusions.map((_,index)=>({ index, status:'acknowledged' })) }) };
-        }
-        if ( payload.document.url.endsWith('/poison') ) {
-            return { ok: false, status: 400, json: async () => ({ schema: 1, error: 'document' }) };
-        }
-        return { ok: true, status: 202, json: async () => ({ schema: 2, status: 'acknowledged' }) };
-    },
-};
 const coreSource = readFileSync(root + '/src/js/queree/contribution-core.js', 'utf8').replace(/^import .*\n/gm, '').replace(/^export /gm, '');
 const source = readFileSync(root + '/src/js/queree/contribution.js', 'utf8');
 // Run the real module body, replacing only its browser/background dependencies.
@@ -107,290 +29,12 @@ async function waitFor(predicate, message) {
     }
     assert.fail(`Timed out: ${message}`);
 }
-loadRuntime(ctx);
-await ctx.api.setContributionConsent(true);
-const decision = {
-    verdict: 'candidate', original_url: 'https://example.net/page',
-    observed_at: new Date().toISOString(),
-    profile: { version: 'a'.repeat(64) }, deterministic_profile: {},
-    contribution_epoch: ctx.api.getContributionEpoch(),
-    document: {
-        schema: 1, url: 'https://example.net/page', title: 'Fictional', body: 'Private test text',
-        extraction_version: 'rendered-text-v2', truncated: false,
-        indexing_directives: { complete: true, meta_robots: [], x_robots_tag: [] },
-    },
-};
-ctx._input = JSON.stringify([decision]);
-const pending = ctx.api.enqueueObservations(vm.runInContext('JSON.parse(_input)', ctx));
-await digestStarted;
-await ctx.api.setContributionConsent(false);
-await ctx.api.setContributionConsent(true);
-holdDigest = false;
-releaseDigest(new ArrayBuffer(32));
-await pending;
-assert.equal(JSON.parse(stored).outbox.length, 0);
-assert.equal(sent.length, 0);
-await ctx.api.enqueueObservations(vm.runInContext('JSON.parse(_input)', ctx));
-assert.equal(sent.length, 0);
-decision.contribution_epoch = ctx.api.getContributionEpoch();
-ctx._input = JSON.stringify([decision]);
-await ctx.api.enqueueObservations(vm.runInContext('JSON.parse(_input)', ctx));
-for (let i=0; i<100 && sent.length===0; i++) await new Promise(resolve => setTimeout(resolve, 1));
-assert.equal(sent.length, 1);
-assert.equal(sent[0].document.body, 'Private test text');
-console.log('Passed: consent generation: old consent-epoch data is not sent; fresh consent works.');
-const poison = structuredClone(decision);
-poison.original_url = poison.document.url = 'https://example.net/poison';
-const later = structuredClone(decision);
-later.original_url = later.document.url = 'https://example.net/later';
-ctx._input = JSON.stringify([poison, later]);
-await ctx.api.enqueueObservations(vm.runInContext('JSON.parse(_input)', ctx));
-for (let i=0; i<100 && sent.length<3; i++) await new Promise(resolve => setTimeout(resolve, 1));
-assert.equal(sent.length, 3);
-assert.equal(sent[2].document.url, 'https://example.net/later');
-assert.equal(JSON.parse(stored).discarded, 1);
-console.log('Passed: queue recovery: one rejected document does not block later pages.');
-const unshareable = [
-    'https://search.brave.com/go/v1/example',
-    'https://search.brave.com/go/v1#example',
-    'https://www.bing.com/news/search?q=example',
-    'https://bing.com/images/search?q=example', 'https://www.bing.com/videos/search/?q=example',
-];
-assert.equal((await ctx.api.lookupSharedObservations(unshareable, {})).length, 0);
-assert.equal(lookupRequests.length, 0, 'Neither relays nor search pages should trigger a lookup');
-const hits = await ctx.api.lookupSharedObservations(
-    [ ...unshareable, 'https://example.net/shared?id=4#/part' ],
-    { advertising: `sha256:${'a'.repeat(64)}` }
-);
-assert.equal(hits.length, 1);
-assert.equal(hits[0].observed_at, sharedStamp);
-assert.deepEqual(lookupRequests[0].urls, ['https://example.net/shared?id=4#/part']);
-const adultDecision = {
-    ...decision, verdict: 'exclude', original_url: 'https://example.net/clean',
-    profile: undefined,
-    url: 'https://listed.example/current?id=3', final_url: 'https://listed.example/current?id=3',
-    reasons: [ { kind: 'adult_domain', list: 'hagezi_nsfw', matched_hostname: 'listed.example' } ],
-    shared_compatibility: { adult_domain: `sha256:${'b'.repeat(64)}` },
-    deterministic_profile: { adult_lists: [ {
-        name: 'hagezi_nsfw', sha256: 'f3f3d79ec8c0ee23572469930a8113b86451abe97140f9d531f04ed366f419d6',
-    } ] },
-    result_title: 'Must not send', result_description: 'Must not send',
-};
-ctx._input = JSON.stringify([adultDecision]);
-await ctx.api.enqueueObservations(vm.runInContext('JSON.parse(_input)', ctx));
-for (let i=0; i<100 && sent.length<4; i++) await new Promise(resolve => setTimeout(resolve, 1));
-assert.equal(sent.length, 4);
-assert.equal(sent[3].producer.ad_profile_digest, null, 'An upfront exclusion did not use an ad profile');
-assert.equal(sent[3].exclusions[0].decision.final_url, adultDecision.final_url);
-assert.equal(sent[3].exclusions[0].decision.reasons[0].kind, 'adult_domain');
-assert.equal(sent[3].exclusions[0].decision.compatibility.adult_domain, `sha256:${'b'.repeat(64)}`);
-assert.deepEqual(sent[3].exclusions[0].decision.sender_profile, adultDecision.deterministic_profile);
-assert.equal(JSON.stringify(sent[3]).includes('Must not send'), false);
-assert.equal(JSON.stringify(sent[3]).includes('Private test text'), false);
-sharedKind = 'adult_domain';
-const adultHits = await ctx.api.lookupSharedObservations([adultDecision.url], adultDecision.shared_compatibility);
-assert.equal(adultHits.length, 1);
-assert.equal(adultHits[0].observed_at, sharedStamp);
-assert.equal(adultHits[0].reasons[0].kind, 'adult_domain');
-assert.equal(lookupRequests[1].compatibility.adult_domain, `sha256:${'b'.repeat(64)}`);
-for ( const reused of [ { cached: true }, { server_sourced: true } ] ) {
-    ctx._input = JSON.stringify([ { ...adultDecision, ...reused, observed_at: sharedStamp } ]);
-    await ctx.api.enqueueObservations(vm.runInContext('JSON.parse(_input)', ctx));
-}
-assert.equal(sent.length, 4, 'Reused adult evidence must not be uploaded as a new observation');
-console.log('Passed: adult URL-only upload, compatibility, shared lookup and no re-upload.');
-
-const retryDecision = structuredClone(decision);
-retryDecision.original_url = retryDecision.document.url = 'https://example.net/retry';
-uploadStatus = 503;
-ctx._input = JSON.stringify([retryDecision, adultDecision]);
-await ctx.api.enqueueObservations(vm.runInContext('JSON.parse(_input)', ctx));
-for (let i=0; i<100 && JSON.parse(stored).lastError !== 'temporary'; i++) await new Promise(resolve => setTimeout(resolve, 1));
-const waiting = JSON.parse(stored);
-assert.equal(waiting.outbox.length, 2);
-assert.equal(waiting.attempts, 1);
-assert(waiting.retryAt > Date.now());
-ctx.decisionPolicyRevision = 'queree-policy-next';
-uploadStatus = 202;
-stored = JSON.stringify({ ...waiting, retryAt: 0 });
-retryAlarm({ name: 'quereeContributionRetry' });
-for (let i=0; i<100 && JSON.parse(stored).outbox.length; i++) await new Promise(resolve => setTimeout(resolve, 1));
-assert.equal(JSON.parse(stored).outbox.length, 0);
-assert.equal(sent.length, 6, 'Only the exclusion can still be sent after a policy change');
-assert.deepEqual(sent[5].producer, waiting.outbox[1].producer);
-assert.deepEqual(sent[5].exclusions[0].decision, waiting.outbox[1].decision);
-assert.equal(sent[5].exclusions[0].submission_id, waiting.outbox[1].id);
-assert.equal(JSON.parse(stored).discarded, waiting.discarded + 1);
-assert.equal(JSON.parse(stored).consent, true);
-assert.equal(JSON.parse(stored).key, 'qk_' + 'a'.repeat(43));
-ctx.decisionPolicyRevision = decisionPolicyRevision;
-console.log('Passed: an inspection policy change discards queued captures but preserves old exclusions.');
-
-await ctx.api.setContributionConsent(false);
-assert.equal((await ctx.api.lookupSharedObservations(['https://example.net/other'], {})).length, 0);
-assert.equal(lookupRequests.length, 2);
-console.log('Passed: shared lookup preserves observation time and requires opt-in.');
-
-const restartState = {
-    schema: 1, consent: true, key: 'qk_' + 'a'.repeat(43),
-    outbox: [
-        { id: 'page', url: sent[0].document.url, producer: sent[0].producer,
-            result: sent[0].result, decision: sent[0].decision,
-            document: sent[0].document, addedAt: Date.now() },
-        { id: 'exclusion', url: adultDecision.final_url, producer: sent[3].producer,
-            ...sent[3].exclusions[0], addedAt: Date.now() },
-    ],
-};
-const uploadsBeforeRestarts = sent.length;
-for ( const interruption of [ 'missing', 'consent', 'permission', 'ready' ] ) {
-    let restartStored = JSON.stringify({
-        ...restartState, outbox: interruption === 'ready' ? [] : restartState.outbox,
-    });
-    let resolvePermissions, revokePermission;
-    const permissions = ctx.browser.permissions.getAll;
-    const restarted = {
-        ...ctx,
-        browser: { storage: { local: {
-            get: async key => { restarted._read = JSON.stringify({ [key]: JSON.parse(restartStored) }); return vm.runInContext('JSON.parse(_read)', restarted); },
-            set: async value => { restartStored = JSON.stringify(value.quereeContributionState); },
-        } }, permissions: {
-            getAll: () => new Promise(resolve => { resolvePermissions = resolve; }),
-            remove: async () => true,
-            onRemoved: { addListener(listener) { revokePermission = listener; } },
-        } },
-        vAPI: {
-            ...ctx.vAPI,
-            alarms: { ...ctx.vAPI.alarms, onAlarm: { addListener() {} } },
-        },
-    };
-    loadRuntime(restarted);
-    const ready = restarted.api.startContribution();
-    await waitFor(() => resolvePermissions !== undefined, 'startup reaches the permission check');
-    if ( interruption === 'consent' ) { await restarted.api.setContributionConsent(false); }
-    if ( interruption === 'permission' ) {
-        revokePermission({ data_collection: [ 'websiteContent' ] });
-        assert.equal(restarted.api.getContributionEpoch(), undefined);
-        await restarted.api.getContributionState();
-    }
-    resolvePermissions(interruption === 'missing' ? { data_collection: [
-        'browsingActivity', 'authenticationInfo', 'technicalAndInteraction',
-    ] } : await permissions());
-    await ready;
-    if ( interruption === 'ready' ) {
-        assert.notEqual(restarted.api.getContributionEpoch(), undefined);
-        assert.equal(JSON.parse(restartStored).consent, true);
-        revokePermission({ data_collection: [ 'websiteContent' ] });
-        assert.equal(restarted.api.getContributionEpoch(), undefined);
-    }
-    for (let i=0; i<100 && JSON.parse(restartStored).consent; i++) await new Promise(resolve => setTimeout(resolve, 1));
-    await restarted.api.getContributionState();
-    assert.equal(JSON.parse(restartStored).consent, false);
-    assert.deepEqual(JSON.parse(restartStored).outbox, []);
-    assert.equal(JSON.parse(restartStored).key, 'qk_' + 'a'.repeat(43));
-    assert.equal(sent.length, uploadsBeforeRestarts);
-}
-console.log('Passed: startup permissions cannot revive revoked consent; a permitted restart still enables contribution.');
-
-const firstExclusion = waiting.outbox[1];
-const secondExclusion = {
-    ...firstExclusion, id: 'second-exclusion', url: 'https://listed.example/second',
-    result: { url: 'https://listed.example/second' },
-    decision: { ...firstExclusion.decision, final_url: 'https://listed.example/second' },
-};
-for ( const [ entries, replies, acknowledged ] of [
-    [ [ waiting.outbox[0] ], [ {}, { schema: 1, status: 'acknowledged' },
-        { schema: 2, status: 'invalid' } ], { schema: 2, status: 'acknowledged' } ],
-    [ [ firstExclusion, secondExclusion ], [ {}, { schema: 2, results: [] },
-        { schema: 2, results: [ { index: 0, status: 'acknowledged' } ] },
-        { schema: 2, results: [ { index: 0, status: 'acknowledged' }, { index: 0, status: 'invalid' } ] },
-        { schema: 2, results: [ { index: 0, status: 'acknowledged' }, { index: 2, status: 'acknowledged' } ] },
-        { schema: 2, results: [ { index: 0, status: 'acknowledged' }, { index: 1, status: 'pending' } ] },
-    ], { schema: 2, results: [ { index: 1, status: 'invalid' }, { index: 0, status: 'acknowledged' } ] } ],
-] ) {
-    stored = JSON.stringify({ ...restartState, outbox: entries });
-    let attempts = 0;
-    for ( const reply of replies ) {
-        uploadReply = reply;
-        attempts += 1;
-        stored = JSON.stringify({ ...JSON.parse(stored), retryAt: 0 });
-        await ctx.api.setContributionConsent(true);
-        for (let i=0; i<100 && JSON.parse(stored).attempts !== attempts; i++) await new Promise(resolve => setTimeout(resolve, 1));
-        const state = JSON.parse(stored);
-        assert.equal(state.attempts, attempts);
-        assert.equal(state.lastError, 'invalid_response');
-        assert.equal(state.discarded, 0, 'Malformed replies are retried, not counted as discarded');
-        assert(state.retryAt > Date.now());
-        assert.deepEqual(state.outbox, entries, 'Malformed or partial acknowledgements leave the entire batch queued');
-    }
-    uploadReply = acknowledged;
-    stored = JSON.stringify({ ...JSON.parse(stored), retryAt: 0 });
-    retryAlarm({ name: 'quereeContributionRetry' });
-    for (let i=0; i<100 && JSON.parse(stored).outbox.length; i++) await new Promise(resolve => setTimeout(resolve, 1));
-    const state = JSON.parse(stored);
-    assert.deepEqual(state.outbox, []);
-    assert.equal(state.attempts, 0);
-    assert.equal(state.retryAt, 0);
-    assert.equal(state.lastError, entries.length === 2 ? 'Some pages could not be contributed' : '');
-    assert.equal(state.discarded, entries.length === 2 ? 1 : 0);
-}
-console.log('Passed: document/batch acknowledgement validation preserves retries and shares successful cleanup.');
-
-holdUpload = true;
-ctx._input = JSON.stringify([ { ...decision, contribution_epoch: ctx.api.getContributionEpoch() } ]);
-await ctx.api.enqueueObservations(vm.runInContext('JSON.parse(_input)', ctx));
-for (let i=0; i<100 && uploadSignal === undefined; i++) await new Promise(resolve => setTimeout(resolve, 1));
-assert(uploadSignal);
-permissionRemoved({ data_collection: [ 'websiteContent' ] });
-assert.equal(ctx.api.getContributionEpoch(), undefined, 'Revocation disables contributions before awaiting storage');
-assert.equal(uploadSignal.aborted, true, 'Revocation aborts the in-flight upload synchronously');
-for (let i=0; i<100 && JSON.parse(stored).outbox.length; i++) await new Promise(resolve => setTimeout(resolve, 1));
-assert.deepEqual(JSON.parse(stored).outbox, []);
-assert.equal(JSON.parse(stored).attempts, 0);
-assert.equal(JSON.parse(stored).retryAt, 0);
-assert.equal(JSON.parse(stored).lastError, '');
-console.log('Passed: permission removal aborts an active upload without retrying revoked data.');
-
-holdUpload = false;
-await ctx.api.setContributionConsent(true);
-for ( const value of [ false, true ] ) {
-    sharedShopping = value;
-    sharedFlags = value ? { single_domain_lenient: true } : {};
-    const observations = await ctx.api.lookupSharedObservations(['https://example.net/shopping'], {
-        page_observation: `sha256:${'c'.repeat(64)}`,
-    });
-    assert.equal(observations.length, 1);
-    assert.equal(observations[0].verdict, 'candidate');
-    assert.equal(observations[0].shopping_signals, value);
-    assert.equal(observations[0].single_domain, false);
-    assert.equal(observations[0].single_domain_lenient, value ? true : undefined);
-    assert.equal(observations[0].reasons, undefined, 'Shopping facts are not intrinsic exclusion reasons');
-}
-sharedShopping = 'not a boolean';
-assert.equal((await ctx.api.lookupSharedObservations(['https://example.net/shopping'], {})).length, 0);
-console.log('Passed: shared shopping observations retain both boolean values without becoming exclusions.');
-sharedShopping = undefined;
-sharedKind = 'commercial_store';
-for ( const value of [ undefined, false, true ] ) {
-    sharedFlags = value === undefined ? {} : {
-        single_domain: value, single_domain_lenient: value, shopping_signals: value, checks_complete: value,
-    };
-    const observations = await ctx.api.lookupSharedObservations(['https://example.net/store'], {});
-    assert.equal(observations.length, 1);
-    assert.equal(observations[0].verdict, 'exclude');
-    assert.equal(observations[0].reasons[0].kind, 'commercial_store');
-    for ( const field of [ 'single_domain', 'single_domain_lenient', 'shopping_signals', 'checks_complete' ] ) {
-        assert.equal(observations[0][field], value);
-        assert.equal(Object.hasOwn(observations[0], field), value !== undefined);
-    }
-}
-console.log('Passed: shared store exclusions retain optional flags without manufacturing false values.');
-
 function createRuntime(initialState = {}) {
     let saved = JSON.stringify({
-        ...restartState, outbox: [], discarded: 0, attempts: 0, retryAt: 0,
+        schema: 1, consent: true, key: invitationKey, outbox: [], discarded: 0, attempts: 0, retryAt: 0,
         lastError: '', ...initialState,
     });
-    let alarm;
+    let alarm, permissionRemoved;
     const fixture = {
         now: Date.now(), reads: 0, writes: 0, digests: 0,
         requests: [], alarms: [], cleared: [], removed: [], errors: [], pending: [], pendingErrors: [],
@@ -398,6 +42,7 @@ function createRuntime(initialState = {}) {
         lookupStatus: 200, holdLookups: false, holdUploads: false,
         lookupReply: undefined, replies: [],
         readError: undefined, writeError: undefined, digestError: undefined,
+        getPermissions: async () => ({ data_collection: permissions }),
         get state() { return JSON.parse(saved); },
     };
     const context = {
@@ -410,6 +55,7 @@ function createRuntime(initialState = {}) {
             subtle: { digest: async () => {
                 fixture.digests += 1;
                 if ( fixture.digestError ) { throw fixture.digestError; }
+                if ( fixture.digest ) { await fixture.digest(); }
                 return new ArrayBuffer(32);
             } },
         },
@@ -431,13 +77,13 @@ function createRuntime(initialState = {}) {
                 },
             } },
             permissions: {
-                getAll: ctx.browser.permissions.getAll,
+                getAll: () => fixture.getPermissions(),
                 remove: async value => { fixture.removed.push(JSON.parse(JSON.stringify(value))); return true; },
-                onRemoved: { addListener() {} },
+                onRemoved: { addListener(listener) { permissionRemoved = listener; } },
             },
         },
         vAPI: {
-            app: ctx.vAPI.app,
+            app: { version: '2.2.86' },
             alarms: {
                 create: (name, options) => fixture.alarms.push({ name, when: options.when }),
                 clear: name => fixture.cleared.push(name),
@@ -448,6 +94,7 @@ function createRuntime(initialState = {}) {
             const payload = JSON.parse(options.body);
             fixture.requests.push({ url, payload, options });
             if ( url.endsWith('/exclusions') ) {
+                assert.equal(payload.schema, 1);
                 const status = fixture.lookupStatus;
                 const response = { ok: status === 200, status,
                     text: async () => JSON.stringify(fixture.lookupReply?.(payload) ?? { schema: 1, exclusions: [] }) };
@@ -456,6 +103,7 @@ function createRuntime(initialState = {}) {
                 }
                 return response;
             }
+            assert.equal(payload.schema, 2);
             const reply = fixture.replies.shift();
             const status = reply?.status ?? fixture.status;
             const body = reply?.body ?? fixture.body ?? (payload.exclusions
@@ -483,6 +131,8 @@ function createRuntime(initialState = {}) {
     loadRuntime(context);
     return Object.assign(fixture, {
         api: context.api,
+        revokePermission() { permissionRemoved({ data_collection: [ 'websiteContent' ] }); },
+        setPolicyRevision(value) { context.decisionPolicyRevision = value; },
         async settle() {
             await new Promise(resolve => setImmediate(resolve));
         },
@@ -490,12 +140,272 @@ function createRuntime(initialState = {}) {
         async fireAlarm(name = 'quereeContributionRetry') {
             alarm({ name }); await fixture.settle();
         },
-        async enqueue(value) {
-            context._input = JSON.stringify([value]);
+        async enqueue(...values) {
+            context._input = JSON.stringify(values);
             await context.api.enqueueObservations(vm.runInContext('JSON.parse(_input)', context));
             await fixture.settle();
         },
     });
+}
+
+const decision = {
+    verdict: 'candidate', original_url: 'https://example.net/page',
+    observed_at: new Date().toISOString(),
+    profile: { version: 'a'.repeat(64) }, deterministic_profile: {},
+    document: {
+        schema: 1, url: 'https://example.net/page', title: 'Fictional', body: 'Private test text',
+        extraction_version: 'rendered-text-v2', truncated: false,
+        indexing_directives: { complete: true, meta_robots: [], x_robots_tag: [] },
+    },
+};
+
+const initial = createRuntime({ consent: false });
+await initial.api.setContributionConsent(true);
+const oldDecision = { ...decision, contribution_epoch: initial.api.getContributionEpoch() };
+const digest = Promise.withResolvers();
+initial.digest = () => digest.promise;
+const pending = initial.enqueue(oldDecision);
+await waitFor(() => initial.digests === 1, 'document producer digest is in flight');
+await initial.api.setContributionConsent(false);
+await initial.api.setContributionConsent(true);
+digest.resolve();
+await pending;
+assert.deepEqual(initial.state.outbox, []);
+assert.equal(initial.requests.length, 0);
+await initial.enqueue(oldDecision);
+assert.equal(initial.requests.length, 0);
+const freshDecision = { ...decision, contribution_epoch: initial.api.getContributionEpoch() };
+await initial.enqueue(freshDecision);
+assert.equal(initial.requests.length, 1);
+const pageUpload = initial.requests[0].payload;
+assert.equal(pageUpload.document.body, 'Private test text');
+console.log('Passed: consent generation: old consent-epoch data is not sent; fresh consent works.');
+
+const unshareable = [
+    'https://search.brave.com/go/v1/example',
+    'https://search.brave.com/go/v1#example',
+    'https://www.bing.com/news/search?q=example',
+    'https://bing.com/images/search?q=example', 'https://www.bing.com/videos/search/?q=example',
+];
+assert.equal((await initial.api.lookupSharedObservations(unshareable, {})).length, 0);
+assert.equal(initial.requests.length, 1, 'Neither relays nor search pages should trigger a lookup');
+const sharedStamp = new Date(Date.now() - 170 * 864e5).toISOString();
+const sharedReply = (url, fields) => ({ schema: 1, exclusions: [{ url, observed_at: sharedStamp, ...fields }] });
+initial.lookupReply = ({ urls }) => sharedReply(urls[0], { reasons: [{ kind: 'advertising' }] });
+const hits = await initial.api.lookupSharedObservations(
+    [ ...unshareable, 'https://example.net/shared?id=4#/part' ],
+    { advertising: `sha256:${'a'.repeat(64)}` }
+);
+assert.equal(hits.length, 1);
+assert.equal(hits[0].observed_at, sharedStamp);
+assert.deepEqual(initial.requests[1].payload.urls, ['https://example.net/shared?id=4#/part']);
+const adultDecision = {
+    ...freshDecision, verdict: 'exclude', original_url: 'https://example.net/clean',
+    profile: undefined,
+    url: 'https://listed.example/current?id=3', final_url: 'https://listed.example/current?id=3',
+    reasons: [ { kind: 'adult_domain', list: 'hagezi_nsfw', matched_hostname: 'listed.example' } ],
+    shared_compatibility: { adult_domain: `sha256:${'b'.repeat(64)}` },
+    deterministic_profile: { adult_lists: [ {
+        name: 'hagezi_nsfw', sha256: 'f3f3d79ec8c0ee23572469930a8113b86451abe97140f9d531f04ed366f419d6',
+    } ] },
+    result_title: 'Must not send', result_description: 'Must not send',
+};
+await initial.enqueue(adultDecision);
+assert.equal(initial.requests.length, 3);
+const adultUpload = initial.requests[2].payload;
+assert.equal(adultUpload.producer.ad_profile_digest, null, 'An upfront exclusion did not use an ad profile');
+assert.equal(adultUpload.exclusions[0].decision.final_url, adultDecision.final_url);
+assert.equal(adultUpload.exclusions[0].decision.reasons[0].kind, 'adult_domain');
+assert.equal(adultUpload.exclusions[0].decision.compatibility.adult_domain, `sha256:${'b'.repeat(64)}`);
+assert.deepEqual(adultUpload.exclusions[0].decision.sender_profile, adultDecision.deterministic_profile);
+assert.equal(JSON.stringify(adultUpload).includes('Must not send'), false);
+assert.equal(JSON.stringify(adultUpload).includes('Private test text'), false);
+initial.lookupReply = ({ urls }) => sharedReply(urls[0], { reasons: [{ kind: 'adult_domain' }] });
+const adultHits = await initial.api.lookupSharedObservations([adultDecision.url], adultDecision.shared_compatibility);
+assert.equal(adultHits.length, 1);
+assert.equal(adultHits[0].observed_at, sharedStamp);
+assert.equal(adultHits[0].reasons[0].kind, 'adult_domain');
+assert.equal(initial.requests[3].payload.compatibility.adult_domain, `sha256:${'b'.repeat(64)}`);
+for ( const reused of [ { cached: true }, { server_sourced: true } ] ) {
+    await initial.enqueue({ ...adultDecision, ...reused, observed_at: sharedStamp });
+}
+assert.equal(initial.requests.length, 4, 'Reused adult evidence must not be uploaded as a new observation');
+console.log('Passed: adult URL-only upload, compatibility, shared lookup and no re-upload.');
+
+
+await initial.api.setContributionConsent(false);
+assert.equal((await initial.api.lookupSharedObservations(['https://example.net/other'], {})).length, 0);
+assert.equal(initial.requests.length, 4);
+console.log('Passed: shared lookup preserves observation time and requires opt-in.');
+
+const restartState = {
+    consent: true, key: invitationKey,
+    outbox: [
+        { id: 'page', url: pageUpload.document.url, producer: pageUpload.producer,
+            result: pageUpload.result, decision: pageUpload.decision,
+            document: pageUpload.document, addedAt: Date.now() },
+        { id: 'exclusion', url: adultDecision.final_url, producer: adultUpload.producer,
+            ...adultUpload.exclusions[0], addedAt: Date.now() },
+    ],
+};
+const [ firstPage, firstExclusion ] = restartState.outbox;
+{
+    const fixture = createRuntime();
+    await fixture.start();
+    const epoch = fixture.api.getContributionEpoch();
+    const retry = structuredClone(decision);
+    retry.original_url = retry.document.url = 'https://example.net/retry';
+    fixture.status = 503;
+    await fixture.enqueue({ ...retry, contribution_epoch: epoch }, { ...adultDecision, contribution_epoch: epoch });
+    const waiting = fixture.state;
+    assert.equal(waiting.outbox.length, 2);
+    assert.equal(waiting.attempts, 1);
+    assert.equal(waiting.lastError, 'temporary');
+    assert(waiting.retryAt > fixture.now);
+    fixture.setPolicyRevision('queree-policy-next');
+    fixture.status = 202;
+    fixture.now = waiting.retryAt;
+    await fixture.fireAlarm();
+    assert.equal(fixture.state.outbox.length, 0);
+    assert.equal(fixture.requests.length, 2, 'Only the exclusion can still be sent after a policy change');
+    const upload = fixture.requests.at(-1).payload;
+    assert.deepEqual(upload.producer, waiting.outbox[1].producer);
+    assert.deepEqual(upload.exclusions[0].decision, waiting.outbox[1].decision);
+    assert.equal(upload.exclusions[0].submission_id, waiting.outbox[1].id);
+    assert.equal(fixture.state.discarded, waiting.discarded + 1);
+    assert.equal(fixture.state.consent, true);
+    assert.equal(fixture.state.key, invitationKey);
+}
+console.log('Passed: an inspection policy change discards queued captures but preserves old exclusions.');
+
+for ( const interruption of [ 'missing', 'consent', 'permission', 'ready' ] ) {
+    const restarted = createRuntime({ ...restartState, outbox: interruption === 'ready' ? [] : restartState.outbox });
+    const checking = Promise.withResolvers();
+    const grant = Promise.withResolvers();
+    restarted.getPermissions = () => { checking.resolve(); return grant.promise; };
+    const ready = restarted.start();
+    await checking.promise;
+    if ( interruption === 'consent' ) { await restarted.api.setContributionConsent(false); }
+    if ( interruption === 'permission' ) {
+        restarted.revokePermission();
+        assert.equal(restarted.api.getContributionEpoch(), undefined);
+        await restarted.api.getContributionState();
+    }
+    grant.resolve({ data_collection: interruption === 'missing' ? permissions.slice(0, -1) : permissions });
+    await ready;
+    if ( interruption === 'ready' ) {
+        assert.notEqual(restarted.api.getContributionEpoch(), undefined);
+        assert.equal(restarted.state.consent, true);
+        restarted.revokePermission();
+        assert.equal(restarted.api.getContributionEpoch(), undefined);
+    }
+    await restarted.api.getContributionState();
+    assert.equal(restarted.state.consent, false);
+    assert.deepEqual(restarted.state.outbox, []);
+    assert.equal(restarted.state.key, invitationKey);
+    assert.equal(restarted.requests.length, 0);
+}
+console.log('Passed: startup permissions cannot revive revoked consent; a permitted restart still enables contribution.');
+
+const secondExclusion = {
+    ...firstExclusion, id: 'second-exclusion', url: 'https://listed.example/second',
+    result: { url: 'https://listed.example/second' },
+    decision: { ...firstExclusion.decision, final_url: 'https://listed.example/second' },
+};
+for ( const [ entries, replies, acknowledged ] of [
+    [ [ firstPage ], [ {}, { schema: 1, status: 'acknowledged' },
+        { schema: 2, status: 'invalid' } ], { schema: 2, status: 'acknowledged' } ],
+    [ [ firstExclusion, secondExclusion ], [ {}, { schema: 2, results: [] },
+        { schema: 2, results: [ { index: 0, status: 'acknowledged' } ] },
+        { schema: 2, results: [ { index: 0, status: 'acknowledged' }, { index: 0, status: 'invalid' } ] },
+        { schema: 2, results: [ { index: 0, status: 'acknowledged' }, { index: 2, status: 'acknowledged' } ] },
+        { schema: 2, results: [ { index: 0, status: 'acknowledged' }, { index: 1, status: 'pending' } ] },
+    ], { schema: 2, results: [ { index: 1, status: 'invalid' }, { index: 0, status: 'acknowledged' } ] } ],
+] ) {
+    const fixture = createRuntime({ outbox: entries });
+    for ( const [ index, reply ] of replies.entries() ) {
+        fixture.body = reply;
+        if ( index === 0 ) { await fixture.start(); }
+        else {
+            fixture.now = fixture.state.retryAt;
+            await fixture.fireAlarm();
+        }
+        const state = fixture.state;
+        assert.equal(state.attempts, index + 1);
+        assert.equal(state.lastError, 'invalid_response');
+        assert.equal(state.discarded, 0, 'Malformed replies are retried, not counted as discarded');
+        assert(state.retryAt > fixture.now);
+        assert.deepEqual(state.outbox, entries, 'Malformed or partial acknowledgements leave the entire batch queued');
+    }
+    fixture.body = acknowledged;
+    fixture.now = fixture.state.retryAt;
+    await fixture.fireAlarm();
+    const state = fixture.state;
+    assert.deepEqual(state.outbox, []);
+    assert.equal(state.attempts, 0);
+    assert.equal(state.retryAt, 0);
+    assert.equal(state.lastError, entries.length === 2 ? 'Some pages could not be contributed' : '');
+    assert.equal(state.discarded, entries.length === 2 ? 1 : 0);
+}
+console.log('Passed: document/batch acknowledgement validation preserves retries and shares successful cleanup.');
+
+{
+    const fixture = createRuntime();
+    await fixture.start();
+    fixture.holdUploads = true;
+    await fixture.enqueue({ ...decision, contribution_epoch: fixture.api.getContributionEpoch() });
+    const signal = fixture.requests[0].options.signal;
+    fixture.revokePermission();
+    assert.equal(fixture.api.getContributionEpoch(), undefined, 'Revocation disables contributions before awaiting storage');
+    assert.equal(signal.aborted, true, 'Revocation aborts the in-flight upload synchronously');
+    fixture.pendingErrors.shift()(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+    await fixture.settle();
+    assert.deepEqual(fixture.state.outbox, []);
+    assert.equal(fixture.state.attempts, 0);
+    assert.equal(fixture.state.retryAt, 0);
+    assert.equal(fixture.state.lastError, '');
+    assert.equal(fixture.requests.length, 1);
+}
+console.log('Passed: permission removal aborts an active upload without retrying revoked data.');
+
+{
+    const fixture = createRuntime();
+    await fixture.start();
+    for ( const value of [ false, true ] ) {
+        fixture.lookupReply = ({ urls }) => sharedReply(urls[0], {
+            verdict: 'candidate', shopping_signals: value, single_domain: false,
+            ...(value ? { single_domain_lenient: true } : {}), observed_at: new Date().toISOString(),
+        });
+        const observations = await fixture.api.lookupSharedObservations(['https://example.net/shopping'], {
+            page_observation: `sha256:${'c'.repeat(64)}`,
+        });
+        assert.equal(observations.length, 1);
+        assert.equal(observations[0].verdict, 'candidate');
+        assert.equal(observations[0].shopping_signals, value);
+        assert.equal(observations[0].single_domain, false);
+        assert.equal(observations[0].single_domain_lenient, value ? true : undefined);
+        assert.equal(observations[0].reasons, undefined, 'Shopping facts are not intrinsic exclusion reasons');
+    }
+    fixture.lookupReply = ({ urls }) => sharedReply(urls[0], {
+        verdict: 'candidate', shopping_signals: 'not a boolean', single_domain: false, observed_at: new Date().toISOString(),
+    });
+    assert.equal((await fixture.api.lookupSharedObservations(['https://example.net/shopping'], {})).length, 0);
+    console.log('Passed: shared shopping observations retain both boolean values without becoming exclusions.');
+    for ( const value of [ undefined, false, true ] ) {
+        const sharedFlags = value === undefined ? {} : {
+            single_domain: value, single_domain_lenient: value, shopping_signals: value, checks_complete: value,
+        };
+        fixture.lookupReply = ({ urls }) => sharedReply(urls[0], { reasons: [{ kind: 'commercial_store' }], ...sharedFlags });
+        const observations = await fixture.api.lookupSharedObservations(['https://example.net/store'], {});
+        assert.equal(observations.length, 1);
+        assert.equal(observations[0].verdict, 'exclude');
+        assert.equal(observations[0].reasons[0].kind, 'commercial_store');
+        for ( const field of [ 'single_domain', 'single_domain_lenient', 'shopping_signals', 'checks_complete' ] ) {
+            assert.equal(observations[0][field], value);
+            assert.equal(Object.hasOwn(observations[0], field), value !== undefined);
+        }
+    }
+    console.log('Passed: shared store exclusions retain optional flags without manufacturing false values.');
 }
 
 {

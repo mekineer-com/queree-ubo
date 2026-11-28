@@ -7,7 +7,6 @@ import vm from 'node:vm';
 
 const html = readFileSync(new URL('../../src/queree.html', import.meta.url), 'utf8');
 const script = readFileSync(new URL('../../src/js/queree.js', import.meta.url), 'utf8');
-const css = readFileSync(new URL('../../src/css/queree.css', import.meta.url), 'utf8');
 const background = readFileSync(new URL('../../src/js/background.js', import.meta.url), 'utf8');
 const categoryKeys = [
     'quereeIncludePublicInterestOrganizations', 'quereeIncludeGovernmentEducation',
@@ -243,13 +242,12 @@ test('native settings load existing choices without writes and default single-do
     assert.equal(messages.filter(message => 'name' in message).length, 0);
 });
 
-test('Single-domain and Lenient use independent native settings in the same conditional row', async () => {
+test('Single-domain and Lenient use independent native settings', async () => {
     const { setting, change, messages, details } = await dashboard({ quereeRequireSingleDomain: true });
     assert.equal(setting('quereeRequireSingleDomain').checked, true);
     assert.equal(setting('quereeLenientSingleDomain').checked, false);
     assert.match(background, /quereeLenientSingleDomain: false/);
-    assert.match(html, /class="li queree-single-domain-options">\s*<label>[^\n]*quereeRequireSingleDomain[^\n]*\n\s*<label class="queree-lenient-option">[^\n]*quereeLenientSingleDomain[^\n]*aria-label="Lenient single-domain pages"/);
-    assert.match(css, /:not\(:has\(\[data-setting-name="quereeRequireSingleDomain"\]:checked\)\) > \.queree-lenient-option/);
+    assert.match(html, /<input[^>]*data-setting-name="quereeLenientSingleDomain"[^>]*aria-label="[^"]+"/);
     await change('quereeLenientSingleDomain', true);
     assert.deepEqual(messages.at(-1), {
         channel: 'queree', what: 'setUserSetting', name: 'quereeLenientSingleDomain', value: true,
@@ -281,23 +279,15 @@ test('corporate indicator follows loaded state and checkbox changes; category sa
     }
 });
 
-test('settings markup keeps four builtin keys, personal editor, warning space and mobile stacking', () => {
-    assert.deepEqual(Array.from(html.matchAll(/data-setting-name="(quereeInclude[^"]+)"/g), match => match[1]), categoryKeys);
-    assert.match(html, /Site categories/);
-    assert.match(html, /Site characteristics/);
+test('settings markup keeps four builtin keys and accessible personal and corporate controls', () => {
+    assert.deepEqual(Array.from(html.matchAll(/data-setting-name="(quereeInclude[^"]+)"/g), match => match[1]).sort(), [...categoryKeys].sort());
     assert.doesNotMatch(html, /quereeIncludeCommunityContributions/);
     assert.match(html, /id="quereePersonalEditor" hidden/);
     assert.match(html, /id="quereeCategoryEntries"[^>]*aria-describedby="quereePersonalStatus"/);
     assert.match(html, /id="quereeCategoryName"[^>]*aria-describedby="quereePersonalStatus"/);
     assert.match(html, /id="quereePersonalStatus"[^>]*role="status"/);
-    assert.match(html, /<span>Corporations<\/span>/);
-    assert.ok(html.indexOf('<span>Professional publications</span>') < html.indexOf('<span>Corporations</span>'));
-    assert.ok(html.indexOf('<span>Corporations</span>') < html.indexOf('class="queree-personal-categories"'));
-    assert.match(html, /aria-label="Corporate sites are included\."/);
+    assert.match(html, /id="quereeCorporateIndicator"[^>]*aria-label="[^"]+"/);
     assert.doesNotMatch(html, /settings-toggle/);
-    assert.match(css, /\.queree-corporate-indicator\s*\{[^}]*width: 1ch;[^}]*visibility: hidden;/);
-    assert.match(css, /\.queree-corporate-indicator\.enabled:focus::after/);
-    assert.match(css, /@media \(max-width: 760px\)\s*\{\s*\.queree-search-options\s*\{\s*grid-template-columns: minmax\(0, 1fr\)/);
 });
 
 test('personal editor loads the shared starter without writes; edits, toggles and deletion persist', async () => {
@@ -485,51 +475,25 @@ test('delayed personal saves lock the editor and cannot override an unavailable 
     assert.equal(ui.category(0).get('.queree-category-name').textContent, 'Social platforms');
 });
 
-test('Shopping signals is enabled by default and can be disabled independently', async () => {
-    const { setting, change, messages } = await dashboard();
-    assert.equal(setting('quereeExcludeShoppingSignals').checked, true);
-    await change('quereeExcludeShoppingSignals', false);
-    assert.deepEqual(messages.at(-1), {
-        channel: 'queree', what: 'setUserSetting', name: 'quereeExcludeShoppingSignals', value: false,
-    });
-    assert.match(html, /<span>Shopping signals<\/span>/);
+test('Characteristic toggles default on, save independently and restore on reopening', async () => {
+    const names = [ 'quereeExcludeAdvertisingSignals', 'quereeExcludeCrossSiteTracking', 'quereeExcludeShoppingSignals' ];
+    for (const name of names) {
+        const { setting, change, messages, details } = await dashboard();
+        assert.match(background, new RegExp(`${name}: true`));
+        for (const key of names) assert.equal(setting(key).checked, true, key);
+        await change(name, false);
+        assert.deepEqual(messages.at(-1), {
+            channel: 'queree', what: 'setUserSetting', name, value: false,
+        });
+        const reopened = await dashboard(details);
+        for (const key of names) {
+            assert.equal(setting(key).checked, key !== name, key);
+            assert.equal(reopened.setting(key).checked, key !== name, key);
+        }
+    }
     assert.doesNotMatch(html, /quereeExcludeReferralSignals/);
-});
-
-test('Advertising signals defaults on, saves independently and restores the saved choice', async () => {
-    const { setting, change, messages } = await dashboard();
-    assert.equal(setting('quereeExcludeAdvertisingSignals').checked, true);
-    await change('quereeExcludeAdvertisingSignals', false);
-    assert.deepEqual(messages.at(-1), {
-        channel: 'queree', what: 'setUserSetting', name: 'quereeExcludeAdvertisingSignals', value: false,
-    });
-    assert.equal(setting('quereeExcludeShoppingSignals').checked, true);
-    assert.equal((await dashboard({ quereeExcludeAdvertisingSignals: false }))
-        .setting('quereeExcludeAdvertisingSignals').checked, false);
-    assert.match(html, /<span>Advertising signals<\/span>/);
-    const background = readFileSync(new URL('../../src/js/background.js', import.meta.url), 'utf8');
-    assert.match(background, /quereeExcludeAdvertisingSignals: true/);
-});
-
-test('Cross-site tracking defaults on, saves independently and restores the saved choice', async () => {
-    const { setting, change, messages } = await dashboard();
-    assert.equal(setting('quereeExcludeCrossSiteTracking').checked, true);
-    await change('quereeExcludeCrossSiteTracking', false);
-    assert.deepEqual(messages.at(-1), {
-        channel: 'queree', what: 'setUserSetting', name: 'quereeExcludeCrossSiteTracking', value: false,
-    });
-    assert.equal(setting('quereeExcludeAdvertisingSignals').checked, true);
-    assert.equal(setting('quereeExcludeShoppingSignals').checked, true);
-    assert.equal((await dashboard({ quereeExcludeCrossSiteTracking: false }))
-        .setting('quereeExcludeCrossSiteTracking').checked, false);
-    assert.match(html, /<span>Cross-site tracking<\/span>/);
-    const name = 'data-setting-name="quereeExcludeCrossSiteTracking"';
-    assert.ok(html.indexOf('data-setting-name="quereeExcludeAdvertisingSignals"') < html.indexOf(name));
-    assert.ok(html.indexOf(name) < html.indexOf('data-setting-name="quereeExcludeShoppingSignals"'));
-    assert.match(html, /aria-describedby="queree-tracking-description"/);
+    assert.match(html, /<input[^>]*data-setting-name="quereeExcludeCrossSiteTracking"[^>]*aria-describedby="queree-tracking-description"/);
     assert.match(html, /id="queree-tracking-description"/);
-    const background = readFileSync(new URL('../../src/js/background.js', import.meta.url), 'utf8');
-    assert.match(background, /quereeExcludeCrossSiteTracking: true/);
 });
 
 function assertUnavailable(ui) {

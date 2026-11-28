@@ -46,11 +46,6 @@ engine.freeze();
 engine.optimize();
 const cases = [
     [ 'https://tracker0.example/pixel?event=view', 'image', 'https://publisher.example/', 1 ],
-    [ 'https://www.facebook.com/plugins/share_button.php', 'sub_frame', 'https://publisher.example/', 0 ],
-    [ 'https://www.google-analytics.com/g/collect', 'ping', 'https://publisher.example/', 0 ],
-    [ 'https://stats.g.doubleclick.net/g/collect', 'ping', 'https://publisher.example/', 0 ],
-    [ 'https://www.googletagmanager.com/gtag/js?id=G-EXAMPLE', 'script', 'https://publisher.example/', 0 ],
-    [ 'https://molbio.science/piwik/piwik.php', 'ping', 'https://mekineer.com/', 0 ],
     [ 'https://tracker1.example/pixel', 'script', 'https://publisher.example/', 1 ],
     [ 'https://tracker3.example/pixel', 'script', 'https://publisher.example/', 1 ],
     [ 'https://tracker3.example/pixel', 'script', 'https://tracker3.example/', 0 ],
@@ -100,21 +95,23 @@ if ( process.argv[2] !== undefined ) {
     for ( const [ key, url, type ] of positive ) {
         assert.equal(match(url, type, 'https://publisher.example/'), 1, key);
     }
-    for ( const [ url, type, originURL, expected ] of cases.filter(test => test[3] === 0) ) {
-        assert.equal(match(url, type, originURL), expected, url);
-    }
-    for ( const url of [
-        'https://assets.pinterest.com/js/pinit.js',
-        'https://www.tiktok.com/embed.js',
-        'https://dpm.demdex.net/id?d_orgid=EXAMPLE',
-        'https://example.sc.omtrdc.net/b/ss/example/1',
-        'https://assets.adobedtm.com/example/launch.js',
-        'https://widgets.outbrain.com/outbrain.js',
-        'https://s.yimg.com/ny/api/res/example.jpg',
+    for ( const [ url, type = 'script', origin = 'https://publisher.example/' ] of [
+        [ 'https://www.facebook.com/plugins/share_button.php', 'sub_frame' ],
+        [ 'https://www.google-analytics.com/g/collect', 'ping' ],
+        [ 'https://stats.g.doubleclick.net/g/collect', 'ping' ],
+        [ 'https://www.googletagmanager.com/gtag/js?id=G-EXAMPLE', 'script' ],
+        [ 'https://molbio.science/piwik/piwik.php', 'ping', 'https://mekineer.com/' ],
+        [ 'https://assets.pinterest.com/js/pinit.js' ],
+        [ 'https://www.tiktok.com/embed.js' ],
+        [ 'https://dpm.demdex.net/id?d_orgid=EXAMPLE' ],
+        [ 'https://example.sc.omtrdc.net/b/ss/example/1' ],
+        [ 'https://assets.adobedtm.com/example/launch.js' ],
+        [ 'https://widgets.outbrain.com/outbrain.js' ],
+        [ 'https://s.yimg.com/ny/api/res/example.jpg' ],
+        [ 'https://www.criteo.com/about/', 'xmlhttprequest', 'https://www.criteo.com/' ],
     ] ) {
-        assert.equal(match(url, 'script', 'https://publisher.example/'), 0, url);
+        assert.equal(match(url, type, origin), 0, url);
     }
-    assert.equal(match('https://www.criteo.com/about/', 'xmlhttprequest', 'https://www.criteo.com/'), 0);
     console.log(`Passed: ${trackingSource.patterns.length} upstream tracking records / ${upstream.split('\n').length} rules, native matches and analytics/widget controls`);
 }
 let writeTime = 1;

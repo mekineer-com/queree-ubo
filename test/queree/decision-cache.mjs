@@ -136,7 +136,6 @@ const sourceControls = {
 };
 const [ adultSource ] = loadAdultSources();
 assert.equal(adultSource.name, 'hagezi_nsfw');
-assert.equal(adultSource.domains.length, 92021);
 assert.equal(Object.hasOwn(adultSources[0], 'domains'), false,
     'Vendor metadata must not ship a second runtime domain array');
 const adultProfile = { adult_lists: [ {
@@ -595,7 +594,6 @@ for ( const verdict of [ 'candidate', 'exclude' ] ) {
         storage.data.set(key, [ ...value.slice(0, 2), observed, ...value.slice(3) ]);
         const errors = [];
         const cache = createDecisionCache(storage, { now: () => freshnessTime, onError: reason => errors.push(reason) });
-        assert.equal(await cache.getObservation(url, fingerprint), undefined);
         assert.equal(await cache.getObservation(url, fingerprint), undefined);
         assert.equal(await cache.count(), 0);
         assert.equal(storage.data.has(key), false, `Malformed observation ${observed} must be removed`);

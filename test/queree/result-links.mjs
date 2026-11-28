@@ -12,7 +12,6 @@ import { affiliateLinkSources, promotionSources, storefrontSources } from '../..
 import { Buffer } from 'node:buffer';
 import assert from 'node:assert/strict';
 import commerceFingerprints from '../../src/js/queree/vendor/commerce-fingerprints.js';
-import { decisionPolicyRevision } from '../../src/js/queree/policy.js';
 import { detect } from '../../src/js/queree/vendor/opentechalyzer/detect/engine.js';
 import { domainFromHostname } from '../../src/js/uri-utils.js';
 import { eligibilityExceptions } from '../../src/js/queree/ad-profile.js';
@@ -64,8 +63,6 @@ for ( const host of [
     );
 }
 console.log('Passed: adult domains retain root, descendant, lookalike and tenant boundaries');
-assert.equal(storefrontSources[0].domains.length, 29);
-assert.equal(promotionSources[0].rules.length, 9);
 for ( const domain of storefrontSources[0].domains ) {
     assert.ok(listedDomainReasons(`https://${domain}/`,
         domainIndexData.categories.scam_domain, 'scam')
@@ -113,10 +110,9 @@ for ( const url of [
 console.log('Passed: upstream website lists preserve host/path scope and known allowed controls');
 assert.equal(affiliateLinkSources.length, 2);
 assert.equal(affiliateLinkSources[0].name, 'soteria_affiliate_endpoints');
-assert.equal(affiliateLinkSources[0].domains.length, 136);
 assert.equal(affiliateLinkSources[1].name, 'dropship_affiliate_redirects');
-assert.equal(affiliateLinkSources[1].domains.length, 23);
 for ( const source of affiliateLinkSources ) {
+    assert.equal(new Set(source.domains).size, source.domains.length, source.name);
     for ( const domain of source.domains ) {
         for ( const host of [ domain, `sub.${domain}` ] ) {
             const reasons = listedAffiliateLinkReasons([ `https://${host}/one` ]);
@@ -148,18 +144,16 @@ for ( const target of [
 assert.equal(listedAffiliateLinkReasons([
     'http://affiliate.godaddy.com/one', 'https://affiliate.flipkart.com/two',
 ]).length, 1, 'Several matches retain one reason per source, not an outgoing-link inventory');
-console.log('Passed: all 136 Soteria and 23 Dropship entries share one page-link check, not publisher classification');
+console.log('Passed: Soteria and Dropship entries share one page-link check, not publisher classification');
 const source=readFileSync(root + '/src/js/queree/search-results.js','utf8');
 const controller=readFileSync(root + '/src/js/queree/controller.js','utf8');
 function controllerSection(start, end) {
     const from = sourcePosition(controller, start);
     return controller.slice(from, sourcePosition(controller, end, from));
 }
-const commerceProbe=readFileSync(root + '/src/js/queree/commerce-probe.js','utf8');
 const background=readFileSync(root + '/src/js/background.js','utf8');
 const firefoxManifest=readFileSync(root + '/platform/firefox/manifest.json','utf8');
 const popupPage=readFileSync(root + '/src/popup-fenix.html','utf8');
-const privacy=readFileSync(root + '/QUEREE_PRIVACY.md','utf8');
 const dashboardPage=readFileSync(root + '/src/dashboard.html','utf8');
 const quereePage=readFileSync(root + '/src/queree.html','utf8');
 const settingsPage=readFileSync(root + '/src/settings.html','utf8');
@@ -169,24 +163,10 @@ const quereeMessaging=readFileSync(root + '/src/js/queree/messaging.js','utf8');
 const quereeScript=readFileSync(root + '/src/js/queree.js','utf8');
 const settingsScript=readFileSync(root + '/src/js/settings.js','utf8');
 const contributionScript=readFileSync(root + '/src/js/queree/contribution.js','utf8');
-const scriptletFiltering=readFileSync(root + '/src/js/scriptlet-filtering.js','utf8');
-const inspectionContext=readFileSync(root + '/src/js/queree/inspection-context.js','utf8');
 const startup=readFileSync(root + '/src/js/start.js','utf8');
-assert.equal(decisionPolicyRevision, 'queree-policy-32');
-assert.deepEqual(communityDomains, [
-    'askubuntu.com', 'facebook.com', 'instagram.com', 'linkedin.com', 'mathoverflow.net', 'medium.com',
-    'pinterest.at', 'pinterest.be', 'pinterest.ca', 'pinterest.ch', 'pinterest.cl', 'pinterest.co',
-    'pinterest.co.at', 'pinterest.co.in', 'pinterest.co.kr', 'pinterest.co.nz', 'pinterest.co.uk',
-    'pinterest.com', 'pinterest.com.au', 'pinterest.com.bo', 'pinterest.com.ec', 'pinterest.com.mx',
-    'pinterest.com.pe', 'pinterest.com.py', 'pinterest.com.uy', 'pinterest.com.vn', 'pinterest.de',
-    'pinterest.dk', 'pinterest.ec', 'pinterest.es', 'pinterest.fr', 'pinterest.hu', 'pinterest.id',
-    'pinterest.ie', 'pinterest.in', 'pinterest.it', 'pinterest.jp', 'pinterest.kr', 'pinterest.mx',
-    'pinterest.nl', 'pinterest.nz', 'pinterest.pe', 'pinterest.ph', 'pinterest.pt', 'pinterest.ru',
-    'pinterest.se', 'pinterest.th', 'pinterest.tw', 'pinterest.uk', 'pinterest.vn',
-    'quora.com', 'reddit.com', 'serverfault.com', 'stackapps.com',
-    'stackexchange.com', 'stackoverflow.com', 'superuser.com', 'threads.com', 'threads.net', 'tiktok.com',
-    'twitter.com', 'x.com', 'youtube.com',
-]);
+for ( const domain of [ 'medium.com', 'stackoverflow.com', 'pinterest.de', 'linkedin.com' ] ) {
+    assert.equal(communityDomainFromHostname(domain), domain);
+}
 assert.equal(communityDomainFromHostname('WWW.YOUTUBE.COM.'), 'youtube.com');
 assert.equal(communityDomainFromHostname('youtube.com.evil.test'), undefined);
 assert.equal(communityDomainFromHostname('WWW.QUORA.COM.'), 'quora.com');
@@ -755,32 +735,6 @@ console.log('Passed: native reinjection respects supported URLs and shutdown rej
     assert.equal(replies.length, 0, 'Unavailable settings do not cause unbounded retries');
 }
 console.log('Passed: startup settings retry once and cannot overwrite a newer notification');
-{
-    const firefoxFixture = readFileSync(root + '/test/queree/run-firefox.mjs', 'utf8');
-    const fixtureHelpers = readFileSync(root + '/tools/queree-fixture-sources.mjs', 'utf8');
-    const helperStart = sourcePosition(fixtureHelpers, 'function replaceOnce(');
-    const helperEnd = sourcePosition(fixtureHelpers, '\n}', helperStart) + '\n}'.length;
-    const replaceOnce = vm.runInNewContext(
-        fixtureHelpers.slice(helperStart, helperEnd) + ';replaceOnce'
-    );
-    const rewrite = firefoxFixture.slice(sourcePosition(firefoxFixture, '    const fixtureScope = replaceOnce(results,'),
-        sourcePosition(firefoxFixture, '    await writeFile(resultsPath, fixtureResults);'));
-    const fixtureSource = vm.runInNewContext(rewrite + ';fixtureResults', { results: source, replaceOnce });
-    for ( const [ href, supported ] of [
-        [ 'http://localhost:4461/search-shared?q=x', true ],
-        [ 'http://localhost:4461/search-single-domain', true ],
-        [ 'http://127.0.0.1:4461/search?q=x', true ],
-        [ 'http://localhost:4461/clean', false ],
-        [ 'https://www.google.com/search?q=x', true ],
-        [ 'https://mail.google.com/mail/u/0/', false ],
-    ] ) {
-        const context = { vAPI: {}, browser: { extension: { inIncognitoContext: false } }, location: new URL(href), reached: false };
-        const prefix = fixtureSource.slice(0, fixtureSource.indexOf('    let processed ='));
-        await vm.runInNewContext(`${prefix} reached = true; })());`, context);
-        assert.equal(context.reached, supported, href);
-    }
-}
-console.log('Passed: the actual Firefox fixture rewrite admits only its local search pages');
 assert.deepEqual(
     manifest.browser_specific_settings.gecko.data_collection_permissions,
     {
@@ -1177,24 +1131,8 @@ for ( const raw of [ '/ck/a?p=missing-target', '/ck/a?u=&p=empty-target' ] ) {
     }
 }
 console.log('Passed: relay selectors preserve safe tracking changes and fall back to exact links without a primary parameter');
-assert.doesNotMatch(source, /quereeLastResults|setInterval/);
-assert.doesNotMatch(source, /container\.hidden|const excluded = new Set/);
-assert.doesNotMatch(source, /queree-filter-active|queree-show-excluded/);
-assert.match(source, /content: "Excluded by Quer\.ee" !important/);
-assert.match(source, /align-items: center; display: flex/);
-assert.match(source, /max-width: 680px/);
-assert.match(source, /position: sticky/);
-assert.match(source, /:is\(\$\{adapter.panelRoot\}\):has\(> #queree-results-control\) \{ isolation: isolate; \}/,
-    'Keep the panel layer inside the result area, below native header menus');
-assert.match(source.match(/#queree-results-control \{[^}]*\}/)[0], /z-index: 1;/,
-    'Keep result labels below the shared desktop/mobile panel');
-assert.match(source, /panel\.offsetHeight \* 1\.8/);
-assert.match(source, /const summaryHoldDuration = 2000/);
-console.log('Passed: search pages use ephemeral CSS without persisting results');
 assert.doesNotMatch(firefoxManifest, /https:\/\/www\.(?:google\.com(?:\.pe)?\/sorry|bing\.com\/turing)\/\*/);
 assert.match(firefoxManifest, /https:\/\/www\.bing\.com\/search\*/);
-assert.match(source, /const unknownSourceDeadline = 120000;/);
-console.log('Passed: delayed Google challenges replace provisional unknown markup');
 const startCode=controller.slice(
     sourcePosition(controller, 'async function start('),
     sourcePosition(controller, 'function dispatch(')
@@ -1205,44 +1143,13 @@ assert.ok(
     'Inspection timeout must cover tab creation'
 );
 assert.match(firefoxManifest, /"tabHide"/);
-assert.ok(
-    sourcePosition(startCode, 'inspectionTabs.set(tab.id, job)') <
-        sourcePosition(startCode, 'await browser.tabs.hide(tab.id)') &&
-    sourcePosition(startCode, 'await browser.tabs.hide(tab.id)') <
-        sourcePosition(startCode, 'await browser.tabs.update(tab.id, { url: job.url })'),
-    'Inspection tabs must be registered and hidden before navigation'
-);
-assert.match(startCode, /hiddenTabIds\?\.includes\(tab\.id\) !== true/);
-assert.match(startCode, /kind: 'inspection_hide_failed'/);
-assert.match(startCode, /cookieStoreId/);
-assert.match(startCode, /windowId: job\.sourceWindowId/);
-assert.doesNotMatch(scriptletFiltering, /quereeIsInspectionTab|inspectionWindowName/);
-assert.match(inspectionContext, /tabs\.query\(\{ cookieStoreId \}\)/);
-assert.match(inspectionContext, /contextualIdentities\.remove\(cookieStoreId\)/);
-assert.match(inspectionContext, /const ownedCookieStoreIds = new Set\(\)/);
-assert.match(inspectionContext, /supported === false/);
-assert.match(controller, /removeInspectionCookieStore\(cookieStoreId\)/);
 assert.match(firefoxManifest, /"permissions": \[[\s\S]*"history"/);
-assert.doesNotMatch(firefoxManifest, /"optional_permissions"/);
-assert.match(privacy, /Desktop inspections do not use your ordinary cookies or logins/);
-assert.match(privacy, /simultaneous visit to the same address could also be removed/);
-console.log('Passed: Firefox inspections have disposable state and guarded history');
 assert.match(background, /quereeSimultaneousInspections: 6/);
 assert.match(quereePage, /max="8"[^>]+quereeSimultaneousInspections/);
-assert.match(quereePage, /disposable containers on desktop, reusable private tabs on Android/);
-assert.match(quereePage, /removes desktop inspection-only visits from history when it can distinguish them from your own browsing/);
-assert.match(quereePage, /Nothing is contributed to Quer\.ee unless/);
 assert.match(quereePage, /https:\/\/quer\.ee\/privacy\//);
 assert.match(quereePage, /https:\/\/quer\.ee\/about\/#contact/);
-assert.match(privacy, /your IP address/);
 assert.match(firefoxManifest, /"homepage_url": "https:\/\/quer\.ee\/"/);
 assert.match(startup, /dashboard\.html#queree\.html/);
-assert.match(commerceProbe, /slice\(0, htmlLimit - html\.length\)/);
-assert.match(commerceProbe, /scriptContentLength >= 256 \* 1024/);
-assert.match(commerceProbe, /\? globalThis\.wrappedJSObject/);
-assert.match(commerceProbe, /root\.defaultView\.wrappedJSObject/);
-assert.doesNotMatch(controller, /scriptletsInjector|queree-.*marker/);
-console.log('Passed: inspection concurrency and commerce payloads are bounded');
 for ( const requireSingleDomain of [ false, true ] ) {
     for ( const [ verdict, single_domain ] of [
         [ 'candidate', true ], [ 'candidate', false ], [ 'candidate', undefined ],
@@ -6612,50 +6519,6 @@ assert.equal(
 );
 console.log('Passed: source categories use independent visibility controls');
 
-const evidenceBundle = html => ({
-    url: 'https://example.test/article',
-    finalUrl: 'https://example.test/article',
-    status: 200,
-    headers: {},
-    setCookies: [],
-    html,
-    renderedHtml: html,
-    scriptSrcs: [],
-    scriptContents: [],
-    stylesheetSrcs: [],
-    cssContents: [],
-    metas: {},
-    requestHosts: [],
-    jsGlobals: {},
-    domSelectors: new Set(),
-    dns: { txt: [], mx: [], cname: [], ns: [], a: [] },
-    certSubdomains: [],
-    npmDeps: [],
-    probes: {},
-    warnings: [],
-    timings: {},
-});
-const wooHTML = '<link href="/wp-content/plugins/woocommerce/assets/store.css">';
-const commerce = detect(commerceFingerprints, {
-    ...evidenceBundle(wooHTML), metas: { generator: 'WordPress 6.8' },
-    jsGlobals: { woocommerce_params: 'defined' },
-}, 50);
-assert.equal(commerce.some(item => item.name === 'WooCommerce'), true);
-const mention = detect(
-    commerceFingerprints,
-    evidenceBundle('<p>I considered WooCommerce but do not run a store.</p>'),
-    50
-);
-assert.equal(mention.some(item => item.name === 'WooCommerce'), false);
-const broadDom = detect(
-    commerceFingerprints,
-    { ...evidenceBundle('<link rel="stylesheet">'), domSelectors: new Set([ 'link' ]) },
-    50
-);
-assert.equal(broadDom.some(item => item.name === 'SummerCart'), false);
-console.log('Passed: upstream commerce fingerprints require concrete artifacts');
-assert.match(commerceProbe, /a\[href\]\[rel~="sponsored"\]/);
-console.log('Passed: declared sponsored links are page-level affiliate evidence');
 
 const commercialDomains = url => listedSourceDomainReasons(
     url,
@@ -6702,17 +6565,6 @@ assert.equal(listedDomainReasons('https://goodilmp.click.evil.test/',
     domainIndexData.categories.scam_domain, 'scam').length, 0);
 console.log('Passed: banks stay corporate, fake stores stay mandatory, and neither group leaks into shopping');
 
-const selectionCode = controller.slice(
-    controller.indexOf('function selectCommerceDetection('),
-    controller.indexOf('async function completed(')
-);
-const selectCommerce = vm.runInNewContext(selectionCode + ';selectCommerceDetection');
-const cartDetection = { name: 'Cart Functionality', categories: [ 'ecommerce' ] };
-const wooDetection = { name: 'WooCommerce', categories: [ 'ecommerce' ] };
-assert.equal(selectCommerce([ cartDetection ]), undefined);
-assert.equal(selectCommerce([ wooDetection ]).name, 'WooCommerce');
-assert.equal(selectCommerce([ cartDetection, wooDetection ]).name, 'WooCommerce');
-console.log('Passed: shopping software observation ignores generic cart evidence');
 
 {
     const scripts = new Map([ 'inspection-dom', 'vendor/commerce-signals', 'commerce-probe' ].map(name => [

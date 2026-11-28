@@ -182,6 +182,8 @@ for ( const [ name, observations ] of [
 }
 assert.deepEqual(namesFor({ scriptSrcs: [ 'https://personal.example/shopifyTag.js' ] }), []);
 assert.deepEqual(namesFor({ requestHosts: [ 'store.myshopify.com' ] }), []);
+assert.equal(namesFor({ html: '<link rel="stylesheet">', renderedHtml: '<link rel="stylesheet">',
+    domSelectors: new Set([ 'link' ]) }).includes('SummerCart'), false, 'A bare stylesheet link is not a store');
 assert.equal(namesFor({ jsGlobals: { Shopify: 'defined' } }).includes('Shopify'), false,
     'The namespace alone is below the maintained confidence threshold');
 // Known weak upstream rules remain data, not per-product exceptions.

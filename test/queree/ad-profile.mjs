@@ -463,64 +463,7 @@ console.log('Passed: native deselection retains profile caches only while Quer.e
 }
 console.log('Passed: native registry updates retain bundled AdGuard/Spanish fallbacks and remote URL order');
 
-{
-    const ordinaryURL = 'https://imported.example/ordinary.txt';
-    const imports = [ popupAdsAssetKey, ordinaryURL ];
-    const selected = [ popupAdsAssetKey ];
-    const registry = { [popupAdsAssetKey]: structuredClone(popupAdsAsset) };
-    const state = {
-        userFiltersPath: 'user-filters',
-        userSettings: { importedLists: imports },
-        selectedFilterLists: selected,
-        availableFilterLists: {},
-        badLists: new Map(),
-        listKeysFromCustomFilterLists: lists => lists,
-        saveUserSettings() { assert.fail('Unchanged imports must not be rewritten'); },
-        saveSelectedFilterLists() { assert.fail('Imports must retain their selection'); },
-        removeFilterList() { assert.fail('These imports must not be removed'); },
-    };
-    const badListOptions = [];
-    const register = runInNewContext(between(read('src/js/assets.js'),
-        'function registerAssetSource(', 'function unregisterAssetSource(') + ';registerAssetSource', {
-        assetSourceRegistry: registry, reIsExternalPath: /^(?:[a-z-]+):\/\//,
-    });
-    runInNewContext(between(storage, 'µb.loadBadLists =', '/******************************************************************************/'), {
-        µb: state, preserveAdProfileFallbacks,
-        i18n$: () => 'User filters',
-        vAPI: { storage: { get: async () => ({}) } },
-        io: {
-            metadata: async () => structuredClone(registry),
-            registerAssetSource: register,
-            get: async (key, options) => {
-                assert.equal(key, 'ublock-badlists');
-                badListOptions.push(options);
-                return { content: 'https://bad.example/list remove' };
-            },
-        },
-    });
-    for ( let i = 0; i < 2; i++ ) {
-        const available = await state.getAvailableLists();
-        assert.deepEqual(Array.from(registry[popupAdsAssetKey].contentURL), popupAdsAsset.contentURL,
-            'A native import must retain the packaged popup fallback, without duplicates');
-        assert.equal(registry[popupAdsAssetKey].submitter, 'user');
-        assert.equal(registry[popupAdsAssetKey].hasLocalURL, true);
-        assert.equal(registry[popupAdsAssetKey].hasRemoteURL, true);
-        assert.equal(available[popupAdsAssetKey].off, false);
-        assert.deepEqual(Array.from(registry[ordinaryURL].contentURL), [ ordinaryURL ],
-            'Ordinary uBO import sources are unchanged');
-        assert.equal(state.userSettings.importedLists, imports);
-        assert.equal(state.selectedFilterLists, selected);
-    }
-    assert.deepEqual(badListOptions, [ undefined ],
-        'Ordinary uBO bad-list loading retains its native read options and reuse');
-}
-console.log('Passed: native popup imports retain their bundled fallback without changing ordinary imports');
-
-function deferred() {
-    let resolve;
-    const promise = new Promise(done => { resolve = done; });
-    return { promise, resolve };
-}
+const deferred = () => Promise.withResolvers();
 
 function subscriptionFixture(enabled = true) {
     const registry = { [popupAdsAssetKey]: structuredClone(popupAdsAsset) };
@@ -625,8 +568,32 @@ for ( const enabled of [ false, true ] ) {
     const ordinaryURL = 'https://imported.example/ordinary.txt';
     f.state.availableFilterLists = await f.state.getAvailableLists();
     f.state.applyFilterListSelection({ toImport: `${popupAdsAssetKey}\n${ordinaryURL}`, merge: true });
-    f.state.availableFilterLists = await f.state.getAvailableLists();
-    assert.equal(f.registry[popupAdsAssetKey].submitter, 'user');
+    const imports = f.state.userSettings.importedLists;
+    const selection = f.state.selectedFilterLists;
+    const saves = f.settingsSaved.length;
+    const badListOptions = [];
+    const get = f.io.get;
+    f.state.badLists.clear();
+    f.io.get = (key, options) => {
+        if ( key !== 'ublock-badlists' ) { return get(key, options); }
+        badListOptions.push(options);
+        return { content: 'https://bad.example/list remove' };
+    };
+    for ( let i = 0; i < 2; i++ ) {
+        f.state.availableFilterLists = await f.state.getAvailableLists();
+        const popup = f.registry[popupAdsAssetKey];
+        assert.deepEqual(Array.from(popup.contentURL), popupAdsAsset.contentURL,
+            'A native import retains the packaged popup fallback without duplicates');
+        assert.equal(popup.submitter, 'user');
+        assert.equal(popup.hasLocalURL, true);
+        assert.equal(popup.hasRemoteURL, true);
+        assert.equal(f.state.availableFilterLists[popupAdsAssetKey].off, false);
+        assert.deepEqual(Array.from(f.registry[ordinaryURL].contentURL), [ ordinaryURL ]);
+        assert.equal(f.state.userSettings.importedLists, imports);
+        assert.equal(f.state.selectedFilterLists, selection);
+        assert.equal(f.settingsSaved.length, saves, 'Unchanged imports must not be rewritten');
+    }
+    assert.deepEqual(badListOptions, [ undefined ], 'Native bad-list reads keep their options and reuse');
     for ( const key of [ popupAdsAssetKey, ordinaryURL ] ) {
         f.contents.set(key, 'raw');
         f.contents.set(`compiled/${key}`, `${productionCompiler.systemSettings.compiledMagic}\nOLD`);
@@ -653,7 +620,7 @@ for ( const enabled of [ false, true ] ) {
     assert.ok(compiled.content.includes('#block-start-NETWORK_FILTERS:GOOD'));
     assert.deepEqual(f.fetches, [ assets[popupAdsAssetKey] ], 'The packaged fallback works without a restart or network');
 }
-console.log('Passed: actual subscription removal restores the required popup source and preserves ordinary removal');
+console.log('Passed: native popup imports retain their fallback; removal restores the required source without changing ordinary imports');
 
 const registration = deferred();
 const registrationStarted = deferred();

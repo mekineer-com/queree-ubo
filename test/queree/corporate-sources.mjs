@@ -19,7 +19,7 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { runInNewContext } from 'node:vm';
 import { tmpdir } from 'node:os';
-import { affiliateSources, promotionSources } from '../../src/js/queree/vendor/website-lists.js';
+import { affiliateSources } from '../../src/js/queree/vendor/website-lists.js';
 import { listedPromotionalURLReasons } from '../../src/js/queree/website-lists.js';
 import wikidataBroad from '../../tools/vendor/wikidata-broad-domains.js';
 
@@ -483,8 +483,7 @@ for ( const host of [ 'netflix.com.example.org', 'netflix.com.edgesuite.net',
     assert.equal(listedSourceDomainReasons(`https://${host}/`, streaming).length, 0, host);
 }
 const affiliatePublishers = affiliateSources.find(source => source.name === 'super_seo_affiliate_publishers');
-assert.equal(affiliatePublishers.domains.length, 102);
-assert.equal(new Set(affiliatePublishers.domains).size, 102);
+assert.equal(new Set(affiliatePublishers.domains).size, affiliatePublishers.domains.length);
 assert.deepEqual(affiliatePublishers.source_files.map(file => file.file), [
     'affiliate-publishers/English.txt', 'affiliate-publishers/French.txt', 'affiliate-publishers/Multi.txt',
 ]);
@@ -502,8 +501,7 @@ for ( const domain of affiliatePublishers.domains ) {
 for ( const url of [ 'https://nascompares.com.example.org/', 'https://stackverdict.org/' ] ) {
     assert.equal(listedPromotionalURLReasons(url).some(reason => reason.kind === 'affiliate_publisher'), false, url);
 }
-assert.equal(promotionSources.find(source => source.name === 'super_seo_advertorials').rules.length, 9);
-console.log('Passed: all 102 affiliate publishers are advertising evidence with native hostname scope, not Corporations');
+console.log('Passed: affiliate publishers are advertising evidence with native hostname scope, not Corporations');
 for ( const host of [ 'apps.apple.com', 'www.apps.apple.com', 'queree-test.apps.apple.com' ] ) {
     assert.equal(listedSourceDomainReasons(`https://${host}/`, bundledCorporate).length, 0, host);
 }

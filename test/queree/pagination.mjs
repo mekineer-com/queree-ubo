@@ -1226,12 +1226,6 @@ test('A click that stays on the page can resume without increasing its unfinishe
     await settle();
 });
 
-test('Transparent results do not complete the visible-result target', () => {
-    const f = readyToPage();
-    f.root.children[0].style.opacity = '0';
-    assert.equal(f.api.resultCounts().retained, 0);
-});
-
 test('Paging keeps a full queue, stops at eight, and More advances the retained target', async () => {
     const f = readyToPage();
     f.state.recorded.clear();
@@ -1439,12 +1433,16 @@ test('Missing inspection tabs pause without stopping or blaming the next page', 
     await pending;
 });
 
-test('Native hidden results do not satisfy the ten-result target', () => {
+test('Only visible results count toward the pagination target', () => {
     const f = readyToPage();
-    const result = f.result('https://native-hidden.example/');
-    result.row.visible = false;
-    f.state.recorded.set(result.anchor.href, { verdict: 'candidate' });
-    assert.equal(f.api.resultCounts().retained, 1);
+    const first = f.root.children[0];
+    first.style.opacity = '0';
+    assert.equal(f.api.resultCounts().retained, 0, 'Transparent cards do not count');
+    first.style.opacity = '1';
+    const { row, anchor } = f.result('https://native-hidden.example/');
+    f.state.recorded.set(anchor.href, { verdict: 'candidate' });
+    row.visible = false;
+    assert.equal(f.api.resultCounts().retained, 1, 'Native-hidden cards do not count');
 });
 
 test('A hidden heading inside a visible card is skipped until revealed', () => {
@@ -2020,6 +2018,7 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
 test('Five slow title taps toggle debug, with pauses resetting the count', () => {
     let click;
     let toggles = 0;
+    assert.match(source, /bindDebugGesture\(panel\.querySelector\('strong'\)\)/);
     const bind = vm.runInNewContext(helper('bindDebugGesture') + ';bindDebugGesture', {
         vAPI: { messaging: { send(channel, message) {
             assert.equal(channel, 'queree');

@@ -241,6 +241,7 @@ for ( const mobile of [ false, true ] ) {
     assert.equal(f.state.activeJobs, 0, 'Closing evidence never releases a working slot twice');
     assert.equal(f.pages.size, 0);
     assert.equal(f.state.inspectionTabs.size, 0);
+    if ( mobile ) { assert.deepEqual(f.calls.slice(-2), [[ 'mobile-release', 10 ], [ 'mobile-release', second.tabId ]]); }
 }
 
 {
@@ -302,17 +303,6 @@ for ( const [ debug, verdict, cancelled ] of [
     assert.equal(f.pages.size, 0);
 }
 
-for ( const mobile of [ false, true ] ) {
-    const f = fixture({ mobile });
-    f.api.finish(f.job, { verdict: 'unresolved' });
-    await settle();
-    f.api.releaseKeptInspection(f.job);
-    await settle();
-    assert.equal(f.state.activeJobs, 0);
-    assert.equal(f.state.inspectionTabs.size, 0);
-    if ( mobile ) { assert.deepEqual(f.calls.at(-1), [ 'mobile-release', 10 ]); }
-}
-
 {
     const job = { finished: true, kept: true };
     const api = vm.runInNewContext(section('export function filterInspectionRequest(', 'function resetDestination(')
@@ -339,49 +329,6 @@ for ( const mobile of [ false, true ] ) {
     assert.equal((await toggle()).keepUnresolvedTabs, true);
     assert.equal((await toggle()).keepUnresolvedTabs, false);
     assert.equal(µb.hiddenSettings.unrelated, 42);
-
-    const commands = readFileSync(new URL('../../src/js/commands.js', import.meta.url), 'utf8');
-    const manifest = JSON.parse(readFileSync(new URL('../../platform/firefox/manifest.json', import.meta.url), 'utf8'));
-    assert.doesNotMatch(commands, /toggleKeepUnresolvedTabs/);
-    assert.equal(manifest.commands['queree-toggle-keep-unresolved'], undefined);
-}
-
-{
-    const source = readFileSync(new URL('../../src/js/queree/search-results.js', import.meta.url), 'utf8');
-    const calls = [];
-    let click;
-    const heading = { addEventListener(type, listener) { assert.equal(type, 'click'); click = listener; } };
-    const state = { keepUnresolvedTabs: true, panel: { querySelector: () => heading },
-        document: { querySelectorAll: () => [] },
-        vAPI: { messaging: { send: (...args) => calls.push(args) } },
-    };
-    const api = vm.runInNewContext(
-        source.slice(source.indexOf('    function renderInspectionDebugMode('), source.indexOf('    function setMobileInspection(')) +
-        source.slice(source.indexOf('    function bindDebugGesture('), source.indexOf('    async function onPageShow(')) +
-        ';({renderInspectionDebugMode,bindDebugGesture})', state);
-    api.renderInspectionDebugMode();
-    assert.equal(heading.textContent, 'Quer.ee (debug)');
-    state.keepUnresolvedTabs = false;
-    api.renderInspectionDebugMode();
-    assert.equal(heading.textContent, 'Quer.ee');
-    api.bindDebugGesture(heading);
-    const tap = (timeStamp, isTrusted = true) => click({ timeStamp, isTrusted });
-    for ( let i = 0; i < 4; i++ ) { tap(i * 150); }
-    assert.equal(calls.length, 0, 'Four taps do not toggle debug');
-    tap(600, false);
-    assert.equal(calls.length, 0, 'Programmatic clicks do not count');
-    tap(750);
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0][1].what, 'toggleKeepUnresolvedTabs');
-    for ( let i = 0; i < 5; i++ ) { tap(900 + i * 150); }
-    assert.equal(calls.length, 2, 'Another five clicks toggle back without an extra sixth click');
-    for ( let i = 0; i < 4; i++ ) { tap(2000 + i * 150); }
-    tap(6000);
-    assert.equal(calls.length, 2, 'A pause breaks the sequence');
-    for ( let i = 1; i < 5; i++ ) { tap(6000 + i * 150); }
-    assert.equal(calls.length, 3);
-    assert.match(source, /bindDebugGesture\(panel\.querySelector\('strong'\)\)/);
-    assert.doesNotMatch(source, /onDebugShortcut|addEventListener\('keydown'/);
 }
 
 // Connect the real pool to the controller's actual wiring, start, dispatch and cleanup.

@@ -14,7 +14,7 @@ const tabs = [
     { id: 3, url: 'https://discarded.test/', discarded: true },
     { id: 4, url: 'https://unloaded.test/', status: 'unloaded' },
 ];
-function fixture(major, stores) {
+function fixture(stores) {
     const inspections = new Set([ 1 ]);
     const injections = [];
     const registrations = [];
@@ -24,7 +24,7 @@ function fixture(major, stores) {
         URL, Promise,
         hostnameFromURI: value => new URL(value).hostname,
         self: { crypto },
-        vAPI: { webextFlavor: { major } },
+        vAPI: { webextFlavor: { major: 140 } },
         browser: {
             tabs: {
                 query: async () => tabs,
@@ -53,7 +53,7 @@ function fixture(major, stores) {
 }
 
 for ( const stores of [ null, undefined, [] ] ) {
-    const { start, injections, registrations, callbacks, compiled } = fixture(140, stores);
+    const { start, injections, registrations, callbacks, compiled } = fixture(stores);
     await start();
     assert.deepEqual(compiled.map(([value]) => value), [url], 'Only eligible startup tabs compile');
     callbacks.created(navigation(1));
@@ -69,12 +69,12 @@ for ( const stores of [ null, undefined, [] ] ) {
     assert.match(injections[0][1].code, /if \(trusted\) \{ return; \}/);
 }
 
-for ( const major of [ 127, 140 ] ) {
+{
     const stores = ['firefox-default', 'firefox-private'];
-    const { start, engine, injections, registrations, callbacks } = fixture(major, stores);
+    const { start, engine, injections, registrations, callbacks } = fixture(stores);
     await start();
     const first = registrations.slice();
-    assert.equal(first.length, major >= 128 ? 2 : 1);
+    assert.equal(first.length, 2);
     for ( const { options } of first ) {
         assert.equal(options.cookieStoreId, stores);
         assert.deepEqual(Array.from(options.matches), ['http://example.test/*', 'https://example.test/*']);
@@ -82,12 +82,8 @@ for ( const major of [ 127, 140 ] ) {
         assert.equal(options.runAt, 'document_start');
         assert.match(options.js[0].code, /if \(trusted\) \{ return; \}/);
     }
-    if ( major >= 128 ) {
-        assert.equal(first[0].options.matchOriginAsFallback, true);
-        assert.equal(first[1].options.world, 'MAIN');
-    } else {
-        assert.equal(first[0].options.matchAboutBlank, true);
-    }
+    assert.equal(first[0].options.matchOriginAsFallback, true);
+    assert.equal(first[1].options.world, 'MAIN');
     engine.reset();
     callbacks.committed(navigation(2));
     assert.equal(injections.length, 1, 'First navigation after reset receives the immediate fallback');

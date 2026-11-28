@@ -263,12 +263,14 @@ for ( const failure of [ '', 'context', 'create', 'tag', 'hide', 'not-hidden' ] 
         failAt('create');
         assert.equal(options.active, false);
         assert.equal(options.cookieStoreId, 'firefox-container-order');
+        assert.equal(options.windowId, job.sourceWindowId);
         assert.equal(options.url, 'about:blank', 'No site loads before privacy setup');
         tabs.set(30, { id: 30, hidden: false });
         return tabs.get(30);
     };
     lifecycle.markInspectionTab = async () => failAt('tag');
     lifecycle.browser.tabs.hide = async () => {
+        assert.equal(ownedTabs.get(30), job, 'Register the inspection before hiding its tab');
         failAt('hide');
         return failure === 'not-hidden' ? [] : [ 30 ];
     };
@@ -276,7 +278,7 @@ for ( const failure of [ '', 'context', 'create', 'tag', 'hide', 'not-hidden' ] 
     lifecycle.browser.tabs.update = async () => failAt('navigate');
     verdict = undefined;
     const job = newJob({
-        started: false, cookieStoreId: undefined, url: 'https://personal.example/',
+        started: false, cookieStoreId: undefined, sourceWindowId: 17, url: 'https://personal.example/',
         resolve: value => { verdict = value; },
     });
     await lifecycle.start(job);

@@ -57,9 +57,8 @@ git -C "$work" add .
 git -C "$work" commit -qm ui
 "$work/tools/check-queree-policy-revision.sh"
 
-# Keep representative inputs independent of the gate's list, so deleting a
-# required watch still fails. Removing fixtures keeps later checks independent.
-for path in \
+# Keep these inputs independent of the gate's list so a missing watch fails.
+set -- \
     assets/assets.json \
     assets/queree/adult-lists/domains.txt \
     assets/queree/website-lists/urls.txt \
@@ -107,18 +106,20 @@ for path in \
     tools/make-firefox-meta.py \
     tools/make-firefox.sh \
     tools/queree-release-sources.lock
-do
+for path do
     mkdir -p "$work/$(dirname "$path")"
     printf 'verdict input\n' >"$work/$path"
-    git -C "$work" add .
-    git -C "$work" commit -qm "change $path"
-    output=$("$work/tools/check-queree-policy-revision.sh")
-    printf '%s\n' "$output" | grep -q 'Policy revision unchanged; confirm saved decisions remain compatible:'
-    printf '%s\n' "$output" | grep -Fq "$path"
-    rm "$work/$path"
-    git -C "$work" add .
-    git -C "$work" commit -qm "remove $path fixture"
 done
+git -C "$work" add -- "$@"
+git -C "$work" commit -qm "change watched verdict inputs"
+output=$("$work/tools/check-queree-policy-revision.sh")
+printf '%s\n' "$output" | grep -q 'Policy revision unchanged; confirm saved decisions remain compatible:'
+for path do
+    printf '%s\n' "$output" | grep -Fxq "$path" || { echo "Missing verdict input: $path" >&2; exit 1; }
+    rm "$work/$path"
+done
+git -C "$work" add -u -- "$@"
+git -C "$work" commit -qm "remove watched input fixtures"
 
 # Retired worker tooling and the browser-test driver do not define verdicts.
 for path in tools/queree-inspect.mjs tools/queree-webdriver.mjs; do
@@ -614,35 +615,28 @@ cp -R "$meta/build/_locales" "$meta/original-locales"
 python3 "$meta/tools/make-firefox-meta.py" "$meta/build"
 python3 - "$meta" <<'PY'
 import json
-import re
 import sys
 from pathlib import Path
 
 meta = Path(sys.argv[1])
-identity_keys = {
-    'extName', 'extShortDesc', 'dashboardName',
-    'aboutPrivacyPolicy', 'aboutChangelog', 'aboutCode',
-    'supportS1H', 'supportS1P1', 'supportS2H', 'supportS2P1',
-    'supportS3H', 'supportS3P1', 'supportS4H', 'supportS4P1', 'supportS6H',
-}
 english = json.loads((meta / 'original-locales/en/messages.json').read_text())
 for original in (meta / 'original-locales').glob('*/messages.json'):
-    expected = json.loads(original.read_text())
-    for key, entry in expected.items():
-        source = english.get(key, {}).get('message', '')
-        if key in identity_keys:
-            entry['message'] = source
-        elif 'my-ubo-q-' in source:
-            entry['message'] = re.sub(r'ublock(?: origin|₀)?', 'ubo-q', entry['message'], flags=re.IGNORECASE)
-        elif 'uBO+Q' in source:
-            entry['message'] = re.sub(r'uBlock(?: Origin|₀)?|uBO(?!\+Q)', 'uBO+Q', entry['message'])
-    output = meta / 'build/_locales' / original.parent.name / 'messages.json'
-    assert json.loads(output.read_text()) == expected, original.parent.name
-    assert expected['supportS2P1']['message'] == english['supportS2P1']['message']
-    assert 'not affiliated with or endorsed by' in expected['supportS2P1']['message']
+    before = json.loads(original.read_text())
+    locale = original.parent.name
+    output = json.loads((meta / 'build/_locales' / locale / 'messages.json').read_text())
+    assert output.keys() == before.keys(), locale
+    assert output['extName']['message'] == 'uBlock Origin + Quer.ee', locale
+    support = output['supportS2P1']['message']
+    assert support == english['supportS2P1']['message'], locale
+    assert 'https://quer.ee/about/#contact' in support
+    assert 'not affiliated with or endorsed by' in support
+    assert output.get('settingsPageName') == before.get('settingsPageName'), locale
     for key in ('statsPageName', 'assetViewerPageName', 'popupPowerSwitchInfo', 'docblockedPrompt1'):
-        if key in expected:
-            assert 'uBlock' not in expected[key]['message'], (original.parent.name, key)
+        if key in output:
+            assert 'uBlock' not in output[key]['message'], (locale, key)
+    if locale in ('nb', 'no'):
+        assert output['statsPageName']['message'] == 'uBO+Q — Logg', locale
+        assert output['aboutBackupFilename']['message'] == 'min-ubo-q-sikkerhetskopi_{{datetime}}.txt', locale
 
 manifest = json.loads((meta / 'build/manifest.json').read_text())
 assert manifest == {'name': 'uBlock Origin + Quer.ee', 'version': '1.2.3'}
