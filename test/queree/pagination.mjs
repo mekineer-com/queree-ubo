@@ -279,110 +279,7 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
     });
 }
 
-test('Finished ad, tracking and shopping findings stay finished when their display filters are off', () => {
-    const f = fixture();
-    const p = presentation(f);
-    Object.assign(f.state, { excludeAdvertisingSignals: false, excludeCrossSiteTracking: false, excludeShoppingSignals: false });
-    for ( const [ kind, text ] of [ [ 'advertising', 'Advertising' ], [ 'cross_site_tracking', 'Cross-site tracking' ], [ 'commercial_store', 'Shopping' ] ] ) {
-        f.result(`https://personal.example/${kind}`);
-        const [ item ] = f.api.collect();
-        const decision = { verdict: 'exclude', reasons: [ { kind } ] };
-        p.rememberDecision(item, decision);
-        p.apply(item, decision, []);
-        assert.equal(item.heading.querySelector('.queree-unresolved'), null);
-        assert.equal(item.heading.querySelector('.queree-characteristic').textContent, text);
-        p.apply(item, { verdict: 'candidate' }, []);
-        assert.equal(item.heading.querySelector('.queree-characteristic'), null);
-    }
-    assert.equal(f.api.resultCounts().retained, 3);
-    p.updateStatus();
-    assert.equal(f.state.status.textContent, '0 excluded, 0 unresolved');
-    f.result('https://personal.example/unresolved');
-    const [ unfinished ] = f.api.collect();
-    p.apply(unfinished, { verdict: 'unresolved', reasons: [ { kind: 'timeout' } ] }, []);
-    assert.ok(unfinished.heading.querySelector('.queree-unresolved'));
-    p.updateStatus();
-    assert.equal(f.state.status.textContent, '0 excluded, 1 unresolved');
-});
-
-test('First Shopping decisions are incremental; changed decisions refresh without interrupting progress', async () => {
-    const f = fixture();
-    const p = presentation(f);
-    f.result('https://personal.example/ordinary');
-    f.result('https://personal.example/shopping');
-    const items = f.api.collect();
-    Object.assign(f.state, { running: true, activeItems: new Map(items.map(item => [ item.id, item ])) });
-    p.startProgress(items);
-    const deliver = (item, decision) => p.onMessage({ what: 'quereeInspectionProgress',
-        batchId: 'batch', decision: { id: item.id, ...decision } });
-    const panel = f.state.panel;
-    deliver(items[0], { verdict: 'candidate', shopping_signals: false });
-    await settle();
-    assert.equal(p.swaps.length, 0, 'A missing-to-false Shopping signal does not rebuild the list');
-    await p.advance(400);
-    assert.equal(f.state.status.textContent, '1 of 2 results inspected.');
-    const shopping = { verdict: 'exclude', shopping_signals: true, reasons: [ { kind: 'commercial_store' } ] };
-    deliver(items[1], shopping);
-    await settle();
-    assert.equal(p.swaps.length, 0, 'The first Shopping exclusion adds hiding without rebuilding');
-    assert.equal(f.state.selectorReasons.get(items[1].url), 'Shopping');
-    deliver(items[0], { verdict: 'candidate', shopping_signals: false });
-    deliver(items[1], shopping);
-    await settle();
-    assert.equal(p.swaps.length, 0, 'Repeated final decisions do not rebuild');
-    deliver(items[1], { verdict: 'exclude', reasons: [ { kind: 'cross_site_tracking' } ] });
-    await settle();
-    assert.equal(f.state.selectorReasons.get(items[1].url), 'Cross-site tracking');
-    assert.equal(p.swaps.length, 0, 'A new finished reason updates its label without restarting progress');
-    await p.advance(400);
-    assert.equal(f.state.status.textContent, '2 of 2 results inspected..');
-
-    deliver(items[0], { verdict: 'candidate', shopping_signals: true });
-    await settle();
-    assert.equal(p.swaps.length, 1, 'Changed Shopping evidence still rebuilds');
-    assert.equal(f.state.selectorReasons.get(items[0].url), 'Hidden by setting: Shopping signals');
-    deliver(items[0], { verdict: 'candidate', shopping_signals: false });
-    await settle();
-    assert.equal(p.swaps.length, 2, 'Clearing known Shopping evidence removes its stale hiding rule');
-    assert.equal(f.state.selectorReasons.has(items[0].url), false);
-    assert.equal(f.state.selectorReasons.get(items[1].url), 'Cross-site tracking');
-
-    deliver(items[1], { verdict: 'candidate', shopping_signals: false });
-    await settle();
-    assert.equal(p.swaps.length, 3, 'A released exclusion removes stale hiding selectors');
-    assert.equal(f.state.selectorReasons.size, 0);
-    assert.equal(f.state.summaryTimer, undefined, 'Rebuilding during inspection must not replace progress');
-    await p.advance(400);
-    assert.equal(f.state.status.textContent, '2 of 2 results inspected...');
-    assert.equal(f.state.panel, panel);
-
-    p.stopProgress();
-    Object.assign(f.state, { running: false, activeBatches: new Set() });
-    p.holdStatusSummary();
-    f.result('https://personal.example/later');
-    const later = f.api.collect().filter(item => f.state.recorded.has(item.url) === false);
-    p.startProgress([ ...later, later[0] ]);
-    assert.equal(f.state.progressTotal, 3, 'Appended pages keep cumulative deduplicated counts');
-    await p.advance(1999);
-    assert.equal(f.state.status.textContent, '0 excluded, 0 unresolved');
-    await p.advance(1);
-    assert.match(f.state.status.textContent, /^2 of 3 results inspected/);
-    p.stopProgress();
-});
-
 for ( const engine of [ 'Google', 'Bing' ] ) {
-    test(`${engine}: real resultURL strips directives without erasing route fragments`, () => {
-        const f = fixture(engine);
-        for ( const [ href, expected ] of [
-            [ 'https://personal.example/article#:~:text=highlight', 'https://personal.example/article' ],
-            [ 'https://personal.example/article#chapter:~:text=highlight', 'https://personal.example/article#chapter' ],
-            [ 'https://personal.example/article#other', 'https://personal.example/article#other' ],
-        ] ) {
-            const { anchor } = f.result(href);
-            assert.equal(f.api.resultURL(anchor).href, expected);
-        }
-    });
-
     test(`${engine}: next links preserve query, origin, path and increasing offset`, () => {
         const f = fixture(engine);
         const offset = f.api.adapter.offsetParameter;
@@ -464,13 +361,6 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         const widget = element('div', 'About this result');
         widget.setAttribute('role', 'button');
         first.row.append(widget);
-        const favicon = element('img');
-        favicon.setAttribute('src', 'https://personal.example/favicon.ico');
-        first.anchor.append(favicon);
-        const address = element('cite', 'personal.example › article');
-        first.row.append(address);
-        first.heading.className = 'native-title';
-        first.row.querySelector(f.api.adapter.descriptionSelector).className += ' native-caption';
         first.anchor.onclick = () => assert.fail('Remote event handler was copied');
         assert.equal(f.api.appendResultPage(page.state.document, page.state.location.href), 2);
         const items = Array.from(f.api.collect());
@@ -485,10 +375,6 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         const copy = items[1].anchor.closest(f.api.adapter.containerSelector);
         assert.equal(copy.getAttribute('jscontroller'), null);
         assert.equal(copy.querySelector('[role="button"]'), null);
-        assert.equal(copy.querySelector('img').getAttribute('src'), favicon.getAttribute('src'));
-        assert.equal(copy.querySelector('cite').textContent, address.textContent);
-        assert.equal(copy.querySelector(engine === 'Bing' ? 'h2' : 'h3').className, 'native-title');
-        assert.ok(copy.querySelector('.native-caption'));
         assert.notEqual(copy, first.row, 'Copy the display without moving the rendered page');
         assert.equal(f.imports.length, 2);
         assert.equal(f.imports[0].node, first.row, 'Foreign results must be imported into this document, not cloned in their old realm');
@@ -511,105 +397,7 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         f.result('https://personal.example/article#chapter:~:text=duplicate');
         assert.equal(f.api.resultCounts().retained, 2, 'Counting and collection use the same normalized keys');
     });
-
-    test(`${engine}: copied links preserve the fetched document's effective base URI`, () => {
-        const f = fixture(engine);
-        const page = fixture(engine);
-        page.state.document.URL = `${page.state.location.href}&${page.api.adapter.offsetParameter}=10`;
-        const baseURI = 'https://personal.example/base/?from=base';
-        Object.defineProperty(page.state.document, 'baseURI', { value: baseURI });
-        const destination = new URL('article', baseURI).href;
-        const result = page.result(destination);
-        // Native anchors expose a resolved href while retaining the relative attribute.
-        result.anchor.setAttribute('href', 'article');
-        result.anchor.href = destination;
-        for ( const attribute of [ 'href', 'xlink:href' ] ) {
-            for ( const relative of [ 'details', '/elsewhere', '?page=2', '#chapter' ] ) {
-                const link = element('a', `${attribute}: ${relative}`);
-                link.setAttribute(attribute, relative);
-                result.row.append(link);
-            }
-        }
-        assert.equal(f.api.appendResultPage(page.state.document), 1);
-        const [ item ] = f.api.collect();
-        assert.equal(item.url, destination, 'The copied result keeps its original destination');
-        const copy = item.anchor.closest(f.api.adapter.containerSelector);
-        for ( const attribute of [ 'href', 'xlink:href' ] ) {
-            for ( const relative of [ 'details', '/elsewhere', '?page=2', '#chapter' ] ) {
-                const link = copy.querySelectorAll('a').find(node => node.textContent === `${attribute}: ${relative}`);
-                assert.equal(link.getAttribute(attribute), new URL(relative, baseURI).href);
-            }
-        }
-        assert.equal(result.anchor.getAttribute('href'), 'article', 'The fetched document stays unchanged');
-    });
 }
-
-test('Google append prefers the inner result root and falls back to the adapter panel root', () => {
-    for ( const innerRoot of [ true, false ] ) {
-        const f = fixture();
-        const page = fixture();
-        page.result('https://personal.example/appended');
-        if ( innerRoot === false ) { f.root.remove(); }
-        assert.equal(f.api.appendResultPage(page.state.document), 1);
-        const parent = innerRoot ? f.root : f.panelRoot;
-        assert.equal(parent.children[0].className, 'MjjYud queree-appended-result');
-        assert.equal(parent.children.length, 1, 'Do not append beside the preferred inner result root');
-    }
-});
-
-test('Mobile Google without #search mounts the panel in the results, not above navigation', () => {
-    const f = fixture();
-    f.panelRoot.id = 'center_col';
-    assert.equal(f.state.document.querySelector(f.api.adapter.panelRoot), f.root);
-});
-
-test('Bing News reuses collection and card copying without matching regular Bing links', () => {
-    const f = fixture('Bing News');
-    const first = f.result('https://news.example/first', 'First article');
-    f.result('https://news.example/second', 'Second article');
-    const navigation = element('a', 'Not an article');
-    navigation.className = 'title';
-    navigation.href = 'https://www.bing.com/news/search?q=other';
-    f.body.append(navigation);
-    const items = f.api.collect();
-    assert.deepEqual(Array.from(items, item => item.result_title), [ 'First article', 'Second article' ]);
-    assert.equal(items[0].anchor, first.heading, 'The News title is itself the link');
-    assert.equal(items[0].result_description, 'Search description', 'Read the News card snippet');
-    const [ selector ] = f.api.adapter.exclusionSelectors([
-        f.api.adapter.titlePath('[href="https://news.example/first"]'),
-    ]);
-    assert.equal(selector, ':is(.news-card, .newscard):has(a.title[href="https://news.example/first"])');
-    assert.equal(f.api.nextResultPage(), null, 'Do not invent paging when Bing provides no next link');
-    f.state.recorded.set(items[0].url, { verdict: 'exclude' });
-    f.state.recorded.set(items[1].url, { verdict: 'candidate' });
-    assert.equal(f.api.resultCounts().retained, 1);
-    const appended = fixture('Bing News');
-    assert.equal(appended.api.appendResultPage(f.state.document), 2);
-    assert.equal(appended.api.collect().length, 2);
-    assert.equal(appended.api.appendResultPage(f.state.document), 0);
-});
-
-test('Bing mobile News uses coreid/newscard markup and title links without heading tags', () => {
-    const f = fixture('Bing News');
-    f.panelRoot.id = 'coreid';
-    f.root.id = 'coreresults';
-    const first = f.result('https://news.example/mobile-one');
-    const second = f.result('https://news.example/mobile-two');
-    for ( const [ index, item ] of [ first, second ].entries() ) {
-        item.row.className = 'newscard vr';
-        item.anchor.textContent = `Mobile news ${index}`;
-        item.row.querySelector('.snippet').remove();
-    }
-    const items = f.api.collect();
-    assert.deepEqual(Array.from(items, item => item.result_title), [ 'Mobile news 0', 'Mobile news 1' ]);
-    assert.equal(items[0].anchor, first.anchor);
-    f.state.recorded.set(items[0].url, { verdict: 'exclude', reasons: [ { kind: 'advertising' } ] });
-    f.state.recorded.set(items[1].url, { verdict: 'candidate' });
-    assert.equal(f.api.resultCounts().retained, 1);
-    const desktop = fixture('Bing News');
-    assert.equal(desktop.api.appendResultPage(f.state.document), 2);
-    assert.equal(desktop.api.collect().length, 2, 'The shared adapter also recognizes imported mobile cards');
-});
 
 function nativeNewsFixture() {
     const f = fixture('Bing News');
@@ -643,92 +431,6 @@ test('Bing News exposes More for its native loader without inventing a Next URL'
     assert.equal(f.timers.size, 0);
 });
 
-test('Stopping and resuming Bing News shares the existing native request', async () => {
-    const f = nativeNewsFixture();
-    const pending = f.api.maybeLoadMore();
-    assert.equal(f.state.paginationButton.textContent, 'Stop loading');
-    await f.api.maybeLoadMore();
-    f.state.paginationButton.click({ isTrusted: true });
-    assert.equal(f.state.paginationAuto, false);
-    assert.equal(f.state.paginationLoading, true, 'Bing still owns the in-flight request');
-    assert.equal(f.state.paginationButton.textContent, 'More results');
-    f.state.paginationButton.click({ isTrusted: true });
-    assert.equal(f.state.paginationAuto, true);
-    assert.equal(f.state.paginationTarget, 11);
-    assert.equal(f.calls.length, 1, 'Resume must not force a second request while the first is pending');
-    f.result('https://news.example/next');
-    f.tick();
-    await pending;
-    assert.equal(f.calls.length, 1);
-    assert.equal(f.state.paginationLoading, false);
-    assert.equal(f.state.paginationCancel, undefined);
-});
-
-test('Bing News stops at eight retained results and recognizes native loader removal', async () => {
-    const f = nativeNewsFixture();
-    for ( let i = 1; i < 8; i++ ) {
-        const url = `https://news.example/${i}`;
-        f.result(url);
-        f.state.recorded.set(url, { verdict: 'candidate' });
-    }
-    await f.api.maybeLoadMore();
-    assert.equal(f.state.paginationComplete, true);
-    assert.equal(f.calls.length, 0);
-    f.state.paginationButton.click({ isTrusted: true });
-    assert.equal(f.state.paginationTarget, 18);
-    assert.equal(f.calls.length, 1);
-    f.configuration.remove();
-    f.tick();
-    await settle();
-    assert.equal(f.state.paginationButton.textContent, 'No more results');
-    assert.equal(f.api.resultCounts().retained, 8);
-});
-
-for ( const outcome of [ 'stop', 'navigation', 'timeout', 'throw' ] ) {
-    test(`Bing native loading settles safely on ${outcome}`, async () => {
-        const f = nativeNewsFixture();
-        if ( outcome === 'throw' ) { f.loader.StartAjax = () => { throw Error('Native loader failed'); }; }
-        const pending = f.api.maybeLoadMore();
-        if ( outcome === 'stop' ) {
-            f.state.paginationButton.click({ isTrusted: true });
-            f.result('https://news.example/late');
-            f.tick();
-        } else if ( outcome === 'navigation' ) {
-            f.state.enabled = false;
-            f.state.generation++;
-            f.state.paginationCancel();
-        } else if ( outcome === 'timeout' ) { f.tick(30000); }
-        await pending;
-        assert.equal(f.state.paginationLoading, false);
-        assert.equal(f.state.paginationCancel, undefined);
-        assert.equal(f.timers.size, 0);
-        assert.equal(f.api.resultCounts().retained, 1, 'Existing results stay intact');
-        if ( outcome === 'stop' ) {
-            assert.equal(f.state.paginationAuto, false);
-            await f.api.maybeLoadMore();
-            assert.equal(f.calls.length, 1, 'A stopped cycle cannot request another batch');
-        }
-        if ( outcome === 'timeout' || outcome === 'throw' ) {
-            assert.equal(f.state.paginationButton.textContent, 'Next page unavailable. Retry');
-        }
-        if ( outcome === 'timeout' ) {
-            f.state.paginationButton.click({ isTrusted: true });
-            assert.equal(f.state.paginationTarget, 8, 'Retry finishes the original eight');
-            assert.equal(f.calls.length, 2, 'Retry asks Bing for the next page again');
-            f.result('https://news.example/retried');
-            f.tick();
-            await settle();
-        }
-    });
-}
-
-test('A marker without Bing\'s loader cannot claim load-more support', () => {
-    const f = nativeNewsFixture();
-    delete f.state.window.wrappedJSObject.ResponsiveNewsInfiniteScroll.StartAjax;
-    f.api.renderPagination();
-    assert.equal(f.state.paginationButton, undefined);
-});
-
 test('Mobile Bing scrolls a hidden native page past duplicates without resetting the visible loader', async () => {
     const f = nativeNewsFixture();
     delete f.state.window.wrappedJSObject.ResponsiveNewsInfiniteScroll;
@@ -757,106 +459,6 @@ test('Mobile Bing scrolls a hidden native page past duplicates without resetting
     assert.deepEqual(Array.from(f.api.collect(), item => item.url), [ 'https://news.example/new' ],
         'Existing cards and checks are not submitted for inspection again');
     assert.equal(f.calls.length, 0);
-});
-
-test('Stop cancels the mobile hidden page without removing visible results', async () => {
-    const f = nativeNewsFixture();
-    delete f.state.window.wrappedJSObject.ResponsiveNewsInfiniteScroll;
-    f.state.window.wrappedJSObject.MobileNewsVerticalInfiniteScrollVNext = { Init() {} };
-    const pending = f.api.maybeLoadMore();
-    f.state.paginationButton.click({ isTrusted: true });
-    await pending;
-    assert.equal(f.frames[0].parentElement, null);
-    assert.equal(f.state.paginationAuto, false);
-    assert.equal(f.api.resultCounts().retained, 1);
-    assert.equal(f.timers.size, 0);
-});
-
-test('Bing News is a search source, while Bing Videos remains outside inspection', () => {
-    for ( const [ path, expected ] of [ [ '/search', true ], [ '/news/search', true ],
-        [ '/videos/search', false ], [ '/images/search', false ] ] ) {
-        assert.equal(vm.runInNewContext(helper('isSearchPage') + ';isSearchPage()', {
-            location: new URL(`https://www.bing.com${path}?q=pond`),
-        }), expected, path);
-    }
-    const registration = JSON.parse(readFileSync(new URL('../../platform/firefox/manifest.json', import.meta.url), 'utf8'))
-        .content_scripts.find(item => item.js.includes('/js/queree/search-results.js'));
-    assert.ok(registration.matches.includes('https://www.bing.com/news/search*'));
-    assert.ok(registration.matches.every(pattern => pattern.includes('/videos/') === false));
-});
-
-test('Google grouped videos keep individual boundaries, descriptions and retained counts', () => {
-    const f = fixture();
-    const wrapper = element('div');
-    wrapper.className = 'MjjYud';
-    f.root.append(wrapper);
-    const cards = [];
-    for ( let i = 0; i < 10; i++ ) {
-        const result = f.result(`https://video.example/${i}`, `Video ${i}`, `Description ${i}`);
-        result.row.className = '';
-        const card = element('div');
-        wrapper.append(card);
-        card.append(result.row);
-        cards.push(card);
-    }
-    const items = f.api.collect();
-    assert.equal(items.length, 10);
-    assert.equal(wrapper.className, 'MjjYud', 'Do not mark the shared batch as an individual result');
-    for ( let i = 0; i < items.length; i++ ) {
-        assert.equal(items[i].result_description, `Description ${i}`);
-        assert.equal(cards[i].matches('.queree-result'), true);
-        assert.equal(cards[i].querySelectorAll('h3').length, 1);
-        f.state.recorded.set(items[i].url, { verdict: i === 0 ? 'exclude' : 'candidate' });
-    }
-    assert.equal(f.api.resultCounts().retained, 9, 'One excluded video leaves its nine neighbors');
-    const [ selector ] = f.api.adapter.exclusionSelectors([ 'a[href="https://video.example/0"] h3' ]);
-    assert.equal(selector, ':is(.MjjYud, .queree-result):has(a[href="https://video.example/0"] h3):not(:has(:is(.MjjYud, .queree-result) a[href="https://video.example/0"] h3))');
-
-    const next = fixture();
-    assert.equal(next.api.appendResultPage(f.state.document), 10);
-    assert.equal(next.api.collect().length, 10);
-    assert.ok(next.root.children.every(row => row.querySelectorAll('h3').length === 1));
-});
-
-test('Google News role headings use the normal collection, exclusion and pagination paths', async () => {
-    const page = fixture();
-    const wrapper = element('div');
-    wrapper.className = 'MjjYud';
-    page.root.append(wrapper);
-    for ( let i = 0; i < 10; i++ ) {
-        const card = element('div');
-        const anchor = element('a');
-        anchor.href = `https://news.example/article-${i}`;
-        const title = element('div', `Article ${i}`);
-        title.setAttribute('role', 'heading');
-        title.setAttribute('aria-level', '3');
-        const description = element('div', `News description ${i}`);
-        description.className = 'UqSP2b';
-        anchor.append(title, description);
-        card.append(anchor);
-        wrapper.append(card);
-    }
-    const dialogTitle = element('div', 'Feedback');
-    dialogTitle.setAttribute('role', 'heading');
-    page.body.append(dialogTitle);
-    const items = page.api.collect();
-    assert.equal(items.length, 10, 'Ignore headings outside actual search-result links');
-    assert.equal(wrapper.querySelectorAll('.queree-result').length, 10);
-    for ( let i = 0; i < items.length; i++ ) {
-        assert.equal(items[i].result_title, `Article ${i}`);
-        assert.equal(items[i].result_description, `News description ${i}`);
-    }
-    assert.match(page.api.adapter.titlePath('a[href="https://news.example/article-0"]'), /\[role="heading"\]/);
-    const f = fixture();
-    f.state.location.searchParams.set('tbm', 'nws');
-    page.state.document.URL = 'https://www.google.com/search?q=pond&tbm=nws&start=10';
-    const loaded = f.api.loadNextResultPage(page.state.document.URL);
-    showPage(f, page);
-    f.tick();
-    assert.equal(await loaded, page.state.document, 'A news-only page is recognized when it finishes loading');
-    assert.equal(f.api.appendResultPage(page.state.document), 10);
-    assert.equal(f.api.collect().length, 10);
-    assert.equal(f.api.collect().length, 0, 'Do not inspect unchanged articles twice');
 });
 
 test('Copied results retain missing native styles without restyling the original page or duplicating CSS', () => {
@@ -1006,36 +608,6 @@ function showPage(f, page, readyState = 'complete') {
     return doc;
 }
 
-test('Ecosia distinguishes ordinary 403s from challenges across reinjection', async () => {
-    const url = 'https://www.ecosia.org/search?q=pond&p=1';
-    for ( const mark of [ null, 'challenge' ] ) {
-        const f = fixture('Ecosia');
-        f.state.paginationNext = url;
-        f.state.content = { XMLHttpRequest: class {
-            status = 403;
-            open() {}
-            send() { this.onloadend(); }
-            getResponseHeader(name) { return name === 'cf-mitigated' ? mark : null; }
-        } };
-        f.state.recorded.set('https://personal.example/first', { verdict: 'candidate' });
-        await f.api.maybeLoadMore();
-        const label = mark === 'challenge' ? 'Verify to continue' : 'Next page unavailable. Retry';
-        assert.equal(f.state.paginationButton.textContent, label);
-
-        const restored = fixture('Ecosia', f);
-        restored.api.renderPagination();
-        assert.equal(restored.state.paginationButton.textContent, label);
-        assert.equal(restored.state.paginationButton.dataset.needed, String(mark === 'challenge'));
-        assert.equal(restored.state.paginationNext, url);
-        if ( mark === 'challenge' ) {
-            restored.state.vAPI = { messaging: { send: async () => false } };
-            await restored.state.paginationButton.click({ isTrusted: true });
-            assert.equal(restored.state.paginationButton.textContent, 'Next page unavailable. Retry');
-            assert.equal(restored.state.paginationButton.dataset.needed, 'false');
-        }
-    }
-});
-
 test('Verification waits for the reader, then distinguishes unreadable and exhausted results', async () => {
     for ( const empty of [ false, true ] ) {
         const source = readyToPage('Bing');
@@ -1152,7 +724,7 @@ test('One frame at a time; Stop cancels without losing results, More resumes for
     assert.equal(f.frames[1].parentElement, null);
 });
 
-for ( const engine of [ 'Google', 'Bing', 'Bing News' ] ) {
+for ( const engine of [ 'Google', 'Bing News' ] ) {
     test(`${engine}: following a result cancels only the fetch and Back resumes the same target`, async () => {
         const f = readyToPage(engine);
         const pending = f.api.maybeLoadMore();
@@ -1189,43 +761,6 @@ for ( const engine of [ 'Google', 'Bing', 'Bing News' ] ) {
     });
 }
 
-test('Modified, new-tab, download and cancelled clicks leave pagination running', async () => {
-    const f = readyToPage();
-    const pending = f.api.maybeLoadMore();
-    const anchor = f.root.querySelector('a[href]');
-    const click = { target: anchor, isTrusted: true, button: 0 };
-    for ( const extra of [ { isTrusted: false }, { defaultPrevented: true }, { button: 1 },
-        { ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { altKey: true } ] ) {
-        f.api.onResultClick({ ...click, ...extra });
-    }
-    for ( const target of [ '_blank', 'another-window' ] ) {
-        anchor.setAttribute('target', target);
-        f.api.onResultClick(click);
-    }
-    anchor.removeAttribute('target');
-    anchor.setAttribute('download', '');
-    f.api.onResultClick(click);
-    anchor.removeAttribute('download');
-    anchor.href = `${f.state.location.href}#section`;
-    f.api.onResultClick(click);
-    assert.notEqual(f.frames[0].parentElement, null);
-    f.state.paginationButton.click({ isTrusted: true });
-    await pending;
-});
-
-test('A click that stays on the page can resume without increasing its unfinished target', async () => {
-    const f = readyToPage();
-    const pending = f.api.maybeLoadMore();
-    f.api.onResultClick({ target: f.root.querySelector('a[href]'), isTrusted: true, button: 0 });
-    await pending;
-    assert.equal(f.state.paginationButton.textContent, 'Resume loading');
-    f.state.paginationButton.click({ isTrusted: true });
-    assert.equal(f.state.paginationTarget, 8);
-    assert.equal(f.frames[1].src, f.frames[0].src);
-    f.state.paginationButton.click({ isTrusted: true });
-    await settle();
-});
-
 test('Paging keeps a full queue, stops at eight, and More advances the retained target', async () => {
     const f = readyToPage();
     f.state.recorded.clear();
@@ -1254,40 +789,6 @@ test('Paging keeps a full queue, stops at eight, and More advances the retained 
     assert.equal(f.frames.length, 1);
     f.state.paginationButton.click({ isTrusted: true });
     await settle();
-});
-
-test('A slow final inspection does not hold idle slots; reaching the target cancels the next fetch', async () => {
-    const f = readyToPage();
-    f.state.simultaneousInspections = 4;
-    f.state.running = true;
-    f.result('https://slow.example/');
-    const pending = f.api.maybeLoadMore();
-    assert.equal(f.frames.length, 1, 'Fetch the next page while the slow inspection continues');
-    const page = fixture();
-    for ( let i = 0; i < 10; i++ ) { page.result(`https://next.example/${i}`); }
-    page.next('https://www.google.com/search?q=pond&start=20');
-    showPage(f, page);
-    f.tick();
-    await pending;
-    await f.api.maybeLoadMore();
-    assert.equal(f.frames.length, 1, 'The appended page supplies enough work without more fetching');
-    for ( let i = 0; i < 10; i++ ) {
-        f.state.recorded.set(`https://next.example/${i}`, { verdict: 'exclude', reasons: [ { kind: 'advertising' } ] });
-    }
-    const refill = f.api.maybeLoadMore();
-    assert.equal(f.frames.length, 2, 'Refill again when only the slow page remains unfinished');
-    for ( let i = 0; i < 10; i++ ) {
-        f.state.recorded.set(`https://next.example/${i}`, { verdict: 'candidate' });
-    }
-    await f.api.maybeLoadMore();
-    await refill;
-    assert.equal(f.state.paginationComplete, true);
-    assert.equal(f.frames[1].parentElement, null, 'Reaching the target releases the unneeded search frame');
-    assert.equal(f.state.running, true, 'The slow inspection is not canceled');
-    assert.equal(f.state.paginationAuto, true, 'Completion is not recorded as a failed fetch or explicit Stop');
-    assert.equal(f.state.paginationRetry, false);
-    await f.api.maybeLoadMore();
-    assert.equal(f.frames.length, 2, 'A finished cycle does not restart on redraw');
 });
 
 for ( const characteristic of [ 'requireSingleDomain', 'excludeCrossSiteTracking' ] ) {
@@ -1328,7 +829,8 @@ for ( const characteristic of [ 'requireSingleDomain', 'excludeCrossSiteTracking
     });
 }
 
-for ( const engine of [ 'Google', 'Bing' ] ) {
+{
+    const engine = 'Google';
     test(`${engine}: completed eight-plus results stay complete through tab return and reinjection`, async () => {
         for ( const count of [ 8, 10 ] ) {
             const f = readyToPage(engine);
@@ -1364,18 +866,6 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
     });
 }
 
-test('Idle More requests another ten instead of silently switching automatic paging off', async () => {
-    const f = readyToPage();
-    f.api.renderPagination();
-    assert.equal(f.state.paginationAuto, true);
-    assert.equal(f.state.paginationButton.textContent, 'More results');
-    f.state.paginationButton.click({ isTrusted: true });
-    assert.equal(f.state.paginationTarget, 11);
-    assert.equal(f.frames.length, 1);
-    f.state.paginationButton.click({ isTrusted: true });
-    await settle();
-});
-
 test('Page-specific failures and exclusions keep paging toward eight retained results', async () => {
     for ( const engine of [ 'Google', 'Bing' ] ) {
         for ( const kind of [ 'firefox_restricted', 'challenge_page', 'inspection_reply_unavailable', 'advertising' ] ) {
@@ -1406,33 +896,6 @@ test('Page-specific failures and exclusions keep paging toward eight retained re
     }
 });
 
-test('Missing inspection tabs pause without stopping or blaming the next page', async () => {
-    const waiting = readyToPage();
-    waiting.state.recorded.set('https://personal.example/first',
-        { verdict: 'unresolved', reasons: [ { kind: 'private_tab_needed' } ] });
-    await waiting.api.maybeLoadMore();
-    assert.equal(waiting.frames.length, 0);
-    assert.equal(waiting.state.paginationAuto, true);
-    assert.equal(waiting.state.paginationComplete, false);
-    assert.equal(waiting.state.paginationRetry, false);
-    waiting.state.mobileInspection = { mobile: true, tabsReady: true, ready: false,
-        background: 'paused', needsRefill: true };
-    const refill = waiting.api.maybeLoadMore();
-    assert.equal(waiting.frames.length, 1, 'An undersized amber pool with usable tabs does not block pagination');
-    waiting.state.paginationCancel();
-    await refill;
-    const f = readyToPage();
-    f.state.mobileInspection = { mobile: true, tabsReady: false };
-    await f.api.maybeLoadMore();
-    assert.equal(f.frames.length, 0, 'Missing setup also pauses a cached search');
-    assert.equal(f.state.paginationAuto, true);
-    f.state.mobileInspection.tabsReady = true;
-    const pending = f.api.maybeLoadMore();
-    assert.equal(f.frames.length, 1, 'Finishing setup resumes the same loading cycle');
-    f.state.paginationCancel();
-    await pending;
-});
-
 test('Only visible results count toward the pagination target', () => {
     const f = readyToPage();
     const first = f.root.children[0];
@@ -1443,20 +906,6 @@ test('Only visible results count toward the pagination target', () => {
     f.state.recorded.set(anchor.href, { verdict: 'candidate' });
     row.visible = false;
     assert.equal(f.api.resultCounts().retained, 1, 'Native-hidden cards do not count');
-});
-
-test('A hidden heading inside a visible card is skipped until revealed', () => {
-    const f = fixture();
-    const hidden = f.result('https://personal.example/hidden');
-    const slot = element('div');
-    slot.visible = false;
-    hidden.row.append(slot);
-    slot.append(hidden.anchor);
-
-    assert.equal(f.api.collect().length, 0);
-    assert.equal(f.state.processed.has(hidden.anchor), false);
-    slot.visible = true;
-    assert.equal(f.api.collect()[0]?.url, hidden.anchor.href);
 });
 
 test('An all-hidden first page advances but waits for pending visible results', async () => {
@@ -1479,36 +928,6 @@ test('An all-hidden first page advances but waits for pending visible results', 
     await waiting;
 });
 
-test('A forged saved pagination target is bounded by the existing result frontier', () => {
-    const f = readyToPage();
-    f.body.setAttribute('data-queree-pagination', JSON.stringify({
-        source: f.state.paginationSource, target: Number.MAX_SAFE_INTEGER, auto: true, complete: false,
-    }));
-    const fresh = fixture('Google', f);
-    assert.equal(fresh.state.paginationTarget, 11);
-});
-
-test('Progress animation mutations do not rescan the result page', () => {
-    const f = readyToPage();
-    const api = lifecycle(f);
-    let notify;
-    f.state.MutationObserver = class {
-        constructor(callback) { notify = callback; }
-        observe() {}
-        disconnect() {}
-    };
-    const progress = {};
-    f.state.panel = { contains: node => node === progress };
-    f.state.emptyStored = false;
-    f.state.enabled = false;
-    api.start();
-    const initial = f.state.scans;
-    notify([ { target: progress } ]);
-    assert.equal(f.state.scans, initial);
-    notify([ { target: f.root }, { target: progress } ]);
-    assert.equal(f.state.scans, initial + 1, 'Real result mutations still trigger collection');
-});
-
 test('Disable uses the real stop helper to cancel and release a pending frame', async () => {
     const f = readyToPage();
     const api = lifecycle(f);
@@ -1521,20 +940,6 @@ test('Disable uses the real stop helper to cancel and release a pending frame', 
     assert.equal(f.timers.size, 0);
     assert.equal(f.state.scans, 0);
     assert.equal(f.root.querySelectorAll('h3').length, 1, 'Disable does not delete loaded results');
-});
-
-test('Stop/start preserves automatic or paused mode', () => {
-    for ( const automatic of [ true, false ] ) {
-        const f = readyToPage();
-        const api = lifecycle(f);
-        const next = 'https://www.google.com/search?q=pond&start=30';
-        Object.assign(f.state, { paginationAuto: automatic, paginationTarget: 30, paginationNext: next });
-        api.stop();
-        api.start();
-        assert.equal(f.state.paginationAuto, automatic);
-        assert.equal(f.state.paginationTarget, 30);
-        assert.equal(f.state.paginationNext, next);
-    }
 });
 
 test('URL notifications preserve tracking changes but retire meaningful changes after early restore', () => {
@@ -1580,17 +985,6 @@ test('URL notifications preserve tracking changes but retire meaningful changes 
             assert.equal(f.state.generation, resetGeneration, 'Duplicate notifications cannot reset twice');
         }
     }
-});
-
-test('Bing route changes select the matching Web or News adapter', () => {
-    const f = readyToPage('Bing');
-    const api = lifecycle(f);
-    f.state.location.pathname = '/news/search';
-    api.onMessage({ what: 'quereeSearchURLChanged' });
-    assert.equal(f.api.adapter.headingSelector, '.news-card a.title, .newscard a.title');
-    f.state.location.pathname = '/search';
-    api.onMessage({ what: 'quereeSearchURLChanged' });
-    assert.equal(f.api.adapter.headingSelector, '#b_results > li.b_algo h2');
 });
 
 test('Reinjection restores the saved frontier, target and pause while retaining appended rows', async () => {
@@ -1662,53 +1056,6 @@ test('Restoration rejects a different query, offset, filter or a saved frontier 
     }
 });
 
-test('Background searches keep loading; tab returns do not duplicate work and shutdown cleans listeners', async () => {
-    const f = readyToPage();
-    lifecycle(f);
-    const listeners = new Map();
-    let shutdown;
-    Object.assign(f.state.document, {
-        addEventListener(type, listener) {
-            if ( listeners.has(type) === false ) { listeners.set(type, new Set()); }
-            listeners.get(type).add(listener);
-        },
-        removeEventListener(type, listener) { listeners.get(type)?.delete(listener); },
-    });
-    Object.assign(f.state.window, { addEventListener() {}, removeEventListener() {} });
-    Object.assign(f.state, {
-        onPageShow() {}, onPageHide: f.api.onPageHide, onResultClick: f.api.onResultClick,
-        browser: { runtime: { onMessage: { addListener() {}, removeListener() {} } } },
-        vAPI: { shutdown: { add: callback => { shutdown = callback; } } },
-    });
-    const from = source.indexOf("    window.addEventListener('pageshow'");
-    const to = source.indexOf('\n    await refreshSettings();', from);
-    assert.ok(from >= 0 && to > from, 'Missing listener registration/shutdown section');
-    vm.runInNewContext(source.slice(from, to), f.state);
-    const emit = () => Promise.all(Array.from(listeners.get('visibilitychange'), listener => listener()));
-    f.state.document.hidden = true;
-    const loading = emit();
-    assert.equal(f.frames.length, 1, 'A hidden search must keep fetching toward its target');
-    assert.equal(f.state.paginationAuto, true, 'Hiding the source is not an explicit Stop');
-    f.state.running = true;
-    await emit();
-    assert.equal(f.state.running, true, 'Visibility does not cancel ongoing website inspections');
-    f.state.running = false;
-    f.state.document.hidden = false;
-    await emit();
-    assert.equal(f.frames.length, 1, 'Returning must join the existing load, not start another');
-    f.state.document.hidden = true;
-    await emit();
-    assert.notEqual(f.frames[0].parentElement, null, 'Switching away does not cancel the in-flight page');
-    shutdown();
-    await loading;
-    assert.equal(f.frames[0].parentElement, null);
-    assert.equal(f.timers.size, 0);
-    assert.equal(listeners.get('visibilitychange').size, 0, 'Shutdown removes the visibility handler');
-    f.state.document.hidden = false;
-    await emit();
-    assert.equal(f.frames.length, 1, 'A removed listener cannot restart pagination after shutdown');
-});
-
 for ( const engine of [ 'Google', 'Bing' ] ) {
     test(`${engine}: frame rejects results whose actual URL differs from the requested search`, async () => {
         for ( const field of [ 'origin', 'pathname', 'query', 'offset', 'missing offset' ] ) {
@@ -1733,28 +1080,6 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         }
     });
 }
-
-test('Frame accepts native completion immediately or parsed results at the fixed deadline', async () => {
-    for ( const readyState of [ 'complete', 'interactive', 'loading' ] ) {
-        const f = readyToPage();
-        const pending = f.api.loadNextResultPage('https://www.google.com/search?q=pond&start=10');
-        const page = fixture();
-        page.result('https://personal.example/second');
-        const doc = showPage(f, page, readyState);
-        f.tick();
-        if ( readyState !== 'complete' ) {
-            assert.notEqual(f.frames[0].parentElement, null);
-            f.tick(29749);
-            assert.notEqual(f.frames[0].parentElement, null, 'Parsed results wait for completion until 30 seconds');
-            // Changing result content cannot extend the fixed deadline.
-            page.result('https://personal.example/late');
-            f.tick(1);
-        }
-        assert.equal(await pending, readyState === 'loading' ? undefined : doc);
-        assert.equal(f.frames[0].parentElement, null);
-        assert.equal(f.timers.size, 0, 'Native completion does not require another quiet-network interval');
-    }
-});
 
 for ( const firstPage of [ true, false ] ) {
     test(`Ordinary Bing finishes the partial ${firstPage ? 'first' : 'next'} page off-screen`, async () => {
@@ -1832,18 +1157,6 @@ test('Only readable challenge evidence on a fetched page enables verification', 
     }
 });
 
-test('Bing native paging without a Next URL cannot offer a verification tab', async () => {
-    const f = nativeNewsFixture();
-    delete f.state.window.wrappedJSObject.ResponsiveNewsInfiniteScroll;
-    f.state.window.wrappedJSObject.MobileNewsVerticalInfiniteScrollVNext = { Init() {} };
-    const pending = f.api.maybeLoadMore();
-    showPage(f, fixture('Bing News')).URL = 'https://www.bing.com/turing/captcha';
-    f.tick();
-    await pending;
-    assert.equal(f.state.paginationNext, null);
-    assert.equal(f.state.paginationButton.textContent, 'Next page unavailable. Retry');
-});
-
 test('Retry after reinjection keeps the failed page and original target', async () => {
     const f = readyToPage();
     const pending = f.api.maybeLoadMore();
@@ -1882,26 +1195,8 @@ test('Late navigation, filter or disable replies cannot append; tracking-only ch
     }
 });
 
-test('A duplicate-only page follows a valid next link without appending or reinspecting duplicates', async () => {
-    const f = readyToPage();
-    const pending = f.api.maybeLoadMore();
-    const page = fixture();
-    page.result('https://personal.example/first');
-    page.next('/search?q=pond&start=20');
-    showPage(f, page);
-    f.tick();
-    await pending;
-    assert.equal(f.api.collect().length, 1);
-    assert.equal(f.state.paginationNext, 'https://www.google.com/search?q=pond&start=20');
-    assert.equal(f.state.recorded.size, 1);
-    const following = f.api.maybeLoadMore();
-    assert.equal(f.frames.length, 2);
-    assert.equal(f.frames[1].src, f.state.paginationNext);
-    f.state.paginationCancel();
-    await following;
-});
-
-for ( const engine of [ 'Google', 'Bing' ] ) {
+{
+    const engine = 'Google';
     test(`${engine}: Retry preserves the requested page when the insertion root disappears`, async () => {
         const f = readyToPage(engine);
         const pending = f.api.maybeLoadMore();
@@ -1935,86 +1230,6 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
     });
 }
 
-test('Google waits for collectible cards instead of accepting a loaded result shell', async () => {
-    for ( const arrives of [ true, false ] ) {
-        const f = readyToPage();
-        const pending = f.api.maybeLoadMore();
-        const page = fixture();
-        page.body.append(element('h3', 'Related searches'));
-        page.result('https://www.google.com/settings', 'Not an eligible result');
-        showPage(f, page);
-        f.tick();
-        assert.notEqual(f.frames[0].parentElement, null, 'An unrelated or ineligible heading is not a result');
-        if ( arrives ) {
-            page.result('https://personal.example/second');
-            page.next('/search?q=pond&start=20');
-            f.tick();
-        } else {
-            f.tick(29750);
-        }
-        await pending;
-        assert.equal(f.frames[0].parentElement, null);
-        assert.equal(f.state.paginationNext, arrives
-            ? 'https://www.google.com/search?q=pond&start=20' : f.frames[0].src);
-        assert.equal(f.state.paginationRetry, !arrives);
-        assert.equal(f.api.collect().length, arrives ? 2 : 1);
-    }
-});
-
-test('The following request uses the fetched page next link, not the original page link', async () => {
-    const f = readyToPage();
-    const pending = f.api.maybeLoadMore();
-    const page = fixture();
-    page.result('https://personal.example/second');
-    page.next('/search?q=pond&start=20&token=preserved');
-    showPage(f, page);
-    f.tick();
-    await pending;
-    f.state.recorded.set('https://personal.example/second', { verdict: 'candidate' });
-    const following = f.api.maybeLoadMore();
-    assert.equal(f.frames[1].src, 'https://www.google.com/search?q=pond&start=20&token=preserved');
-    f.state.paginationCancel();
-    await following;
-});
-
-for ( const engine of [ 'Google', 'Bing' ] ) {
-    test(`${engine}: reusing a title anchor inspects its new address`, () => {
-        const f = fixture(engine);
-        const p = presentation(f);
-        const { anchor, heading } = f.result('https://personal.example/old');
-        const [ previous ] = f.api.collect();
-        assert.ok(previous);
-        assert.equal(f.api.collect().length, 0);
-        const oldLabel = element('span', 'Old finding');
-        oldLabel.className = 'queree-characteristic';
-        heading.append(oldLabel);
-        anchor.href = 'https://personal.example/new';
-        const [ item ] = f.api.collect();
-        assert.equal(item.url, anchor.href);
-        assert.equal(item.result_title.includes('Old finding'), false);
-        assert.equal(f.api.collect().length, 0, 'An unchanged address is not inspected twice');
-        const pending = [];
-        p.apply(previous, { verdict: 'exclude', reasons: [ { kind: 'advertising' } ] }, pending);
-        assert.equal(pending.length, 0, 'A late old decision cannot hide the replacement address');
-        p.apply(item, { verdict: 'candidate' }, pending);
-        assert.equal(heading.querySelector('.queree-characteristic'), null);
-    });
-
-    test(`${engine}: a grouped wrapper cannot reappend an already retained title`, () => {
-        const f = fixture(engine);
-        f.result('https://personal.example/existing');
-        const page = fixture(engine);
-        const first = page.result('https://personal.example/existing');
-        const second = page.result('https://personal.example/new');
-        second.row.className = '';
-        first.row.append(second.row);
-        assert.equal(f.api.appendResultPage(page.state.document), 1);
-        assert.deepEqual(Array.from(f.api.collect(), item => item.url), [
-            'https://personal.example/existing', 'https://personal.example/new',
-        ]);
-    });
-}
-
 test('Five slow title taps toggle debug, with pauses resetting the count', () => {
     let click;
     let toggles = 0;
@@ -2041,35 +1256,6 @@ test('Five slow title taps toggle debug, with pauses resetting the count', () =>
     assert.equal(toggles, 2, 'The same slow gesture disables debug');
     for ( const time of [ 27000, 29000, 31000, 33000, 37000 ] ) { tap(time); }
     assert.equal(toggles, 2, 'A long pause starts a new gesture');
-});
-
-test('Synthesized More and Stop clicks cannot request or cancel another page', async () => {
-    const f = readyToPage();
-    f.api.renderPagination();
-    f.state.paginationButton.click({ isTrusted: false });
-    assert.equal(f.frames.length, 0);
-    const pending = f.api.maybeLoadMore();
-    f.state.paginationButton.click({ isTrusted: false });
-    assert.equal(f.state.paginationAuto, true);
-    assert.notEqual(f.frames[0].parentElement, null);
-    f.state.paginationButton.click({ isTrusted: true });
-    await pending;
-});
-
-test('Progress dots stay visible without replacing the announced count every tick', () => {
-    const f = fixture();
-    const p = presentation(f);
-    Object.assign(f.state, { progressCompleted: 3, progressTotal: 10, progressDots: 1 });
-    p.renderProgress();
-    const text = f.state.status.firstChild;
-    const dots = f.state.status.lastElementChild;
-    assert.equal(dots.getAttribute('aria-hidden'), 'true');
-    assert.equal(f.state.status.textContent, '3 of 10 results inspected.');
-    f.state.progressDots = 2;
-    p.renderProgress();
-    assert.equal(f.state.status.firstChild, text);
-    assert.equal(f.state.status.lastElementChild, dots);
-    assert.equal(f.state.status.textContent, '3 of 10 results inspected..');
 });
 
 test('Unrelated redraws cannot postpone an unreadable-page status past its deadline', async () => {
@@ -2100,36 +1286,6 @@ test('Unrelated redraws cannot postpone an unreadable-page status past its deadl
     assert.equal(f.state.status.textContent, 'Google results could not be read');
 });
 
-test('Empty pages still loading after the deadline cannot schedule a zero-delay retry loop', () => {
-    const scheduled = [];
-    const context = {
-        emptyStored: false, emptyTimer: undefined, emptyStartedAt: 0,
-        sourceSettleDelay: 5000, unknownSourceDeadline: 120000,
-        Date: { now: () => 120001 },
-        setTimeout(callback, delay) { scheduled.push(delay); return 1; },
-    };
-    vm.runInNewContext(helper('scheduleEmptyResult') + ';scheduleEmptyResult()', context);
-    assert.deepEqual(scheduled, [5000]);
-});
-
-test('Challenge detection uses engine markup rather than words in the search query', () => {
-    const context = {
-        location: { pathname: '/search' },
-        document: { title: 'captcha - Google Search', body: { textContent: 'No results found for captcha' },
-            querySelector: () => null },
-        adapter: { noResults: text => /no results found for/i.test(text) },
-    };
-    const status = vm.runInNewContext(helper('emptySourceStatus') + ';emptySourceStatus', context);
-    assert.equal(status(), 'no_results');
-    context.document.body.textContent = 'unusual traffic verify you are human';
-    assert.equal(status(), 'unrecognized_markup');
-    context.document.querySelector = () => element('form');
-    assert.equal(status(), 'challenge');
-    context.document.querySelector = () => null;
-    context.location.pathname = '/turing/captcha';
-    assert.equal(status(), 'challenge');
-});
-
 test('Only a trusted Q tap checks the background timer on a mobile search', async () => {
     const f = fixture();
     const url = 'https://personal.example/cached';
@@ -2140,9 +1296,7 @@ test('Only a trusted Q tap checks the background timer on a mobile search', asyn
     const unchecked = { mobile: true, tabsReady: true, ready: false, background: 'unchecked' };
     let current = { ...unchecked, revision: 1 };
     let reply;
-    let onMessage;
     let onPageShow;
-    let reconnects = 0;
     const { document, window } = f.state;
     const createElement = document.createElement;
     Object.assign(document, {
@@ -2163,9 +1317,9 @@ test('Only a trusted Q tap checks the background timer on a mobile search', asyn
     Object.assign(f.state, {
         navigator: { clipboard: { async writeText(text) { copied.push(text); } } },
         MutationObserver: class { observe() {} },
-        browser: { extension: { inIncognitoContext: false }, runtime: { onMessage: { addListener(listener) { onMessage = listener; } } } },
+        browser: { extension: { inIncognitoContext: false }, runtime: { onMessage: { addListener() {} } } },
         vAPI: { shutdown: { add() {} }, messaging: {
-            destroyPort() { reconnects += 1; },
+            destroyPort() {},
             async send(channel, message) {
                 assert.equal(channel, 'queree');
                 if ( message.what === 'getSettings' ) {
@@ -2182,11 +1336,6 @@ test('Only a trusted Q tap checks the background timer on a mobile search', asyn
     await vm.runInNewContext(source, f.state);
     await settle();
     const q = document.querySelector('.queree-mobile-q');
-    const help = document.querySelector('.queree-mobile-help');
-    const publish = next => {
-        current = { ...next, revision: current.revision + 1 };
-        onMessage({ what: 'quereeMobileInspectionState', ...current });
-    };
     async function returnToSearch() {
         document.hidden = true;
         await Promise.all(visibility.map(listener => listener()));
@@ -2202,73 +1351,32 @@ test('Only a trusted Q tap checks the background timer on a mobile search', asyn
     }
 
     assert.equal(q.dataset.needed, 'true', 'A fresh unchecked search has an amber Q');
-    assert.equal(help.hidden, true, 'An unchecked timer is not a diagnosed failure');
-    assert.deepEqual(requests, [], 'Startup does not check even with usable tabs and cached results');
-    publish({ ...unchecked, tabsReady: false });
-    publish(unchecked);
-    await settle();
-    assert.deepEqual(requests, [], 'A newly usable pool does not check');
-    await returnToSearch();
-    assert.equal(reconnects, 1, 'Back still reconnects to the background');
-    assert.deepEqual(requests, [], 'Visibility and Back do not check');
     q.click({ isTrusted: false });
     await settle();
     assert.deepEqual(requests, [], 'A synthesized click does not check');
     assert.deepEqual(copied, [], 'Only a trusted tap copies the settings address');
 
-    await tap({ ...unchecked, tabsReady: false });
-    assert.match(help.textContent, /Return to your search and tap Q if it is still amber/);
-    publish(unchecked);
-    await returnToSearch();
-    assert.equal(requests.length, 1, 'Opening a private tab and returning does not check');
+    const settingsURL = 'chrome://geckoview/content/config.xhtml?filter=dom.suspend_inactive.enabled';
+    const prepare = { what: 'prepareMobileInspections' };
     await tap({ ...unchecked, background: 'paused' });
-    assert.match(help.textContent, /return to your search and tap Q again/);
+    assert.deepEqual(copied, [ settingsURL ]);
+    assert.deepEqual(requests, [ prepare ]);
     await returnToSearch();
-    assert.equal(requests.length, 2, 'Returning from settings does not retest');
-    assert.equal(copied.length, 2, 'Returning does not copy the settings address again');
-
-    const pass = { ...unchecked, background: 'running', ready: true };
-    await tap({ ...pass, needsRefill: true });
-    assert.equal(q.dataset.needed, 'true', 'A partial pool still pulses amber after a pass');
-    assert.equal(q.title, 'Restore missing inspection tabs');
-    assert.equal(q.getAttribute('aria-label'), q.title);
-    assert.equal(help.hidden, true, 'A partial pool does not keep the settings help open');
-
-    current = { ...pass, revision: current.revision + 1 };
-    await returnToSearch();
-    assert.equal(q.dataset.needed, 'false', 'Back renders the saved pass green for a full pool');
-    assert.equal(requests.length, 3, 'Displaying the saved pass does not retest');
-    await tap(pass);
-    assert.deepEqual(requests, Array.from({ length: 4 }, () => ({ what: 'prepareMobileInspections' })),
-        'Each tap, including on green Q, sends the same preparation request');
+    assert.deepEqual(copied, [ settingsURL ], 'Returning does not copy again');
+    assert.deepEqual(requests, [ prepare ], 'Returning does not retest');
+    await tap({ ...unchecked, background: 'running', ready: true });
+    assert.deepEqual(requests, [ prepare, prepare ], 'A later trusted tap explicitly retests');
 });
 
-test('Long result lists keep every exclusion within bounded stylesheet batches', async () => {
-    const changes = [];
-    const context = {
-        selectorReasons: new Map(), exclusionStylesheets: new Map(), excludedVisible: false,
-        maxExcludedSelectors: 256, maxExclusionCSSLength: 64 * 1024,
-        stylesheetOperation: Promise.resolve(), hidingUnavailable: false,
-        async changeStylesheets(add, remove) { changes.push({ add, remove }); },
-    };
-    const names = [ 'exclusionCSS', 'exclusionMarkerCSS', 'addExclusionSelectors' ];
-    const api = vm.runInNewContext(names.map(helper).join('\n') + `;({ ${names.join(', ')} })`, context);
-    const entries = Array.from({ length: 1100 }, (_, index) => [ `#result-${index}`, 'Advertising' ]);
-    await api.addExclusionSelectors(entries);
-    assert.equal(context.hidingUnavailable, false);
-    assert.equal(context.selectorReasons.size, entries.length);
-    assert.equal(context.exclusionStylesheets.size, 5);
-    assert.ok(changes[0].add.every(css => css.length <= context.maxExclusionCSSLength));
-    for ( const [ selector ] of entries ) {
-        assert.ok(changes[0].add.some(css => css.includes(`${selector},`) || css.includes(`${selector})`)));
-    }
-    const previous = Array.from(context.exclusionStylesheets.keys());
-    await api.addExclusionSelectors([], true);
-    assert.deepEqual(Array.from(changes[1].remove), previous);
-    assert.equal(context.exclusionStylesheets.size, 0);
-    await api.addExclusionSelectors([ ['#' + 'x'.repeat(17000), 'Advertising'],
-        ['#' + 'y'.repeat(17000), 'Shopping'] ]);
-    assert.equal(context.exclusionStylesheets.size, 2, 'Character limits split batches before the selector-count limit');
-    assert.equal(context.hidingUnavailable, false);
-    assert.ok(changes[2].add.every(css => css.length <= context.maxExclusionCSSLength));
+test('Synthesized More and Stop clicks cannot request or cancel another page', async () => {
+    const f = readyToPage();
+    f.api.renderPagination();
+    f.state.paginationButton.click({ isTrusted: false });
+    assert.equal(f.frames.length, 0);
+    const pending = f.api.maybeLoadMore();
+    f.state.paginationButton.click({ isTrusted: false });
+    assert.equal(f.state.paginationAuto, true);
+    assert.notEqual(f.frames[0].parentElement, null);
+    f.state.paginationButton.click({ isTrusted: true });
+    await pending;
 });

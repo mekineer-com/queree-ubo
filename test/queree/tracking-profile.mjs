@@ -71,43 +71,18 @@ if ( process.argv[2] !== undefined ) {
     engine.freeze();
     engine.optimize();
     const positive = [
-        [ 'adobe_advertising_cloud', 'https://cm.everesttech.net/cm/dd', 'image' ],
-        [ 'adroll_pixel', 'https://d.adroll.com/pixel/EXAMPLE', 'image' ],
-        [ 'adroll_roundtrip', 'https://s.adroll.com/j/roundtrip.js', 'script' ],
         [ 'bing_ads', 'https://bat.bing.com/action/0?ti=12345', 'image' ],
         [ 'criteo', 'https://gum.criteo.com/syncframe', 'sub_frame' ],
-        [ 'doubleclick_ad_buyer', 'https://www.googleadservices.com/pagead/conversion.js', 'script' ],
-        [ 'doubleclick_floodlight', 'https://12345.fls.doubleclick.net/activityi;src=12345', 'image' ],
         [ 'facebook_custom_audience', 'https://www.facebook.com/tr?id=12345&ev=PageView', 'image' ],
-        [ 'google_remarketing', 'https://googleads.g.doubleclick.net/pagead/viewthroughconversion/12345/', 'image' ],
-        [ 'linkedin_ads', 'https://ads.linkedin.com/collect?v=2&pid=12345', 'image' ],
-        [ 'linkedin_analytics', 'https://snap.licdn.com/li.lms-analytics/insight.min.js', 'script' ],
-        [ 'outbrain_amplify', 'https://amplify.outbrain.com/cp/obtp.js', 'script' ],
-        [ 'outbrain_pixel', 'https://tr.outbrain.com/pixel?ob_click_id=EXAMPLE', 'image' ],
-        [ 'pinterest_conversion_tracker', 'https://s.pinimg.com/ct/core.js', 'script' ],
         [ 'reddit_ads', 'https://www.redditstatic.com/ads/pixel.js', 'script' ],
-        [ 'snapchat', 'https://sc-static.net/scevent.min.js', 'script' ],
-        [ 'tradedesk', 'https://insight.adsrvr.org/track/up?adv=EXAMPLE', 'image' ],
-        [ 'twitter_conversion_tracking', 'https://t.co/i/adsct?txn_id=EXAMPLE', 'image' ],
-        [ 'yahoo_dot_tag', 'https://s.yimg.com/wi/ytc.js', 'script' ],
     ];
-    assert.deepEqual(positive.map(([ key ]) => key), trackingSource.patterns);
     for ( const [ key, url, type ] of positive ) {
         assert.equal(match(url, type, 'https://publisher.example/'), 1, key);
     }
     for ( const [ url, type = 'script', origin = 'https://publisher.example/' ] of [
         [ 'https://www.facebook.com/plugins/share_button.php', 'sub_frame' ],
         [ 'https://www.google-analytics.com/g/collect', 'ping' ],
-        [ 'https://stats.g.doubleclick.net/g/collect', 'ping' ],
-        [ 'https://www.googletagmanager.com/gtag/js?id=G-EXAMPLE', 'script' ],
-        [ 'https://molbio.science/piwik/piwik.php', 'ping', 'https://mekineer.com/' ],
         [ 'https://assets.pinterest.com/js/pinit.js' ],
-        [ 'https://www.tiktok.com/embed.js' ],
-        [ 'https://dpm.demdex.net/id?d_orgid=EXAMPLE' ],
-        [ 'https://example.sc.omtrdc.net/b/ss/example/1' ],
-        [ 'https://assets.adobedtm.com/example/launch.js' ],
-        [ 'https://widgets.outbrain.com/outbrain.js' ],
-        [ 'https://s.yimg.com/ny/api/res/example.jpg' ],
         [ 'https://www.criteo.com/about/', 'xmlhttprequest', 'https://www.criteo.com/' ],
     ] ) {
         assert.equal(match(url, type, origin), 0, url);

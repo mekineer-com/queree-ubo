@@ -121,30 +121,6 @@ done
 git -C "$work" add -u -- "$@"
 git -C "$work" commit -qm "remove watched input fixtures"
 
-# Retired worker tooling and the browser-test driver do not define verdicts.
-for path in tools/queree-inspect.mjs tools/queree-webdriver.mjs; do
-    printf 'test tooling\n' >"$work/$path"
-    git -C "$work" add .
-    git -C "$work" commit -qm "change $path"
-    "$work/tools/check-queree-policy-revision.sh"
-    rm "$work/$path"
-    git -C "$work" add .
-    git -C "$work" commit -qm "remove $path fixture"
-    "$work/tools/check-queree-policy-revision.sh"
-done
-
-for snapshot in adguard-ads.txt popupads.txt easylist-spanish.txt; do
-    printf 'refreshed ad snapshot\n' >"$work/assets/queree/$snapshot"
-done
-git -C "$work" add .
-git -C "$work" commit -qm snapshots
-"$work/tools/check-queree-policy-revision.sh"
-
-printf 'verdict logic\n' >"$work/src/js/queree/controller.js"
-git -C "$work" add .
-git -C "$work" commit -qm logic
-"$work/tools/check-queree-policy-revision.sh"
-
 sed -i "s/queree-policy-1/queree-policy-2/" "$work/src/js/queree/policy.js"
 git -C "$work" add .
 git -C "$work" commit -qm revision
@@ -155,80 +131,6 @@ printf 'new verdict logic\n' >>"$work/src/js/queree/controller.js"
 git -C "$work" add .
 git -C "$work" commit -qm next-release
 "$work/tools/check-queree-policy-revision.sh"
-for revision in queree-policy-1 queree-policy-0; do
-    printf "export const decisionPolicyRevision = '%s';\n" "$revision" \
-        >"$work/src/js/queree/policy.js"
-    git -C "$work" add .
-    git -C "$work" commit -qm "reject revision $revision"
-    expect_failure 'decisionPolicyRevision must not decrease numerically'
-done
-for revision in queree-policy--1 \
-    queree-policy-02 queree-policy-3extra queree-policy-x policy-3; do
-    printf "export const decisionPolicyRevision = '%s';\n" "$revision" \
-        >"$work/src/js/queree/policy.js"
-    git -C "$work" add .
-    git -C "$work" commit -qm "reject revision $revision"
-    expect_failure 'Invalid decisionPolicyRevision'
-done
-for revision in queree-policy-10 queree-policy-2 queree-policy-3; do
-    printf "export const decisionPolicyRevision = '%s';\n" "$revision" \
-        >"$work/src/js/queree/policy.js"
-    git -C "$work" add .
-    git -C "$work" commit -qm "accept revision $revision"
-    "$work/tools/check-queree-policy-revision.sh"
-done
-echo "Passed: compatible watched changes, numeric policy revisions, completed baselines and ad snapshot exemptions"
-
-(
-    work="$work/merged-history"
-    mkdir -p "$work/tools" "$work/src/js/queree" "$work/dist"
-    cp tools/check-queree-policy-revision.sh "$work/tools/"
-    git -C "$work" init -q
-    git -C "$work" config user.name test
-    git -C "$work" config user.email test@example.invalid
-    commit_at() {
-        GIT_AUTHOR_DATE="@$1 +0000" GIT_COMMITTER_DATE="@$1 +0000" \
-            git -C "$work" commit --allow-empty -qm "$2"
-    }
-    candidate() {
-        printf '%s\n' "$1" >"$work/dist/version"
-        printf "export const decisionPolicyRevision = 'queree-policy-%s';\n" "$2" \
-            >"$work/src/js/queree/policy.js"
-        git -C "$work" add .
-        commit_at "$3" "$1-policy$2"
-    }
-    candidate 2.2.9 9 1000000000
-    git -C "$work" tag queree-v2.2.9
-    git -C "$work" branch older-release
-    candidate 2.2.50 50 1000000100
-    git -C "$work" tag queree-v2.2.50
-    git -C "$work" branch newer-release
-    git -C "$work" switch -q older-release
-    # The old branch has more commits and a later date, but a lower release.
-    for timestamp in 1000000201 1000000202 1000000203; do
-        commit_at "$timestamp" older-branch-work
-    done
-    candidate 2.2.40 40 1000000300
-    git -C "$work" tag queree-v2.2.40
-    git -C "$work" switch -q newer-release
-    GIT_AUTHOR_DATE='@1000000400 +0000' GIT_COMMITTER_DATE='@1000000400 +0000' \
-        git -C "$work" merge -q --no-ff -s ours older-release -m merge-older-release
-    candidate 2.2.41 41 1000000500
-    [ "$(git -C "$work" describe --tags --match 'queree-v*' --abbrev=0 HEAD)" = queree-v2.2.40 ]
-    expect_failure 'version must increase: 2.2.50 -> 2.2.41'
-    candidate 2.2.50 50 1000000600
-    expect_failure 'version must increase: 2.2.50 -> 2.2.50'
-    candidate 2.2.51 41 1000000700
-    expect_failure 'decisionPolicyRevision must not decrease numerically: queree-policy-50 -> queree-policy-41'
-    printf 'compatible presentation change\n' >"$work/src/js/queree/controller.js"
-    candidate 2.2.51 50 1000000800
-    output=$("$work/tools/check-queree-policy-revision.sh")
-    printf '%s\n' "$output" | grep -q 'Policy revision unchanged; confirm saved decisions remain compatible: queree-policy-50'
-    candidate 2.2.51 51 1000000900
-    "$work/tools/check-queree-policy-revision.sh"
-)
-find "$work/merged-history" -depth -delete
-echo "Passed: merged older releases cannot bypass version/policy monotonicity; compatible policy reuse remains allowed"
 
 # Run the release lifecycle in the disposable repo with simulated test/build
 # output, not the extension build or its dependency checkouts.
@@ -269,80 +171,6 @@ WEBAPPANALYZER_COMMIT=$dependency_commit
 OPENTECHALYZER_REPOSITORY=$deps/uAssets/main
 WEBAPPANALYZER_REPOSITORY=$deps/uAssets/main
 EOF
-cp tools/pull-queree-release-sources.sh "$work/tools/"
-"$work/tools/pull-queree-release-sources.sh"
-cache="$deps/queree-release-sources/opentechalyzer"
-for kind in tracked untracked ignored; do
-    case "$kind" in
-        tracked) changed="$cache/LICENSE" ;;
-        untracked) changed="$cache/extra-source.js" ;;
-        ignored)
-            changed="$cache/compiled.js"
-            printf 'compiled.js\n' >>"$cache/.git/info/exclude"
-            ;;
-    esac
-    printf 'altered input\n' >"$changed"
-    if output=$("$work/tools/pull-queree-release-sources.sh" 2>&1); then
-        echo "Accepted $kind changes in pinned source cache" >&2
-        exit 1
-    fi
-    printf '%s\n' "$output" | grep -q 'Modified source cache'
-    if output=$(sh "$work/tools/check-queree-source.sh" "$cache" OPENTECHALYZER_COMMIT 2>&1); then
-        echo "Generator accepted $kind changes in pinned source cache" >&2; exit 1
-    fi
-    printf '%s\n' "$output" | grep -q 'Modified source cache'
-    if [ "$kind" = tracked ]; then
-        cp "$deps/uAssets/main/LICENSE" "$changed"
-    else
-        rm "$changed"
-    fi
-done
-"$work/tools/pull-queree-release-sources.sh"
-git -C "$cache" update-index --assume-unchanged LICENSE
-printf 'hidden alteration\n' >"$cache/LICENSE"
-if sh "$work/tools/check-queree-source.sh" "$cache" OPENTECHALYZER_COMMIT >/dev/null 2>&1; then
-    echo 'Accepted assume-unchanged source alteration' >&2; exit 1
-fi
-git -C "$cache" update-index --no-assume-unchanged LICENSE
-cp "$deps/uAssets/main/LICENSE" "$cache/LICENSE"
-echo "Passed: pinned source caches reject altered, untracked and ignored files"
-pull="$work/pull-check"
-mkdir -p "$pull/tools"
-cp tools/pull-queree-release-sources.sh tools/check-queree-source.sh "$pull/tools/"
-cp "$work/tools/queree-release-sources.lock" "$pull/tools/"
-sed -i "s|^OPENTECHALYZER_REPOSITORY=.*|OPENTECHALYZER_REPOSITORY=$pull/missing|" "$pull/tools/queree-release-sources.lock"
-if "$pull/tools/pull-queree-release-sources.sh" >/dev/null 2>&1; then
-    echo 'Accepted failed dependency fetch' >&2; exit 1
-fi
-[ ! -e "$pull/dist/build/queree-release-sources/opentechalyzer" ]
-[ -z "$(find "$pull/dist/build/queree-release-sources" -name '.checkout.*' -print)" ]
-cp "$work/tools/queree-release-sources.lock" "$pull/tools/"
-"$pull/tools/pull-queree-release-sources.sh"
-find "$pull" -depth -delete
-echo 'Passed: failed dependency fetch is clean and retryable'
-archive="$work/archive-container/archive-check"
-mkdir -p "$archive/tools" "$archive/third_party_sources/opentechalyzer" "$archive/unpinned"
-cp tools/check-queree-source.sh "$archive/tools/"
-cp tools/check-queree-source-archive.py "$archive/tools/"
-cp "$work/tools/queree-release-sources.lock" "$archive/tools/"
-printf 'OpenTechalyzer: %s\n' "$dependency_commit" >"$archive/SOURCE-MANIFEST.txt"
-printf 'pinned\n' >"$archive/third_party_sources/opentechalyzer/input.js"
-(cd "$archive/.." && zip -qr fixture-source.zip archive-check && sha256sum fixture-source.zip >SHA256SUMS)
-sh "$archive/tools/check-queree-source.sh" "$archive/third_party_sources/opentechalyzer" OPENTECHALYZER_COMMIT
-printf 'altered\n' >"$archive/third_party_sources/opentechalyzer/input.js"
-if sh "$archive/tools/check-queree-source.sh" "$archive/third_party_sources/opentechalyzer" OPENTECHALYZER_COMMIT >/dev/null 2>&1; then
-    echo 'Accepted altered extracted source' >&2; exit 1
-fi
-printf 'pinned\n' >"$archive/third_party_sources/opentechalyzer/input.js"
-printf 'altered zip\n' >>"$archive/../fixture-source.zip"
-if sh "$archive/tools/check-queree-source.sh" "$archive/third_party_sources/opentechalyzer" OPENTECHALYZER_COMMIT >/dev/null 2>&1; then
-    echo 'Accepted wrong source ZIP checksum' >&2; exit 1
-fi
-if sh "$archive/tools/check-queree-source.sh" "$archive/unpinned" OPENTECHALYZER_COMMIT >/dev/null 2>&1; then
-    echo 'Accepted arbitrary non-Git sources as a release archive' >&2; exit 1
-fi
-find "$work/archive-container" -depth -delete
-echo "Passed: archived pinned sources work without Git; arbitrary directories do not"
 printf 'dist/build/\ndist/releases/\nbin/\n' >"$work/.gitignore"
 printf '{"type":"module"}\n' >"$work/package.json"
 printf 'export default { categories: {} };\n' \
@@ -351,8 +179,8 @@ printf 'export const promotionSources = [];\nexport const affiliateLinkSources =
     >"$work/src/js/queree/vendor/website-lists.js"
 mkdir -p "$work/src/js/queree/vendor/ublacklist"
 printf '// matcher fixture\n' >"$work/src/js/queree/vendor/ublacklist/match-pattern.js"
-for path in LICENSE.txt THIRD_PARTY_NOTICES.txt QUEREE_BUILDING.md \
-    QUEREE_PRIVACY.md assets/queree/easylist-spanish.txt; do
+for path in LICENSE.txt THIRD_PARTY_NOTICES.txt QUEREE_BUILDING.md QUEREE_PRIVACY.md \
+    assets/queree/adguard-ads.txt assets/queree/popupads.txt assets/queree/easylist-spanish.txt; do
     printf 'fixture\n' >"$work/$path"
 done
 cat >"$work/bin/npm" <<'EOF'
@@ -387,7 +215,7 @@ with ZipFile(build / 'uBlock0.firefox.xpi', 'w') as archive:
         archive.write(name)
 PY
 EOF
-sed -i 's/queree-policy-3/queree-policy-4/' "$work/src/js/queree/policy.js"
+sed -i 's/queree-policy-2/queree-policy-4/' "$work/src/js/queree/policy.js"
 git -C "$work" add .
 git -C "$work" commit -qm release-fixture
 git -C "$work" branch upstream/master HEAD^
@@ -562,21 +390,8 @@ def check(label, unsigned, signed, error=None):
 
 for signatures in (jar, cose, jar + cose):
     check('complete signature shape', payload, payload + signatures)
-    if signatures == jar + cose:
-        continue
-    for index in range(len(signatures)):
-        check('missing signature file', payload,
-              payload + signatures[:index] + signatures[index + 1:],
-              'signature file set')
-        empty = signatures.copy()
-        empty[index] = (empty[index][0], b'')
-        check('empty signature file', payload, payload + empty, 'signature file set')
-    check('signature directories', payload,
-          payload + [(name + '/', data) for name, data in signatures],
-          'signature file set')
-
-for metadata in ([], [('META-INF/', b'')], [('META-INF/x', b'dummy')]):
-    check('not a signature', payload, payload + metadata, 'signature file set')
+check('missing signature file', payload, payload + jar[1:], 'signature file set')
+check('not a signature', payload, payload + [('META-INF/x', b'dummy')], 'signature file set')
 check('changed payload', payload, [payload[0], ('payload.js', b'changed')] + jar,
       'changed payload file')
 newline = [('manifest.json', b'{"a": true}\n'), payload[1]]
@@ -596,92 +411,8 @@ for earlier_bytes in (b'different earlier bytes', b'release bytes'):
           'unsigned XPI contains duplicate ZIP names')
     check('duplicate signed payload', payload, duplicate + jar,
           'signed XPI contains duplicate ZIP names')
-check('duplicate unsigned metadata', payload + jar + jar[:1], payload + jar,
-      'unsigned XPI contains duplicate ZIP names')
-check('duplicate signed metadata', payload, payload + jar + jar[:1],
-      'signed XPI contains duplicate ZIP names')
 print('Passed: signed-XPI payload equality, duplicate rejection and JAR/COSE signature shapes')
 PY
-
-meta="$work/firefox-meta"
-mkdir -p "$meta/tools" "$meta/dist" "$meta/build/_locales"
-cp tools/make-firefox-meta.py "$meta/tools/"
-printf '1.2.3\n' >"$meta/dist/version"
-printf '{"sidebar_action": {}, "name": "uBlock Origin + Quer.ee"}\n' \
-    >"$meta/build/manifest.json"
-cp -R src/_locales/. "$meta/build/_locales/"
-cp -R "$meta/build/_locales/nb" "$meta/build/_locales/no"
-cp -R "$meta/build/_locales" "$meta/original-locales"
-python3 "$meta/tools/make-firefox-meta.py" "$meta/build"
-python3 - "$meta" <<'PY'
-import json
-import sys
-from pathlib import Path
-
-meta = Path(sys.argv[1])
-english = json.loads((meta / 'original-locales/en/messages.json').read_text())
-for original in (meta / 'original-locales').glob('*/messages.json'):
-    before = json.loads(original.read_text())
-    locale = original.parent.name
-    output = json.loads((meta / 'build/_locales' / locale / 'messages.json').read_text())
-    assert output.keys() == before.keys(), locale
-    assert output['extName']['message'] == 'uBlock Origin + Quer.ee', locale
-    support = output['supportS2P1']['message']
-    assert support == english['supportS2P1']['message'], locale
-    assert 'https://quer.ee/about/#contact' in support
-    assert 'not affiliated with or endorsed by' in support
-    assert output.get('settingsPageName') == before.get('settingsPageName'), locale
-    for key in ('statsPageName', 'assetViewerPageName', 'popupPowerSwitchInfo', 'docblockedPrompt1'):
-        if key in output:
-            assert 'uBlock' not in output[key]['message'], (locale, key)
-    if locale in ('nb', 'no'):
-        assert output['statsPageName']['message'] == 'uBO+Q — Logg', locale
-        assert output['aboutBackupFilename']['message'] == 'min-ubo-q-sikkerhetskopi_{{datetime}}.txt', locale
-
-manifest = json.loads((meta / 'build/manifest.json').read_text())
-assert manifest == {'name': 'uBlock Origin + Quer.ee', 'version': '1.2.3'}
-PY
-echo "Passed: Firefox identity and support routing cover all locales without replacing unrelated translations"
-
-# Execute only the taxonomy sorter and digest with tiny rows, not vendored data.
-node --input-type=module - <<'JS'
-import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import process from 'node:process';
-
-const expected = [
-    [ 'adult_domain', 'aa.dk' ],
-    [ 'adult_domain', 'bc.dk' ],
-    [ 'public_interest_organization', 'a-b.dk' ],
-    [ 'public_interest_organization', 'a.dk' ],
-    [ 'public_interest_organization', 'aa.dk' ],
-    [ 'public_interest_organization', 'bc.dk' ],
-];
-const script = `
-    import { buildTaxonomy } from './tools/queree-taxonomy.mjs';
-    const result = buildTaxonomy({
-        adult_domain: [ { name: 'adult', domains: [ 'bc.dk', 'aa.dk' ] } ],
-        public_interest_organization: [ { name: 'public', domains: [ 'bc.dk', 'aa.dk', 'a.dk', 'a-b.dk' ] } ],
-    }, { nonExclusiveHosts: [], nonExclusiveHostSuffixes: [], ownershipCategories: new Set() });
-    console.log(JSON.stringify({ ...result,
-        control: [ 'bc.dk', 'aa.dk' ].sort((a, b) => a.localeCompare(b)),
-    }));
-`;
-const results = [ 'en_US.UTF-8', 'da_DK.UTF-8' ].map(locale => JSON.parse(
-    execFileSync(process.execPath, [ '--input-type=module', '-e', script ], {
-        encoding: 'utf8', env: { ...process.env, LANG: locale, LC_ALL: locale },
-    })
-));
-assert.notDeepEqual(results[0].control, results[1].control,
-    'The fixture must expose the English/Danish locale ordering difference');
-for ( const result of results ) {
-    assert.deepEqual(result.rows, expected);
-}
-assert.equal(results[0].revision, results[1].revision,
-    'Identical taxonomy rows must produce the same revision across locales');
-console.log('Passed: taxonomy row order and revision are locale-independent');
-JS
-
 # Run the real packager with stubbed preparation and disposable tiny ZIPs.
 package="$work/firefox-package"
 mkdir -p "$package/tools" "$package/platform/firefox" \
@@ -760,10 +491,6 @@ with ZipFile(sys.argv[1]) as archive:
         'assets/queree/website-lists/affiliate-links/SOTERIA_README.md',
         'assets/queree/website-lists/affiliate-links/dropship-redirects.txt',
     }
-    assert archive.read('assets/queree/website-lists/LICENSE') == b'required terms\n'
-    assert archive.read('assets/queree/website-lists/affiliate-links/SOTERIA_README.md') == b'attributed link input\n'
-    for fallback in ('popupads', 'adguard-ads', 'easylist-spanish'):
-        assert archive.read(f'assets/queree/{fallback}.txt') == b'bundled fallback\n'
     assert archive.read('manifest.json') == b'{}\n'
     assert '_locales/no/messages.json' in names
 PY

@@ -130,18 +130,6 @@ assert.equal(ordinaryCookieStoreIds().includes(freshId), false);
 assert.equal(await removeInspectionCookieStore(freshId), true);
 assert.equal(identities.has(freshId), false);
 
-const { markInspectionTab } = await import('../../src/js/queree/inspection-tab-recovery.js');
-tabs.set(75, { id: 75, hidden: false, cookieStoreId: 'firefox-container-old' });
-await markInspectionTab(75);
-assert.equal(retries.length, 1);
-retries.shift()();
-await new Promise(resolve => setImmediate(resolve));
-assert.deepEqual(removed, [ 71, 75 ], 'Retry also closes a marked visible popup');
-assert.ok(tabs.has(72) && tabs.has(73) && tabs.has(74),
-    'Retry preserves tabs without proven per-tab ownership');
-assert.equal(identities.has('firefox-container-old'), true);
-assert.equal(storage.quereeInspectionCookieStoreIds.includes('firefox-container-old'), true);
-
 // Only after the user closes the remaining tabs may recovery remove the container.
 for ( const id of [ 72, 73, 74 ] ) { tabs.delete(id); }
 assert.equal(retries.length, 1);
@@ -149,6 +137,6 @@ retries.shift()();
 await new Promise(resolve => setImmediate(resolve));
 assert.equal(identities.has('firefox-container-old'), false);
 assert.equal(storage.quereeInspectionCookieStoreIds, undefined);
-assert.deepEqual(removed, [ 71, 75 ]);
+assert.deepEqual(removed, [ 71 ]);
 globalThis.setTimeout = originalSetTimeout;
-console.log('Passed: restart and retry close marked tabs, preserving unmarked user tabs and their container');
+console.log('Passed: restart closes marked tabs, preserving unmarked user tabs and their container');

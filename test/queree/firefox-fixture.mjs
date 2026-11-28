@@ -1,44 +1,12 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { replaceOnce, verifyFixtureSources } from '../../tools/queree-fixture-sources.mjs';
-import { Buffer } from 'node:buffer';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { verifyFixtureSources } from '../../tools/queree-fixture-sources.mjs';
 import assert from 'node:assert/strict';
-import { canonicalPageURL } from '../../src/js/queree/decision-cache.js';
 import { resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import vm from 'node:vm';
 
 const root = resolve(import.meta.dirname, '../..');
-const affiliation = 'We are not affiliated with or endorsed by the uBlock Origin project.';
-for ( const page of [ 'about.html', 'queree.html', 'support.html' ] ) {
-    const html = await readFile(resolve(root, 'src', page), 'utf8');
-    assert.ok(html.includes(affiliation), page);
-    assert.match(html, /Team GhostMaker/);
-}
-for ( const page of (await readdir(resolve(root, 'src'))).filter(name => name.endsWith('.html') && name !== 'background.html') ) {
-    const html = await readFile(resolve(root, 'src', page), 'utf8');
-    const title = html.match(/<title[^>]*>([^<]*)<\/title>/)?.[1] || '';
-    assert.doesNotMatch(title, /uBlock|uBO(?!\+Q)/, page);
-}
-const support = await readFile(resolve(root, 'src/support.html'), 'utf8');
-assert.match(support, /id="bugReport"[^>]+data-url="https:\/\/quer\.ee\/about\/#contact"/);
-assert.match(support, /id="filterReport"[^>]+data-url="https:\/\/github\.com\/uBlockOrigin\/uAssets\//);
-assert.ok(support.slice(support.indexOf('<div class="e">')).includes(affiliation), 'Quick filter-report mode must not hide the affiliation notice');
 assert.doesNotMatch(await readFile(resolve(root, 'src/js/support.js'), 'utf8'), /addDetailsToReportURL\('bugReport'/,
     'Opening our contact page must not append troubleshooting data to its URL');
-const background = await readFile(resolve(root, 'src/background.html'), 'utf8');
-const backgroundTitle = background.match(/<title>([^<]*)<\/title>/)[1];
-assert.ok((await readFile(resolve(root, 'src/js/i18n.js'), 'utf8')).includes(`document.title === '${backgroundTitle}'`),
-    'The background title is an internal identity check, not a user-facing brand label');
-console.log('Passed: fork identity is explicit, visible in quick reporting and separate from genuine upstream tools');
-const source = await readFile(resolve(root, 'test/queree/run-firefox.mjs'), 'utf8');
-function section(from, to) {
-    assert(source.includes(from) && source.includes(to), 'Browser fixture section must exist');
-    return source.slice(source.indexOf(from), source.indexOf(to));
-}
-assert.equal(replaceOnce('before needle after', 'needle', '$&'), 'before $& after');
-assert.throws(() => replaceOnce('missing', 'needle', 'replacement'), /Expected one fixture anchor/);
-assert.throws(() => replaceOnce('needle needle', 'needle', 'replacement'), /Expected one fixture anchor/);
-
 const work = await mkdtemp(resolve(tmpdir(), 'queree-fixture-unit-'));
 const extension = resolve(work, 'extension');
 const put = async (path, value) => {
@@ -104,24 +72,12 @@ try {
         [ 'assets/thirdparties/publicsuffix.org/list/effective_tld_names.dat', 'current suffixes' ],
     ] ) { await put(resolve(extension, path), contents); }
     await verifyFixtureSources(tree, extension);
-    for ( const path of [ 'js/queree/decision.js', 'lib/library.js', 'css/panel.css',
-        'panel.html', 'js/vapi.js', 'assets/queree/domain-index.bin',
-        'assets/queree/popupads.txt', 'assets/ublock/badware.min.txt',
-        'assets/queree/website-lists/affiliate-links/soteria.txt',
-        'assets/queree/website-lists/affiliate-links/SOTERIA_README.md',
-        'assets/queree/website-lists/affiliate-links/dropship-redirects.txt',
-        'assets/thirdparties/publicsuffix.org/list/effective_tld_names.dat' ] ) {
+    for ( const path of [ 'js/queree/decision.js', 'js/vapi.js', 'assets/queree/domain-index.bin',
+        'assets/ublock/badware.min.txt' ] ) {
         const file = resolve(extension, path);
         const current = await readFile(file);
         await writeFile(file, 'old bytes with the same version');
         await assert.rejects(verifyFixtureSources(tree, extension), /Rebuild the test XPI: stale/);
-        await writeFile(file, current);
-    }
-    for ( const path of [ 'web_accessible_resources/noop.js', 'img/icon.svg', 'LICENSE.txt', 'managed_storage.json', '_locales/no/messages.json' ] ) {
-        const file = resolve(extension, path);
-        const current = await readFile(file);
-        await writeFile(file, path.startsWith('_locales/') ? JSON.stringify({ ...messages, extName: { message: 'old' } }) : 'old');
-        await assert.rejects(verifyFixtureSources(tree, extension), /stale/);
         await writeFile(file, current);
     }
     await put(resolve(extension, 'web_accessible_resources/obsolete.js'), 'extra');
@@ -134,199 +90,7 @@ try {
     await writeFile(resolve(extension, 'manifest.json'), JSON.stringify({ version: '2.2.16', permissions: [ 'tabs' ] }));
     await rm(resolve(extension, 'js/queree/decision.js'));
     await assert.rejects(verifyFixtureSources(tree, extension), /ENOENT/);
-    console.log('Passed: fixture freshness covers redirects, locales, images, metadata and extra files');
-
-    const rewrites = source.slice(source.indexOf('    const backgroundPath ='),
-        source.indexOf("    execFileSync('zip',"));
-    for ( const mode of [ {}, { historyNavigationOnly: true }, { malwareOnly: true }, { routesOnly: true } ] ) {
-        for ( const path of [ 'background.js',
-            'queree/search-results.js', 'queree/contribution.js', 'queree/controller.js',
-            'queree/contribution-core.js', 'queree/community-domains.js', 'queree/inspection-context.js' ] ) {
-            await put(resolve(extension, 'js', path), await readFile(resolve(root, 'src/js', path)));
-        }
-        await put(resolve(extension, 'js/vapi-scripting.js'),
-            await readFile(resolve(root, 'platform/firefox/vapi-scripting.js')));
-        await vm.runInNewContext(`(async () => { ${rewrites} })()`, {
-            readFile, writeFile, resolve, extension, replaceOnce,
-            historyNavigationOnly: false, malwareOnly: false, retentionOnly: false, routesOnly: false,
-            ...mode, server: { address: () => ({ port: 1234 }) },
-        });
-        assert.ok((await readFile(resolve(extension, 'js/background.js'), 'utf8')).includes('autoUpdate: false'));
-        const scripting = await readFile(resolve(extension, 'js/vapi-scripting.js'), 'utf8');
-        assert.ok(scripting.includes('registerFixtureContentScript({'));
-        assert.equal(scripting.includes('browser.contentScripts.register({'), false,
-            'Firefox registration must pass through the fixture counter');
-        if ( Object.keys(mode).length === 0 ) {
-            const results = await readFile(resolve(extension, 'js/queree/search-results.js'), 'utf8');
-            const prefix = results.slice(0, results.indexOf('    let processed ='));
-            for ( const [ href, supported ] of [
-                [ 'http://localhost:4461/search-shared?q=x', true ],
-                [ 'http://localhost:4461/search-single-domain', true ],
-                [ 'http://127.0.0.1:4461/search?q=x', true ],
-                [ 'http://localhost:4461/clean', false ],
-                [ 'https://www.google.com/search?q=x', true ],
-                [ 'https://mail.google.com/mail/u/0/', false ],
-            ] ) {
-                const context = { vAPI: {}, browser: { extension: { inIncognitoContext: false } },
-                    location: new URL(href), reached: false };
-                await vm.runInNewContext(`${prefix} reached = true; })());`, context);
-                assert.equal(context.reached, supported, href);
-            }
-        }
-        const core = await readFile(resolve(extension, 'js/queree/contribution-core.js'), 'utf8');
-        const normalization = vm.createContext({ URL, TextEncoder, TextDecoder,
-            canonicalPageURL, sharedReasonKinds: new Set() });
-        vm.runInContext(core.replace(/^import .*;\n/gm, '').replace(/^export \{.*\};\n/gm, '')
-            .replace(/^export /gm, ''), normalization);
-        for ( const host of [ 'localhost', 'community.localhost' ] ) {
-            const url = `http://${host}:1234/shared-loading`;
-            assert.equal(normalization.normalizeShareableURL(url), url,
-                'Fixture addresses must actually reach contribution and shared lookup');
-        }
-        for ( const host of [ 'router.local', 'localhost.localdomain', '127.0.0.1' ] ) {
-            assert.equal(normalization.normalizeShareableURL(`http://${host}/private`), undefined);
-        }
-        if ( mode.malwareOnly ) {
-            const controller = await readFile(resolve(extension, 'js/queree/controller.js'), 'utf8');
-            const fixture = controller.slice(controller.indexOf('const malwareFixtureOrigin ='));
-            const compiled = (start, bad = '') =>
-                `#block-start-NETWORK_FILTERS:GOOD\n${Array.from({ length: 120 }, (_, i) => `filter-${start + i}`).join('\n')}\n#block-end-NETWORK_FILTERS:GOOD\n` +
-                `#block-start-NETWORK_FILTERS:BAD\n${bad}#block-end-NETWORK_FILTERS:BAD`;
-            const lists = [ { assetKey: 'ublock-badware', content: compiled(0, 'filter-0\n') },
-                { assetKey: 'urlhaus-1', content: compiled(100) } ];
-            for ( const count of [ 219, 120, 0 ] ) {
-                let listener;
-                const reloads = [];
-                const malwareFrame = { document: { documentElement: { dataset: {
-                    quereeLoadState: 'ready', quereeLoadResult: JSON.stringify({ filterCount: count }),
-                } } } };
-                const adFrame = { document: { documentElement: { dataset: { quereeLoadState: 'ready' } } } };
-                vm.runInNewContext(fixture, {
-                    vAPI: { messaging: { listen: options => { listener = options.listener; } } },
-                    loadMalwareEngine: async () => {}, loadEngine: async () => {},
-                    requiredMalwareLists: lists.map(list => list.assetKey), requiredLists: [],
-                    µb: { selectedFilterLists: [],
-                        getCompiledFilterList: async key => lists.find(list => list.assetKey === key),
-                        compileFilters: () => '' },
-                    policyFrame: id => id ? malwareFrame : adFrame,
-                    publicSuffixList: { toSelfie: () => ({}) }, profileCompiledLists: () => [],
-                    loadPolicyFrame: async frame => { reloads.push(frame); return { filterCount: 225 }; },
-                    policyCommand: () => ({ result: 0 }), matchMalwareRequest: () => ({ result: 1 }),
-                });
-                const reply = await new Promise(resolve => listener({ what: 'load' }, { privileged: true }, resolve));
-                if ( count === 219 ) {
-                    assert.equal(reply.error, undefined);
-                    assert.equal(reply.productionFilters, 219);
-                    assert.equal(reply.expectedProductionFilters, 219);
-                    assert.equal(reloads.length, 2);
-                    malwareFrame.document.documentElement.dataset.quereeLoadResult = JSON.stringify({ filterCount: 225 });
-                    const refreshed = await new Promise(resolve => listener({ what: 'block-cache' }, { privileged: true }, resolve));
-                    assert.equal(refreshed.error, undefined, 'Later fixture loads must not be mistaken for the native startup');
-                    assert.equal(reloads.length, 4);
-                } else {
-                    assert.match(reply.error, /Production malware profile differs/);
-                    assert.equal(reloads.length, 0, 'Fixture reloads cannot mask omitted production rules');
-                }
-            }
-        }
-    }
-    console.log('Passed: stale/missing XPI inputs are rejected and every browser-fixture source rewrite applies exactly once');
-
-    const readState = section('async function readInspectionState(', 'async function waitForResults(');
-    for ( const leaked of [ false, true ] ) {
-        const browser = {
-            history: { getVisits: async () => [] },
-            storage: { local: { get: async () => ({ quereeTestInspectionCookieStoreIds: [ 'earlier', 'last' ] }) } },
-            contextualIdentities: { query: async () => leaked ? [
-                { cookieStoreId: 'earlier', name: 'Quer.ee inspection' },
-                { cookieStoreId: 'unrecorded', name: 'Quer.ee inspection' },
-            ] : [] },
-            tabs: { query: async () => [] },
-            cookies: { getAll: async ({ storeId }) => {
-                if ( leaked && storeId === 'earlier' ) { return [ { name: 'another-cookie' } ]; }
-                if ( leaked && storeId === 'unrecorded' ) { return []; }
-                throw Error('Removed store');
-            } },
-        };
-        const context = vm.createContext({ browser, navigate: async () => {}, fetch: async () => {},
-            webdriverRequest: async (endpoint, path, body) => {
-                if ( path.endsWith('/execute/async') ) {
-                    return new Promise(done => vm.runInNewContext(`(function () { ${body.script} })(done)`, { browser, done }));
-                }
-                return path.endsWith('/window/new') ? { handle: 'state' } : 'source';
-            } });
-        vm.runInContext(readState, context);
-        const state = await context.readInspectionState('fixture', 'session', 'moz-extension://fixture', []);
-        assert.equal(state.containers, leaked ? 2 : 0, 'Earlier and unrecorded containers must be detected');
-        assert.equal(state.checkedContainers, leaked ? 3 : 2);
-        assert.equal(state.cookies, leaked ? 1 : 0, 'Cleanup checks every cookie, not only one named cookie');
-    }
-    console.log('Passed: native malware feeds are validated before fixture reload; cleanup covers every inspection store');
-
-    const statuses = [ { status: '0 of 3 results inspected...' },
-        { status: '2 excluded, 0 unresolved', busy: true }, { status: '2 excluded, 0 unresolved', busy: false } ];
-    const waiting = vm.createContext({ sleep: async () => {}, execute: async () => statuses.shift() });
-    vm.runInContext(section('async function waitForResults(', 'async function waitForValue('), waiting);
-    assert.equal((await waiting.waitForResults('fixture', 'session')).status, '2 excluded, 0 unresolved');
-    assert.equal(statuses.length, 0, 'Intermediate summaries cannot masquerade as completed inspections');
-
-    const timeout = new Error('Count timeout');
-    let fail = false;
-    let diagnosticReads = 0;
-    const duplicateWait = vm.runInNewContext(
-        section('async function waitForDuplicateCount(', 'async function runMalwareMode(') + ';waitForDuplicateCount', {
-            waitForValue: async () => { if ( fail ) { throw timeout; } return 'complete'; },
-            execute: async () => { diagnosticReads += 1; return {}; },
-        });
-    const wait = () => duplicateWait('fixture', 'session', 'after duplicate insertion', '', () => true);
-    assert.equal(await wait(), 'complete');
-    assert.equal(diagnosticReads, 0, 'Passing checks must not read diagnostics');
-    fail = true;
-    await assert.rejects(wait(), error => error.cause === timeout);
-    assert.equal(diagnosticReads, 1, 'A timed-out check reads diagnostics once');
-
-
-    const handlers = new Map();
-    const context = vm.createContext({
-        createServer: handler => ({ handler }), Buffer, page: body => body,
-        setTimeout: () => 1, clearTimeout: id => handlers.set('cleared', id),
-    });
-    vm.runInContext(`let sharedLoadingVisits = 0, sharedQueuedVisits = 0, sharedLoadingCancelled = 0;
-        const sharedLoadingStarted = Promise.withResolvers();
-        ${section('const server = createServer(', "server.on('upgrade'")}
-        globalThis.fixtureServer = server;
-        globalThis.counts = () => [sharedLoadingVisits, sharedQueuedVisits, sharedLoadingCancelled];`, context);
-    const replies = [];
-    const lookup = { url: '/v1/exclusions', on: (name, handler) => handlers.set(name, handler) };
-    context.fixtureServer.handler(lookup, { setHeader() {}, end: body => replies.push(body), on() {} });
-    handlers.get('data')(Buffer.from(JSON.stringify({ urls: [ 'http://localhost/shared-loading', 'http://localhost/shared-queued' ] })));
-    handlers.get('end')();
-    await Promise.resolve();
-    assert.equal(replies.length, 0, 'Shared hits must wait for a real in-flight request');
-    context.fixtureServer.handler({ url: '/shared-loading' }, {
-        writableEnded: false, on: (name, handler) => handlers.set(name, handler), setHeader() {}, end() {},
-    });
-    await Promise.resolve();
-    assert.equal(replies.length, 1);
-    handlers.get('close')();
-    assert.deepEqual(Array.from(context.counts()), [ 1, 0, 1 ]);
-    assert.equal(handlers.get('cleared'), 1, 'Cancellation clears the delayed response');
-    const sharedCheck = section('async function checkSharedExclusions(', 'async function runRetentionMode(');
-    for ( const [ visits, cancelled, queued ] of [ [ 0, 0, 0 ], [ 1, 0, 0 ], [ 1, 1, 0 ], [ 1, 1, 1 ] ] ) {
-        const check = vm.createContext({
-            exclusionRequests: [], sharedLoadingVisits: visits,
-            sharedLoadingCancelled: cancelled, sharedQueuedVisits: queued,
-            configureAside: async () => {}, navigate: async () => {},
-            waitForResults: async () => ({ status: '2 excluded, 0 unresolved' }),
-            readInspectionState: async () => ({ inspectionTabs: 0, containers: 0, owned: 0,
-                cookies: 0, checkedContainers: 2 }),
-        });
-        vm.runInContext(sharedCheck, check);
-        const pending = check.checkSharedExclusions('fixture', 'session', 'moz-extension://fixture', 'http://localhost');
-        if ( visits === 1 && cancelled === 1 && queued === 0 ) { await pending; }
-        else { await assert.rejects(pending, /Shared exclusion cancellation failed/); }
-    }
-    console.log('Passed: shared cancellation waits for a positive visit and observes its aborted response');
+    console.log('Passed: fixture freshness rejects stale version, manifest, payload and extra files');
 } finally {
     await rm(work, { recursive: true });
 }

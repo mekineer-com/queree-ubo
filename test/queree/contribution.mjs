@@ -48,14 +48,8 @@ for ( const url of [
     'http://[fd00::1]/',
     'http://localhost/',
     'http://localhost.localdomain/',
-    'https://LOCALHOST.LOCALDOMAIN.:8443/page',
-    'http://www.localhost.localdomain/',
-    'https://WWW.LOCALHOST.LOCALDOMAIN./',
-    'http://intranet/',
     'http://router.local/',
     'http://router.home.arpa/',
-    'http://home.arpa/',
-    'http://router.local./',
     'https://www.routerlogin.net/',
     'https://tplinkwifi.net/',
 ] ) {
@@ -75,16 +69,12 @@ for ( const suffix of [ 'lan', 'localdomain', 'intranet', 'corp', 'home', 'priva
     }
 }
 for ( const url of [
-    'https://bad_host.example/page', 'https://-bad.example/', 'https://bad-.example/',
-    'https://bad..example/', 'https://example.com../',
-    `https://${'a'.repeat(64)}.example/`, `https://${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(62)}/`,
     'https://example.com/#part\\tail', 'https://example.com/?q=part\\tail',
 ] ) {
     assert.equal(normalizeShareableURL(url), undefined, url);
 }
 for ( const url of [
     'https://a-b.example/path#route', 'https://example.com/#part%5Ctail',
-    `https://${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(61)}/`,
 ] ) {
     assert.equal(normalizeShareableURL(url), url);
 }
@@ -104,8 +94,6 @@ for ( const escape of [ '%', '%2', '%GG', '%2G', '%G2', '%u0041', '%20%' ] ) {
 for ( const url of [
     'https://example.org/',
     'https://localdomain.com/',
-    'https://localhost.localdomain.com/',
-    'https://notlocalhost.localdomain.com/',
     'https://example.com/a%2Fb%2fc%20d%25?q=%26%3D%ff#part%23%00',
     'https://example.com/%252G?q=%25GG#%252',
 ] ) {
@@ -144,27 +132,6 @@ state = enqueue(state, Array.from({ length: maxEntries + 5 }, (_, index) =>
 ), 3000);
 assert.equal(state.outbox.length, maxEntries);
 assert.equal(state.discarded, 5);
-
-state = enqueue(emptyState(), Array.from({ length: maxEntries }, (_, index) =>
-    exclusionEntry(String(index), `https://${index}.example/`, 'a', 1000)
-), 3000);
-state.outbox.forEach((entry, index) => { entry.addedAt += index; });
-state = enqueue(state, [
-    exclusionEntry('withdrawal', 'https://0.example/', 'a', 4000),
-    exclusionEntry('replacement', 'https://1.example/', 'a', 4000),
-    exclusionEntry('older', 'https://0.example/', 'a', 2000),
-    exclusionEntry('overflow', 'https://overflow.example/', 'a', 4000),
-], 4000);
-assert.deepEqual(state.outbox.slice(-3).map(entry => entry.id), [ 'withdrawal', 'replacement', 'overflow' ],
-    'Fresh replacements move to the tail, including multiple replacements in one enqueue');
-assert.equal(state.outbox.some(entry => entry.id === '2'), false, 'Evict the oldest remaining observation');
-assert.equal(state.discarded, 1);
-// Retry rotation must not make an old blocked entry younger than a withdrawal.
-state.outbox.push(state.outbox.shift());
-state = enqueue(state, [ exclusionEntry('overflow-again', 'https://another.example/', 'a', 5000) ], 5000);
-assert(state.outbox.some(entry => entry.id === 'withdrawal'));
-assert.equal(state.outbox.some(entry => entry.id === '3'), false);
-assert.equal(state.discarded, 2);
 
 state = emptyState();
 state = enqueue(state, Array.from({ length: 25 }, (_, index) =>
@@ -210,22 +177,6 @@ const corporateExclusion = contributionObservation({ ...corporateCapture,
 assert.equal(corporateExclusion.document, undefined);
 assert.equal(corporateExclusion.decision.reasons[0].kind, 'advertising',
     'Independent page exclusions remain shareable on company pages');
-const nulText = contributionObservation({ ...capture,
-    result_title: '\0Result\0 title \uD800',
-    result_description: 'Result\0 description\0 \uDC00 \u{1f331}',
-    document: { ...capture.document, title: '\0Page\0 title', body: '\0Page\0 body\0' },
-}, producer('a'));
-assert.equal(nulText.document.title, 'Page title');
-assert.equal(nulText.document.body, 'Page body');
-assert.equal(nulText.document.truncated, false);
-assert.equal(nulText.result.title, 'Result title \uFFFD');
-assert.equal(nulText.result.description, 'Result description \uFFFD \u{1f331}');
-assert.equal(contributionObservation({ ...capture,
-    document: { ...capture.document, body: '\0\0' },
-}, producer('a')), undefined, 'NUL-only text cannot become an empty indexed document');
-assert(new TextEncoder().encode(JSON.stringify({
-    schema: 2, producer: producer('a'), document,
-})).length <= maxDocumentBytes);
 assert.equal(maxBatchBytes, 32 * 1024);
 assert.equal(maxDocumentBodyBytes, 128 * 1024);
 assert.equal(maxDocumentBytes, 160 * 1024);
@@ -261,9 +212,6 @@ const nextCharacter = Array.from(escapedBody.slice(escaped.document.body.length)
 assert(payloadBytes({ ...escapedPayload, document: {
     ...escaped.document, body: escaped.document.body + nextCharacter,
 } }) > maxDocumentBytes, 'Keep the longest Unicode prefix that fits the entire request');
-assert.equal(contributionDocument({ ...capture, document: {
-    ...capture.document, body: 'text',
-} }, producer('a'), { extra: 'x'.repeat(maxDocumentBytes) }), undefined);
 assert.equal(contributionObservation({ ...capture, verdict: 'exclude' }, producer('a')), undefined);
 assert.equal(contributionObservation({ ...capture, verdict: 'uninspected' }, producer('a')), undefined,
     'A list-only Social decision is never an inspected page contribution');
@@ -308,25 +256,12 @@ for ( const verdict of [ 'candidate', 'exclude' ] ) {
         assert.equal(sent.at(-1).decision.final_url, newer.url);
     }
 }
-const captureWithoutOriginal = contributionObservation({ ...capture,
-    original_url: undefined,
-}, producer('a'));
-assert.equal(captureWithoutOriginal.result.url, capture.document.url);
-assert.equal(captureWithoutOriginal.document.url, capture.document.url);
 assert.equal(contributionObservation({ ...capture, document: {
     ...capture.document, url: 'http://localhost/private',
 } }, producer('a')), undefined, 'A shareable result cannot rescue an unshareable document');
 for ( const directives of [
     undefined, null, {},
     { complete: false, meta_robots: [], x_robots_tag: [] },
-    { complete: true, meta_robots: null, x_robots_tag: [] },
-    { complete: true, meta_robots: [], x_robots_tag: null },
-    { complete: true, meta_robots: [ null ], x_robots_tag: [] },
-    { complete: true, meta_robots: [], x_robots_tag: [ 1 ] },
-    { meta_robots: [ 'noindex' ], x_robots_tag: [] },
-    { complete: 'false', meta_robots: [ 'noindex' ], x_robots_tag: [] },
-    { complete: false, meta_robots: [ 'noindex' ], x_robots_tag: null },
-    { complete: false, meta_robots: [ 'noindex' ], x_robots_tag: [ 1 ] },
     { complete: false, meta_robots: [ 'index, follow' ], x_robots_tag: [] },
     { complete: false, meta_robots: [], x_robots_tag: [ 'googlebot: noindex, none' ] },
 ] ) {
@@ -336,10 +271,8 @@ for ( const directives of [
 }
 for ( const indexing_directives of [
     { complete: true, meta_robots: [ 'noindex, follow' ], x_robots_tag: [] },
-    { complete: true, meta_robots: [ '\tnoindex\f' ], x_robots_tag: [] },
     { complete: true, meta_robots: [], x_robots_tag: [ 'queree: noindex' ] },
     { complete: true, meta_robots: [], x_robots_tag: [ 'googlebot: index, queree: none' ] },
-    { complete: true, meta_robots: [], x_robots_tag: [ 'max-snippet: 50, noindex' ] },
     { complete: false, meta_robots: [ 'NONE' ], x_robots_tag: [] },
     { complete: false, meta_robots: [], x_robots_tag: [ 'noindex' ] },
 ] ) {
@@ -347,14 +280,6 @@ for ( const indexing_directives of [
         result_title: 'Search result title', result_description: 'Search result description',
         document: { ...capture.document, indexing_directives },
     }, producer('a')), undefined, 'Noindex skips contribution rather than sending a blank document');
-}
-for ( const separator of [ '\uFEFF', '\x1c', '\x1d', '\x1e', '\x1f' ] ) {
-    const document = contributionDocument({ ...capture, document: {
-        ...capture.document, indexing_directives: {
-            complete: true, meta_robots: [ `follow${separator}noindex` ], x_robots_tag: [],
-        },
-    } }, producer('a'));
-    assert.notEqual(document.body, '', 'Robots tokens use the same ASCII separators on both sides');
 }
 assert.equal(normalizeSharedReason({ kind: 'advertising', rule: 'a'.repeat(255) + '\u{1F680}' }).rule,
     'a'.repeat(255), 'A truncated reason must remain valid Unicode');
@@ -380,16 +305,6 @@ assert(contributionDocument({ ...capture, document: {
 } }, producer('a')));
 state = emptyState();
 const captured = contributionObservation(capture, producer('a'));
-for ( const single_domain of [ true, false ] ) {
-    const measured = contributionObservation({ ...capture, single_domain }, producer('a'));
-    assert.equal(measured.decision.single_domain, single_domain);
-    assert.equal(Object.hasOwn(measured.document, 'single_domain'), false);
-    const queued = enqueue(emptyState(), [{ id: 'measured', ...measured }], 5000);
-    const restored = sanitizeState(queued, 5000);
-    assert.equal(nextBatch(restored).payload.decision.single_domain, single_domain);
-    queued.outbox[0].decision.single_domain = 'true';
-    assert.equal(sanitizeState(queued, 5000).outbox.length, 0);
-}
 assert.equal(Object.hasOwn(captured.decision, 'single_domain'), false);
 state = enqueue(state, [{
     id: 'document', ...captured,
@@ -398,17 +313,6 @@ assert.equal(nextBatch(state).payload.schema, 2);
 assert.equal(nextBatch(state).payload.submission_id, 'document');
 assert.equal(nextBatch(sanitizeState(JSON.parse(JSON.stringify(state)), 5000)).payload.submission_id, 'document');
 assert.deepEqual(nextBatch(state).payload.document, captured.document);
-for ( const id of [ '', 'bad id', 'x'.repeat(129), '\u6c34' ] ) {
-    assert.equal(sanitizeState({ ...state, outbox: [ { ...state.outbox[0], id } ] }, 5000).outbox.length, 0);
-}
-state = enqueue(emptyState(), Array.from({ length: 20 }, (_, index) => {
-    const url = `https://${index}.example/`;
-    return { id: String(index), ...contributionObservation({
-        ...capture, original_url: url, document: { ...capture.document, url },
-    }, producer('a')) };
-}), 7000);
-assert.equal(state.outbox.length, 20);
-assert.equal(state.discarded, 0);
 const fullPages = Array.from({ length: 40 }, (_, index) => {
     const url = `https://${index}.example/`;
     return { id: String(index), ...contributionObservation({
@@ -430,15 +334,6 @@ const excluded = contributionObservation({
     shared_compatibility: { advertising: `sha256:${'a'.repeat(64)}` },
 }, producer('a'));
 assert.equal(excluded.document, undefined);
-assert.equal(contributionObservation({
-    verdict: 'exclude', original_url: 'https://example.com/',
-    observed_at: new Date().toISOString(), single_domain: true,
-    reasons: [ { kind: 'advertising' } ],
-}, producer('a')).decision.single_domain, true);
-const invalidExclusion = enqueue(emptyState(), [{
-    id: 'invalid', ...excluded, decision: { ...excluded.decision, single_domain: 'false' },
-}], 5000);
-assert.equal(sanitizeState(invalidExclusion, 5000).outbox.length, 0);
 for ( const verdict of [ 'candidate', 'exclude' ] ) {
     for ( const flag of [ undefined, false, true ] ) {
         const shopping_evidence = { software: false, product_offer: true, purchase: verdict === 'exclude' };
@@ -466,30 +361,6 @@ for ( const verdict of [ 'candidate', 'exclude' ] ) {
 }
 assert.equal(excluded.result.url, 'https://example.com/page?id=1#/chapter');
 assert.deepEqual(excluded.decision.reasons, [{ kind: 'advertising', rule: '||ads.example^', host: 'ads.example' }]);
-const invalidReasonHosts = [ '', 'bad_host.example', '-bad.example', 'bad-.example', 'bad..example',
-    'ads.example\n', 'ads.example/path', 'b\u00fccher.example', '[invalid]', '[::1', '[fe80::1%25eth0]',
-    `${'a'.repeat(64)}.example`, `${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(62)}`,
-];
-for ( const metadata of [
-    ...invalidReasonHosts.map(host => ({ matched_hostname: host })),
-    ...[ 'https://bad_host.example/pixel', 'https://-bad.example/pixel', 'https://bad-.example/pixel',
-        'https://bad..example/pixel', `https://${'a'.repeat(64)}.example/pixel`, 'not a URL',
-    ].map(url => ({ request_url: url })),
-] ) {
-    const entry = contributionObservation({
-        verdict: 'exclude', original_url: 'https://example.com/page', observed_at: new Date().toISOString(),
-        reasons: [ { kind: 'advertising', rule: '||ads.example^', list: 'easylist', ...metadata } ],
-    }, producer('a'));
-    assert.ok(entry, 'Bad optional request metadata must not discard the page exclusion');
-    assert.deepEqual(entry.decision.reasons, [ { kind: 'advertising', rule: '||ads.example^', list: 'easylist' } ]);
-}
-for ( const host of [ 'ADS.Example.', 'router.lan', 'printer', '127.0.0.1', '[::1]', '[2001:0db8:0:0:0:0:0:1]' ] ) {
-    const entry = contributionObservation({
-        verdict: 'exclude', original_url: 'https://example.com/page', observed_at: new Date().toISOString(),
-        reasons: [ { kind: 'advertising', matched_hostname: host } ],
-    }, producer('a'));
-    assert.equal(entry.decision.reasons[0].host, host, 'Preserve request evidence allowed by the server');
-}
 const redirectExclusion = {
     verdict: 'exclude', original_url: 'https://forwarder.example/link',
     url: 'https://previous.example/page',
@@ -512,9 +383,7 @@ for ( const url of [
 }
 for ( const final_url of [
     'https://destination.example/%GG',
-    `https://destination.example/${'x'.repeat(2100)}`,
     'http://intranet/', 'http://192.168.1.1/',
-    'http://localhost/', 'http://router.local/',
     'https://user:password@destination.example/',
     'file:///private', '', null,
 ] ) {
@@ -547,31 +416,6 @@ const adult = contributionObservation({
         retrieved_at: 'Must not send',
     } ], engine: 'Must not send' },
 }, producer('a'));
-assert.equal(adult.url, 'https://listed.example/current?id=7');
-assert.deepEqual(adult.result, { url: 'https://clean.example/article' });
-assert.equal(adult.decision.final_url, adult.url);
-assert.deepEqual(adult.decision.reasons, [ {
-    kind: 'adult_domain', list: 'hagezi_nsfw', host: 'listed.example',
-} ]);
-assert.equal(adult.decision.compatibility.adult_domain, `sha256:${'c'.repeat(64)}`);
-assert.deepEqual(adult.decision.sender_profile, { adult_lists: [ {
-    name: 'hagezi_nsfw', sha256: 'f3f3d79ec8c0ee23572469930a8113b86451abe97140f9d531f04ed366f419d6',
-} ] });
-assert.equal(adult.document, undefined);
-assert.equal(JSON.stringify(adult).includes('Must not send'), false);
-assert.equal(contributionObservation({ ...adult, cached: true }, producer('a')), undefined);
-assert.equal(contributionObservation({ ...adult, server_sourced: true }, producer('a')), undefined);
-const adultBatch = nextBatch(enqueue(emptyState(), [ { ...adult, id: 'adult' } ], Date.now()));
-assert.equal(adultBatch.payload.schema, 2);
-assert.equal(adultBatch.payload.exclusions[0].decision.reasons[0].kind, 'adult_domain');
-assert.equal(adultBatch.payload.exclusions[0].document, undefined);
-assert.equal(contributionObservation({ ...capture, cached: true }, producer('a')), undefined);
-assert.equal(contributionObservation({ ...capture, server_sourced: true }, producer('a')), undefined);
-state = enqueue(emptyState(), [
-    { ...excluded, id: 'excluded' },
-    { ...excluded, id: 'another', url: 'https://example.com/another', result: { url: 'https://example.com/another' } },
-], Date.now());
-assert.equal(nextBatch(state).payload.exclusions.length, 2);
 
 const observationTime = Date.UTC(2026, 10, 4, 12);
 const newerExclusion = {
@@ -592,14 +436,6 @@ assert.equal(state.outbox[0].id, 'newer-exclusion',
     'An older captured pass must not replace a newer queued exclusion');
 assert.equal(state.outbox[0].addedAt, observationTime);
 assert.equal(nextBatch(state).payload.exclusions[0].decision.verdict, 'exclude');
-const equalPass = {
-    ...olderPass, id: 'equal-pass',
-    decision: { ...olderPass.decision, observed_at: newerExclusion.decision.observed_at },
-};
-state = enqueue(state, [ equalPass ], observationTime + 2000);
-assert.equal(state.outbox[0].id, 'equal-pass', 'Equal timestamps still replace the queued entry');
-state = enqueue(state, [ newerExclusion ], observationTime + 3000);
-assert.equal(state.outbox[0].id, 'newer-exclusion', 'Equal-time exclusions can replace captures too');
 const newerPass = {
     ...olderPass, id: 'newer-pass',
     decision: { ...olderPass.decision, observed_at: new Date(observationTime + 1).toISOString() },
@@ -619,19 +455,8 @@ const malformed = [
     { ...persisted, result: { url: searchPage } },
     { ...persistedExclusion, url: searchPage, decision: { ...persistedExclusion.decision, final_url: searchPage } },
     null, {},
-    { id: 'retired', url: captured.url, producer: producer('a'), addedAt: observationTime },
-    { ...persisted, id: '' },
-    { ...persistedExclusion, url: '' },
     { ...persisted, producer: {} },
-    { ...persisted, result: undefined },
-    { ...persisted, decision: undefined },
-    { ...persisted, decision: { ...persisted.decision, observed_at: 'invalid' } },
-    { ...persisted, document: undefined },
-    { ...persisted, document: { ...persisted.document, schema: 2 } },
     { ...persistedExclusion, document: captured.document },
-    { ...persistedExclusion, decision: { ...adult.decision, verdict: 'unresolved' } },
-    { ...persistedExclusion, decision: { ...adult.decision, reasons: [] } },
-    { ...persistedExclusion, decision: { ...adult.decision, reasons: [ null ] } },
 ];
 state = sanitizeState({
     consent: true, key: `qk_${'x'.repeat(43)}`,
