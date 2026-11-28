@@ -81,6 +81,7 @@
     const maxExcludedSelectors = 256;
     const maxExclusionCSSLength = 64 * 1024;
     const summaryHoldDuration = 2000;
+    const backgroundSettingsURL = 'chrome://geckoview/content/config.xhtml?filter=dom.suspend_inactive.enabled';
     const selectorReasons = new Map();
     const exclusionStylesheets = new Map();
     const appliedStylesheets = new Set();
@@ -1021,7 +1022,7 @@
                 'Tap Q to copy the settings address. ') +
             'Paste it into the address bar and set dom.suspend_inactive.enabled to false. ' +
             'Then return to your search and tap Q again. This affects all background tabs. ' +
-            mobileInspection.backgroundSettingsURL;
+            backgroundSettingsURL;
         mobileHelp.hidden = false;
     }
 
@@ -1057,7 +1058,7 @@
         if ( mobileQ === undefined || mobileQ.disabled ) { return; }
         const button = mobileQ;
         const help = mobileHelp;
-        const copied = navigator.clipboard.writeText(mobileInspection.backgroundSettingsURL).then(() => true, () => false);
+        const copied = navigator.clipboard.writeText(backgroundSettingsURL).then(() => true, () => false);
         button.disabled = true;
         help.textContent = mobileInspection.needsRefill
             ? 'Restoring inspection tabs...' : 'Preparing background inspections...';

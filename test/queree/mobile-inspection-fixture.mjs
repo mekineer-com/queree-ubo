@@ -44,8 +44,7 @@ export function harness({ slots = 2, firstId = 3, os = 'android', allowed = true
             get: async key => ({ [key]: structuredClone(storage[key]) }),
             set: async values => { Object.assign(storage, structuredClone(values)); },
         } },
-        runtime: { getURL: path => `moz-extension://fixture/${path}`, getPlatformInfo: async () => ({ os }),
-            getBrowserInfo: async () => ({ name: 'Firefox' }), onMessage: event() },
+        runtime: { getURL: path => `moz-extension://fixture/${path}`, getPlatformInfo: async () => ({ os }), onMessage: event() },
         extension: { isAllowedIncognitoAccess: async () => allowed },
         webNavigation: { onCommitted: event() },
         tabs: {

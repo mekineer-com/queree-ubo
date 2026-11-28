@@ -2063,9 +2063,10 @@ for ( const background of [ 'unchecked', 'checking', 'paused' ] ) {
     const copied=[];
     const requests=[];
     const context={
-        panel, mobileInspection:{mobile:true,ready:false,tabsReady:true,background,backgroundSettingsURL:'about:config?filter=suspend_inactive%7Cxpinstall.signatures.required'},
+        panel, mobileInspection:{mobile:true,ready:false,tabsReady:true,background},
         mobileQ:undefined,mobileHelp:undefined,backgroundSettingsCopied:false,enabled:false,
         recorded:new Map(),processed:new WeakMap(),scheduleScan() {},
+        backgroundSettingsURL:'chrome://geckoview/content/config.xhtml?filter=dom.suspend_inactive.enabled',
         navigator:{clipboard:{writeText:async value=>{copied.push(value);}}},
         document:{createElement(tag){
             return Object.assign(resultElement(tag),{
@@ -2091,8 +2092,7 @@ for ( const background of [ 'unchecked', 'checking', 'paused' ] ) {
     }
     await context.mobileQ.click({ isTrusted: true });
     assert.deepEqual(requests, [ { channel: 'queree', what: 'prepareMobileInspections' } ]);
-    const settingsURL = context.mobileInspection.backgroundSettingsURL;
-    assert.deepEqual(copied,[settingsURL],'The same Q copies the filtered settings address');
+    assert.deepEqual(copied,[context.backgroundSettingsURL],'The same Q copies the filtered settings address');
     if ( background === 'paused' ) {
         assert.match(context.mobileHelp.textContent,/Settings address copied/);
         assert.match(context.mobileHelp.textContent,/set dom.suspend_inactive.enabled to false/);
@@ -2113,10 +2113,10 @@ for ( const background of [ 'unchecked', 'checking', 'paused' ] ) {
     assert.equal(context.mobileHelp.hidden, false, 'A previous pass cannot hide a failed retest');
     assert.match(context.mobileHelp.textContent, /Return to your search and tap Q again/);
     context.vAPI.messaging.send = async () => context.mobileInspection;
-    ui.setMobileInspection({mobile:true,tabsReady:true,background:'paused',ready:false,backgroundSettingsURL:settingsURL});
+    ui.setMobileInspection({mobile:true,tabsReady:true,background:'paused',ready:false});
     context.navigator.clipboard.writeText=async()=>{throw Error('Clipboard unavailable');};
     await context.mobileQ.click({ isTrusted: true });
-    assert.ok(context.mobileHelp.textContent.includes(settingsURL));
+    assert.ok(context.mobileHelp.textContent.includes(context.backgroundSettingsURL));
     assert.doesNotMatch(context.mobileHelp.textContent,/Settings address copied/);
 }
 console.log('Passed: mobile Q copies the settings address and explains how to retest manually');
