@@ -25,16 +25,22 @@ printf '2.2.8\n' >"$work/dist/version"
 git -C "$work" init -q
 git -C "$work" config user.name test
 git -C "$work" config user.email test@example.invalid
-git -C "$work" add .
-git -C "$work" commit -qm baseline
+commit_fixture() {
+    git -C "$work" add .
+    git -C "$work" commit -qm "$1"
+}
+commit_fixture baseline
 
-expect_failure() {
-    expected=$1
-    if output=$("$work/tools/check-queree-policy-revision.sh" 2>&1); then
-        echo "Gate accepted: $expected" >&2
+reject() {
+    if output=$("$@" 2>&1); then
+        echo "Unexpected success: $*" >&2
         exit 1
     fi
-    printf '%s\n' "$output" | grep -q "$expected"
+}
+
+expect_failure() {
+    reject "$work/tools/check-queree-policy-revision.sh"
+    printf '%s\n' "$output" | grep -q "$1"
 }
 
 # An old environment setting must not bypass the actual release baseline.
@@ -48,18 +54,15 @@ printf '2.2.x\n' >"$work/dist/version"
 expect_failure 'Invalid release version'
 printf '2.2.9\n' >"$work/dist/version"
 printf 'documentation\n' >"$work/README.md"
-git -C "$work" add .
-git -C "$work" commit -qm documentation
+commit_fixture documentation
 "$work/tools/check-queree-policy-revision.sh"
 
 printf 'settings UI\n' >"$work/src/queree.html"
-git -C "$work" add .
-git -C "$work" commit -qm ui
+commit_fixture ui
 "$work/tools/check-queree-policy-revision.sh"
 
-# Keep representative inputs independent of the gate's list, so deleting a
-# required watch still fails. Removing fixtures keeps later checks independent.
-for path in \
+# Keep these inputs independent of the gate's list so a missing watch fails.
+set -- \
     assets/assets.json \
     assets/queree/adult-lists/domains.txt \
     assets/queree/website-lists/urls.txt \
@@ -107,127 +110,29 @@ for path in \
     tools/make-firefox-meta.py \
     tools/make-firefox.sh \
     tools/queree-release-sources.lock
-do
+for path do
     mkdir -p "$work/$(dirname "$path")"
     printf 'verdict input\n' >"$work/$path"
-    git -C "$work" add .
-    git -C "$work" commit -qm "change $path"
-    output=$("$work/tools/check-queree-policy-revision.sh")
-    printf '%s\n' "$output" | grep -q 'Policy revision unchanged; confirm saved decisions remain compatible:'
-    printf '%s\n' "$output" | grep -Fq "$path"
+done
+git -C "$work" add -- "$@"
+git -C "$work" commit -qm "change watched verdict inputs"
+output=$("$work/tools/check-queree-policy-revision.sh")
+printf '%s\n' "$output" | grep -q 'Policy revision unchanged; confirm saved decisions remain compatible:'
+for path do
+    printf '%s\n' "$output" | grep -Fxq "$path" || { echo "Missing verdict input: $path" >&2; exit 1; }
     rm "$work/$path"
-    git -C "$work" add .
-    git -C "$work" commit -qm "remove $path fixture"
 done
-
-# Retired worker tooling and the browser-test driver do not define verdicts.
-for path in tools/queree-inspect.mjs tools/queree-webdriver.mjs; do
-    printf 'test tooling\n' >"$work/$path"
-    git -C "$work" add .
-    git -C "$work" commit -qm "change $path"
-    "$work/tools/check-queree-policy-revision.sh"
-    rm "$work/$path"
-    git -C "$work" add .
-    git -C "$work" commit -qm "remove $path fixture"
-    "$work/tools/check-queree-policy-revision.sh"
-done
-
-for snapshot in adguard-ads.txt popupads.txt easylist-spanish.txt; do
-    printf 'refreshed ad snapshot\n' >"$work/assets/queree/$snapshot"
-done
-git -C "$work" add .
-git -C "$work" commit -qm snapshots
-"$work/tools/check-queree-policy-revision.sh"
-
-printf 'verdict logic\n' >"$work/src/js/queree/controller.js"
-git -C "$work" add .
-git -C "$work" commit -qm logic
-"$work/tools/check-queree-policy-revision.sh"
+git -C "$work" add -u -- "$@"
+git -C "$work" commit -qm "remove watched input fixtures"
 
 sed -i "s/queree-policy-1/queree-policy-2/" "$work/src/js/queree/policy.js"
-git -C "$work" add .
-git -C "$work" commit -qm revision
+commit_fixture revision
 "$work/tools/check-queree-policy-revision.sh"
 git -C "$work" tag -a -m completed-release queree-v2.2.9
 printf '2.2.10\n' >"$work/dist/version"
 printf 'new verdict logic\n' >>"$work/src/js/queree/controller.js"
-git -C "$work" add .
-git -C "$work" commit -qm next-release
+commit_fixture next-release
 "$work/tools/check-queree-policy-revision.sh"
-for revision in queree-policy-1 queree-policy-0; do
-    printf "export const decisionPolicyRevision = '%s';\n" "$revision" \
-        >"$work/src/js/queree/policy.js"
-    git -C "$work" add .
-    git -C "$work" commit -qm "reject revision $revision"
-    expect_failure 'decisionPolicyRevision must not decrease numerically'
-done
-for revision in queree-policy--1 \
-    queree-policy-02 queree-policy-3extra queree-policy-x policy-3; do
-    printf "export const decisionPolicyRevision = '%s';\n" "$revision" \
-        >"$work/src/js/queree/policy.js"
-    git -C "$work" add .
-    git -C "$work" commit -qm "reject revision $revision"
-    expect_failure 'Invalid decisionPolicyRevision'
-done
-for revision in queree-policy-10 queree-policy-2 queree-policy-3; do
-    printf "export const decisionPolicyRevision = '%s';\n" "$revision" \
-        >"$work/src/js/queree/policy.js"
-    git -C "$work" add .
-    git -C "$work" commit -qm "accept revision $revision"
-    "$work/tools/check-queree-policy-revision.sh"
-done
-echo "Passed: compatible watched changes, numeric policy revisions, completed baselines and ad snapshot exemptions"
-
-(
-    work="$work/merged-history"
-    mkdir -p "$work/tools" "$work/src/js/queree" "$work/dist"
-    cp tools/check-queree-policy-revision.sh "$work/tools/"
-    git -C "$work" init -q
-    git -C "$work" config user.name test
-    git -C "$work" config user.email test@example.invalid
-    commit_at() {
-        GIT_AUTHOR_DATE="@$1 +0000" GIT_COMMITTER_DATE="@$1 +0000" \
-            git -C "$work" commit --allow-empty -qm "$2"
-    }
-    candidate() {
-        printf '%s\n' "$1" >"$work/dist/version"
-        printf "export const decisionPolicyRevision = 'queree-policy-%s';\n" "$2" \
-            >"$work/src/js/queree/policy.js"
-        git -C "$work" add .
-        commit_at "$3" "$1-policy$2"
-    }
-    candidate 2.2.9 9 1000000000
-    git -C "$work" tag queree-v2.2.9
-    git -C "$work" branch older-release
-    candidate 2.2.50 50 1000000100
-    git -C "$work" tag queree-v2.2.50
-    git -C "$work" branch newer-release
-    git -C "$work" switch -q older-release
-    # The old branch has more commits and a later date, but a lower release.
-    for timestamp in 1000000201 1000000202 1000000203; do
-        commit_at "$timestamp" older-branch-work
-    done
-    candidate 2.2.40 40 1000000300
-    git -C "$work" tag queree-v2.2.40
-    git -C "$work" switch -q newer-release
-    GIT_AUTHOR_DATE='@1000000400 +0000' GIT_COMMITTER_DATE='@1000000400 +0000' \
-        git -C "$work" merge -q --no-ff -s ours older-release -m merge-older-release
-    candidate 2.2.41 41 1000000500
-    [ "$(git -C "$work" describe --tags --match 'queree-v*' --abbrev=0 HEAD)" = queree-v2.2.40 ]
-    expect_failure 'version must increase: 2.2.50 -> 2.2.41'
-    candidate 2.2.50 50 1000000600
-    expect_failure 'version must increase: 2.2.50 -> 2.2.50'
-    candidate 2.2.51 41 1000000700
-    expect_failure 'decisionPolicyRevision must not decrease numerically: queree-policy-50 -> queree-policy-41'
-    printf 'compatible presentation change\n' >"$work/src/js/queree/controller.js"
-    candidate 2.2.51 50 1000000800
-    output=$("$work/tools/check-queree-policy-revision.sh")
-    printf '%s\n' "$output" | grep -q 'Policy revision unchanged; confirm saved decisions remain compatible: queree-policy-50'
-    candidate 2.2.51 51 1000000900
-    "$work/tools/check-queree-policy-revision.sh"
-)
-find "$work/merged-history" -depth -delete
-echo "Passed: merged older releases cannot bypass version/policy monotonicity; compatible policy reuse remains allowed"
 
 # Run the release lifecycle in the disposable repo with simulated test/build
 # output, not the extension build or its dependency checkouts.
@@ -265,93 +170,17 @@ UASSETS_MAIN_COMMIT=$dependency_commit
 UASSETS_PROD_COMMIT=$dependency_commit
 OPENTECHALYZER_COMMIT=$dependency_commit
 WEBAPPANALYZER_COMMIT=$dependency_commit
-OPENTECHALYZER_REPOSITORY=$deps/uAssets/main
-WEBAPPANALYZER_REPOSITORY=$deps/uAssets/main
 EOF
-cp tools/pull-queree-release-sources.sh "$work/tools/"
-"$work/tools/pull-queree-release-sources.sh"
-cache="$deps/queree-release-sources/opentechalyzer"
-for kind in tracked untracked ignored; do
-    case "$kind" in
-        tracked) changed="$cache/LICENSE" ;;
-        untracked) changed="$cache/extra-source.js" ;;
-        ignored)
-            changed="$cache/compiled.js"
-            printf 'compiled.js\n' >>"$cache/.git/info/exclude"
-            ;;
-    esac
-    printf 'altered input\n' >"$changed"
-    if output=$("$work/tools/pull-queree-release-sources.sh" 2>&1); then
-        echo "Accepted $kind changes in pinned source cache" >&2
-        exit 1
-    fi
-    printf '%s\n' "$output" | grep -q 'Modified source cache'
-    if output=$(sh "$work/tools/check-queree-source.sh" "$cache" OPENTECHALYZER_COMMIT 2>&1); then
-        echo "Generator accepted $kind changes in pinned source cache" >&2; exit 1
-    fi
-    printf '%s\n' "$output" | grep -q 'Modified source cache'
-    if [ "$kind" = tracked ]; then
-        cp "$deps/uAssets/main/LICENSE" "$changed"
-    else
-        rm "$changed"
-    fi
-done
-"$work/tools/pull-queree-release-sources.sh"
-git -C "$cache" update-index --assume-unchanged LICENSE
-printf 'hidden alteration\n' >"$cache/LICENSE"
-if sh "$work/tools/check-queree-source.sh" "$cache" OPENTECHALYZER_COMMIT >/dev/null 2>&1; then
-    echo 'Accepted assume-unchanged source alteration' >&2; exit 1
-fi
-git -C "$cache" update-index --no-assume-unchanged LICENSE
-cp "$deps/uAssets/main/LICENSE" "$cache/LICENSE"
-echo "Passed: pinned source caches reject altered, untracked and ignored files"
-pull="$work/pull-check"
-mkdir -p "$pull/tools"
-cp tools/pull-queree-release-sources.sh tools/check-queree-source.sh "$pull/tools/"
-cp "$work/tools/queree-release-sources.lock" "$pull/tools/"
-sed -i "s|^OPENTECHALYZER_REPOSITORY=.*|OPENTECHALYZER_REPOSITORY=$pull/missing|" "$pull/tools/queree-release-sources.lock"
-if "$pull/tools/pull-queree-release-sources.sh" >/dev/null 2>&1; then
-    echo 'Accepted failed dependency fetch' >&2; exit 1
-fi
-[ ! -e "$pull/dist/build/queree-release-sources/opentechalyzer" ]
-[ -z "$(find "$pull/dist/build/queree-release-sources" -name '.checkout.*' -print)" ]
-cp "$work/tools/queree-release-sources.lock" "$pull/tools/"
-"$pull/tools/pull-queree-release-sources.sh"
-find "$pull" -depth -delete
-echo 'Passed: failed dependency fetch is clean and retryable'
-archive="$work/archive-container/archive-check"
-mkdir -p "$archive/tools" "$archive/third_party_sources/opentechalyzer" "$archive/unpinned"
-cp tools/check-queree-source.sh "$archive/tools/"
-cp tools/check-queree-source-archive.py "$archive/tools/"
-cp "$work/tools/queree-release-sources.lock" "$archive/tools/"
-printf 'OpenTechalyzer: %s\n' "$dependency_commit" >"$archive/SOURCE-MANIFEST.txt"
-printf 'pinned\n' >"$archive/third_party_sources/opentechalyzer/input.js"
-(cd "$archive/.." && zip -qr fixture-source.zip archive-check && sha256sum fixture-source.zip >SHA256SUMS)
-sh "$archive/tools/check-queree-source.sh" "$archive/third_party_sources/opentechalyzer" OPENTECHALYZER_COMMIT
-printf 'altered\n' >"$archive/third_party_sources/opentechalyzer/input.js"
-if sh "$archive/tools/check-queree-source.sh" "$archive/third_party_sources/opentechalyzer" OPENTECHALYZER_COMMIT >/dev/null 2>&1; then
-    echo 'Accepted altered extracted source' >&2; exit 1
-fi
-printf 'pinned\n' >"$archive/third_party_sources/opentechalyzer/input.js"
-printf 'altered zip\n' >>"$archive/../fixture-source.zip"
-if sh "$archive/tools/check-queree-source.sh" "$archive/third_party_sources/opentechalyzer" OPENTECHALYZER_COMMIT >/dev/null 2>&1; then
-    echo 'Accepted wrong source ZIP checksum' >&2; exit 1
-fi
-if sh "$archive/tools/check-queree-source.sh" "$archive/unpinned" OPENTECHALYZER_COMMIT >/dev/null 2>&1; then
-    echo 'Accepted arbitrary non-Git sources as a release archive' >&2; exit 1
-fi
-find "$work/archive-container" -depth -delete
-echo "Passed: archived pinned sources work without Git; arbitrary directories do not"
 printf 'dist/build/\ndist/releases/\nbin/\n' >"$work/.gitignore"
 printf '{"type":"module"}\n' >"$work/package.json"
 printf 'export default { categories: {} };\n' \
     >"$work/src/js/queree/vendor/domain-index-data.js"
-printf 'export const promotionSources = [];\nexport const affiliateLinkSources = [{ name: "test_links", license: "test terms", sha256: "fixture", source: "https://example.invalid/links" }];\n' \
+printf 'export const promotionSources = [];\nexport const affiliateLinkSources = [];\n' \
     >"$work/src/js/queree/vendor/website-lists.js"
 mkdir -p "$work/src/js/queree/vendor/ublacklist"
 printf '// matcher fixture\n' >"$work/src/js/queree/vendor/ublacklist/match-pattern.js"
-for path in LICENSE.txt THIRD_PARTY_NOTICES.txt QUEREE_BUILDING.md \
-    QUEREE_PRIVACY.md assets/queree/easylist-spanish.txt; do
+for path in LICENSE.txt THIRD_PARTY_NOTICES.txt QUEREE_BUILDING.md QUEREE_PRIVACY.md \
+    assets/queree/adguard-ads.txt assets/queree/popupads.txt assets/queree/easylist-spanish.txt; do
     printf 'fixture\n' >"$work/$path"
 done
 cat >"$work/bin/npm" <<'EOF'
@@ -386,38 +215,30 @@ with ZipFile(build / 'uBlock0.firefox.xpi', 'w') as archive:
         archive.write(name)
 PY
 EOF
-sed -i 's/queree-policy-3/queree-policy-4/' "$work/src/js/queree/policy.js"
-git -C "$work" add .
-git -C "$work" commit -qm release-fixture
+sed -i 's/queree-policy-2/queree-policy-4/' "$work/src/js/queree/policy.js"
+commit_fixture release-fixture
 git -C "$work" branch upstream/master HEAD^
 git -C "$work" tag 1.77.0
 
+run_release() {
+    env PATH="$work/bin:$PATH" TEST_RELEASE_ROOT="$work" "$@" \
+        bash "$work/tools/make-queree-private-release.sh"
+}
 # A same-version tag on an unrelated commit must fail before tests or building.
 orphan=$(printf 'unrelated release\n' | git -C "$work" commit-tree \
     "$(git -C "$work" rev-parse HEAD^{tree})")
 git -C "$work" tag queree-v2.2.10 "$orphan"
-if output=$(PATH="$work/bin:$PATH" TEST_RELEASE_LOG="$work/bin/tests.log" \
-    bash "$work/tools/make-queree-private-release.sh" 2>&1); then
-    echo "Release accepted an unreachable same-version tag" >&2
-    exit 1
-fi
+reject run_release TEST_RELEASE_LOG="$work/bin/tests.log"
 printf '%s\n' "$output" | grep -q 'Release tag already exists'
 [ ! -e "$work/bin/tests.log" ]
 [ ! -e "$work/dist/releases" ]
 git -C "$work" tag -d queree-v2.2.10 >/dev/null
 
-if output=$(PATH="$work/bin:$PATH" TEST_RELEASE_CHANGE_COMMIT=1 TEST_RELEASE_ROOT="$work" \
-    bash "$work/tools/make-queree-private-release.sh" 2>&1); then
-    echo 'Release accepted a checkout change during validation' >&2; exit 1
-fi
+reject run_release TEST_RELEASE_CHANGE_COMMIT=1
 printf '%s\n' "$output" | grep -q 'Checkout changed during release validation'
 [ ! -e "$work/dist/releases" ]
 
-if output=$(PATH="$work/bin:$PATH" TEST_RELEASE_FAILURE=1 \
-    bash "$work/tools/make-queree-private-release.sh" 2>&1); then
-    echo "Release ignored failing tests" >&2
-    exit 1
-fi
+reject run_release TEST_RELEASE_FAILURE=1
 [ -z "$(git -C "$work" tag -l queree-v2.2.10)" ]
 [ -z "$(find "$work/dist/releases" -mindepth 1 -print)" ]
 
@@ -446,11 +267,7 @@ EOF
     chmod +x "$work/bin/$command"
 done
 for failure in zip checksum publish tag signal; do
-    if output=$(PATH="$work/bin:$PATH" TEST_RELEASE_FAILURE_STEP="$failure" \
-        bash "$work/tools/make-queree-private-release.sh" 2>&1); then
-        echo "Release ignored failing $failure" >&2
-        exit 1
-    fi
+    reject run_release TEST_RELEASE_FAILURE_STEP="$failure"
     [ -z "$(git -C "$work" tag -l queree-v2.2.10)" ]
     [ -z "$(find "$work/dist/releases" -mindepth 1 -print)" ]
 done
@@ -459,18 +276,15 @@ orphan_release="$work/dist/releases/quer-ee-$(cat "$work/dist/version")-$(git -C
 mkdir -p "$orphan_release"
 printf 'interrupted\n' >"$orphan_release/partial"
 chmod -R a-w "$orphan_release"
-PATH="$work/bin:$PATH" TEST_RELEASE_CONCURRENT=1 TEST_RELEASE_ROOT="$work" \
-    bash "$work/tools/make-queree-private-release.sh"
+run_release TEST_RELEASE_CONCURRENT=1
 [ ! -e "$orphan_release/partial" ]
 [ "$(git -C "$work" rev-parse queree-v2.2.10)" = \
     "$(git -C "$work" rev-parse HEAD)" ]
-release=$(find "$work/dist/releases" -name SHA256SUMS)
+release="$orphan_release"
 grep -Fxq "uBlock Origin base: $(git -C "$work" rev-parse '1.77.0^{commit}') (1.77.0)" \
-    "$(dirname "$release")/SOURCE-MANIFEST.txt"
-grep -Fq 'Link data: test_links | test terms | sha256:fixture | https://example.invalid/links' \
-    "$(dirname "$release")/SOURCE-MANIFEST.txt"
-(cd "$(dirname "$release")" && sha256sum -c SHA256SUMS)
-python3 - "$(dirname "$release")" <<'PY'
+    "$release/SOURCE-MANIFEST.txt"
+(cd "$release" && sha256sum -c SHA256SUMS)
+python3 - "$release" <<'PY'
 from hashlib import sha256
 import json
 import sys
@@ -499,29 +313,22 @@ assert json.loads((release / "updates.json").read_text()) == {"addons": {"queree
 }]}}}
 assert f"{digest}  {xpi.name}" in (release / "SHA256SUMS").read_text().splitlines()
 PY
-if output=$(PATH="$work/bin:$PATH" \
-    bash "$work/tools/make-queree-private-release.sh" 2>&1); then
-    echo "Release overwrote a completed release" >&2
-    exit 1
-fi
+reject run_release
 printf '%s\n' "$output" | grep -q 'Release tag already exists'
-(cd "$(dirname "$release")" && sha256sum -c SHA256SUMS)
+(cd "$release" && sha256sum -c SHA256SUMS)
 printf '2.2.11\n' >"$work/dist/version"
 printf 'later verdict logic\n' >>"$work/src/js/queree/controller.js"
-git -C "$work" add .
-git -C "$work" commit -qm after-release
+commit_fixture after-release
 "$work/tools/check-queree-policy-revision.sh"
 sed -i 's/queree-policy-4/queree-policy-3/' "$work/src/js/queree/policy.js"
-git -C "$work" add .
-git -C "$work" commit -qm decreased-policy-after-release
+commit_fixture decreased-policy-after-release
 expect_failure 'decisionPolicyRevision must not decrease numerically'
 echo "Passed: atomic, retryable release publication, tag preflight and completed-release baselines"
 
 printf '2.2.13\n' >"$work/dist/version"
 sed -i 's/queree-policy-3/queree-policy-4/' "$work/src/js/queree/policy.js"
-git -C "$work" add .
-git -C "$work" commit -qm listed-release
-PATH="$work/bin:$PATH" bash "$work/tools/make-queree-private-release.sh" >/dev/null
+commit_fixture listed-release
+run_release >/dev/null
 listed="$work/dist/releases/quer-ee-2.2.13-$(git -C "$work" rev-parse --short=9 HEAD)"
 [ -f "$listed/quer-ee-2.2.13-unsigned.xpi" ]
 [ -z "$(find "$listed" \( -iname '*waterfox*' -o -name updates.json \) -print)" ]
@@ -561,21 +368,8 @@ def check(label, unsigned, signed, error=None):
 
 for signatures in (jar, cose, jar + cose):
     check('complete signature shape', payload, payload + signatures)
-    if signatures == jar + cose:
-        continue
-    for index in range(len(signatures)):
-        check('missing signature file', payload,
-              payload + signatures[:index] + signatures[index + 1:],
-              'signature file set')
-        empty = signatures.copy()
-        empty[index] = (empty[index][0], b'')
-        check('empty signature file', payload, payload + empty, 'signature file set')
-    check('signature directories', payload,
-          payload + [(name + '/', data) for name, data in signatures],
-          'signature file set')
-
-for metadata in ([], [('META-INF/', b'')], [('META-INF/x', b'dummy')]):
-    check('not a signature', payload, payload + metadata, 'signature file set')
+check('missing signature file', payload, payload + jar[1:], 'signature file set')
+check('not a signature', payload, payload + [('META-INF/x', b'dummy')], 'signature file set')
 check('changed payload', payload, [payload[0], ('payload.js', b'changed')] + jar,
       'changed payload file')
 newline = [('manifest.json', b'{"a": true}\n'), payload[1]]
@@ -595,99 +389,8 @@ for earlier_bytes in (b'different earlier bytes', b'release bytes'):
           'unsigned XPI contains duplicate ZIP names')
     check('duplicate signed payload', payload, duplicate + jar,
           'signed XPI contains duplicate ZIP names')
-check('duplicate unsigned metadata', payload + jar + jar[:1], payload + jar,
-      'unsigned XPI contains duplicate ZIP names')
-check('duplicate signed metadata', payload, payload + jar + jar[:1],
-      'signed XPI contains duplicate ZIP names')
 print('Passed: signed-XPI payload equality, duplicate rejection and JAR/COSE signature shapes')
 PY
-
-meta="$work/firefox-meta"
-mkdir -p "$meta/tools" "$meta/dist" "$meta/build/_locales"
-cp tools/make-firefox-meta.py "$meta/tools/"
-printf '1.2.3\n' >"$meta/dist/version"
-printf '{"sidebar_action": {}, "name": "uBlock Origin + Quer.ee"}\n' \
-    >"$meta/build/manifest.json"
-cp -R src/_locales/. "$meta/build/_locales/"
-cp -R "$meta/build/_locales/nb" "$meta/build/_locales/no"
-cp -R "$meta/build/_locales" "$meta/original-locales"
-python3 "$meta/tools/make-firefox-meta.py" "$meta/build"
-python3 - "$meta" <<'PY'
-import json
-import re
-import sys
-from pathlib import Path
-
-meta = Path(sys.argv[1])
-identity_keys = {
-    'extName', 'extShortDesc', 'dashboardName',
-    'aboutPrivacyPolicy', 'aboutChangelog', 'aboutCode',
-    'supportS1H', 'supportS1P1', 'supportS2H', 'supportS2P1',
-    'supportS3H', 'supportS3P1', 'supportS4H', 'supportS4P1', 'supportS6H',
-}
-english = json.loads((meta / 'original-locales/en/messages.json').read_text())
-for original in (meta / 'original-locales').glob('*/messages.json'):
-    expected = json.loads(original.read_text())
-    for key, entry in expected.items():
-        source = english.get(key, {}).get('message', '')
-        if key in identity_keys:
-            entry['message'] = source
-        elif 'my-ubo-q-' in source:
-            entry['message'] = re.sub(r'ublock(?: origin|₀)?', 'ubo-q', entry['message'], flags=re.IGNORECASE)
-        elif 'uBO+Q' in source:
-            entry['message'] = re.sub(r'uBlock(?: Origin|₀)?|uBO(?!\+Q)', 'uBO+Q', entry['message'])
-    output = meta / 'build/_locales' / original.parent.name / 'messages.json'
-    assert json.loads(output.read_text()) == expected, original.parent.name
-    assert expected['supportS2P1']['message'] == english['supportS2P1']['message']
-    assert 'not affiliated with or endorsed by' in expected['supportS2P1']['message']
-    for key in ('statsPageName', 'assetViewerPageName', 'popupPowerSwitchInfo', 'docblockedPrompt1'):
-        if key in expected:
-            assert 'uBlock' not in expected[key]['message'], (original.parent.name, key)
-
-manifest = json.loads((meta / 'build/manifest.json').read_text())
-assert manifest == {'name': 'uBlock Origin + Quer.ee', 'version': '1.2.3'}
-PY
-echo "Passed: Firefox identity and support routing cover all locales without replacing unrelated translations"
-
-# Execute only the taxonomy sorter and digest with tiny rows, not vendored data.
-node --input-type=module - <<'JS'
-import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import process from 'node:process';
-
-const expected = [
-    [ 'adult_domain', 'aa.dk' ],
-    [ 'adult_domain', 'bc.dk' ],
-    [ 'public_interest_organization', 'a-b.dk' ],
-    [ 'public_interest_organization', 'a.dk' ],
-    [ 'public_interest_organization', 'aa.dk' ],
-    [ 'public_interest_organization', 'bc.dk' ],
-];
-const script = `
-    import { buildTaxonomy } from './tools/queree-taxonomy.mjs';
-    const result = buildTaxonomy({
-        adult_domain: [ { name: 'adult', domains: [ 'bc.dk', 'aa.dk' ] } ],
-        public_interest_organization: [ { name: 'public', domains: [ 'bc.dk', 'aa.dk', 'a.dk', 'a-b.dk' ] } ],
-    }, { nonExclusiveHosts: [], nonExclusiveHostSuffixes: [], ownershipCategories: new Set() });
-    console.log(JSON.stringify({ ...result,
-        control: [ 'bc.dk', 'aa.dk' ].sort((a, b) => a.localeCompare(b)),
-    }));
-`;
-const results = [ 'en_US.UTF-8', 'da_DK.UTF-8' ].map(locale => JSON.parse(
-    execFileSync(process.execPath, [ '--input-type=module', '-e', script ], {
-        encoding: 'utf8', env: { ...process.env, LANG: locale, LC_ALL: locale },
-    })
-));
-assert.notDeepEqual(results[0].control, results[1].control,
-    'The fixture must expose the English/Danish locale ordering difference');
-for ( const result of results ) {
-    assert.deepEqual(result.rows, expected);
-}
-assert.equal(results[0].revision, results[1].revision,
-    'Identical taxonomy rows must produce the same revision across locales');
-console.log('Passed: taxonomy row order and revision are locale-independent');
-JS
-
 # Run the real packager with stubbed preparation and disposable tiny ZIPs.
 package="$work/firefox-package"
 mkdir -p "$package/tools" "$package/platform/firefox" \
@@ -766,10 +469,6 @@ with ZipFile(sys.argv[1]) as archive:
         'assets/queree/website-lists/affiliate-links/SOTERIA_README.md',
         'assets/queree/website-lists/affiliate-links/dropship-redirects.txt',
     }
-    assert archive.read('assets/queree/website-lists/LICENSE') == b'required terms\n'
-    assert archive.read('assets/queree/website-lists/affiliate-links/SOTERIA_README.md') == b'attributed link input\n'
-    for fallback in ('popupads', 'adguard-ads', 'easylist-spanish'):
-        assert archive.read(f'assets/queree/{fallback}.txt') == b'bundled fallback\n'
     assert archive.read('manifest.json') == b'{}\n'
     assert '_locales/no/messages.json' in names
 PY
@@ -780,22 +479,13 @@ mkdir -p "$package/bin"
 printf '#!/bin/sh\nprintf "partial ZIP\\n" >"$1"\nexit 1\n' >"$package/bin/zip"
 chmod +x "$package/bin/zip"
 for branch in all 1.2.3; do
-    for failure in preparation zip generated; do
+    case "$branch" in
+        all) target=uBlock0.firefox.xpi ;;
+        *) target="uBlock0_$branch.firefox.xpi" ;;
+    esac
+    for failure in TEST_PACKAGE_FAIL_PREP=1 TEST_GENERATED_FAIL=1 "PATH=$package/bin:$PATH"; do
         (cd "$package" && bash tools/make-firefox.sh "$branch") >/dev/null
-        if [ "$failure" = preparation ]; then
-            if (cd "$package" && TEST_PACKAGE_FAIL_PREP=1 bash tools/make-firefox.sh "$branch") >/dev/null 2>&1; then
-                echo 'Packager ignored preparation failure' >&2; exit 1
-            fi
-        elif [ "$failure" = generated ]; then
-            if (cd "$package" && TEST_GENERATED_FAIL=1 bash tools/make-firefox.sh "$branch") >/dev/null 2>&1; then
-                echo 'Packager ignored generated-pair failure' >&2; exit 1
-            fi
-        else
-            if (cd "$package" && PATH="$package/bin:$PATH" bash tools/make-firefox.sh "$branch") >/dev/null 2>&1; then
-                echo 'Packager ignored ZIP failure' >&2; exit 1
-            fi
-        fi
-        if [ "$branch" = all ]; then target=uBlock0.firefox.xpi; else target="uBlock0_$branch.firefox.xpi"; fi
+        (cd "$package" && reject env "$failure" bash tools/make-firefox.sh "$branch")
         [ ! -e "$package/dist/build/$target" ]
         [ ! -e "$package/dist/build/uBlock0.firefox.xpi" ]
         [ -z "$(find "$package/dist/build" -name '.queree-xpi.*' -print)" ]

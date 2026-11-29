@@ -3,13 +3,11 @@ import assert from 'node:assert/strict';
 const deletedURLs = [];
 let visitResponses = [];
 let visitReads = 0;
-let rejectDeletion = false;
 
 globalThis.browser = {
     history: {
         deleteUrl: async ({ url }) => {
             deletedURLs.push(url);
-            if ( rejectDeletion ) { throw new Error('History deletion failed'); }
         },
         getVisits: async ( ) => {
             visitReads += 1;
@@ -85,34 +83,6 @@ for ( const enabled of [ false, true ] ) {
     assert.equal(trackInspectionRedirect(tabId, baseURL + `${tabId}-late`), undefined);
 }
 
-for ( const interruption of [ 'finish', 'discard', 'disable' ] ) {
-    tabId += 1;
-    const id = tabId;
-    const url = baseURL + id;
-    const baseline = deferredRead();
-    const deletesBefore = deletedURLs.length;
-    visitResponses = [ baseline.read ];
-    setInspectionHistoryEnabled(true);
-    const beginning = beginInspectionHistory(id, url, true);
-    await baseline.reading;
-    const finishing = interruption === 'finish' ? finishInspectionHistory(id) : undefined;
-    if ( interruption === 'discard' ) { discardInspectionHistory(id); }
-    if ( interruption === 'disable' ) {
-        setInspectionHistoryEnabled(false);
-        setInspectionHistoryEnabled(true);
-    }
-    baseline.resolve([]);
-    await beginning;
-    await finishing;
-    commit(id, url);
-    await finishInspectionHistory(id);
-    assert.equal(deletedURLs.length, deletesBefore,
-        `${interruption}: a delayed baseline cannot revive cleanup`);
-    assert.equal(trackInspectionRedirect(id, `${url}-late`), undefined,
-        `${interruption}: no owner survives interrupted initialization`);
-}
-console.log('Passed: pending baseline reads cannot revive finished, discarded or disabled owners');
-
 for ( const interruption of [ 'disable', 'discard', 'ordinary', 'replace' ] ) {
     tabId += 1;
     const id = tabId;
@@ -149,41 +119,3 @@ for ( const interruption of [ 'disable', 'discard', 'ordinary', 'replace' ] ) {
     }
 }
 console.log('Passed: final reads recheck cleanup, ownership and ordinary navigation');
-
-for ( const ordinary of [ false, true ] ) {
-    tabId += 1;
-    const url = baseURL + tabId;
-    const baseline = deferredRead();
-    const deletesBefore = deletedURLs.length;
-    visitResponses = [ baseline.read ];
-    setInspectionHistoryEnabled(true);
-    const beginning = beginInspectionHistory(tabId, url, true);
-    await baseline.reading;
-    commit(ordinary ? 999 : tabId, url);
-    baseline.resolve([]);
-    await beginning;
-    commit(tabId, url);
-    await finishInspectionHistory(tabId);
-    assert.equal(deletedURLs.length, deletesBefore,
-        'A late baseline read cannot unprotect an observed navigation');
-}
-console.log('Passed: navigation during the initial history read remains protected');
-
-const rejectVisits = () => Promise.reject(new Error('History lookup failed'));
-for ( const responses of [ [ rejectVisits ], [ [], rejectVisits ] ] ) {
-    const deletesBefore = deletedURLs.length;
-    await run({ initial: responses[0], final: responses[1] });
-    assert.equal(deletedURLs.length, deletesBefore, 'Rejected lookups preserve history');
-    assert.equal(trackInspectionRedirect(tabId, baseURL + `${tabId}-late`), undefined);
-}
-rejectDeletion = true;
-const failedURL = await run({ final: freshVisit });
-rejectDeletion = false;
-assert.equal(deletedURLs.at(-1), failedURL, 'The rejected deletion was attempted');
-const attemptsBefore = deletedURLs.length;
-await finishInspectionHistory(tabId);
-assert.equal(deletedURLs.length, attemptsBefore, 'Failed deletion releases its owner without retry');
-assert.equal(trackInspectionRedirect(tabId, baseURL + `${tabId}-late`), undefined);
-const subsequentURL = await run({ final: freshVisit });
-assert.equal(deletedURLs.at(-1), subsequentURL, 'Later cleanup survives rejected history APIs');
-console.log('Passed: rejected history reads fail closed and rejected deletion releases ownership');

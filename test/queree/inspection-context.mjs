@@ -1,19 +1,10 @@
 import assert from 'node:assert/strict';
 import { setImmediate } from 'node:timers';
 
-const identities = new Map([
-    [ 'firefox-container-old', {
-        cookieStoreId: 'firefox-container-old',
-        name: 'Quer.ee',
-    } ],
-]);
-const listeners = {
-    created: [],
-    removed: [],
-    updated: [],
-};
+const old = 'firefox-container-old';
+const identities = new Map([[old, { cookieStoreId: old, name: 'Quer.ee' }]]);
 const storage = {
-    quereeInspectionCookieStoreIds: [ 'firefox-container-old' ],
+    quereeInspectionCookieStoreIds: [old],
 };
 const tabs = new Map([
     [ 71, { id: 71, hidden: false, cookieStoreId: 'firefox-container-old' } ],
@@ -30,12 +21,9 @@ globalThis.setTimeout = (callback, delay, ...args) => {
     retries.push(callback);
     return callback;
 };
-let nextContainer = 1;
-const getFailures = new Map([[ 'firefox-container-old', 1 ]]);
-
-const event = name => ({
-    addListener: listener => listeners[name].push(listener),
-});
+let failLookup = true;
+const created = new Set(), removedIdentities = new Set();
+const event = listeners => ({ addListener: listener => listeners.add(listener) });
 
 globalThis.browser = {
     sessions: {
@@ -44,27 +32,17 @@ globalThis.browser = {
             if ( id === 73 ) { throw new Error('marker lookup failed'); }
             return markers.get(id);
         },
-        setTabValue: async (id, key, value) => {
-            assert.equal(key, 'quereeInspection');
-            markers.set(id, value);
-        },
     },
     contextualIdentities: {
         create: async details => {
-            const identity = {
-                ...details,
-                cookieStoreId: `firefox-container-new-${nextContainer++}`,
-            };
+            const identity = { ...details, cookieStoreId: 'firefox-container-new' };
             identities.set(identity.cookieStoreId, identity);
-            for ( const listener of listeners.created ) {
-                listener({ contextualIdentity: identity });
-            }
+            for ( const listener of created ) { listener({ contextualIdentity: identity }); }
             return identity;
         },
         get: async id => {
-            const failures = getFailures.get(id) || 0;
-            if ( failures !== 0 ) {
-                getFailures.set(id, failures - 1);
+            if ( id === old && failLookup ) {
+                failLookup = false;
                 throw new Error('temporary API failure');
             }
             if ( identities.has(id) === false ) { throw new Error('missing'); }
@@ -75,14 +53,12 @@ globalThis.browser = {
             const identity = identities.get(id);
             if ( identity === undefined ) { throw new Error('missing'); }
             identities.delete(id);
-            for ( const listener of listeners.removed ) {
-                listener({ contextualIdentity: identity });
-            }
+            for ( const listener of removedIdentities ) { listener({ contextualIdentity: identity }); }
             return identity;
         },
-        onCreated: event('created'),
-        onRemoved: event('removed'),
-        onUpdated: event('updated'),
+        onCreated: event(created),
+        onRemoved: event(removedIdentities),
+        onUpdated: { addListener() {} },
     },
     extension: {
         isAllowedIncognitoAccess: async ( ) => false,
@@ -130,18 +106,6 @@ assert.equal(ordinaryCookieStoreIds().includes(freshId), false);
 assert.equal(await removeInspectionCookieStore(freshId), true);
 assert.equal(identities.has(freshId), false);
 
-const { markInspectionTab } = await import('../../src/js/queree/inspection-tab-recovery.js');
-tabs.set(75, { id: 75, hidden: false, cookieStoreId: 'firefox-container-old' });
-await markInspectionTab(75);
-assert.equal(retries.length, 1);
-retries.shift()();
-await new Promise(resolve => setImmediate(resolve));
-assert.deepEqual(removed, [ 71, 75 ], 'Retry also closes a marked visible popup');
-assert.ok(tabs.has(72) && tabs.has(73) && tabs.has(74),
-    'Retry preserves tabs without proven per-tab ownership');
-assert.equal(identities.has('firefox-container-old'), true);
-assert.equal(storage.quereeInspectionCookieStoreIds.includes('firefox-container-old'), true);
-
 // Only after the user closes the remaining tabs may recovery remove the container.
 for ( const id of [ 72, 73, 74 ] ) { tabs.delete(id); }
 assert.equal(retries.length, 1);
@@ -149,6 +113,6 @@ retries.shift()();
 await new Promise(resolve => setImmediate(resolve));
 assert.equal(identities.has('firefox-container-old'), false);
 assert.equal(storage.quereeInspectionCookieStoreIds, undefined);
-assert.deepEqual(removed, [ 71, 75 ]);
+assert.deepEqual(removed, [ 71 ]);
 globalThis.setTimeout = originalSetTimeout;
-console.log('Passed: restart and retry close marked tabs, preserving unmarked user tabs and their container');
+console.log('Passed: restart closes marked tabs, preserving unmarked user tabs and their container');

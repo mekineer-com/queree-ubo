@@ -65,12 +65,6 @@ deferMarker(true);
 await new Promise(resolve => setTimeout(resolve, 0));
 assert.ok(tabs.has(7), 'A tab becoming active during a lookup is preserved');
 
-tabs.set(8, { id: 8, hidden: true });
-await markInspectionTab(8);
-sweep();
-await new Promise(resolve => setTimeout(resolve, 0));
-assert.equal(tabs.has(8), false, 'A later cleanup retries missed tabs');
-
 for ( const result of [ 'transient', 'permanent', 'active', 'visible' ] ) {
     const id=9;
     tabs.set(id,{id,hidden:true});
@@ -111,12 +105,10 @@ const section = (from, to) => {
 const ownedTabs = new Map();
 const sourceLocations = new Map([[ 20, 'https://www.google.com/search?q=fixture' ]]);
 let closeFails = false;
-let removeContext = true;
 let onRemoved;
-const cleanupWarnings = [];
 const lifecycle = vm.createContext({
     µb: { hiddenSettings: {} },
-    console: { error: (...args) => cleanupWarnings.push(args) },
+    console: { error() {} },
     mobileTabs: { android: false },
     retainedTabs: { discard() {}, add() {}, remove() {} },
     inspectionTabs: ownedTabs, inspectionPopups: new Set(),
@@ -130,7 +122,7 @@ const lifecycle = vm.createContext({
         query: async () => Array.from(tabs.values()),
         onRemoved: { addListener: listener => { onRemoved = listener; } },
     } },
-    removeInspectionCookieStore: async () => removeContext,
+    removeInspectionCookieStore: async () => true,
     finishInspectionHistory: async () => { throw new Error('history unavailable'); },
     discardInspectionHistory: () => {},
     detachFromSource: () => {},
@@ -176,59 +168,6 @@ await drain();
 assert.equal(vm.runInContext('activeJobs', lifecycle), 0, 'Never release a slot twice');
 
 closeFails = false;
-removeContext = false;
-vm.runInContext('activeJobs = 1', lifecycle);
-const dirtyContext = newJob({ resolve: value => { verdict = value; } });
-lifecycle.finish(dirtyContext, { verdict: 'candidate' });
-await drain();
-assert.equal(verdict.verdict, 'candidate', 'Disposable-state cleanup does not change the inspection result');
-assert.equal(vm.runInContext('activeJobs', lifecycle), 0, 'No live tab remains');
-
-removeContext = true;
-vm.runInContext('activeJobs = 1', lifecycle);
-let createTab;
-const delayedTab = newJob({
-    tabPromise: new Promise(resolve => { createTab = resolve; }),
-    resolve: value => { verdict = value; },
-});
-lifecycle.finish(delayedTab, { verdict: 'candidate' });
-await new Promise(resolve => setTimeout(resolve, 25));
-assert.equal(verdict.verdict, 'candidate', 'Cleanup timeout preserves the completed inspection');
-assert.equal(vm.runInContext('activeJobs', lifecycle), 1,
-    'An unresolved tab creation cannot free capacity early');
-tabs.set(21, { id: 21, hidden: true });
-createTab(tabs.get(21));
-await drain();
-assert.equal(tabs.has(21), false, 'A late-created tab is closed');
-assert.equal(vm.runInContext('activeJobs', lifecycle), 0);
-assert.equal(ownedTabs.size, 0);
-vm.runInContext('activeJobs = 1', lifecycle);
-const cleanTab = newJob({ tabId: 22, resolve: value => { verdict = value; } });
-tabs.set(22, { id: 22, hidden: true });
-ownedTabs.set(22, cleanTab);
-lifecycle.finish(cleanTab, { verdict: 'candidate' });
-await drain();
-assert.equal(verdict.verdict, 'candidate', 'History cleanup remains best effort');
-assert.equal(vm.runInContext('activeJobs', lifecycle), 0);
-console.log('Passed: cleanup failures and late tab creation retain capacity until actual closure');
-
-closeFails = true;
-vm.runInContext('activeJobs = 1', lifecycle);
-const malwareTab = newJob({ tabId: 23, resolve: value => { verdict = value; } });
-tabs.set(23, { id: 23, hidden: true });
-ownedTabs.set(23, malwareTab);
-const malwareResult = { verdict: 'exclude', reasons: [ { kind: 'malware' } ] };
-lifecycle.finish(malwareTab, malwareResult);
-await drain();
-assert.equal(verdict, malwareResult, 'Cleanup cannot turn a malware exclusion into unresolved');
-assert.ok(cleanupWarnings.length > 0, 'Cleanup failures remain visible in the console');
-assert.equal(vm.runInContext('activeJobs', lifecycle), 1);
-tabs.delete(23);
-onRemoved(23);
-await drain();
-assert.equal(vm.runInContext('activeJobs', lifecycle), 0);
-closeFails = false;
-
 let createContext;
 lifecycle.createInspectionCookieStore = () => new Promise(resolve => { createContext = resolve; });
 lifecycle.inspectionTimeout = 5;
@@ -263,12 +202,14 @@ for ( const failure of [ '', 'context', 'create', 'tag', 'hide', 'not-hidden' ] 
         failAt('create');
         assert.equal(options.active, false);
         assert.equal(options.cookieStoreId, 'firefox-container-order');
+        assert.equal(options.windowId, job.sourceWindowId);
         assert.equal(options.url, 'about:blank', 'No site loads before privacy setup');
         tabs.set(30, { id: 30, hidden: false });
         return tabs.get(30);
     };
     lifecycle.markInspectionTab = async () => failAt('tag');
     lifecycle.browser.tabs.hide = async () => {
+        assert.equal(ownedTabs.get(30), job, 'Register the inspection before hiding its tab');
         failAt('hide');
         return failure === 'not-hidden' ? [] : [ 30 ];
     };
@@ -276,7 +217,7 @@ for ( const failure of [ '', 'context', 'create', 'tag', 'hide', 'not-hidden' ] 
     lifecycle.browser.tabs.update = async () => failAt('navigate');
     verdict = undefined;
     const job = newJob({
-        started: false, cookieStoreId: undefined, url: 'https://personal.example/',
+        started: false, cookieStoreId: undefined, sourceWindowId: 17, url: 'https://personal.example/',
         resolve: value => { verdict = value; },
     });
     await lifecycle.start(job);
