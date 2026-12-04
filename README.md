@@ -1,11 +1,11 @@
 # uBlock Origin + Quer.ee (uBO+Q)
 
 uBO+Q is a modified version of uBlock Origin, maintained by Team GhostMaker.
-It keeps uBlock Origin's content blocking and adds Quer.ee filtering to Google
-and Bing results. We are not affiliated with or endorsed by the uBlock Origin
-project.
+It keeps uBlock Origin's content blocking and filters web results displayed by
+Google, Bing, Ecosia, and Brave. We are not affiliated with or endorsed by the
+uBlock Origin project.
 
-**[Download the Mozilla-signed 2.2.68 build](https://quer.ee/extension/)** (unlisted; install updates manually).
+**[Get uBO+Q on Firefox Add-ons](https://addons.mozilla.org/en-US/firefox/addon/af647a6db36a468c9870/)** for Firefox and Fennec. The [direct download for Waterfox and LibreWolf](https://quer.ee/extension/#waterfox) is available separately.
 
 For this modified version, use the [guide](https://quer.ee/extension/),
 [support](https://quer.ee/about/#contact), [privacy information](QUEREE_PRIVACY.md)
