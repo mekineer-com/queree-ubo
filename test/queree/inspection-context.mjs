@@ -23,6 +23,9 @@ globalThis.setTimeout = (callback, delay, ...args) => {
 };
 let failLookup = true;
 let startupQuery = true;
+const startupReason = 'temporary startup query failure: ' + 'x'.repeat(256);
+const diagnosticWrites = [];
+const diagnosticWrite = Promise.withResolvers();
 const created = new Set(), removedIdentities = new Set();
 const event = listeners => ({ addListener: listener => listeners.add(listener) });
 
@@ -52,7 +55,7 @@ globalThis.browser = {
         query: async ( ) => {
             if ( startupQuery ) {
                 startupQuery = false;
-                throw new Error('temporary startup query failure');
+                throw new Error(startupReason);
             }
             return Array.from(identities.values());
         },
@@ -79,7 +82,13 @@ globalThis.browser = {
                 delete storage[key];
             }
         },
-        set: async values => Object.assign(storage, values),
+        set: async values => {
+            if ( Object.hasOwn(values, 'quereeStartupContainerFailure') ) {
+                diagnosticWrites.push(values.quereeStartupContainerFailure);
+                await diagnosticWrite.promise;
+            }
+            Object.assign(storage, values);
+        },
     } },
     tabs: {
         query: async ({ cookieStoreId }) => Array.from(tabs.values())
@@ -93,6 +102,7 @@ globalThis.browser = {
     },
 };
 
+const startupTime = Date.now();
 const {
     createInspectionCookieStore,
     ordinaryCookieStoreIds,
@@ -100,11 +110,20 @@ const {
 } = await import('../../src/js/queree/inspection-context.js');
 
 await new Promise(resolve => setImmediate(resolve));
+assert.equal(diagnosticWrites.length, 1, 'Record the startup failure even when retry succeeds');
+const diagnostic = diagnosticWrites[0];
+assert.equal(diagnostic.reason, startupReason.slice(0, 256));
+const failureTime = Date.parse(diagnostic.timestamp);
+assert.ok(failureTime >= startupTime && failureTime <= Date.now());
 assert.deepEqual(ordinaryCookieStoreIds(), ['firefox-default'], 'Startup retries without a container event');
 const freshId = await createInspectionCookieStore();
 await new Promise(resolve => setImmediate(resolve));
 assert.equal(tabs.has(71), false);
 assert.deepEqual(removed, [ 71 ], 'Restart closes only the marked inspection tab');
+assert.equal(storage.quereeStartupContainerFailure, undefined, 'Recovery does not wait for the diagnostic write');
+diagnosticWrite.resolve();
+await new Promise(resolve => setImmediate(resolve));
+assert.deepEqual(storage.quereeStartupContainerFailure, diagnostic);
 assert.ok(tabs.has(72), 'Preserve the unmarked user tab in the same container');
 assert.ok(tabs.has(73), 'A failed marker lookup cannot authorize closing a tab');
 assert.ok(tabs.has(74), 'Only a literal true marker proves ownership');
@@ -155,4 +174,5 @@ assert.deepEqual(ordinaryCookieStoreIds(), expected, 'A timed-out lookup cannot 
 const geckoFailure = new Error('Firefox container query failed');
 browser.contextualIdentities.query = async ( ) => { throw geckoFailure; };
 await assert.rejects(createInspectionCookieStore(), reason => reason === geckoFailure);
+assert.equal(diagnosticWrites.length, 1, 'Later lookup failures do not overwrite the startup diagnostic');
 console.log('Passed: inspection cleanup, container lookup recovery, and late-result rejection');

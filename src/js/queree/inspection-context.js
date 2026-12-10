@@ -193,7 +193,14 @@ const ready = (async ( ) => {
         if ( typeof id === 'string' ) { ownedCookieStoreIds.add(id); }
     }
     await refresh();
-    if ( allowedCookieStoreIds === undefined ) { refresh(); }
+    if ( allowedCookieStoreIds === undefined ) {
+        const failure = {
+            timestamp: new Date().toISOString(),
+            reason: String(contextFailure?.message ?? contextFailure ?? 'Unknown failure').slice(0, 256),
+        };
+        refresh();
+        browser.storage.local.set({ quereeStartupContainerFailure: failure }).catch(( ) => { });
+    }
     for ( const id of Array.from(ownedCookieStoreIds) ) {
         bounded(recoverOwnedContext(id), false).then(removed => {
             if ( removed === false ) { scheduleCleanupRetry(); }
