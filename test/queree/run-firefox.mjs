@@ -670,7 +670,8 @@ const server = createServer((request, response) => {
         }).join('');
         const next = new URL(url);
         next.searchParams.set(bing ? 'first' : 'start', String((index + 1) * 10 + (bing ? 1 : 0)));
-        const link = index < 3 ? `<a ${bing ? 'class="sb_pagN"' : 'id="pnnext"'} href="${next.href}">Next</a>` : '';
+        const nextAttr = bing ? 'class="sb_pagN"' : index === 0 ? 'role="button"' : 'id="pnnext"';
+        const link = index < 3 ? `<a ${nextAttr} href="${next.href}">Next</a>` : '';
         const nativeStyle = `<style>
             #rso > .MjjYud, #b_results > .b_algo { margin-block: 0 24px; padding: 0 8px; }
             #rso .VwiC3b, #b_results .b_caption p { font: 14px/22px serif; }
