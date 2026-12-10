@@ -22,6 +22,7 @@ globalThis.setTimeout = (callback, delay, ...args) => {
     return callback;
 };
 let failLookup = true;
+let startupQuery = true;
 const created = new Set(), removedIdentities = new Set();
 const event = listeners => ({ addListener: listener => listeners.add(listener) });
 
@@ -48,7 +49,13 @@ globalThis.browser = {
             if ( identities.has(id) === false ) { throw new Error('missing'); }
             return identities.get(id);
         },
-        query: async ( ) => Array.from(identities.values()),
+        query: async ( ) => {
+            if ( startupQuery ) {
+                startupQuery = false;
+                throw new Error('temporary startup query failure');
+            }
+            return Array.from(identities.values());
+        },
         remove: async id => {
             const identity = identities.get(id);
             if ( identity === undefined ) { throw new Error('missing'); }
@@ -92,6 +99,8 @@ const {
     removeInspectionCookieStore,
 } = await import('../../src/js/queree/inspection-context.js');
 
+await new Promise(resolve => setImmediate(resolve));
+assert.deepEqual(ordinaryCookieStoreIds(), ['firefox-default'], 'Startup retries without a container event');
 const freshId = await createInspectionCookieStore();
 await new Promise(resolve => setImmediate(resolve));
 assert.equal(tabs.has(71), false);

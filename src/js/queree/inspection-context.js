@@ -185,6 +185,7 @@ const ready = (async ( ) => {
         if ( typeof id === 'string' ) { ownedCookieStoreIds.add(id); }
     }
     await refresh();
+    if ( allowedCookieStoreIds === undefined ) { await refresh(); }
     for ( const id of Array.from(ownedCookieStoreIds) ) {
         bounded(recoverOwnedContext(id), false).then(removed => {
             if ( removed === false ) { scheduleCleanupRetry(); }
