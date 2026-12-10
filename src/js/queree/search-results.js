@@ -241,7 +241,7 @@
                 panelRoot: '#search, #rso',
                 containerSelector: '.MjjYud',
                 resultRoot: '#rso',
-                nextSelector: 'a#pnnext, #nn',
+                nextSelector: 'a#pnnext, #nn, a[role="button"][href*="start="]',
                 offsetParameter: 'start',
                 searchParameters: [ 'q', 'tbs', 'tbm', 'udm', 'safe', 'filter', 'nfpr', 'lr', 'cr', 'gl', 'hl',
                     'as_q', 'as_epq', 'as_oq', 'as_eq', 'as_sitesearch', 'as_occt', 'as_filetype', 'as_rights' ],
