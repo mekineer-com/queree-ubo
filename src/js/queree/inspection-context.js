@@ -60,7 +60,15 @@ async function persistOwnedIds() {
 
 async function refreshAllowedCookieStores() {
     try {
-        const identities = await contextualIdentities.query({});
+        const result = await bounded(
+            contextualIdentities.query({}).then(async identities => ({
+                identities,
+                allowIncognito: await browser.extension.isAllowedIncognitoAccess(),
+            })).catch(reason => ({ reason })),
+            { reason: new Error('Firefox container lookup timed out') }
+        );
+        if ( 'reason' in result ) { throw result.reason; }
+        const { identities, allowIncognito } = result;
         const ids = [
             'firefox-default',
             ...identities.map(identity => identity.cookieStoreId),
@@ -68,7 +76,7 @@ async function refreshAllowedCookieStores() {
             ownedCookieStoreIds.has(id) === false &&
             removingCookieStoreIds.has(id) === false
         );
-        if ( await browser.extension.isAllowedIncognitoAccess() ) {
+        if ( allowIncognito ) {
             ids.push('firefox-private');
         }
         ids.sort();

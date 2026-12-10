@@ -124,4 +124,35 @@ assert.equal(identities.has('firefox-container-old'), false);
 assert.equal(storage.quereeInspectionCookieStoreIds, undefined);
 assert.deepEqual(removed, [ 71 ]);
 globalThis.setTimeout = originalSetTimeout;
-console.log('Passed: restart closes marked tabs, preserving unmarked user tabs and their container');
+
+const query = browser.contextualIdentities.query;
+const stalled = Promise.withResolvers();
+browser.contextualIdentities.query = ( ) => {
+    browser.contextualIdentities.query = query;
+    return stalled.promise;
+};
+let expireLookup;
+globalThis.setTimeout = (callback, delay, ...args) => {
+    if ( delay !== 5000 ) { return originalSetTimeout(callback, delay, ...args); }
+    expireLookup = callback;
+};
+for ( const listener of created ) { listener(); }
+await new Promise(resolve => setImmediate(resolve));
+globalThis.setTimeout = originalSetTimeout;
+
+const ordinary = 'firefox-container-ordinary';
+identities.set(ordinary, { cookieStoreId: ordinary });
+for ( const listener of created ) { listener(); }
+expireLookup?.();
+await new Promise(resolve => setImmediate(resolve));
+const expected = [ 'firefox-default', ordinary ].sort();
+assert.deepEqual(ordinaryCookieStoreIds(), expected, 'A stalled lookup cannot block the queued refresh');
+
+stalled.resolve([{ cookieStoreId: 'firefox-container-stale' }]);
+await new Promise(resolve => setImmediate(resolve));
+assert.deepEqual(ordinaryCookieStoreIds(), expected, 'A timed-out lookup cannot publish stale data');
+
+const geckoFailure = new Error('Firefox container query failed');
+browser.contextualIdentities.query = async ( ) => { throw geckoFailure; };
+await assert.rejects(createInspectionCookieStore(), reason => reason === geckoFailure);
+console.log('Passed: inspection cleanup, container lookup recovery, and late-result rejection');
