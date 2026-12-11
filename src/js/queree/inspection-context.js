@@ -26,6 +26,7 @@ const supported =
     typeof contextualIdentities.remove === 'function';
 
 let allowedCookieStoreIds = supported ? undefined : null;
+let ownedCookieStoresLoaded = false;
 let cleanupSerial = Promise.resolve();
 let contextFailure;
 let creatingContainers = 0;
@@ -60,7 +61,15 @@ async function persistOwnedIds() {
 
 async function refreshAllowedCookieStores() {
     try {
-        const identities = await contextualIdentities.query({});
+        const result = await bounded(
+            contextualIdentities.query({}).then(async identities => ({
+                identities,
+                allowIncognito: await browser.extension.isAllowedIncognitoAccess(),
+            })).catch(reason => ({ reason })),
+            { reason: new Error('Firefox container lookup timed out') }
+        );
+        if ( 'reason' in result ) { throw result.reason; }
+        const { identities, allowIncognito } = result;
         const ids = [
             'firefox-default',
             ...identities.map(identity => identity.cookieStoreId),
@@ -68,7 +77,7 @@ async function refreshAllowedCookieStores() {
             ownedCookieStoreIds.has(id) === false &&
             removingCookieStoreIds.has(id) === false
         );
-        if ( await browser.extension.isAllowedIncognitoAccess() ) {
+        if ( allowIncognito ) {
             ids.push('firefox-private');
         }
         ids.sort();
@@ -184,7 +193,16 @@ const ready = (async ( ) => {
     for ( const id of ids ) {
         if ( typeof id === 'string' ) { ownedCookieStoreIds.add(id); }
     }
+    ownedCookieStoresLoaded = true;
     await refresh();
+    if ( allowedCookieStoreIds === undefined ) {
+        const failure = {
+            timestamp: new Date().toISOString(),
+            reason: String(contextFailure?.message ?? contextFailure ?? 'Unknown failure').slice(0, 256),
+        };
+        refresh();
+        browser.storage.local.set({ quereeStartupContainerFailure: failure }).catch(( ) => { });
+    }
     for ( const id of Array.from(ownedCookieStoreIds) ) {
         bounded(recoverOwnedContext(id), false).then(removed => {
             if ( removed === false ) { scheduleCleanupRetry(); }
@@ -196,6 +214,13 @@ export function ordinaryCookieStoreIds() {
     return Array.isArray(allowedCookieStoreIds)
         ? allowedCookieStoreIds.slice()
         : allowedCookieStoreIds;
+}
+
+export function isOrdinaryCookieStore(id) {
+    return ownedCookieStoresLoaded &&
+        allowedCookieStoreIds?.includes(id) === true &&
+        ownedCookieStoreIds.has(id) === false &&
+        removingCookieStoreIds.has(id) === false;
 }
 
 export function onOrdinaryCookieStoresChanged(listener) {

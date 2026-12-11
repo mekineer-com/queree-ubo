@@ -83,8 +83,10 @@ function uBO_legacyIsolatedWorldWrapper(details) {
 
 /******************************************************************************/
 
-function uBO_assembleLegacyCode(details) {
-    const { earlyBailoutCode, isolatedCode, mainCode } = details;
+function uBO_assembleLegacyCode(details, atStartup = false) {
+    const { earlyBailoutCode } = details;
+    const isolatedCode = uBO_assembleCode('isolated', details.isolatedCode, details, '', atStartup);
+    const mainCode = uBO_assembleCode('main', details.mainCode, details, '', atStartup);
     if ( Boolean(isolatedCode) === false ) {
         if ( Boolean(mainCode) === false ) { return; }
     }
@@ -106,14 +108,26 @@ function uBO_assembleLegacyCode(details) {
 
 /******************************************************************************/
 
-function uBO_assembleCode(world, contentScriptCode, details) {
+function uBO_assembleCode(world, contentScriptCode, details, earlyBailoutCode = details.earlyBailoutCode, atStartup = false) {
     if ( Boolean(contentScriptCode) === false ) { return; }
     const code = [
         `// ${details.hostname}`,
         `(function uBO_${world}WorldWrapper() {`,
     ];
-    if ( details.earlyBailoutCode ) {
-        code.push(details.earlyBailoutCode);
+    if ( earlyBailoutCode ) {
+        code.push(earlyBailoutCode);
+    }
+    if ( details.startupKey ) {
+        // Only suppress overlaps with startup injection, never ordinary repeats.
+        const key = JSON.stringify(`${details.startupKey}:${world}`);
+        const slot = `self[${key}]`;
+        const value = atStartup ? 'startup' : 'navigation';
+        code.push(
+            'if ( self === self.top ) {',
+            `    if ( ${atStartup ? slot : `${slot} === 'startup'`} ) { return; }`,
+            `    Object.defineProperty(self, ${key}, { value: '${value}', writable: true, configurable: true });`,
+            '}'
+        );
     }
     code.push(contentScriptCode);
     code.push('})();');
@@ -156,7 +170,7 @@ function getTopOrigin(tabId) {
     }
 }
 
-function prepareContentScript(url, tabId = -1, frameId = 0) {
+function prepareContentScript(url, tabId = -1, frameId = 0, startupScripts) {
     const hostname = hostnameFromURI(url);
     const entry = contentScriptDict.get(hostname) ??
         { t: Date.now(), hostname };
@@ -166,6 +180,10 @@ function prepareContentScript(url, tabId = -1, frameId = 0) {
             ? { topOrigin: getTopOrigin(tabId) }
             : undefined
         );
+        if ( startupScripts && (result.isolatedCode || result.mainCode) ) {
+            result.startupKey = self.crypto.randomUUID();
+            startupScripts.set(entry, uBO_assembleLegacyCode(result, true));
+        }
         entry.manuallyInjectedCode = uBO_assembleLegacyCode(result) ?? null;
         if ( vAPI.webextFlavor.major >= 128 ) {
             entry.isolatedCode = uBO_assembleCode('isolated', result.isolatedCode, result);
@@ -255,15 +273,33 @@ function unregisterContentScript(hostname) {
     }
 }
 
-function manuallyInject(tabId, frameId, entry) {
-    if ( Boolean(entry.manuallyInjectedCode) === false ) { return; }
+function manuallyInject(tabId, frameId, code) {
+    if ( Boolean(code) === false ) { return; }
     return browser.tabs.executeScript(tabId, {
         frameId,
         matchAboutBlank: true,
         runAt: 'document_start',
-        code: entry.manuallyInjectedCode,
+        code,
     }).catch(( ) => {
     });
+}
+
+async function injectStartupScript({ id, url, cookieStoreId }, entry, code, startedAt, inspection) {
+    if ( inspection.isOrdinaryCookieStore(cookieStoreId) !== true ) { return; }
+    const frame = tabDict.get(id).frameDict.get(0);
+    if ( await inspection.isMarkedInspectionTab(id).catch(( ) => true) ) { return; }
+    if ( isInspectionTab(id) || inspection.isOrdinaryCookieStore(cookieStoreId) !== true ) { return; }
+    if ( tabDict.get(id)?.frameDict.get(0) !== frame ) { return; }
+    if ( contentScriptDict.get(entry.hostname) !== entry ) { return; }
+    // Firefox's MV2 executeScript targets a frame, not the document we enumerated.
+    return manuallyInject(id, 0, [
+        '(function uBO_startupWrapper() {',
+        '    const loadedAt = performance.timing?.domLoading;',
+        `    if ( self !== self.top || location.href !== ${JSON.stringify(url)} ) { return; }`,
+        `    if ( !(loadedAt > 0 && loadedAt < ${startedAt}) ) { return; }`,
+        code,
+        '})();',
+    ].join('\n'));
 }
 
 function rememberFrame(details) {
@@ -332,7 +368,7 @@ function onCommitted(details) {
     const entry = contentScriptDict.get(hostname) ??
         prepareContentScript(url, tabId, frameId);
     if ( entry.registered !== true ) {
-        manuallyInject(tabId, frameId, entry);
+        manuallyInject(tabId, frameId, entry.manuallyInjectedCode);
         registerContentScript(entry);
     }
     entry.t = Date.now();
@@ -356,13 +392,17 @@ export async function start(fn, inspection) {
     getContentScripts = fn;
     if ( initialized ) { return; }
     ({ isInspectionTab, ordinaryCookieStoreIds } = inspection);
+    const startedAt = Date.now();
+    // As upstream, a replacement committed during the snapshot can miss injection
+    // until it reloads. The one-shot backfill must not treat it as the old document.
     const tabs = await browser.tabs.query({ url: [ 'http://*/*', 'https://*/*' ] });
+    const startupScripts = new Map();
     for ( const tab of tabs ) {
-        if ( isInspectionTab(tab.id) ) { continue; }
-        if ( tab.discarded ) { continue; }
-        if ( tab.status === 'unloaded' ) { continue; }
+        if ( isInspectionTab(tab.id) || tab.discarded || tab.status === 'unloaded' ) { continue; }
         rememberFrame({ tabId: tab.id, frameId: 0, parentFrameId: -1, url: tab.url });
-        const entry = prepareContentScript(tab.url)
+        const entry = prepareContentScript(tab.url, tab.id, 0, startupScripts);
+        const code = startupScripts.get(entry);
+        if ( code ) { void injectStartupScript(tab, entry, code, startedAt, inspection); }
         registerContentScript(entry);
     }
     browser.webNavigation.onCreatedNavigationTarget.addListener(onCreatedNavigationTarget);
