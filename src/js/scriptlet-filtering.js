@@ -27,12 +27,17 @@ import * as makeScriptlets from './make-scriptlets.js';
 import * as scripting from './vapi-scripting.js';
 
 import { domainFromHostname, hostnameFromURI } from './uri-utils.js';
-import { onOrdinaryCookieStoresChanged, ordinaryCookieStoreIds } from './queree/inspection-context.js';
+import {
+    isOrdinaryCookieStore,
+    onOrdinaryCookieStoresChanged,
+    ordinaryCookieStoreIds,
+} from './queree/inspection-context.js';
 
 import { ScriptletFilteringEngine } from './scriptlet-filtering-core.js';
 import { builtinScriptlets } from './resources/scriptlets.js';
 import cacheStorage from './cachestorage.js';
 import { isInspectionTab } from './queree/controller.js';
+import { isMarkedInspectionTab } from './queree/inspection-tab-recovery.js';
 import logger from './logger.js';
 import { onBroadcast } from './broadcast.js';
 import { redirectEngine } from './redirect-engine.js';
@@ -150,7 +155,7 @@ export class ScriptletFilteringEngineEx extends ScriptletFilteringEngine {
         onOrdinaryCookieStoresChanged(scripting.reset);
         await scripting.start(
             (...args) => this.getContentScripts(...args),
-            { isInspectionTab, ordinaryCookieStoreIds }
+            { isInspectionTab, ordinaryCookieStoreIds, isOrdinaryCookieStore, isMarkedInspectionTab }
         );
         this.#startListening();
     }

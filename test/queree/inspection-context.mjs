@@ -105,6 +105,7 @@ globalThis.browser = {
 const startupTime = Date.now();
 const {
     createInspectionCookieStore,
+    isOrdinaryCookieStore,
     ordinaryCookieStoreIds,
     removeInspectionCookieStore,
 } = await import('../../src/js/queree/inspection-context.js');
@@ -116,6 +117,8 @@ assert.equal(diagnostic.reason, startupReason.slice(0, 256));
 const failureTime = Date.parse(diagnostic.timestamp);
 assert.ok(failureTime >= startupTime && failureTime <= Date.now());
 assert.deepEqual(ordinaryCookieStoreIds(), ['firefox-default'], 'Startup retries without a container event');
+assert.equal(isOrdinaryCookieStore('firefox-default'), true);
+assert.equal(isOrdinaryCookieStore('firefox-container-unknown'), false);
 const freshId = await createInspectionCookieStore();
 await new Promise(resolve => setImmediate(resolve));
 assert.equal(tabs.has(71), false);
@@ -131,6 +134,8 @@ assert.equal(identities.has('firefox-container-old'), true);
 assert.equal(storage.quereeInspectionCookieStoreIds.includes('firefox-container-old'), true);
 assert.equal(ordinaryCookieStoreIds().includes('firefox-container-old'), false);
 assert.equal(ordinaryCookieStoreIds().includes(freshId), false);
+assert.equal(isOrdinaryCookieStore(old), false, 'An owned container being recovered is not ordinary');
+assert.equal(isOrdinaryCookieStore(freshId), false);
 assert.equal(await removeInspectionCookieStore(freshId), true);
 assert.equal(identities.has(freshId), false);
 

@@ -84,7 +84,9 @@ function uBO_legacyIsolatedWorldWrapper(details) {
 /******************************************************************************/
 
 function uBO_assembleLegacyCode(details) {
-    const { earlyBailoutCode, isolatedCode, mainCode } = details;
+    const { earlyBailoutCode } = details;
+    const isolatedCode = uBO_assembleCode('isolated', details.isolatedCode, details, '');
+    const mainCode = uBO_assembleCode('main', details.mainCode, details, '');
     if ( Boolean(isolatedCode) === false ) {
         if ( Boolean(mainCode) === false ) { return; }
     }
@@ -106,15 +108,23 @@ function uBO_assembleLegacyCode(details) {
 
 /******************************************************************************/
 
-function uBO_assembleCode(world, contentScriptCode, details) {
+function uBO_assembleCode(world, contentScriptCode, details, earlyBailoutCode = details.earlyBailoutCode) {
     if ( Boolean(contentScriptCode) === false ) { return; }
+    const key = JSON.stringify(`${sentinel}:${world}`);
     const code = [
         `// ${details.hostname}`,
         `(function uBO_${world}WorldWrapper() {`,
     ];
-    if ( details.earlyBailoutCode ) {
-        code.push(details.earlyBailoutCode);
+    if ( earlyBailoutCode ) {
+        code.push(earlyBailoutCode);
     }
+    // Startup, navigation fallback and registered scripts can reach the same top document.
+    code.push(
+        'if ( self === self.top ) {',
+        `    if ( self[${key}] ) { return; }`,
+        `    self[${key}] = true;`,
+        '}'
+    );
     code.push(contentScriptCode);
     code.push('})();');
     return code.join('\n');
@@ -255,15 +265,32 @@ function unregisterContentScript(hostname) {
     }
 }
 
-function manuallyInject(tabId, frameId, entry) {
-    if ( Boolean(entry.manuallyInjectedCode) === false ) { return; }
+function manuallyInject(tabId, frameId, code) {
+    if ( Boolean(code) === false ) { return; }
     return browser.tabs.executeScript(tabId, {
         frameId,
         matchAboutBlank: true,
         runAt: 'document_start',
-        code: entry.manuallyInjectedCode,
+        code,
     }).catch(( ) => {
     });
+}
+
+async function injectStartupScript({ id, url, cookieStoreId }, code, startedAt, inspection) {
+    if ( inspection.isOrdinaryCookieStore(cookieStoreId) !== true ) { return; }
+    const frame = tabDict.get(id).frameDict.get(0);
+    if ( await inspection.isMarkedInspectionTab(id).catch(( ) => true) ) { return; }
+    if ( isInspectionTab(id) || inspection.isOrdinaryCookieStore(cookieStoreId) !== true ) { return; }
+    if ( tabDict.get(id)?.frameDict.get(0) !== frame ) { return; }
+    // Firefox's MV2 executeScript targets a frame, not the document we enumerated.
+    return manuallyInject(id, 0, [
+        '(function uBO_startupWrapper() {',
+        '    const loadedAt = performance.timing?.domLoading;',
+        `    if ( self !== self.top || location.href !== ${JSON.stringify(url)} ) { return; }`,
+        `    if ( !(loadedAt > 0 && loadedAt < ${startedAt}) ) { return; }`,
+        code,
+        '})();',
+    ].join('\n'));
 }
 
 function rememberFrame(details) {
@@ -332,7 +359,7 @@ function onCommitted(details) {
     const entry = contentScriptDict.get(hostname) ??
         prepareContentScript(url, tabId, frameId);
     if ( entry.registered !== true ) {
-        manuallyInject(tabId, frameId, entry);
+        manuallyInject(tabId, frameId, entry.manuallyInjectedCode);
         registerContentScript(entry);
     }
     entry.t = Date.now();
@@ -356,15 +383,22 @@ export async function start(fn, inspection) {
     getContentScripts = fn;
     if ( initialized ) { return; }
     ({ isInspectionTab, ordinaryCookieStoreIds } = inspection);
+    const startedAt = Date.now();
     const tabs = await browser.tabs.query({ url: [ 'http://*/*', 'https://*/*' ] });
+    const entries = new Set();
     for ( const tab of tabs ) {
         if ( isInspectionTab(tab.id) ) { continue; }
         if ( tab.discarded ) { continue; }
         if ( tab.status === 'unloaded' ) { continue; }
         rememberFrame({ tabId: tab.id, frameId: 0, parentFrameId: -1, url: tab.url });
-        const entry = prepareContentScript(tab.url)
-        registerContentScript(entry);
+        const entry = prepareContentScript(tab.url);
+        if ( entry.manuallyInjectedCode ) {
+            void injectStartupScript(tab, entry.manuallyInjectedCode, startedAt, inspection);
+        }
+        entries.add(entry);
     }
+    // Registration clears the shared fallback; capture it for every open tab first.
+    for ( const entry of entries ) { registerContentScript(entry); }
     browser.webNavigation.onCreatedNavigationTarget.addListener(onCreatedNavigationTarget);
     browser.webNavigation.onBeforeNavigate.addListener(onBeforeNavigate);
     browser.webNavigation.onCommitted.addListener(onCommitted);

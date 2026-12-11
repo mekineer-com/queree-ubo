@@ -26,6 +26,7 @@ const supported =
     typeof contextualIdentities.remove === 'function';
 
 let allowedCookieStoreIds = supported ? undefined : null;
+let ownedCookieStoresLoaded = false;
 let cleanupSerial = Promise.resolve();
 let contextFailure;
 let creatingContainers = 0;
@@ -192,6 +193,7 @@ const ready = (async ( ) => {
     for ( const id of ids ) {
         if ( typeof id === 'string' ) { ownedCookieStoreIds.add(id); }
     }
+    ownedCookieStoresLoaded = true;
     await refresh();
     if ( allowedCookieStoreIds === undefined ) {
         const failure = {
@@ -212,6 +214,13 @@ export function ordinaryCookieStoreIds() {
     return Array.isArray(allowedCookieStoreIds)
         ? allowedCookieStoreIds.slice()
         : allowedCookieStoreIds;
+}
+
+export function isOrdinaryCookieStore(id) {
+    return ownedCookieStoresLoaded &&
+        allowedCookieStoreIds?.includes(id) === true &&
+        ownedCookieStoreIds.has(id) === false &&
+        removingCookieStoreIds.has(id) === false;
 }
 
 export function onOrdinaryCookieStoresChanged(listener) {

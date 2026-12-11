@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { runInNewContext } from 'node:vm';
+import { createContext, runInContext, runInNewContext } from 'node:vm';
 
 const read = path => readFileSync(new URL('../../' + path, import.meta.url), 'utf8');
 const source = read('platform/firefox/vapi-scripting.js')
@@ -14,20 +14,20 @@ const tabs = [
     { id: 3, url: 'https://discarded.test/', discarded: true },
     { id: 4, url: 'https://unloaded.test/', status: 'unloaded' },
 ];
-function fixture(stores) {
+function fixture(stores, startupTabs = tabs) {
     const inspections = new Set([ 1 ]);
     const injections = [];
     const registrations = [];
     const callbacks = {};
     const event = name => ({ addListener: fn => { callbacks[name] = fn; } });
     const engine = runInNewContext(source + '\n({ start, reset });', {
-        URL, Promise,
+        URL, Promise, Date: { now: () => 1000 },
         hostnameFromURI: value => new URL(value).hostname,
         self: { crypto },
         vAPI: { webextFlavor: { major: 140 } },
         browser: {
             tabs: {
-                query: async () => tabs,
+                query: async () => startupTabs,
                 executeScript: async (...args) => { injections.push(args); },
                 onRemoved: event('removed'),
             },
@@ -48,7 +48,18 @@ function fixture(stores) {
         compiled.push([value, options]);
         return { hostname: new URL(value).hostname, isolatedCode: 'isolated();',
             mainCode: 'main();', earlyBailoutCode: 'if (trusted) { return; }' };
-    }, { isInspectionTab: id => inspections.has(id), ordinaryCookieStoreIds: () => stores });
+    }, {
+        isInspectionTab: id => inspections.has(id),
+        ordinaryCookieStoreIds: () => stores,
+        isOrdinaryCookieStore: id => stores?.includes(id) && id !== 'firefox-container-recovering',
+        async isMarkedInspectionTab(id) {
+            await Promise.resolve();
+            if ( id === 7 ) { throw new Error('Tab marker unavailable'); }
+            if ( id === 8 ) { inspections.add(id); }
+            if ( id === 12 ) { callbacks.committed(navigation(id)); }
+            return id === 6;
+        },
+    });
     return { start, engine, injections, registrations, callbacks, compiled };
 }
 
@@ -93,6 +104,65 @@ for ( const stores of [ null, undefined, [] ] ) {
     await new Promise(resolve => setImmediate(resolve));
     assert.ok(first.every(({ handle }) => handle.removed), 'Late registrations are unregistered after reset');
     assert.ok(replacements.every(({ handle }) => !handle.removed), 'Replacement registrations survive');
+}
+
+function documentWorlds(href = url, domLoading = 900, top = true, trusted = false) {
+    const runs = [];
+    const location = new URL(href);
+    const document = {
+        head: { appendChild() {} },
+        createTextNode: text => text,
+        createElement: tag => tag === 'div'
+            ? { attachShadow: () => ({ append: script => main(script.text) }), remove() {} }
+            : { appendChild(text) { this.text = text; } },
+    };
+    const worlds = ['main', 'isolated'].map(name => {
+        const self = {};
+        self.top = top ? self : {};
+        const context = createContext({
+            self, document, location, trusted, performance: { timing: { domLoading } },
+            [name]: () => runs.push(name),
+        });
+        return { self, run: code => runInContext(code, context) };
+    });
+    const [{ self: page, run: main }, { self, run: isolated }] = worlds;
+    self.wrappedJSObject = page;
+    return { runs, main, isolated };
+}
+
+{
+    const stores = ['firefox-default', 'firefox-container-recovering', 'firefox-container-ordinary'];
+    const startupTabs = [
+        ...tabs.map(tab => ({ ...tab, cookieStoreId: 'firefox-default' })),
+        { id: 5, url, cookieStoreId: 'firefox-container-ordinary' },
+        ...[6, 7, 8].map(id => ({ id, url, cookieStoreId: 'firefox-default' })),
+        { id: 9, url, cookieStoreId: 'firefox-container-recovering' },
+        { id: 10, url, cookieStoreId: 'firefox-container-unknown' },
+        { id: 11, url },
+        { id: 12, url, cookieStoreId: 'firefox-default' },
+    ];
+    const { start, injections, registrations } = fixture(stores, startupTabs);
+    await start();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(injections.map(([id, options]) => [id, options.frameId]), [[2, 0], [5, 0]],
+        'Backfill both same-host ordinary tabs, excluding inspections, unknown stores and new commits');
+    assert.equal(registrations.length, 2, 'Keep one normal registration per world for the hostname');
+    const [, { code }] = injections[0];
+    for ( const world of [documentWorlds('https://other.test/'), documentWorlds(url, 1050), documentWorlds(url, 0), documentWorlds(url, 900, false), documentWorlds(url, 900, true, true)] ) {
+        world.isolated(code);
+        assert.deepEqual(world.runs, [], 'Do not backfill a navigated, unverified, framed or trusted document');
+    }
+    for ( const startupFirst of [true, false] ) {
+        const world = documentWorlds();
+        const native = () => {
+            world.isolated(registrations[0].options.js[0].code);
+            world.main(registrations[1].options.js[0].code);
+        };
+        if ( startupFirst ) { world.isolated(code); }
+        native();
+        world.isolated(code);
+        assert.deepEqual(world.runs, ['isolated', 'main'], 'Both worlds run once regardless of injection order');
+    }
 }
 
 {
