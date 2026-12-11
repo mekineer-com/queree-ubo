@@ -119,11 +119,13 @@ function uBO_assembleCode(world, contentScriptCode, details, earlyBailoutCode = 
     }
     if ( details.startupKey ) {
         // Only suppress overlaps with startup injection, never ordinary repeats.
-        const slot = `self[${JSON.stringify(`${details.startupKey}:${world}`)}]`;
+        const key = JSON.stringify(`${details.startupKey}:${world}`);
+        const slot = `self[${key}]`;
+        const value = atStartup ? 'startup' : 'navigation';
         code.push(
             'if ( self === self.top ) {',
             `    if ( ${atStartup ? slot : `${slot} === 'startup'`} ) { return; }`,
-            `    ${slot} = '${atStartup ? 'startup' : 'navigation'}';`,
+            `    Object.defineProperty(self, ${key}, { value: '${value}', writable: true, configurable: true });`,
             '}'
         );
     }

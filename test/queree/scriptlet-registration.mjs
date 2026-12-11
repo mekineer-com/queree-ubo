@@ -131,7 +131,7 @@ function documentWorlds(href = url, domLoading = 900, top = true, trusted = fals
     });
     const [{ self: page, run: main }, { self, run: isolated }] = worlds;
     self.wrappedJSObject = page;
-    return { runs, main, isolated };
+    return { runs, main, isolated, globals: [page, self] };
 }
 
 {
@@ -172,6 +172,13 @@ function documentWorlds(href = url, domLoading = 900, top = true, trusted = fals
         native(world);
         world.isolated(code);
         assert.deepEqual(world.runs, ['isolated', 'main'], 'Both worlds run once regardless of injection order');
+        for ( const global of world.globals ) {
+            const key = Object.getOwnPropertyNames(global).find(name => /:(main|isolated)$/.test(name));
+            assert.deepEqual(Object.getOwnPropertyDescriptor(global, key), {
+                value: startupFirst ? 'startup' : 'navigation',
+                writable: true, enumerable: false, configurable: true,
+            }, 'The startup marker is non-enumerable and removable');
+        }
     }
     const ordinary = documentWorlds(url, 1050);
     native(ordinary);
