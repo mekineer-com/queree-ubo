@@ -14,20 +14,25 @@ const tabs = [
     { id: 3, url: 'https://discarded.test/', discarded: true },
     { id: 4, url: 'https://unloaded.test/', status: 'unloaded' },
 ];
-function fixture(stores, startupTabs = tabs) {
+function fixture(stores, startupTabs = tabs, {
+    query = async () => startupTabs,
+    getTab = id => startupTabs.find(tab => tab.id === id),
+    readMarker,
+} = {}) {
     const inspections = new Set([ 1 ]);
     const injections = [];
     const registrations = [];
     const callbacks = {};
     const event = name => ({ addListener: fn => { callbacks[name] = fn; } });
-    const engine = runInNewContext(source + '\n({ start, reset });', {
+    const engine = runInNewContext(source + '\n({ start, reset, getEffectiveURL });', {
         URL, Promise, Date: { now: () => 1000 },
         hostnameFromURI: value => new URL(value).hostname,
         self: { crypto },
         vAPI: { webextFlavor: { major: 140 } },
         browser: {
             tabs: {
-                query: async () => startupTabs,
+                query,
+                get: async id => getTab(id),
                 executeScript: async (...args) => { injections.push(args); },
                 onRemoved: event('removed'),
             },
@@ -53,6 +58,7 @@ function fixture(stores, startupTabs = tabs) {
         ordinaryCookieStoreIds: () => stores,
         isOrdinaryCookieStore: id => stores?.includes(id) && id !== 'firefox-container-recovering',
         async isMarkedInspectionTab(id) {
+            if ( readMarker ) { return readMarker(id); }
             await Promise.resolve();
             if ( id === 7 ) { throw new Error('Tab marker unavailable'); }
             if ( id === 8 ) { inspections.add(id); }
@@ -141,7 +147,7 @@ function documentWorlds(href = url, domLoading = 900, top = true, trusted = fals
         { id: 11, url },
         { id: 12, url, cookieStoreId: 'firefox-default' },
     ];
-    const { start, injections, registrations } = fixture(stores, startupTabs);
+    const { start, engine, injections, registrations, callbacks } = fixture(stores, startupTabs);
     await start();
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(injections.map(([id, options]) => [id, options.frameId]), [[2, 0], [5, 0]],
@@ -152,17 +158,75 @@ function documentWorlds(href = url, domLoading = 900, top = true, trusted = fals
         world.isolated(code);
         assert.deepEqual(world.runs, [], 'Do not backfill a navigated, unverified, framed or trusted document');
     }
+    const native = world => {
+        world.isolated(registrations[0].options.js[0].code);
+        world.main(registrations[1].options.js[0].code);
+    };
     for ( const startupFirst of [true, false] ) {
         const world = documentWorlds();
-        const native = () => {
-            world.isolated(registrations[0].options.js[0].code);
-            world.main(registrations[1].options.js[0].code);
-        };
         if ( startupFirst ) { world.isolated(code); }
-        native();
+        native(world);
         world.isolated(code);
         assert.deepEqual(world.runs, ['isolated', 'main'], 'Both worlds run once regardless of injection order');
     }
+    const ordinary = documentWorlds(url, 1050);
+    native(ordinary);
+    native(ordinary);
+    assert.deepEqual(ordinary.runs, ['isolated', 'main', 'isolated', 'main'],
+        'The ordinary path still permits repeat injection');
+    const restored = documentWorlds();
+    restored.isolated(code);
+    engine.reset();
+    callbacks.committed(navigation(2));
+    restored.isolated(injections.at(-1)[1].code);
+    assert.deepEqual(restored.runs, ['isolated', 'main', 'isolated', 'main'],
+        'The startup guard does not suppress a fresh entry after reset');
+}
+
+{
+    const stores = ['firefox-default', 'firefox-container-recovering'];
+    const page = { id: 2, url, cookieStoreId: 'firefox-default' };
+    const snapshot = [page, { ...page, id: 5 }, { ...page, id: 13 }];
+    const newURL = 'https://newer.test/';
+    const live = [page, { ...page, id: 13, url: newURL }, { ...page, id: 6 },
+        { ...page, id: 9, cookieStoreId: 'firefox-container-recovering' },
+        { ...page, id: 10, cookieStoreId: 'firefox-container-unknown' }];
+    const pending = Promise.withResolvers();
+    const { start, engine, injections, callbacks } = fixture(stores, snapshot, {
+        query: () => pending.promise, getTab: id => live.find(tab => tab.id === id),
+    });
+    const starting = start();
+    for ( const tab of live ) {
+        const details = navigation(tab.id, 0, tab.url);
+        callbacks.before?.(details);
+        callbacks.committed?.(details);
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(injections.map(([id]) => id), [2, 13],
+        'Commits during the startup query use fallback only for verified ordinary tabs');
+    const replacement = documentWorlds(url, 1050);
+    replacement.isolated(injections[0][1].code);
+    assert.deepEqual(replacement.runs, ['isolated', 'main'], 'A new same-URL document is handled as a navigation');
+    pending.resolve(snapshot);
+    await starting;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(injections.map(([id]) => id), [2, 13, 5],
+        'The snapshot still backfills a previously open tab sharing the registered hostname');
+    assert.equal(engine.getEffectiveURL(13, 0), newURL, 'The snapshot cannot overwrite newer navigation state');
+}
+
+{
+    const pending = Promise.withResolvers();
+    const tab = { id: 2, url, cookieStoreId: 'firefox-default' };
+    const { start, engine, injections, callbacks } = fixture(['firefox-default'], [tab], {
+        readMarker: () => pending.promise,
+    });
+    await start();
+    engine.reset();
+    callbacks.committed(navigation(90)); // Rebuild the same hostname without touching tab 2.
+    pending.resolve(false);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(injections.map(([id]) => id), [90], 'Reset invalidates a pending startup payload');
 }
 
 {

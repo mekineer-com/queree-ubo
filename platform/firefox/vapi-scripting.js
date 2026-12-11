@@ -83,10 +83,10 @@ function uBO_legacyIsolatedWorldWrapper(details) {
 
 /******************************************************************************/
 
-function uBO_assembleLegacyCode(details) {
+function uBO_assembleLegacyCode(details, atStartup = false) {
     const { earlyBailoutCode } = details;
-    const isolatedCode = uBO_assembleCode('isolated', details.isolatedCode, details, '');
-    const mainCode = uBO_assembleCode('main', details.mainCode, details, '');
+    const isolatedCode = uBO_assembleCode('isolated', details.isolatedCode, details, '', atStartup);
+    const mainCode = uBO_assembleCode('main', details.mainCode, details, '', atStartup);
     if ( Boolean(isolatedCode) === false ) {
         if ( Boolean(mainCode) === false ) { return; }
     }
@@ -108,9 +108,8 @@ function uBO_assembleLegacyCode(details) {
 
 /******************************************************************************/
 
-function uBO_assembleCode(world, contentScriptCode, details, earlyBailoutCode = details.earlyBailoutCode) {
+function uBO_assembleCode(world, contentScriptCode, details, earlyBailoutCode = details.earlyBailoutCode, atStartup = false) {
     if ( Boolean(contentScriptCode) === false ) { return; }
-    const key = JSON.stringify(`${sentinel}:${world}`);
     const code = [
         `// ${details.hostname}`,
         `(function uBO_${world}WorldWrapper() {`,
@@ -118,13 +117,16 @@ function uBO_assembleCode(world, contentScriptCode, details, earlyBailoutCode = 
     if ( earlyBailoutCode ) {
         code.push(earlyBailoutCode);
     }
-    // Startup, navigation fallback and registered scripts can reach the same top document.
-    code.push(
-        'if ( self === self.top ) {',
-        `    if ( self[${key}] ) { return; }`,
-        `    self[${key}] = true;`,
-        '}'
-    );
+    if ( details.startupKey ) {
+        // Only suppress overlaps with startup injection, never ordinary repeats.
+        const slot = `self[${JSON.stringify(`${details.startupKey}:${world}`)}]`;
+        code.push(
+            'if ( self === self.top ) {',
+            `    if ( ${atStartup ? slot : `${slot} === 'startup'`} ) { return; }`,
+            `    ${slot} = '${atStartup ? 'startup' : 'navigation'}';`,
+            '}'
+        );
+    }
     code.push(contentScriptCode);
     code.push('})();');
     return code.join('\n');
@@ -142,6 +144,11 @@ const contentScriptDict = new Map();
 let getContentScripts;
 let isInspectionTab;
 let ordinaryCookieStoreIds;
+let startup;
+
+function topFrame(tabId) {
+    return tabDict.get(tabId)?.frameDict.get(0);
+}
 
 function getEffectiveURL(tabId, frameId) {
     const tabData = tabDict.get(tabId);
@@ -176,6 +183,10 @@ function prepareContentScript(url, tabId = -1, frameId = 0) {
             ? { topOrigin: getTopOrigin(tabId) }
             : undefined
         );
+        if ( startup && (result.isolatedCode || result.mainCode) ) {
+            result.startupKey = self.crypto.randomUUID();
+            startup.code.set(entry, uBO_assembleLegacyCode(result, true));
+        }
         entry.manuallyInjectedCode = uBO_assembleLegacyCode(result) ?? null;
         if ( vAPI.webextFlavor.major >= 128 ) {
             entry.isolatedCode = uBO_assembleCode('isolated', result.isolatedCode, result);
@@ -249,6 +260,7 @@ function unregisterContentScript(hostname) {
     const entry = contentScriptDict.get(hostname);
     if ( entry === undefined ) { return; }
     contentScriptDict.delete(hostname);
+    startup?.code.delete(entry);
     if ( entry.mainHandle ) {
         if ( entry.mainHandle instanceof Promise ) {
             entry.mainHandle.then(( ) => entry.mainHandle?.unregister());
@@ -276,21 +288,29 @@ function manuallyInject(tabId, frameId, code) {
     });
 }
 
-async function injectStartupScript({ id, url, cookieStoreId }, code, startedAt, inspection) {
+async function injectStartupScript(id, entry, code, inspection, tab, startedAt) {
+    const frame = topFrame(id);
+    if ( frame === undefined ) { return; }
+    tab ??= await browser.tabs.get(id).catch(( ) => undefined);
+    if ( tab?.url !== frame.url || tab.discarded || tab.status === 'unloaded' ) { return; }
+    const { cookieStoreId, url } = tab;
     if ( inspection.isOrdinaryCookieStore(cookieStoreId) !== true ) { return; }
-    const frame = tabDict.get(id).frameDict.get(0);
     if ( await inspection.isMarkedInspectionTab(id).catch(( ) => true) ) { return; }
     if ( isInspectionTab(id) || inspection.isOrdinaryCookieStore(cookieStoreId) !== true ) { return; }
-    if ( tabDict.get(id)?.frameDict.get(0) !== frame ) { return; }
+    if ( topFrame(id) !== frame || contentScriptDict.get(entry.hostname) !== entry ) { return; }
     // Firefox's MV2 executeScript targets a frame, not the document we enumerated.
-    return manuallyInject(id, 0, [
+    const wrapped = [
         '(function uBO_startupWrapper() {',
-        '    const loadedAt = performance.timing?.domLoading;',
         `    if ( self !== self.top || location.href !== ${JSON.stringify(url)} ) { return; }`,
-        `    if ( !(loadedAt > 0 && loadedAt < ${startedAt}) ) { return; }`,
-        code,
-        '})();',
-    ].join('\n'));
+    ];
+    if ( startedAt !== undefined ) {
+        wrapped.push(
+            '    const loadedAt = performance.timing?.domLoading;',
+            `    if ( !(loadedAt > 0 && loadedAt < ${startedAt}) ) { return; }`
+        );
+    }
+    void manuallyInject(id, 0, wrapped.concat(code, '})();').join('\n'));
+    if ( startedAt === undefined ) { registerContentScript(entry); }
 }
 
 function rememberFrame(details) {
@@ -335,6 +355,7 @@ function onBeforeNavigate(details) {
     const { tabId, frameId } = details;
     if ( tabId < 0 || isInspectionTab(tabId) ) { return; }
     rememberFrame(details);
+    if ( startup && frameId !== 0 ) { return; }
     let { url } = details;
     if ( frameId !== 0 && reIsHTTP.test(url) === false ) {
         url = getEffectiveURL(tabId, frameId);
@@ -348,6 +369,7 @@ function onCommitted(details) {
     const { tabId, frameId } = details;
     if ( tabId < 0 || isInspectionTab(tabId) ) { return; }
     rememberFrame(details);
+    if ( startup && frameId !== 0 ) { return; }
     let { url } = details;
     if ( frameId !== 0 && reIsHTTP.test(url) === false ) {
         url = getEffectiveURL(tabId, frameId);
@@ -358,7 +380,10 @@ function onCommitted(details) {
     if ( hostname === '' ) { return; }
     const entry = contentScriptDict.get(hostname) ??
         prepareContentScript(url, tabId, frameId);
-    if ( entry.registered !== true ) {
+    if ( startup ) {
+        const code = startup.code.get(entry);
+        if ( code ) { void injectStartupScript(tabId, entry, code, startup.inspection); }
+    } else if ( entry.registered !== true ) {
         manuallyInject(tabId, frameId, entry.manuallyInjectedCode);
         registerContentScript(entry);
     }
@@ -384,25 +409,25 @@ export async function start(fn, inspection) {
     if ( initialized ) { return; }
     ({ isInspectionTab, ordinaryCookieStoreIds } = inspection);
     const startedAt = Date.now();
-    const tabs = await browser.tabs.query({ url: [ 'http://*/*', 'https://*/*' ] });
-    const entries = new Set();
-    for ( const tab of tabs ) {
-        if ( isInspectionTab(tab.id) ) { continue; }
-        if ( tab.discarded ) { continue; }
-        if ( tab.status === 'unloaded' ) { continue; }
-        rememberFrame({ tabId: tab.id, frameId: 0, parentFrameId: -1, url: tab.url });
-        const entry = prepareContentScript(tab.url);
-        if ( entry.manuallyInjectedCode ) {
-            void injectStartupScript(tab, entry.manuallyInjectedCode, startedAt, inspection);
-        }
-        entries.add(entry);
-    }
-    // Registration clears the shared fallback; capture it for every open tab first.
-    for ( const entry of entries ) { registerContentScript(entry); }
+    startup = { code: new Map(), inspection };
     browser.webNavigation.onCreatedNavigationTarget.addListener(onCreatedNavigationTarget);
     browser.webNavigation.onBeforeNavigate.addListener(onBeforeNavigate);
     browser.webNavigation.onCommitted.addListener(onCommitted);
     browser.tabs.onRemoved.addListener(onTabRemoved);
+    try {
+        const tabs = await browser.tabs.query({ url: [ 'http://*/*', 'https://*/*' ] });
+        for ( const tab of tabs ) {
+            if ( isInspectionTab(tab.id) || topFrame(tab.id) ) { continue; }
+            if ( tab.discarded || tab.status === 'unloaded' ) { continue; }
+            rememberFrame({ tabId: tab.id, frameId: 0, parentFrameId: -1, url: tab.url });
+            const entry = prepareContentScript(tab.url);
+            const code = startup.code.get(entry);
+            if ( code ) { void injectStartupScript(tab.id, entry, code, inspection, tab, startedAt); }
+            registerContentScript(entry);
+        }
+    } finally {
+        startup = undefined;
+    }
 }
 
 export function reset() {
