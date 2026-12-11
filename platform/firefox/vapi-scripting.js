@@ -144,11 +144,6 @@ const contentScriptDict = new Map();
 let getContentScripts;
 let isInspectionTab;
 let ordinaryCookieStoreIds;
-let startup;
-
-function topFrame(tabId) {
-    return tabDict.get(tabId)?.frameDict.get(0);
-}
 
 function getEffectiveURL(tabId, frameId) {
     const tabData = tabDict.get(tabId);
@@ -173,7 +168,7 @@ function getTopOrigin(tabId) {
     }
 }
 
-function prepareContentScript(url, tabId = -1, frameId = 0) {
+function prepareContentScript(url, tabId = -1, frameId = 0, startupScripts) {
     const hostname = hostnameFromURI(url);
     const entry = contentScriptDict.get(hostname) ??
         { t: Date.now(), hostname };
@@ -183,9 +178,9 @@ function prepareContentScript(url, tabId = -1, frameId = 0) {
             ? { topOrigin: getTopOrigin(tabId) }
             : undefined
         );
-        if ( startup && (result.isolatedCode || result.mainCode) ) {
+        if ( startupScripts && (result.isolatedCode || result.mainCode) ) {
             result.startupKey = self.crypto.randomUUID();
-            startup.code.set(entry, uBO_assembleLegacyCode(result, true));
+            startupScripts.set(entry, uBO_assembleLegacyCode(result, true));
         }
         entry.manuallyInjectedCode = uBO_assembleLegacyCode(result) ?? null;
         if ( vAPI.webextFlavor.major >= 128 ) {
@@ -260,7 +255,6 @@ function unregisterContentScript(hostname) {
     const entry = contentScriptDict.get(hostname);
     if ( entry === undefined ) { return; }
     contentScriptDict.delete(hostname);
-    startup?.code.delete(entry);
     if ( entry.mainHandle ) {
         if ( entry.mainHandle instanceof Promise ) {
             entry.mainHandle.then(( ) => entry.mainHandle?.unregister());
@@ -288,29 +282,22 @@ function manuallyInject(tabId, frameId, code) {
     });
 }
 
-async function injectStartupScript(id, entry, code, inspection, tab, startedAt) {
-    const frame = topFrame(id);
-    if ( frame === undefined ) { return; }
-    tab ??= await browser.tabs.get(id).catch(( ) => undefined);
-    if ( tab?.url !== frame.url || tab.discarded || tab.status === 'unloaded' ) { return; }
-    const { cookieStoreId, url } = tab;
+async function injectStartupScript({ id, url, cookieStoreId }, entry, code, startedAt, inspection) {
     if ( inspection.isOrdinaryCookieStore(cookieStoreId) !== true ) { return; }
+    const frame = tabDict.get(id).frameDict.get(0);
     if ( await inspection.isMarkedInspectionTab(id).catch(( ) => true) ) { return; }
     if ( isInspectionTab(id) || inspection.isOrdinaryCookieStore(cookieStoreId) !== true ) { return; }
-    if ( topFrame(id) !== frame || contentScriptDict.get(entry.hostname) !== entry ) { return; }
+    if ( tabDict.get(id)?.frameDict.get(0) !== frame ) { return; }
+    if ( contentScriptDict.get(entry.hostname) !== entry ) { return; }
     // Firefox's MV2 executeScript targets a frame, not the document we enumerated.
-    const wrapped = [
+    return manuallyInject(id, 0, [
         '(function uBO_startupWrapper() {',
+        '    const loadedAt = performance.timing?.domLoading;',
         `    if ( self !== self.top || location.href !== ${JSON.stringify(url)} ) { return; }`,
-    ];
-    if ( startedAt !== undefined ) {
-        wrapped.push(
-            '    const loadedAt = performance.timing?.domLoading;',
-            `    if ( !(loadedAt > 0 && loadedAt < ${startedAt}) ) { return; }`
-        );
-    }
-    void manuallyInject(id, 0, wrapped.concat(code, '})();').join('\n'));
-    if ( startedAt === undefined ) { registerContentScript(entry); }
+        `    if ( !(loadedAt > 0 && loadedAt < ${startedAt}) ) { return; }`,
+        code,
+        '})();',
+    ].join('\n'));
 }
 
 function rememberFrame(details) {
@@ -355,7 +342,6 @@ function onBeforeNavigate(details) {
     const { tabId, frameId } = details;
     if ( tabId < 0 || isInspectionTab(tabId) ) { return; }
     rememberFrame(details);
-    if ( startup && frameId !== 0 ) { return; }
     let { url } = details;
     if ( frameId !== 0 && reIsHTTP.test(url) === false ) {
         url = getEffectiveURL(tabId, frameId);
@@ -369,7 +355,6 @@ function onCommitted(details) {
     const { tabId, frameId } = details;
     if ( tabId < 0 || isInspectionTab(tabId) ) { return; }
     rememberFrame(details);
-    if ( startup && frameId !== 0 ) { return; }
     let { url } = details;
     if ( frameId !== 0 && reIsHTTP.test(url) === false ) {
         url = getEffectiveURL(tabId, frameId);
@@ -380,10 +365,7 @@ function onCommitted(details) {
     if ( hostname === '' ) { return; }
     const entry = contentScriptDict.get(hostname) ??
         prepareContentScript(url, tabId, frameId);
-    if ( startup ) {
-        const code = startup.code.get(entry);
-        if ( code ) { void injectStartupScript(tabId, entry, code, startup.inspection); }
-    } else if ( entry.registered !== true ) {
+    if ( entry.registered !== true ) {
         manuallyInject(tabId, frameId, entry.manuallyInjectedCode);
         registerContentScript(entry);
     }
@@ -409,25 +391,22 @@ export async function start(fn, inspection) {
     if ( initialized ) { return; }
     ({ isInspectionTab, ordinaryCookieStoreIds } = inspection);
     const startedAt = Date.now();
-    startup = { code: new Map(), inspection };
+    // As upstream, a replacement committed during the snapshot can miss injection
+    // until it reloads. The one-shot backfill must not treat it as the old document.
+    const tabs = await browser.tabs.query({ url: [ 'http://*/*', 'https://*/*' ] });
+    const startupScripts = new Map();
+    for ( const tab of tabs ) {
+        if ( isInspectionTab(tab.id) || tab.discarded || tab.status === 'unloaded' ) { continue; }
+        rememberFrame({ tabId: tab.id, frameId: 0, parentFrameId: -1, url: tab.url });
+        const entry = prepareContentScript(tab.url, tab.id, 0, startupScripts);
+        const code = startupScripts.get(entry);
+        if ( code ) { void injectStartupScript(tab, entry, code, startedAt, inspection); }
+        registerContentScript(entry);
+    }
     browser.webNavigation.onCreatedNavigationTarget.addListener(onCreatedNavigationTarget);
     browser.webNavigation.onBeforeNavigate.addListener(onBeforeNavigate);
     browser.webNavigation.onCommitted.addListener(onCommitted);
     browser.tabs.onRemoved.addListener(onTabRemoved);
-    try {
-        const tabs = await browser.tabs.query({ url: [ 'http://*/*', 'https://*/*' ] });
-        for ( const tab of tabs ) {
-            if ( isInspectionTab(tab.id) || topFrame(tab.id) ) { continue; }
-            if ( tab.discarded || tab.status === 'unloaded' ) { continue; }
-            rememberFrame({ tabId: tab.id, frameId: 0, parentFrameId: -1, url: tab.url });
-            const entry = prepareContentScript(tab.url);
-            const code = startup.code.get(entry);
-            if ( code ) { void injectStartupScript(tab.id, entry, code, inspection, tab, startedAt); }
-            registerContentScript(entry);
-        }
-    } finally {
-        startup = undefined;
-    }
 }
 
 export function reset() {

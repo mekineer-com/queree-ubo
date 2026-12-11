@@ -16,7 +16,6 @@ const tabs = [
 ];
 function fixture(stores, startupTabs = tabs, {
     query = async () => startupTabs,
-    getTab = id => startupTabs.find(tab => tab.id === id),
     readMarker,
 } = {}) {
     const inspections = new Set([ 1 ]);
@@ -24,7 +23,7 @@ function fixture(stores, startupTabs = tabs, {
     const registrations = [];
     const callbacks = {};
     const event = name => ({ addListener: fn => { callbacks[name] = fn; } });
-    const engine = runInNewContext(source + '\n({ start, reset, getEffectiveURL });', {
+    const engine = runInNewContext(source + '\n({ start, reset });', {
         URL, Promise, Date: { now: () => 1000 },
         hostnameFromURI: value => new URL(value).hostname,
         self: { crypto },
@@ -32,7 +31,6 @@ function fixture(stores, startupTabs = tabs, {
         browser: {
             tabs: {
                 query,
-                get: async id => getTab(id),
                 executeScript: async (...args) => { injections.push(args); },
                 onRemoved: event('removed'),
             },
@@ -147,11 +145,17 @@ function documentWorlds(href = url, domLoading = 900, top = true, trusted = fals
         { id: 11, url },
         { id: 12, url, cookieStoreId: 'firefox-default' },
     ];
-    const { start, engine, injections, registrations, callbacks } = fixture(stores, startupTabs);
-    await start();
+    const pending = Promise.withResolvers();
+    const { start, engine, injections, registrations, callbacks } = fixture(stores, startupTabs, {
+        query: () => pending.promise,
+    });
+    const starting = start();
+    callbacks.before?.(navigation(2, 0, 'https://canceled.test/')); // No commit: tab 2 is still open at url.
+    pending.resolve(startupTabs);
+    await starting;
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(injections.map(([id, options]) => [id, options.frameId]), [[2, 0], [5, 0]],
-        'Backfill both same-host ordinary tabs, excluding inspections, unknown stores and new commits');
+        'Backfill both same-host tabs despite a canceled navigation; skip protected or replaced tabs');
     assert.equal(registrations.length, 2, 'Keep one normal registration per world for the hostname');
     const [, { code }] = injections[0];
     for ( const world of [documentWorlds('https://other.test/'), documentWorlds(url, 1050), documentWorlds(url, 0), documentWorlds(url, 900, false), documentWorlds(url, 900, true, true)] ) {
@@ -181,38 +185,6 @@ function documentWorlds(href = url, domLoading = 900, top = true, trusted = fals
     restored.isolated(injections.at(-1)[1].code);
     assert.deepEqual(restored.runs, ['isolated', 'main', 'isolated', 'main'],
         'The startup guard does not suppress a fresh entry after reset');
-}
-
-{
-    const stores = ['firefox-default', 'firefox-container-recovering'];
-    const page = { id: 2, url, cookieStoreId: 'firefox-default' };
-    const snapshot = [page, { ...page, id: 5 }, { ...page, id: 13 }];
-    const newURL = 'https://newer.test/';
-    const live = [page, { ...page, id: 13, url: newURL }, { ...page, id: 6 },
-        { ...page, id: 9, cookieStoreId: 'firefox-container-recovering' },
-        { ...page, id: 10, cookieStoreId: 'firefox-container-unknown' }];
-    const pending = Promise.withResolvers();
-    const { start, engine, injections, callbacks } = fixture(stores, snapshot, {
-        query: () => pending.promise, getTab: id => live.find(tab => tab.id === id),
-    });
-    const starting = start();
-    for ( const tab of live ) {
-        const details = navigation(tab.id, 0, tab.url);
-        callbacks.before?.(details);
-        callbacks.committed?.(details);
-    }
-    await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(injections.map(([id]) => id), [2, 13],
-        'Commits during the startup query use fallback only for verified ordinary tabs');
-    const replacement = documentWorlds(url, 1050);
-    replacement.isolated(injections[0][1].code);
-    assert.deepEqual(replacement.runs, ['isolated', 'main'], 'A new same-URL document is handled as a navigation');
-    pending.resolve(snapshot);
-    await starting;
-    await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(injections.map(([id]) => id), [2, 13, 5],
-        'The snapshot still backfills a previously open tab sharing the registered hostname');
-    assert.equal(engine.getEffectiveURL(13, 0), newURL, 'The snapshot cannot overwrite newer navigation state');
 }
 
 {
