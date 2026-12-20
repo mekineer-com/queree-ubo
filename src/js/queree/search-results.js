@@ -1222,7 +1222,7 @@
         try {
             const href = anchor.href;
             const previous = processed.get(anchor);
-            if ( previous && previous.sourceHref === href ) { return relayTargets.get(previous.url.href) ?? previous.url; }
+            if ( previous && previous.sourceHref === href ) { return relayTargets.get(previous.url.href)?.url ?? previous.url; }
             url = new URL(href);
         } catch {
             return;
@@ -1232,7 +1232,7 @@
         if ( url === undefined || /^https?:$/.test(url.protocol) === false ||
             url.username !== '' || url.password !== '' ) { return; }
         if ( adapter.name === 'Google' && adapter.isRedirectURL(url) ) {
-            return relayTargets.get(url.href) ?? url;
+            return relayTargets.get(url.href)?.url ?? url;
         }
         if ( url.hash.includes(':~:') ) {
             const hash = url.hash.split(':~:', 1)[0];
@@ -1277,7 +1277,8 @@
             const url = resultURL(anchor);
             if ( url === undefined ) { continue; }
             if ( url.href !== sourceHref && adapter.isRedirectURL(new URL(sourceHref)) &&
-                hasMalware(recorded.get(url.href)) === false ) {
+                (adapter.name !== 'Google' || adapter.resultURL(url) !== undefined) &&
+                canRestoreLink(relayTargets.get(sourceHref), recorded.get(url.href)) ) {
                 anchor.setAttribute('href', url.href);
                 sourceHref = anchor.href;
             }
@@ -1322,6 +1323,13 @@
 
     function hasMalware(decision) {
         return decision?.reasons?.some(reason => reason.kind === 'malware') === true;
+    }
+
+    function canRestoreLink(target, decision) {
+        if ( target === undefined ) { return hasMalware(decision) === false; }
+        // Only verified passes may replace opaque links, even if a duplicate won.
+        return target.candidate && (decision === undefined ||
+            (decision.verdict === 'candidate' && hiddenBySettings(decision) === false));
     }
 
     function excludedBySettings(decision) {
@@ -1398,6 +1406,10 @@
     }
 
     function unresolvedLabel(reason) {
+        if ( reason?.google_relay === true ) {
+            return reason.kind === 'http_error' && reason.detail
+                ? `Google returned HTTP ${reason.detail}` : 'Google did not forward this result';
+        }
         if ( reason?.kind === 'http_error' && reason.detail === '429' ) {
             return 'Site rate limit reached';
         }
@@ -1517,35 +1529,46 @@
         renderInspectionTabLink(label);
     }
 
+    function preferPrevious(previous, decision) {
+        if ( hasMalware(previous) ) { return true; }
+        // Only compare competing observations of a resolved Google result.
+        if ( previous === undefined || hasMalware(decision) ||
+            (previous.publisher_url === undefined && decision.publisher_url === undefined) ||
+            !/^(?:candidate|exclude)$/.test(previous.verdict) ||
+            !/^(?:candidate|exclude)$/.test(decision.verdict) ) { return false; }
+        if ( (previous.cached === true) !== (decision.cached === true) ) { return decision.cached === true; }
+        return previous.verdict === 'exclude' && decision.verdict === 'candidate';
+    }
+
     function rememberDecision(item, decision) {
         let target = relayTargets.get(item.url);
-        if ( target === undefined && decision.rewrite_url !== undefined && decision.matched_by_title !== true &&
-            decision.verdict === 'candidate' && adapter.name === 'Google' &&
-            item.inspectionSettingsGeneration === settingsGeneration && hiddenBySettings(decision) === false ) {
+        if ( target === undefined && decision.publisher_url !== undefined && decision.matched_by_title !== true &&
+            (decision.verdict === 'candidate' || decision.verdict === 'exclude') && adapter.name === 'Google' ) {
             const relay = new URL(item.url);
-            const url = URL.parse(decision.rewrite_url);
+            const url = URL.parse(decision.publisher_url);
             if ( adapter.isRedirectURL(relay) && adapter.resultURL(relay) === relay &&
                 url !== null && /^https?:$/.test(url.protocol) && !url.username && !url.password &&
                 adapter.isRedirectURL(url) === false ) {
-                relayTargets.set(item.url, target = url);
+                target = { url, candidate: decision.verdict === 'candidate' && adapter.resultURL(url) !== undefined };
+                relayTargets.set(item.url, target);
             }
         }
         if ( target !== undefined ) {
             const relayDecision = recorded.get(item.url);
             if ( hasMalware(relayDecision) ) { decision = relayDecision; }
             recorded.delete(item.url);
-            item.url = target.href;
-            if ( item.anchor.href === item.sourceHref ) {
-                // Use the real identity for filtering even when we keep Google's link.
-                if ( hasMalware(decision) === false && hasMalware(recorded.get(item.url)) === false ) {
-                    item.anchor.setAttribute('href', item.url);
-                    item.sourceHref = item.anchor.href;
-                }
-                processed.set(item.anchor, { sourceHref: item.sourceHref, url: target });
-            }
+            item.url = target.url.href;
         }
         const previous = recorded.get(item.url);
-        if ( hasMalware(previous) ) { return false; }
+        const keep = preferPrevious(previous, decision);
+        if ( target && item.anchor.href === item.sourceHref ) {
+            if ( decision.verdict === 'candidate' && canRestoreLink(target, keep ? previous : decision) ) {
+                item.anchor.setAttribute('href', item.url);
+                item.sourceHref = item.anchor.href;
+            }
+            processed.set(item.anchor, { sourceHref: item.sourceHref, url: target.url });
+        }
+        if ( keep ) { return false; }
         if ( mobileInspection.tabsReady && item.inspectionPoolState !== mobileInspection &&
             decision.reasons?.some(reason => reason.kind === 'private_tab_needed') ) {
             processed.delete(item.anchor);
@@ -1560,7 +1583,8 @@
             rescan = true;
         }
         recorded.set(item.url, decision);
-        if ( hasMalware(decision) ) { return true; }
+        if ( hasMalware(decision) || (decision.verdict === 'exclude' &&
+            (target !== undefined || previous?.publisher_url !== undefined)) ) { return true; }
         if ( previous === undefined ) { return false; }
         return (previous.verdict === 'exclude' && decision.verdict !== 'exclude') ||
             (previous.verdict !== 'exclude' && (
@@ -1765,8 +1789,10 @@
             pendingSelectors.length = 0;
             let refresh = false;
             const byId = new Map((Array.isArray(decisions) ? decisions : []).map(decision => [ decision.id, decision ]));
-            // A handoff must see malware reported in the same reply before rewriting its link.
-            freshItems.sort((a, b) => Number(hasMalware(byId.get(b.id))) - Number(hasMalware(byId.get(a.id))));
+            // Apply exclusions before any handoff in the same reply can change a link.
+            const first = Array.from(byId.values()).some(decision => decision.publisher_url !== undefined)
+                ? decision => decision?.verdict === 'exclude' : hasMalware;
+            freshItems.sort((a, b) => Number(first(byId.get(b.id))) - Number(first(byId.get(a.id))));
             for ( const item of freshItems ) {
                 item.batchId = undefined;
                 const previous = recorded.get(item.url);
@@ -1828,7 +1854,7 @@
         selectorReasons.clear();
         exclusionStylesheets.clear();
         for ( const [ relay, target ] of relayTargets ) {
-            if ( hasMalware(recorded.get(target.href)) ) { relayTargets.delete(relay); }
+            if ( !canRestoreLink(target, recorded.get(target.url.href)) ) { relayTargets.delete(relay); }
         }
         recorded.clear();
         activeItems.clear();

@@ -174,7 +174,7 @@ function fixture(engine = 'Google', previous) {
         },
     };
     const names = [ 'searchEngineAdapter', 'resultAnchor', 'resultContent', 'resultURL', 'resultTitle', 'resultHost',
-        'reasonApplies', 'hasMalware', 'excludedBySettings', 'hiddenBySettings', 'searchIdentity', 'nextResultURL', 'nextResultPage',
+        'reasonApplies', 'hasMalware', 'canRestoreLink', 'excludedBySettings', 'hiddenBySettings', 'searchIdentity', 'nextResultURL', 'nextResultPage',
         'singleDomain', 'restorePagination', 'externallyHidden', 'resultCounts', 'needsCharacteristicMeasurement', 'isPartialBingPage', 'hasResultAnchor',
         'loadNativeResultPage', 'loadNextResultPage', 'appendResultPage', 'renderPagination', 'maybeLoadMore',
         'onResultClick', 'onPageShow', 'onPageHide', 'collect', 'emptySourceStatus', 'acceptVerifiedPage', 'handBackVerificationPage' ];
@@ -804,8 +804,8 @@ function googleInspection(f) {
     const send = f.state.vAPI.messaging.send;
     f.state.vAPI.messaging.send = (channel, request) => request.what === 'inspectResults'
         ? new Promise(resolve => requests.push({ request, resolve })) : send(channel, request);
-    const names = [ 'scan', 'start', 'stop', 'syncSearchMode', 'startProgress', 'updateProgress',
-        'stopProgress', 'animateProgress', 'rememberDecision' ];
+    const names = [ 'scan', 'start', 'stop', 'syncSearchMode', 'refreshSettings', 'startProgress', 'updateProgress',
+        'stopProgress', 'animateProgress', 'preferPrevious', 'rememberDecision' ];
     const api = vm.runInNewContext(names.map(helper).join('\n') + `;({ ${names.join(', ')} })`, f.state);
     Object.assign(f.state, api);
     function progress(batch, decision, batchId = batch.request.batchId) {
@@ -871,12 +871,12 @@ test('Google handoff progress and final replies share one resolved identity thro
     await settle();
     const [ batch ] = h.requests;
     const [ opaque, direct ] = batch.request.items;
-    const pass = { id: opaque.id, verdict: 'candidate', url: `${target}/normalized`, rewrite_url: target };
+    const pass = { id: opaque.id, verdict: 'candidate', url: `${target}/normalized`, publisher_url: target };
     h.progress(batch, pass, `${batch.request.batchId}-old`);
     assert.equal(card.anchor.href, relay, 'A different batch cannot install a link');
     h.progress(batch, { ...pass, verdict: 'uninspected' });
     assert.equal(card.anchor.href, relay, 'An uninspected result cannot install a link');
-    h.progress(batch, { ...pass, rewrite_url: undefined, verdict: 'unresolved' });
+    h.progress(batch, { ...pass, publisher_url: undefined, verdict: 'unresolved' });
     h.progress(batch, { id: direct.id, verdict: 'candidate' });
     h.progress(batch, pass);
     assert.equal(card.anchor.href, target, 'Restore the first handoff, not the inspected URL');
@@ -915,7 +915,7 @@ for ( const order of [ 'handoff progress first', 'malware progress first', 'fina
         await settle();
         const [ batch ] = h.requests;
         const idFor = url => batch.request.items.find(item => item.url === url).id;
-        const pass = { id: idFor(relay), verdict: 'candidate', rewrite_url: target };
+        const pass = { id: idFor(relay), verdict: 'candidate', publisher_url: target };
         const malware = { id: idFor(target), verdict: 'exclude', reasons: [ { kind: 'malware' } ] };
         const assertHidden = card => assert.ok(f.state.selectorReasons.has(card.anchor.href), card.anchor.href);
         const assertExcludedOnce = () => {
@@ -980,12 +980,142 @@ for ( const order of [ 'handoff progress first', 'malware progress first', 'fina
     });
 }
 
+for ( const [ label, viaRelay, reason, cached, expected, cachedPass = false ] of [
+    [ 'relay malware over a fresh pass', true, 'malware', true, 'exclude' ],
+    [ 'fresh relay exclusion over a fresh pass', true, 'advertising', false, 'exclude' ],
+    [ 'fresh direct exclusion over a fresh pass', false, 'advertising', false, 'exclude' ],
+    [ 'fresh relay pass over a cached exclusion', false, 'advertising', true, 'candidate' ],
+    [ 'fresh direct pass over a cached exclusion', true, 'advertising', true, 'candidate' ],
+    [ 'cached direct exclusion over a cached pass', false, 'advertising', true, 'exclude', true ],
+    [ 'cached relay exclusion over a cached pass', true, 'advertising', true, 'exclude', true ],
+] ) {
+    test(`Google duplicates prefer ${label} in either order`, async () => {
+        for ( const relayFirst of [ true, false ] ) {
+            for ( const progress of [ true, false ] ) {
+                const f = fixture();
+                const h = googleInspection(f);
+                const target = 'https://publisher.example/article';
+                const relay = 'https://www.google.com/goto?url=conflict';
+                const direct = f.result(target);
+                const opaque = f.result(relay);
+                if ( relayFirst ) { f.root.insertBefore(opaque.row, direct.row); }
+                const scanning = h.scan();
+                await settle();
+                const [ batch ] = h.requests;
+                const decisions = batch.request.items.map(({ id, url }) => ({
+                    id, publisher_url: url === relay ? target : undefined,
+                    ...((url === relay) === viaRelay
+                        ? { verdict: 'exclude', reasons: [ { kind: reason } ], cached }
+                        : { verdict: 'candidate', cached: cachedPass }),
+                }));
+                const check = () => {
+                    assert.deepEqual([...f.state.recorded.keys()], [ target ]);
+                    assert.equal(f.state.recorded.get(target).verdict, expected);
+                    assert.equal(f.api.resultCounts().retained, expected === 'candidate' ? 1 : 0);
+                    for ( const { anchor } of [ direct, opaque ] ) {
+                        assert.equal(f.state.selectorReasons.has(anchor.href), expected === 'exclude');
+                    }
+                    if ( viaRelay ) { assert.equal(opaque.anchor.href, relay); }
+                };
+                if ( progress ) {
+                    for ( const decision of [...decisions].reverse() ) { h.progress(batch, decision); }
+                    check();
+                }
+                batch.resolve(decisions);
+                await scanning;
+                check();
+                if ( !progress && expected === 'exclude' ) { assert.equal(opaque.anchor.href, relay); }
+                const redraw = f.result(relay);
+                await h.scan();
+                const restore = expected === 'candidate' && !viaRelay;
+                assert.equal(redraw.anchor.href, restore ? target : relay);
+                h.stop();
+                const afterStop = f.result(relay);
+                f.api.collect();
+                assert.equal(afterStop.anchor.href, restore ? target : relay);
+            }
+        }
+    });
+}
+
+test('Google keeps fresh exclusion evidence and allows remeasurement under new settings', async () => {
+    const f = fixture();
+    const h = googleInspection(f);
+    const target = 'https://publisher.example/article';
+    const relay = 'https://www.google.com/goto?url=tracking';
+    const opaque = f.result(relay);
+    f.result(target);
+    const scanning = h.scan();
+    await settle();
+    const [ batch ] = h.requests;
+    const [ fromGoogle, direct ] = batch.request.items;
+    const tracking = { id: fromGoogle.id, verdict: 'exclude', publisher_url: target,
+        reasons: [ { kind: 'cross_site_tracking' } ] };
+    const ad = { id: direct.id, verdict: 'exclude', cached: true, reasons: [ { kind: 'advertising' } ] };
+    h.progress(batch, tracking);
+    h.progress(batch, ad);
+    assert.equal(f.state.recorded.get(target).reasons[0].kind, 'cross_site_tracking');
+    batch.resolve([ tracking, ad ]);
+    await scanning;
+    assert.equal(f.state.recorded.get(target).reasons[0].kind, 'cross_site_tracking');
+    f.state.onMessage({ what: 'quereeSettingsChanged', enabled: true, revision: 1, excludeCrossSiteTracking: false });
+    assert.equal(f.api.resultCounts().pending, 1);
+    const rechecking = h.scan();
+    await settle();
+    const retry = h.requests[1];
+    assert.ok(retry.request.items.every(item => item.url === target));
+    retry.resolve(retry.request.items.map(({ id }) => ({ id, verdict: 'candidate' })));
+    await rechecking;
+    assert.equal(f.api.resultCounts().retained, 1);
+    assert.equal(f.state.selectorReasons.size, 0);
+    assert.equal(opaque.anchor.href, relay, 'An earlier exclusion never authorizes a link change');
+});
+
+test('Google restores a pending visible candidate after Back refreshes settings', async () => {
+    const f = fixture();
+    const h = googleInspection(f);
+    const target = 'https://publisher.example/article';
+    const card = f.result('https://www.google.com/goto?url=pending');
+    const scanning = h.scan();
+    await settle();
+    const [ batch ] = h.requests;
+    f.state.vAPI.messaging.destroyPort = () => {};
+    f.state.vAPI.messaging.send = async () => ({ enabled: true, revision: 1, simultaneousInspections: 4 });
+    f.api.onPageHide({ isTrusted: true, persisted: true });
+    await f.api.onPageShow({ persisted: true });
+    const pass = { id: batch.request.items[0].id, verdict: 'candidate', publisher_url: target };
+    h.progress(batch, pass);
+    assert.equal(card.anchor.href, target);
+    batch.resolve([ pass ]);
+    await scanning;
+    assert.equal(f.api.resultCounts().retained, 1);
+});
+
+test('Google leaves same-host and unusable publisher links on the original anchor', async () => {
+    const f = fixture();
+    const h = googleInspection(f);
+    const targets = [ 'https://www.google.com/chrome/', 'https://www.google.com/goto?url=other',
+        'https://user@publisher.example/', 'file:///example' ];
+    const cards = targets.map((_, i) => f.result(`https://www.google.com/goto?url=${i}`));
+    const decoded = f.result('https://www.google.com/url?q=' + encodeURIComponent(targets[0]));
+    const anchors = [...cards, decoded].map(card => card.anchor);
+    const hrefs = anchors.map(anchor => anchor.href);
+    const scanning = h.scan();
+    await settle();
+    const [ batch ] = h.requests;
+    batch.resolve(batch.request.items.map(({ id }, i) => ({ id, verdict: 'candidate', publisher_url: targets[i] })));
+    await scanning;
+    await f.state.refreshCharacteristic();
+    assert.deepEqual(anchors.map(anchor => anchor.href), hrefs);
+    assert.equal(f.api.resultCounts().retained, anchors.length - 1, 'Both Chrome cards still share one identity');
+});
+
 for ( const [ label, changed, singleDomain ] of [
     [ 'hidden by a new filter', true, false ],
     [ 'visible after a filter change', true, true ],
     [ 'hidden by an unchanged filter', false, false ],
 ] ) {
-    test(`A Google candidate ${label} does not learn a handoff`, async () => {
+    test(`A Google candidate ${label} uses current visibility for restoration`, async () => {
         const f = fixture();
         const h = googleInspection(f);
         const relay = 'https://www.google.com/goto?url=domain';
@@ -999,14 +1129,17 @@ for ( const [ label, changed, singleDomain ] of [
             f.state.onMessage({ what: 'quereeSettingsChanged', enabled: true, revision: 1, requireSingleDomain: true });
         }
         const pass = { id: batch.request.items[0].id, verdict: 'candidate',
-            single_domain: singleDomain, rewrite_url: target };
+            single_domain: singleDomain, publisher_url: target };
         h.progress(batch, pass);
-        assert.equal(card.anchor.href, relay);
+        assert.equal(card.anchor.href, singleDomain ? target : relay);
         batch.resolve([ pass ]);
         await scanning;
-        assert.equal(card.anchor.href, relay);
-        assert.equal(f.state.relayTargets.has(relay), false);
+        assert.equal(card.anchor.href, singleDomain ? target : relay);
+        assert.equal(f.api.resultURL(card.anchor).href, target, 'Even a hidden card shares the publisher identity');
         assert.equal(f.api.resultCounts().retained, singleDomain ? 1 : 0);
+        const redraw = f.result(relay);
+        await h.scan();
+        assert.equal(redraw.anchor.href, singleDomain ? target : relay);
     });
 }
 
@@ -1024,8 +1157,8 @@ test('A Google final-only handoff survives a filter restart, but stale replies c
     const [ one, two ] = first.request.items;
     const replacement = 'https://new.example/article';
     changed.anchor.href = replacement;
-    first.resolve([ { id: one.id, verdict: 'candidate', rewrite_url: target },
-        { id: two.id, verdict: 'candidate', rewrite_url: target } ]);
+    first.resolve([ { id: one.id, verdict: 'candidate', publisher_url: target },
+        { id: two.id, verdict: 'candidate', publisher_url: target } ]);
     await scanning;
     assert.equal(card.anchor.href, target);
     assert.equal(changed.anchor.href, replacement, 'Do not overwrite a recycled anchor');
@@ -1041,7 +1174,7 @@ test('A Google final-only handoff survives a filter restart, but stale replies c
     assert.equal(redraw.anchor.href, target);
     assert.ok(second.request.items.some(item => item.url === target), 'Restart checks the handoff URL');
     const pending = second.request.items.find(item => item.url === stale.anchor.href);
-    const pass = { id: pending.id, verdict: 'candidate', rewrite_url: target };
+    const pass = { id: pending.id, verdict: 'candidate', publisher_url: target };
     h.stop();
     h.progress(second, pass);
     second.resolve([ pass ]);
@@ -1077,6 +1210,16 @@ test('Google title predictions label both outcomes without rewriting or merging 
     assert.deepEqual([ kept.anchor.href, excluded.anchor.href ], hrefs);
     assert.deepEqual([...f.state.recorded.keys()], hrefs);
     assert.equal(f.api.resultCounts().retained, 1);
+    kept.heading.querySelector('.queree-matched-by-title').remove();
+    await h.scan();
+    assert.equal(kept.heading.querySelector('.queree-matched-by-title')?.textContent, 'Matched by title');
+    kept.anchor.href = 'https://publisher.example/now-direct';
+    const recheck = h.scan();
+    await settle();
+    const second = h.requests[1];
+    second.resolve([ { id: second.request.items[0].id, verdict: 'candidate' } ]);
+    await recheck;
+    assert.equal(kept.heading.querySelector('.queree-matched-by-title'), null);
 });
 
 test('One frame at a time; Stop cancels without losing results, More resumes for ten more', async () => {

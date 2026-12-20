@@ -101,6 +101,7 @@ function harness(options = {}) {
         '({ net });',
     ].join('\n').replace(/^export /gm, ''), {
         FilteringContext, URL, Promise, braveRelayURL, domainFromHostname, hostnameFromURI,
+        sessionMalware: new Map(), normalizeShareableURL: url => url,
         needsCharacteristicChecks, matchPersonalCategory, personalDisplayRecord, withoutTextDirective,
         settings: () => ({ personalCategories: [] }),
         hostnameFromNetworkURL, originFromURI, communityDomainFromHostname,

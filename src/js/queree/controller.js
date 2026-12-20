@@ -646,6 +646,7 @@ function resumeAfterChallenge(job) {
 }
 
 function failureDetails(job, reason) {
+    if ( job.googleRelay && job.relayDocument ) { reason = { ...reason, google_relay: true }; }
     if ( job.challengeProvider !== undefined ) {
         reason = { ...reason, challenge_provider: job.challengeProvider };
     }
@@ -721,6 +722,7 @@ function finish(job, result, sharedReuse = false) {
         if ( job.mobileTab === true ) {
             const reason = result.reasons?.[0] || { kind: 'unresolved' };
             const savedReason = { kind: reason.kind };
+            if ( reason.google_relay ) { savedReason.google_relay = true; }
             if ( reason.kind === 'http_error' && /^\d{3}$/.test(reason.detail) ) { savedReason.detail = reason.detail; }
             if ( savedReason.detail && reason.retry_after ) {
                 savedReason.retry_after = reason.retry_after;
@@ -728,7 +730,7 @@ function finish(job, result, sharedReuse = false) {
             if ( reason.challenge_provider ) { savedReason.challenge_provider = reason.challenge_provider; }
             const saved = { tabId: job.tabId, sourceTabId: job.sourceTabId,
                 sourcePageURL: job.sourcePageURL, url: job.url, reason: savedReason };
-            if ( job.observedURL && braveRelayURL.test(job.url) && !braveRelayURL.test(job.observedURL) ) {
+            if ( job.observedURL && !job.relayDocument && (job.publisherURL || braveRelayURL.test(job.url)) ) {
                 saved.final_url = job.observedURL;
             }
             retainedTabs.add(saved, () => job.kept === true && inspectionTabs.get(job.tabId) === job);
@@ -1473,7 +1475,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
                 inspection_tab_id: result.inspection_tab_id,
                 inspection_tab_generation: result.inspection_tab_generation,
                 cached: result.cached,
-                rewrite_url: result.rewrite_url,
+                publisher_url: result.publisher_url,
                 matched_by_title: result.matched_by_title,
                 personal_category: personalDisplayRecord(result, currentSettings.personalCategories).personal_category,
             },
@@ -1783,11 +1785,12 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             const contribution = item.googleRelay ? { ...result, original_url: firstURL } : result;
             enqueueObservations([ contribution ]).catch(() => {});
         }
-        if ( item.googleRelay && firstURL && visible.verdict === 'candidate' &&
-            !visible.inspection_error && !file ) {
-            visible.rewrite_url = firstURL;
-        }
         if ( item.googleRelay && firstURL && !personalHide ) {
+            // Excluded twins need the same identity, not a clickable replacement.
+            if ( !file && (visible.verdict === 'exclude' ||
+                (visible.verdict === 'candidate' && !visible.inspection_error)) ) {
+                visible.publisher_url = firstURL;
+            }
             const category = matchPersonalCategory(firstURL, currentSettings.personalCategories);
             if ( category ) { visible.personal_category = { name: category.name, enabled: category.enabled }; }
         }
@@ -2418,12 +2421,10 @@ function finishPersonalHide(job, url) {
 
 function finishKnownDestination(job, url) {
     if ( finishPersonalHide(job, url) ) { return true; }
-    if ( job.publisherURL === url ) {
-        const malware = sessionMalwareDecision(url);
-        if ( malware ) {
-            finish(job, cachedRecord({ id: job.id, url, original_url: job.url }, malware));
-            return true;
-        }
+    const malware = sessionMalwareDecision(url);
+    if ( malware ) {
+        finish(job, cachedRecord({ id: job.id, url, original_url: job.url }, malware));
+        return true;
     }
     if ( firefoxRestrictedHosts.has(new URL(url).hostname) ) {
         finish(job, { ...record(job, 'unresolved', [ { kind: 'firefox_restricted' } ]),
