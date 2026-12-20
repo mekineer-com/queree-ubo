@@ -428,6 +428,8 @@ console.log('Passed: six-field exclusions survive and only fully checked rows ga
     assert.match(tag, /^t[a-f0-9]{64}$/);
     assert.equal(await titleTag('NEWS.EXAMPLE', '  A\theadline\nwith  spaces '), tag);
     assert.notEqual(await titleTag('example', title), tag, 'Do not collapse subdomains');
+    assert.notEqual(await titleTag('other.news.example', title), tag);
+    assert.notEqual(await titleTag('news.example', title.toLowerCase()), tag, 'Keep title case');
 
     let now = freshnessTime;
     const cache = createDecisionCache(storage, { now: () => now });

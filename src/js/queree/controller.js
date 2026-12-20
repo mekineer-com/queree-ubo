@@ -1497,9 +1497,11 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             if ( googleRelay ) { tags.add(tag); }
             return { ...item, googleRelay, tag };
         }));
-        // A direct card may expose a second address before its tag reaches storage.
+        // Two results can share a title even before we know both addresses.
+        const seen = new Set();
         for ( const item of allItems ) {
-            if ( !item.googleRelay ) { tags.delete(item.tag); }
+            if ( !item.googleRelay || seen.has(item.tag) ) { tags.delete(item.tag); }
+            seen.add(item.tag);
         }
     }
     // A write or clear during a slower sibling read can invalidate the batch's saved answers.
@@ -1803,7 +1805,7 @@ function hostHasMalware(host) {
 
 async function savedDecision(item, currentSettings, cacheFingerprint, job, prediction) {
     if ( item.googleRelay ) {
-        if ( !prediction || hostHasMalware(item.result_host) ||
+        if ( !prediction ||
             currentSettings.personalCategories.some(category => category.entries.some(entry =>
                 !entry.endsWith('/*') && new URL(entry).hostname === item.result_host)) ) { return; }
     }
@@ -1819,12 +1821,14 @@ async function savedDecision(item, currentSettings, cacheFingerprint, job, predi
     if ( !prediction && personal?.enabled === false ) {
         return record(item, 'exclude', [ { kind: 'personal_category', category: personal.name } ]);
     }
+    const match = prediction ? { matched_by_title: true,
+        personal_category: personal && { name: personal.name, enabled: personal.enabled } } : undefined;
     // Internal Social addresses never need eligibility or malware processing.
-    const community = communityDomainFromHostname(new URL(item.url).hostname);
+    const community = communityDomainFromHostname(new URL(address).hostname);
     if ( community !== undefined ) {
-        return record(item, 'uninspected', [ ...(item.sourceReasons || []), {
+        return { ...record(item, 'uninspected', [ ...(item.sourceReasons || []), {
             kind: 'source_category', category: 'community_contribution', matched_hostname: community,
-        } ]);
+        } ]), ...match };
     }
     // Search ads are specific to this result, not to the saved destination.
     if ( item.sourceReasons?.length ) { return; }
@@ -1861,11 +1865,7 @@ async function savedDecision(item, currentSettings, cacheFingerprint, job, predi
                 };
             }
         }
-        if ( prediction ) {
-            return { ...cachedRecord(item, observation), matched_by_title: true,
-                personal_category: personal && { name: personal.name, enabled: personal.enabled } };
-        }
-        return cachedRecord(item, observation);
+        return cachedRecord(item, match ? { ...observation, ...match } : observation);
     }
     if ( firefoxRestrictedHosts.has(new URL(item.url).hostname) ) {
         return record(item, 'unresolved', [ { kind: 'firefox_restricted' } ]);
