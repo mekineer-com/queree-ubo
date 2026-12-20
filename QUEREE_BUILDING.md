@@ -88,6 +88,12 @@ Omit it only from the test profile's `selectedFilterLists` when testing unrelate
 features; retain `adguard-generic` for Quer.ee eligibility checks. These overrides
 do not change the built XPI or the user's profile.
 
+Run `node test/queree/run-firefox.mjs --google-links-only` in a network namespace
+with only loopback up. The disposable profile maps Google and a fictional
+publisher to the local server and uses synthetic tracking rules. The check
+verifies a direct link after handoff, a 30-second timeout, and reuse with a new
+opaque token. It checks that **Matched by title** appears only under **Show excluded**.
+
 ## Versioning and Updates
 
 Quer.ee uses its own numeric release versions, beginning with `2.0.0`. The
