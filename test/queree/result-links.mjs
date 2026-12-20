@@ -7,7 +7,7 @@ import {
     loadDomainIndexFromBuffer,
 } from '../../src/js/queree/domain-index.js';
 import { matchPersonalCategory, personalDisplayRecord, validatePersonalCategories } from '../../src/js/queree/personal-categories.js';
-import { braveRelayURL, canonicalPageURL, createDecisionCache, isSearchResultsPage, needsCharacteristicChecks, withoutTextDirective } from '../../src/js/queree/decision-cache.js';
+import { braveRelayURL, canonicalPageURL, createDecisionCache, isGoogleRelay, isSearchResultsPage, needsCharacteristicChecks, withoutTextDirective } from '../../src/js/queree/decision-cache.js';
 import { storefrontSources } from '../../src/js/queree/vendor/website-lists.js';
 import assert from 'node:assert/strict';
 import commerceFingerprints from '../../src/js/queree/vendor/commerce-fingerprints.js';
@@ -2114,7 +2114,7 @@ const bundledCache = new Map();
 const bundledUploads = [];
 let bundledFingerprint = 'first-policy';
 let bundledContext = {
-    URL, needsCharacteristicChecks, normalizeShareableURL,
+    URL, isGoogleRelay, needsCharacteristicChecks, normalizeShareableURL,
     sessionMalwareDecision: () => undefined, rememberMalware: () => false, settingsRevision: 0, inspectionTabGeneration: 0,
     communityDomainFromHostname, matchPersonalCategory, personalDisplayRecord,
     profileRefresh: undefined,

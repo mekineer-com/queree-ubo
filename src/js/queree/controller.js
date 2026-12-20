@@ -26,6 +26,7 @@ import {
     canonicalPageURL,
     createDecisionCache,
     decisionPolicyFingerprint,
+    isGoogleRelay,
     isSearchResultsPage,
     needsCharacteristicChecks,
     sharedDecisionCompatibility,
@@ -674,7 +675,7 @@ function recoverBeforeFailure(job, reason) {
         // Keep actual failure evidence; a challenge or relay handoff can be provisional.
         if ( (job.recovery.reason.kind === 'challenge_page' &&
                 (!markedChallenge || reason.kind === 'http_error')) ||
-            (job.braveLinkCheck && job.recovery.reason.kind === 'navigation_failed' &&
+            (job.relayDocument && job.recovery.reason.kind === 'navigation_failed' &&
                 !job.recovery.reason.detail && reason.kind === 'http_error') ) {
             job.recovery.reason = reason;
         }
@@ -1195,6 +1196,7 @@ function enqueue(sourceTabId, sourceWindowId, item, batchJobs, sharedLookup) {
         id: item.id,
         url: item.url,
         nextURL: item.url,
+        googleRelay: item.googleRelay,
         result_title: item.result_title,
         result_description: item.result_description,
         sourceTabId,
@@ -1422,7 +1424,15 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
     const batchStartedAt = Date.now();
     const sourceTabId = sourceTab.id;
     // Brave results can reuse and populate the local cache, but never contribute.
-    const allowContribution = new URL(sourceTab.url).hostname !== 'search.brave.com';
+    const sourceHost = new URL(sourceTab.url).hostname;
+    const allowContribution = sourceHost !== 'search.brave.com';
+    const google = sourceHost === 'www.google.com' || sourceHost === 'www.google.com.pe';
+    if ( google ) {
+        allItems = allItems.map(item => {
+            const url = URL.parse(item.url);
+            return url && isGoogleRelay(url) ? { ...item, googleRelay: true } : item;
+        });
+    }
     const sourceGeneration = source.generation;
     const expectedPolicyGeneration = policyGeneration;
     const expectedMalwareGeneration = getMalwareGeneration();
@@ -1537,7 +1547,8 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             return { ...entry, malwareFailure };
         }
         try {
-            const decision = entry.item.exclusionReasons?.length ? undefined : malwareDecision(entry.item);
+            const decision = entry.item.googleRelay || entry.item.exclusionReasons?.length
+                ? undefined : malwareDecision(entry.item);
             return decision === undefined ? entry : { decision };
         } catch (reason) {
             return { ...entry, malwareFailure: String(reason) };
@@ -1676,6 +1687,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             result = unavailable(result, staleReason);
         }
         if ( staleReason === undefined && prepared[index].item !== undefined &&
+            !(items[index].googleRelay && isGoogleRelay(new URL(result.url))) &&
             prepared[index].malwareFailure === undefined ) {
             result = recheckMalwareResult(result);
         }
@@ -1778,6 +1790,10 @@ async function savedDecision(item, currentSettings, cacheFingerprint, job) {
 
 async function classifyItem(rawItem, sharedCompatibility, currentSettings) {
     const item = { ...rawItem, sharedCompatibility, contributionEpoch: getContributionEpoch() };
+    if ( item.googleRelay ) {
+        return item.sourceReasons?.length
+            ? { decision: record(item, 'exclude', item.sourceReasons) } : { item };
+    }
     const adultReasons = safetyExclusionReasons(item.url);
     if ( adultReasons.length !== 0 ) {
         const decision = record(item, 'exclude', adultReasons);
@@ -1882,7 +1898,7 @@ export async function filterInspectionPopup(sourceTabId, tabId, url, sourceFrame
     const job = inspectionTabs.get(sourceTabId);
     if ( job?.kept ) { return false; }
     inspectionPopups.add(tabId);
-    if ( job === undefined || job.finished || !url ) { return true; }
+    if ( job === undefined || job.finished || job.relayDocument || !url ) { return true; }
     const navigationId = job.navigationId;
     const routeId = job.routeId;
     let openerURL = job.observedURL || job.destinationURL || job.url;
@@ -1898,7 +1914,7 @@ export async function filterInspectionPopup(sourceTabId, tabId, url, sourceFrame
     const origin = new URL(openerURL).origin;
     const details = { url, type: 'popup', method: 'GET', ipaddress: '',
         originURL: origin, tabOriginURL: tabOrigin };
-    const attribute = !job.braveLinkCheck && !job.verificationDocument && !(job.statusCode >= 400);
+    const attribute = !job.verificationDocument && !(job.statusCode >= 400);
     try {
         // The target is a new document; advertising uses native popup semantics.
         const malware = job.exclusionReasons?.length || /^https?:/.test(url) === false ? { result: 0 }
@@ -2015,7 +2031,7 @@ function observeExclusion(job, reasons) {
             currentSettings) ) { return false; }
     // An early exit can prove a failure, but not that no more hosts would load.
     if ( job.observedURL !== undefined && job.committedNavigationId === job.navigationId &&
-        job.statusCode >= 200 && job.statusCode < 300 && !job.braveLinkCheck &&
+        job.statusCode >= 200 && job.statusCode < 300 && !job.relayDocument &&
         !job.verificationDocument && job.challengeProvider === undefined ) {
         const observed = observedSingleDomain(job, job.observedURL);
         if ( observed.single_domain === false ) { decision.single_domain = false; }
@@ -2071,7 +2087,7 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
     }
     if ( replay === false ) { details.quereeRoute = job.routeId || 0; }
     const belongs = requestFromDestination(job, fctxt, details);
-    const current = belongs && !job.braveLinkCheck;
+    const current = belongs && !job.relayDocument;
     // Block error and verification page traffic without judging the article by it.
     const attribute = current && !job.verificationDocument && !(job.statusCode >= 400);
     if ( replay && belongs && details.aliasURL !== undefined ) {
@@ -2093,7 +2109,7 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
         job.nextURL = undefined;
         if ( url !== fctxt.url ) { job.observedURL = url; }
         trackInspectionRedirect(fctxt.tabId, url);
-        if ( !job.braveLinkCheck && finishKnownDestination(job, url) ) { return { cancel: true }; }
+        if ( !job.relayDocument && finishKnownDestination(job, url) ) { return { cancel: true }; }
     }
     try {
         const url = replay ? details.url : fctxt.url;
@@ -2162,7 +2178,7 @@ export function filterInspectionHeaders(
     if ( job === undefined ) { return; }
     if ( job.finished ) { return job.kept ? {} : { cancel: true }; }
     const belongs = requestFromDestination(job, fctxt, details) && job.requests.has(requestId);
-    const current = belongs && !job.braveLinkCheck;
+    const current = belongs && !job.relayDocument;
     const request = { ...contextDetails(fctxt), url: job.requestAliases?.get(requestId) || fctxt.url };
     try {
         const match = job.exclusionReasons?.length ? { result: 0 }
@@ -2278,7 +2294,7 @@ function resetDestination(job, url) {
     job.routeId = (job.routeId || 0) + 1;
     clearRecovery(job);
     job.destinationURL = url.split('#', 1)[0];
-    job.braveLinkCheck = braveRelayURL.test(url);
+    job.relayDocument = braveRelayURL.test(url) || (job.googleRelay && isGoogleRelay(new URL(url)));
     job.verificationDocument = false;
     job.challengeProvider = undefined;
     if ( job.observedURL?.split('#', 1)[0] !== job.destinationURL ) {
@@ -2566,6 +2582,7 @@ async function refreshProfile(message) {
 }
 
 async function updateInspectionRoute(job, url) {
+    if ( job.relayDocument ) { return; }
     const observedURL = withoutTextDirective(url);
     if ( job.committedNavigationId === undefined || job.observedURL === observedURL ) { return; }
     const pending = job.committedNavigationId !== job.navigationId;
@@ -2676,21 +2693,22 @@ browser.webNavigation.onCommitted.addListener(details => {
         // Knowing the restored URL does not supply a response status or headers.
         resetDestination(job, details.url);
     } else if ( job.challengeProvider === undefined &&
-        (!job.braveLinkCheck || job.recovery?.reason?.kind !== 'http_error') ) {
+        (!job.relayDocument || job.recovery?.reason?.kind !== 'http_error') ) {
         clearRecovery(job);
     }
     job.observedURL = withoutTextDirective(details.url);
-    if ( !job.braveLinkCheck && finishKnownDestination(job, details.url) ) { return; }
+    if ( !job.relayDocument && finishKnownDestination(job, details.url) ) { return; }
     job.navigationId += 1;
     job.contentReadyAt = undefined;
     resetScroll(job);
     job.committedNavigationId = job.navigationId;
     job.documentId = details.documentId;
-    if ( job.braveLinkCheck ) {
-        // Brave's link check page is not the result; it must hand off to the destination.
+    if ( job.relayDocument ) {
+        // The relay must hand off to the article. Google navigates on its own.
         recoverBeforeFailure(job, job.statusCode >= 400
             ? { kind: 'http_error', detail: String(job.statusCode) }
             : { kind: 'navigation_failed' });
+        if ( !braveRelayURL.test(details.url) ) { return; }
         browser.tabs.executeScript(job.tabId, { file: '/js/queree/brave-link-check.js' }).catch(reason => {
             console.error('Quer.ee could not follow a Brave link check', reason);
         });
@@ -2799,7 +2817,7 @@ const recoverInspectionTabs = typeof browser.tabs.hide === 'function'
 browser.runtime.onMessage.addListener((message, sender) => {
     if ( message?.what !== 'quereeBraveDestination' ) { return; }
     const job = inspectionTabs.get(sender.tab?.id);
-    if ( !job?.braveLinkCheck || job.finished || sender.frameId !== 0 ||
+    if ( !job?.relayDocument || !braveRelayURL.test(sender.url) || job.finished || sender.frameId !== 0 ||
         job.committedNavigationId !== job.navigationId ||
         (sender.documentId && job.documentId && sender.documentId !== job.documentId) ||
         withoutTextDirective(sender.url) !== job.observedURL || !/^https?:\/\//.test(message.url) ) { return; }

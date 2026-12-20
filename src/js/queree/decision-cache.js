@@ -90,8 +90,12 @@ export function withoutTextDirective(rawURL) {
     return rawURL.slice(0, directive === hash + 1 ? hash : directive);
 }
 
+export function isGoogleRelay(url) {
+    return /^(?:www\.)?google\.com(?:\.pe)?\.?$/.test(url.hostname) && /^\/(?:goto|url)$/.test(url.pathname);
+}
+
 export function isSearchRelay(url) {
-    return (/^(?:www\.)?google\.com(?:\.pe)?\.?$/.test(url.hostname) && /^\/(?:goto|url)$/.test(url.pathname)) ||
+    return isGoogleRelay(url) ||
         (url.hostname === 'www.bing.com' && url.pathname === '/ck/a') ||
         braveRelayURL.test(url.origin + url.pathname);
 }
