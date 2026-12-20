@@ -937,6 +937,15 @@ server.on('upgrade', (request, socket) => {
         `Connection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
 });
 
+async function dashboardControl(endpoint, session, selector) {
+    await waitForValue(endpoint, session, "return !document.querySelector('.fieldset').inert",
+        Boolean, 30000);
+    const element = await webdriverRequest(endpoint, `/session/${session}/element`, {
+        using: 'css selector', value: selector,
+    });
+    return element['element-6066-11e4-a52e-4f735466cecf'];
+}
+
 async function configure(endpoint, session, extensionURL, changes) {
     await navigate(endpoint, session, `${extensionURL}/queree.html`);
     await sleep(500);
@@ -990,13 +999,8 @@ async function configure(endpoint, session, extensionURL, changes) {
     if ( result?.error ) { throw new Error(result.error); }
     if ( result?.waitedForNativeStartup ) { console.error('Firefox fixture: waited for native startup before configuration'); }
     if ( changes.requireSingleDomain !== undefined ) {
-        await waitForValue(endpoint, session, "return !document.querySelector('.fieldset').inert",
-            Boolean, 30000);
         const selector = '[data-setting-name="quereeRequireSingleDomain"]';
-        const element = await webdriverRequest(endpoint, `/session/${session}/element`, {
-            using: 'css selector', value: selector,
-        });
-        const id = element['element-6066-11e4-a52e-4f735466cecf'];
+        const id = await dashboardControl(endpoint, session, selector);
         const selected = await webdriverRequest(endpoint, `/session/${session}/element/${id}/selected`);
         if ( selected !== changes.requireSingleDomain ) {
             await webdriverRequest(endpoint, `/session/${session}/element/${id}/click`, {});
@@ -1011,13 +1015,7 @@ async function configure(endpoint, session, extensionURL, changes) {
     if ( changes.contributionConsent !== undefined ) {
         // Direct fixture messages bypass the settings page's refreshContribution().
         await navigate(endpoint, session, `${extensionURL}/queree.html`);
-        await sleep(500);
-        const element = await webdriverRequest(
-            endpoint,
-            `/session/${session}/element`,
-            { using: 'css selector', value: '#quereeContribute' }
-        );
-        const id = element['element-6066-11e4-a52e-4f735466cecf'];
+        const id = await dashboardControl(endpoint, session, '#quereeContribute');
         let enabled = false;
         for ( let attempt = 0; attempt < 50; attempt++ ) {
             enabled = await webdriverRequest(
@@ -1122,12 +1120,7 @@ async function clearDecisionCacheAside(endpoint, session, extensionURL) {
 
 async function enableHistoryCleanup(endpoint, session, extensionURL) {
     await navigate(endpoint, session, `${extensionURL}/queree.html`);
-    const element = await webdriverRequest(
-        endpoint,
-        `/session/${session}/element`,
-        { using: 'css selector', value: '#quereeCleanHistory' }
-    );
-    const elementId = element['element-6066-11e4-a52e-4f735466cecf'];
+    const elementId = await dashboardControl(endpoint, session, '#quereeCleanHistory');
     const selected = await webdriverRequest(
         endpoint,
         `/session/${session}/element/${elementId}/selected`
@@ -1170,12 +1163,7 @@ async function disableHistoryCleanupAside(endpoint, session, extensionURL) {
         handle: created.handle,
     });
     await navigate(endpoint, session, `${extensionURL}/queree.html`);
-    const element = await webdriverRequest(
-        endpoint,
-        `/session/${session}/element`,
-        { using: 'css selector', value: '#quereeCleanHistory' }
-    );
-    const elementId = element['element-6066-11e4-a52e-4f735466cecf'];
+    const elementId = await dashboardControl(endpoint, session, '#quereeCleanHistory');
     await webdriverRequest(
         endpoint,
         `/session/${session}/element/${elementId}/click`,
