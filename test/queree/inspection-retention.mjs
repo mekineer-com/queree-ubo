@@ -25,7 +25,7 @@ function fixture({ mobile = false, debug = true, cancelled = false } = {}) {
     let nextTimer = 0;
     let nextTab = 11;
     const job = { tabId: 10, sourceTabId: 1, started: true, finished: false, cancelled,
-        mobileTab: mobile, cookieStoreId: mobile ? undefined : 'isolated',
+        mobileTab: mobile, destinationURL: 'https://inspection.example/', cookieStoreId: mobile ? undefined : 'isolated',
         resolve: result => results.push(result) };
     const state = {
         µb: { hiddenSettings: { quereeKeepUnresolvedTabs: debug } },
@@ -92,9 +92,10 @@ function fixture({ mobile = false, debug = true, cancelled = false } = {}) {
     assert.equal(saved.final_url, observedURL, 'Restored unresolved results must honor publisher rules');
 }
 
-{
+for (const helper of ['initial launcher', 'redirect']) {
     const f = fixture({ mobile: true });
-    f.job.mobileHop = { navigationId: 1 };
+    if (helper === 'initial launcher') { f.job.destinationURL = undefined; }
+    else { f.job.mobileHop = { navigationId: 1 }; }
     f.api.finish(f.job, { verdict: 'unresolved', reasons: [ { kind: 'navigation_failed' } ] });
     await settle();
     assert.equal(f.results[0].inspection_tab_id, undefined, 'An empty redirect helper is not evidence');

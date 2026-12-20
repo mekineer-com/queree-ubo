@@ -715,7 +715,8 @@ function finish(job, result, sharedReuse = false) {
         !(sharedReuse && (failure.kind === 'http_error' || job.verificationDocument)) ) { return; }
     job.finished = true;
     rememberMalware(result);
-    job.kept = result.verdict === 'unresolved' && job.cancelled !== true && !job.mobileHop &&
+    job.kept = result.verdict === 'unresolved' && job.cancelled !== true &&
+        (!job.mobileTab || (job.destinationURL !== undefined && !job.mobileHop)) &&
         inspectionTabs.get(job.tabId) === job && µb.hiddenSettings.quereeKeepUnresolvedTabs === true;
     if ( job.kept ) {
         result = { ...result, inspection_tab_id: job.tabId, inspection_tab_generation: inspectionTabGeneration };
@@ -2197,12 +2198,13 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
     }
     if ( replay === false && fctxt.isRootDocument() ) {
         // The network request omits the fragment from the link that started it.
-        const address = job.nextURL?.split('#', 1)[0] === job.destinationURL
-            ? job.nextURL : fctxt.url;
+        const expected = job.nextURL?.split('#', 1)[0] === job.destinationURL;
+        const address = expected ? job.nextURL : fctxt.url;
         if ( job.mobileTab ) { job.redirectSource = address; }
         const url = withoutTextDirective(address);
         job.nextURL = undefined;
-        if ( url !== fctxt.url ) { job.observedURL = url; }
+        // A redirect may explicitly remove a fragment. A hard reload has no nextURL.
+        if ( expected && (job.mobileTab || url !== fctxt.url) ) { job.observedURL = url; }
         trackInspectionRedirect(fctxt.tabId, url);
         if ( job.googleRelay && !job.relayDocument && job.publisherURL === undefined ) {
             // Remember the first hop only. A later route can be specific to this session.
@@ -2428,7 +2430,6 @@ function mobileRedirect(job, details, location) {
 
     job.mobileRedirects = (job.mobileRedirects || 0) + 1;
     job.nextURL = target && !target.username && !target.password ? target.href : '';
-    if ( job.nextURL ) { trackInspectionRedirect(job.tabId, job.nextURL); }
     const hop = job.mobileHop = { navigationId: job.navigationId };
     if ( details.fromCache ) {
         // Firefox ignores redirectUrl on a cached redirect. No fresh cookies to keep.
@@ -2445,8 +2446,7 @@ function mobileRedirect(job, details, location) {
 }
 
 function followMobileRedirect(job, hop) {
-    if ( job.finished || inspectionTabs.get(job.tabId) !== job ||
-        job.mobileHop !== hop || hop.launched || job.navigationId !== hop.navigationId ) { return; }
+    if ( job.finished || job.mobileHop !== hop || hop.launched ) { return; }
     // Consume the commit once, but don't keep the helper as debug evidence
     // if the job ends before a real document request replaces it.
     hop.launched = true;
