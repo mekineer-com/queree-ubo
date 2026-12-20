@@ -990,6 +990,8 @@ async function configure(endpoint, session, extensionURL, changes) {
     if ( result?.error ) { throw new Error(result.error); }
     if ( result?.waitedForNativeStartup ) { console.error('Firefox fixture: waited for native startup before configuration'); }
     if ( changes.requireSingleDomain !== undefined ) {
+        await waitForValue(endpoint, session, "return !document.querySelector('.fieldset').inert",
+            Boolean, 30000);
         const selector = '[data-setting-name="quereeRequireSingleDomain"]';
         const element = await webdriverRequest(endpoint, `/session/${session}/element`, {
             using: 'css selector', value: selector,

@@ -49,7 +49,8 @@ const onMessage = function(request, sender, callback) {
         return getContributionState().then(callback, ( ) => callback());
     case 'getSettings':
         return µb.isReadyPromise.then(async ( ) => {
-            // A failed Android discovery must not make the ordinary switch unusable.
+            // Only the search panel displays inspection tab status.
+            if ( extensionPage ) { return callback(settingsSnapshot()); }
             const mobileInspection = await getMobileInspectionState().catch(() => undefined);
             callback({ ...settingsSnapshot(), mobileInspection });
         }, () => callback());

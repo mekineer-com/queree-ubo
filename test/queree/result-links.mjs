@@ -112,6 +112,17 @@ assert.equal(messageRegistrations.length, 1);
 assert.equal(messageRegistrations[0].name, 'queree');
 const quereeMessageListener = messageRegistrations[0].listener;
 {
+    const { getMobileInspectionState } = quereeMessagingContext;
+    let queries = 0;
+    quereeMessagingContext.getMobileInspectionState = async () => { queries++; return { mobile: true }; };
+    const read = privileged => new Promise(resolve =>
+        quereeMessageListener({ what: 'getSettings' }, { privileged }, resolve));
+    assert.equal((await read(true)).enabled, true);
+    assert.equal(queries, 0, 'The dashboard and popup need no inspection tab discovery');
+    assert.equal((await read(false)).mobileInspection.mobile, true);
+    quereeMessagingContext.getMobileInspectionState = getMobileInspectionState;
+}
+{
     const { µb } = quereeMessagingContext;
     const ready = µb.isReadyPromise;
     µb.isReadyPromise = Promise.reject(new Error('Startup failed'));
