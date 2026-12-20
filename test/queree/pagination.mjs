@@ -26,7 +26,17 @@ function element(tag, text = '') {
         },
         get sheet() { return tag === 'style' ? { cssRules: [ { cssText: text } ] } : undefined; },
         get attributes() { return Object.entries(this.attributeValues).map(([name, value]) => ({ name, value })); },
-        get classList() { return { add: name => { this.className += ` ${name}`; } }; },
+        get isConnected() { return this.closest('body') !== null; },
+        get classList() {
+            return {
+                add: name => this.classList.toggle(name, true),
+                toggle: (name, force) => {
+                    const classes = new Set((this.className || '').split(' ').filter(Boolean));
+                    if ( force ) { classes.add(name); } else { classes.delete(name); }
+                    this.className = [...classes].join(' ');
+                },
+            };
+        },
         get textContent() { return text + this.children.map(node => node.textContent).join(''); },
         set textContent(value) { text = value; textNode = { textContent: value }; this.children = []; },
         get firstChild() { return text ? textNode : this.children[0] || null; },
@@ -59,7 +69,8 @@ function element(tag, text = '') {
                 (match[4] === undefined || typeof this.href === 'string');
         },
         closest(selector) {
-            return this.matches(selector) ? this : this.parentElement?.closest(selector) || null;
+            const selectors = selector.startsWith(':is(') ? [ selector ] : selector.split(',');
+            return selectors.some(part => this.matches(part.trim())) ? this : this.parentElement?.closest(selector) || null;
         },
         querySelectorAll(selector) {
             return this.children.flatMap(node => [
@@ -130,7 +141,7 @@ function fixture(engine = 'Google', previous) {
         paginationNext: undefined, paginationCancel: undefined, paginationButton: undefined,
         paginationSource: undefined, mobileInspection: { mobile: false },
         requireSingleDomain: false, lenientSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
-        recorded: new Map(), panel, window: { innerWidth: 1000, innerHeight: 800 },
+        recorded: new Map(), relayTargets: new Map(), panel, window: { innerWidth: 1000, innerHeight: 800 },
         getComputedStyle: node => ({
             getPropertyValue(name) {
                 for ( let ancestor = node; ancestor; ancestor = ancestor.parentElement ) {
@@ -162,8 +173,8 @@ function fixture(engine = 'Google', previous) {
             },
         },
     };
-    const names = [ 'searchEngineAdapter', 'resultAnchor', 'resultContent', 'resultURL', 'resultTitle',
-        'reasonApplies', 'excludedBySettings', 'hiddenBySettings', 'searchIdentity', 'nextResultURL', 'nextResultPage',
+    const names = [ 'searchEngineAdapter', 'resultAnchor', 'resultContent', 'resultURL', 'resultTitle', 'resultHost',
+        'reasonApplies', 'hasMalware', 'canRestoreLink', 'excludedBySettings', 'hiddenBySettings', 'searchIdentity', 'nextResultURL', 'nextResultPage',
         'singleDomain', 'restorePagination', 'externallyHidden', 'resultCounts', 'needsCharacteristicMeasurement', 'isPartialBingPage', 'hasResultAnchor',
         'loadNativeResultPage', 'loadNextResultPage', 'appendResultPage', 'renderPagination', 'maybeLoadMore',
         'onResultClick', 'onPageShow', 'onPageHide', 'collect', 'emptySourceStatus', 'acceptVerifiedPage', 'handBackVerificationPage' ];
@@ -774,6 +785,583 @@ function lifecycle(f) {
     const names = [ 'stop', 'start', 'syncSearchMode', 'onMessage' ];
     return vm.runInNewContext(names.map(helper).join('\n') + `;({ ${names.join(', ')} })`, f.state);
 }
+
+function googleInspection(f) {
+    lifecycle(f);
+    presentation(f);
+    const requests = [];
+    Object.assign(f.state, {
+        batchSequence: 0, settingsGeneration: 0, rescan: false, emptyStored: false,
+        progressCompleted: 0, progressTotal: 0, progressDots: 0,
+        isGoogleImages: () => false, updateStatus() {}, holdStatusSummary() {},
+        personalCategories: undefined, keepUnresolvedTabs: false, renderInspectionDebugMode() {},
+        paginationAuto: false,
+        async addExclusionSelectors(selectors, replace = false) {
+            if ( replace ) { f.state.selectorReasons.clear(); }
+            for ( const [ href, label ] of selectors ) { f.state.selectorReasons.set(href, label); }
+        },
+    });
+    const send = f.state.vAPI.messaging.send;
+    f.state.vAPI.messaging.send = (channel, request) => request.what === 'inspectResults'
+        ? new Promise(resolve => requests.push({ request, resolve })) : send(channel, request);
+    const names = [ 'scan', 'start', 'stop', 'syncSearchMode', 'refreshSettings', 'startProgress', 'updateProgress',
+        'stopProgress', 'animateProgress', 'mergeDecision', 'rememberDecision' ];
+    const api = vm.runInNewContext(names.map(helper).join('\n') + `;({ ${names.join(', ')} })`, f.state);
+    Object.assign(f.state, api);
+    function progress(batch, decision, batchId = batch.request.batchId) {
+        f.state.onMessage({ what: 'quereeInspectionProgress', batchId, decision });
+    }
+    return { ...api, requests, progress };
+}
+
+test('Google sends only unambiguous publisher hostnames alongside complete titles', async () => {
+    const f = fixture();
+    const h = googleInspection(f);
+    const add = (url, title, ...addresses) => {
+        const card = f.result(url, title);
+        for ( const address of addresses ) { card.anchor.append(element('cite', address)); }
+        return card;
+    };
+    const first = add('https://www.google.com/goto?url=1', 'Pond  plants\n and care');
+    first.anchor.append(element('span', 'https://Plants.Example.org \u203a pond'));
+    const label = element('span', 'Matched by title');
+    label.className = 'queree-matched-by-title';
+    first.heading.append(label);
+    add('https://plants.example.org/direct', 'Direct', 'Plants.Example.org');
+    add('https://www.google.com/url?q=https%3A%2F%2Fplants.example.org%2Fdecoded', 'Decoded', 'plants.example.org');
+    add('https://plants.example.org/ambiguous', 'Ambiguous', 'plants.example.org', 'other.example.org');
+    add('https://plants.example.org/long', 'a'.repeat(513), 'plants.example.org');
+    add('https://plants.example.org/ellipsis', 'An incomplete title\u2026', 'plants.example.org');
+    const outside = add('https://plants.example.org/outside', 'Outside');
+    outside.row.append(element('cite', 'plants.example.org'));
+    const inside = add('https://plants.example.org/inside', 'Inside');
+    inside.heading.append(element('span', 'https://plants.example.org'));
+    const ambiguous = add('https://plants.example.org/ambiguous-mobile', 'Ambiguous mobile');
+    ambiguous.anchor.append(element('span', 'https://plants.example.org'), element('span', 'https://other.example.org'));
+    add('https://plants.example.org/not-an-address', 'Brand name').anchor.append(element('span', 'plants.example.org'));
+    const scanning = h.scan();
+    await settle();
+    const [ batch ] = h.requests;
+    assert.deepEqual(Array.from(batch.request.items, item => item.result_host), [
+        'plants.example.org', 'plants.example.org', 'plants.example.org',
+        undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    ]);
+    assert.equal(batch.request.items[0].result_title, 'Pond  plants\n and care');
+    assert.equal(batch.request.items[2].url, 'https://plants.example.org/decoded');
+    assert.equal(Object.hasOwn(batch.request.items[3], 'result_host'), false);
+    batch.resolve(batch.request.items.map(({ id }) => ({ id, verdict: 'candidate' })));
+    await scanning;
+
+    const bing = fixture('Bing');
+    bing.result('https://plants.example.org/').anchor.append(element('cite', 'plants.example.org'));
+    assert.equal(bing.api.collect()[0].result_host, undefined);
+});
+
+test('Google handoff progress and final replies share one resolved identity through redraws and paging', async () => {
+    const f = fixture();
+    const h = googleInspection(f);
+    const relay = 'https://www.google.com/goto?url=one';
+    const target = 'https://publisher.example/route?edition=weekly#/article';
+    const card = f.result(relay);
+    const duplicate = f.result(relay);
+    f.api.collect(); // An unmodified duplicate may already have a processed entry.
+    f.state.processed.delete(card.anchor);
+    f.result(target);
+    const scanning = h.scan();
+    await settle();
+    const [ batch ] = h.requests;
+    const [ opaque, direct ] = batch.request.items;
+    const pass = { id: opaque.id, verdict: 'candidate', url: `${target}/normalized`, publisher_url: target };
+    h.progress(batch, pass, `${batch.request.batchId}-old`);
+    assert.equal(card.anchor.href, relay, 'A different batch cannot install a link');
+    h.progress(batch, { ...pass, verdict: 'uninspected' });
+    assert.equal(card.anchor.href, relay, 'An uninspected result cannot install a link');
+    h.progress(batch, { ...pass, publisher_url: undefined, verdict: 'unresolved' });
+    h.progress(batch, { id: direct.id, verdict: 'candidate' });
+    h.progress(batch, pass);
+    assert.equal(card.anchor.href, target, 'Restore the first handoff, not the inspected URL');
+    assert.deepEqual([...f.state.recorded.keys()], [ target ]);
+    assert.equal(f.state.progressCompleted, 1);
+    assert.equal(f.state.progressTotal, 1);
+    assert.equal(f.api.resultCounts().retained, 1);
+    card.row.remove();
+    const redraw = f.result(relay);
+    await h.scan();
+    assert.equal(redraw.anchor.href, target);
+    assert.equal(duplicate.anchor.href, target);
+
+    const page = fixture();
+    page.result(relay);
+    page.result(target);
+    page.result('https://somewhere.example/another');
+    assert.equal(f.api.appendResultPage(page.state.document), 1);
+    batch.resolve([ pass, { id: direct.id, verdict: 'candidate' } ]);
+    await scanning;
+    assert.deepEqual([...f.state.recorded.keys()], [ target ]);
+    assert.equal(f.api.resultCounts().retained, 1);
+    assert.equal(h.requests.length, 1);
+});
+
+for ( const order of [ 'handoff progress first', 'malware progress first', 'final reply only' ] ) {
+    test(`Google duplicate malware exclusion wins with ${order}`, async () => {
+        const f = fixture();
+        const h = googleInspection(f);
+        const relay = 'https://www.google.com/goto?url=duplicate';
+        const target = 'https://publisher.example/article';
+        const direct = f.result(target);
+        const opaque = f.result(relay);
+        if ( order === 'final reply only' ) { f.root.insertBefore(opaque.row, direct.row); }
+        const scanning = h.scan();
+        await settle();
+        const [ batch ] = h.requests;
+        const idFor = url => batch.request.items.find(item => item.url === url).id;
+        const pass = { id: idFor(relay), verdict: 'candidate', publisher_url: target };
+        const malware = { id: idFor(target), verdict: 'exclude', reasons: [ { kind: 'malware' } ] };
+        const assertHidden = card => assert.ok(f.state.selectorReasons.has(card.anchor.href), card.anchor.href);
+        const assertExcludedOnce = () => {
+            assert.deepEqual([...f.state.recorded.keys()], [ target ]);
+            assert.equal(f.state.recorded.get(target).reasons?.[0]?.kind, 'malware');
+            assert.equal(f.api.resultCounts().retained, 0);
+            assert.equal(f.api.resultCounts().pending, 0);
+            assertHidden(direct);
+            assertHidden(opaque);
+        };
+        if ( order === 'handoff progress first' ) {
+            h.progress(batch, pass);
+            assert.equal(opaque.anchor.href, target);
+            h.progress(batch, malware);
+        } else if ( order === 'malware progress first' ) {
+            h.progress(batch, malware);
+            h.progress(batch, pass);
+            assert.equal(opaque.anchor.href, relay);
+        }
+        if ( order !== 'final reply only' ) {
+            assertExcludedOnce();
+            assert.equal(f.state.progressCompleted, 1);
+            assert.equal(f.state.progressTotal, 1);
+        }
+        batch.resolve(order === 'final reply only' ? [ pass, malware ] : [ malware, pass ]);
+        await scanning;
+        assertExcludedOnce();
+        assert.equal(opaque.anchor.href, order === 'handoff progress first' ? target : relay);
+
+        const redraw = f.result(relay);
+        await h.scan();
+        assert.equal(redraw.anchor.href, relay, 'Never rewrite a newly drawn relay to a known malware URL');
+        assertHidden(redraw);
+        const page = fixture();
+        page.result(target);
+        page.result(relay);
+        assert.equal(f.api.appendResultPage(page.state.document), 0);
+
+        const settings = { what: 'quereeSettingsChanged', enabled: true, revision: 1,
+            personalCategories: [], excludeAdvertisingSignals: false };
+        f.state.onMessage(settings);
+        assertExcludedOnce();
+        f.state.onMessage({ ...settings, revision: 2, personalCategories: [ { id: 'preferred', enabled: true,
+            entries: [ target ] } ] });
+        await settle();
+        assert.equal(f.state.recorded.size, 0, 'The controller owns the malware cache after a restart');
+        assert.equal(f.state.relayTargets.has(relay), false, 'Do not carry unsafe rewrites into the next run');
+        assert.equal(redraw.anchor.href, relay);
+        const retry = h.requests[1];
+        assert.ok(retry.request.items.some(item => item.url === relay));
+        const malwareCleared = order === 'final reply only';
+        retry.resolve(retry.request.items.map(({ id, url }) =>
+            url === relay || malwareCleared ? { ...pass, id } : { ...malware, id }));
+        await settle();
+        if ( malwareCleared ) {
+            assert.equal(redraw.anchor.href, target, 'A new verdict can restore the link after malware is cleared');
+            assert.equal(f.api.resultCounts().retained, 1);
+        } else {
+            assertExcludedOnce();
+            assertHidden(redraw);
+        }
+    });
+}
+
+for ( const [ label, viaRelay, reason, cached, expected, cachedPass = false ] of [
+    [ 'relay malware over a fresh pass', true, 'malware', true, 'exclude' ],
+    [ 'fresh relay exclusion over a fresh pass', true, 'advertising', false, 'exclude' ],
+    [ 'fresh direct exclusion over a fresh pass', false, 'advertising', false, 'exclude' ],
+    [ 'fresh relay pass over a cached exclusion', false, 'advertising', true, 'candidate' ],
+    [ 'fresh direct pass over a cached exclusion', true, 'advertising', true, 'candidate' ],
+    [ 'cached direct exclusion over a cached pass', false, 'advertising', true, 'exclude', true ],
+    [ 'cached relay exclusion over a cached pass', true, 'advertising', true, 'exclude', true ],
+] ) {
+    test(`Google duplicates prefer ${label} in either order`, async () => {
+        for ( const relayFirst of [ true, false ] ) {
+            for ( const progress of [ true, false ] ) {
+                const f = fixture();
+                const h = googleInspection(f);
+                const target = 'https://publisher.example/article';
+                const relay = 'https://www.google.com/goto?url=conflict';
+                const direct = f.result(target);
+                const opaque = f.result(relay);
+                if ( relayFirst ) { f.root.insertBefore(opaque.row, direct.row); }
+                const scanning = h.scan();
+                await settle();
+                const [ batch ] = h.requests;
+                const decisions = batch.request.items.map(({ id, url }) => ({
+                    id, publisher_url: url === relay ? target : undefined,
+                    ...((url === relay) === viaRelay
+                        ? { verdict: 'exclude', reasons: [ { kind: reason } ], cached }
+                        : { verdict: 'candidate', cached: cachedPass }),
+                }));
+                const check = () => {
+                    assert.deepEqual([...f.state.recorded.keys()], [ target ]);
+                    assert.equal(f.state.recorded.get(target).verdict, expected);
+                    assert.equal(f.api.resultCounts().retained, expected === 'candidate' ? 1 : 0);
+                    for ( const { anchor } of [ direct, opaque ] ) {
+                        assert.equal(f.state.selectorReasons.has(anchor.href), expected === 'exclude');
+                    }
+                    if ( viaRelay ) { assert.equal(opaque.anchor.href, relay); }
+                };
+                if ( progress ) {
+                    for ( const decision of [...decisions].reverse() ) { h.progress(batch, decision); }
+                    check();
+                }
+                batch.resolve(decisions);
+                await scanning;
+                check();
+                if ( !progress && expected === 'exclude' ) { assert.equal(opaque.anchor.href, relay); }
+                const redraw = f.result(relay);
+                await h.scan();
+                const restore = expected === 'candidate' && !viaRelay;
+                assert.equal(redraw.anchor.href, restore ? target : relay);
+                h.stop();
+                const afterStop = f.result(relay);
+                f.api.collect();
+                assert.equal(afterStop.anchor.href, restore ? target : relay);
+            }
+        }
+    });
+}
+
+const adExclusion = { verdict: 'exclude', reasons: [ { kind: 'advertising' } ], checks_complete: true, shopping_signals: false };
+const failedDuplicate = { verdict: 'unresolved', reasons: [ { kind: 'http_error', detail: '503' } ] };
+for ( const [ label, relayDecision, directDecision, settings, reasonKinds, hidden ] of [
+    [ 'ad exclusion and HTTP failure', adExclusion, failedDuplicate, {}, [ 'advertising' ], true ],
+    [ 'fresh pass and HTTP failure', { verdict: 'candidate' }, failedDuplicate, {}, [], false ],
+    [ 'independent exclusions', adExclusion,
+        { ...adExclusion, reasons: [ { kind: 'cross_site_tracking' } ] },
+        { excludeAdvertisingSignals: false }, [ 'advertising', 'cross_site_tracking' ], true ],
+    [ 'shopping evidence', { verdict: 'candidate', shopping_signals: true },
+        { verdict: 'candidate', shopping_signals: false }, {}, [], true ],
+    [ 'single-domain evidence', { verdict: 'candidate', single_domain: true, single_domain_lenient: true },
+        { verdict: 'candidate', single_domain: false, single_domain_lenient: false },
+        { requireSingleDomain: true }, [], true ],
+    [ 'cached hide and fresh retained result', { verdict: 'candidate', cached: true, personal_category: { enabled: false } },
+        { verdict: 'candidate' }, {}, [], false ],
+] ) {
+    test(`Google duplicates reconcile ${label} across progress and final replay`, async () => {
+        for ( const [ relayFirst, progress ] of [ [ true, true ], [ false, true ], [ true, false ], [ false, false ] ] ) {
+            const f = fixture();
+            const h = googleInspection(f);
+            Object.assign(f.state, settings);
+            const target = 'https://publisher.example/story';
+            const relay = 'https://www.google.com/goto?url=twin';
+            const direct = f.result(target);
+            const opaque = f.result(relay);
+            if ( relayFirst ) { f.root.insertBefore(opaque.row, direct.row); }
+            const scanning = h.scan();
+            await settle();
+            const [ batch ] = h.requests;
+            const decisions = batch.request.items.map(({ id, url }) => url === target
+                ? { ...directDecision, id } : { ...relayDecision, id, publisher_url: target });
+            const check = () => {
+                const decision = f.state.recorded.get(target);
+                assert.equal(decision.verdict, reasonKinds.length ? 'exclude' : 'candidate');
+                assert.deepEqual(Array.from(decision.reasons || [], reason => reason.kind).sort(), reasonKinds);
+                assert.equal(f.api.resultCounts().retained, hidden ? 0 : 1);
+                for ( const card of [ direct, opaque ] ) {
+                    assert.equal(f.state.selectorReasons.has(card.anchor.href), hidden);
+                    assert.equal(card.heading.querySelector('.queree-unresolved'), null);
+                }
+            };
+            if ( progress ) {
+                for ( const reply of [...decisions].reverse() ) { h.progress(batch, reply); }
+                check();
+            }
+            batch.resolve(decisions);
+            await scanning;
+            check();
+            if ( !progress && hidden ) { assert.equal(opaque.anchor.href, relay); }
+            if ( reasonKinds.length === 2 ) {
+                f.state.excludeAdvertisingSignals = true;
+                f.state.excludeCrossSiteTracking = false;
+                await f.state.refreshCharacteristic();
+                check();
+            }
+            if ( settings.requireSingleDomain ) {
+                f.state.lenientSingleDomain = true;
+                await f.state.refreshCharacteristic();
+                check();
+            }
+        }
+    });
+}
+
+test('A Google malware handoff hides the publisher and a known final article, without phantom results', async () => {
+    const publisher = 'https://publisher.example/start';
+    const article = 'https://article.example/story';
+    const relay = 'https://www.google.com/goto?url=unsafe';
+    for ( const order of [ 'active', 'recorded', 'final only', 'absent' ] ) {
+        const f = fixture();
+        const h = googleInspection(f);
+        const cards = [ f.result(relay), f.result(publisher) ];
+        if ( order !== 'absent' ) { cards.push(f.result(article)); }
+        const scanning = h.scan();
+        await settle();
+        const [ batch ] = h.requests;
+        const replies = batch.request.items.map(({ id, url }) => url === relay
+            ? { id, verdict: 'exclude', reasons: [ { kind: 'malware' } ], publisher_url: publisher, url: article }
+            : { id, verdict: 'candidate', url });
+        const check = () => {
+            assert.equal(cards[0].anchor.href, relay);
+            assert.equal(f.state.recorded.size, cards.length - 1);
+            assert.equal(f.state.recorded.get(article)?.publisher_url, undefined);
+            assert.equal(f.api.resultCounts().retained, 0);
+            assert.equal(f.api.resultCounts().pending, 0);
+            for ( const { anchor } of cards ) { assert.equal(f.state.selectorReasons.get(anchor.href), 'Malware'); }
+        };
+        if ( order !== 'final only' ) {
+            if ( order === 'recorded' ) { h.progress(batch, replies[2]); }
+            h.progress(batch, replies[0]);
+            check();
+            if ( order === 'active' ) { h.progress(batch, replies[2]); }
+            h.progress(batch, replies[1]);
+            check();
+        }
+        batch.resolve(replies);
+        await scanning;
+        check();
+    }
+});
+
+test('Google keeps fresh exclusion evidence and allows remeasurement under new settings', async () => {
+    const f = fixture();
+    const h = googleInspection(f);
+    const target = 'https://publisher.example/article';
+    const relay = 'https://www.google.com/goto?url=tracking';
+    const opaque = f.result(relay);
+    f.result(target);
+    const scanning = h.scan();
+    await settle();
+    const [ batch ] = h.requests;
+    const [ fromGoogle, direct ] = batch.request.items;
+    const tracking = { id: fromGoogle.id, verdict: 'exclude', publisher_url: target,
+        reasons: [ { kind: 'cross_site_tracking' } ] };
+    const ad = { id: direct.id, verdict: 'exclude', cached: true, reasons: [ { kind: 'advertising' } ] };
+    h.progress(batch, tracking);
+    h.progress(batch, ad);
+    assert.equal(f.state.recorded.get(target).reasons[0].kind, 'cross_site_tracking');
+    batch.resolve([ tracking, ad ]);
+    await scanning;
+    assert.equal(f.state.recorded.get(target).reasons[0].kind, 'cross_site_tracking');
+    f.state.onMessage({ what: 'quereeSettingsChanged', enabled: true, revision: 1, excludeCrossSiteTracking: false });
+    assert.equal(f.api.resultCounts().pending, 1);
+    const rechecking = h.scan();
+    await settle();
+    const retry = h.requests[1];
+    assert.ok(retry.request.items.every(item => item.url === target));
+    retry.resolve(retry.request.items.map(({ id }) => ({ id, verdict: 'candidate' })));
+    await rechecking;
+    assert.equal(f.api.resultCounts().retained, 1);
+    assert.equal(f.state.selectorReasons.size, 0);
+    assert.equal(opaque.anchor.href, relay, 'An earlier exclusion never authorizes a link change');
+});
+
+test('Google restores a pending visible candidate after Back refreshes settings', async () => {
+    const f = fixture();
+    const h = googleInspection(f);
+    const target = 'https://publisher.example/article';
+    const card = f.result('https://www.google.com/goto?url=pending');
+    const scanning = h.scan();
+    await settle();
+    const [ batch ] = h.requests;
+    f.state.vAPI.messaging.destroyPort = () => {};
+    f.state.vAPI.messaging.send = async () => ({ enabled: true, revision: 1, simultaneousInspections: 4 });
+    f.api.onPageHide({ isTrusted: true, persisted: true });
+    await f.api.onPageShow({ persisted: true });
+    const pass = { id: batch.request.items[0].id, verdict: 'candidate', publisher_url: target };
+    h.progress(batch, pass);
+    assert.equal(card.anchor.href, target);
+    batch.resolve([ pass ]);
+    await scanning;
+    assert.equal(f.api.resultCounts().retained, 1);
+});
+
+test('Google leaves same-host and unusable publisher links on the original anchor', async () => {
+    const f = fixture();
+    const h = googleInspection(f);
+    const targets = [ 'https://www.google.com/chrome/', 'https://www.google.com/goto?url=other',
+        'https://user@publisher.example/', 'file:///example' ];
+    const cards = targets.map((_, i) => f.result(`https://www.google.com/goto?url=${i}`));
+    const decoded = f.result('https://www.google.com/url?q=' + encodeURIComponent(targets[0]));
+    const anchors = [...cards, decoded].map(card => card.anchor);
+    const hrefs = anchors.map(anchor => anchor.href);
+    const scanning = h.scan();
+    await settle();
+    const [ batch ] = h.requests;
+    batch.resolve(batch.request.items.map(({ id }, i) => ({ id, verdict: 'candidate', publisher_url: targets[i] })));
+    await scanning;
+    await f.state.refreshCharacteristic();
+    assert.deepEqual(anchors.map(anchor => anchor.href), hrefs);
+    assert.equal(f.api.resultCounts().retained, anchors.length - 1, 'Both Chrome cards still share one identity');
+});
+
+for ( const [ label, changed, singleDomain ] of [
+    [ 'hidden by a new filter', true, false ],
+    [ 'visible after a filter change', true, true ],
+    [ 'hidden by an unchanged filter', false, false ],
+] ) {
+    test(`A Google candidate ${label} uses current visibility for restoration`, async () => {
+        const f = fixture();
+        const h = googleInspection(f);
+        const relay = 'https://www.google.com/goto?url=domain';
+        const target = 'https://publisher.example/article';
+        const card = f.result(relay);
+        f.state.requireSingleDomain = !changed;
+        const scanning = h.scan();
+        await settle();
+        const [ batch ] = h.requests;
+        if ( changed ) {
+            f.state.onMessage({ what: 'quereeSettingsChanged', enabled: true, revision: 1, requireSingleDomain: true });
+        }
+        const pass = { id: batch.request.items[0].id, verdict: 'candidate',
+            single_domain: singleDomain, publisher_url: target };
+        h.progress(batch, pass);
+        assert.equal(card.anchor.href, singleDomain ? target : relay);
+        batch.resolve([ pass ]);
+        await scanning;
+        assert.equal(card.anchor.href, singleDomain ? target : relay);
+        assert.equal(f.api.resultURL(card.anchor).href, target, 'Even a hidden card shares the publisher identity');
+        assert.equal(f.api.resultCounts().retained, singleDomain ? 1 : 0);
+        const redraw = f.result(relay);
+        await h.scan();
+        assert.equal(redraw.anchor.href, singleDomain ? target : relay);
+    });
+}
+
+for ( const [ filter, evidence ] of [
+    [ 'requireSingleDomain', { single_domain: false } ],
+    [ 'excludeShoppingSignals', { shopping_signals: true } ],
+] ) {
+    test(`A publisher hidden by ${filter} skips Google after a category change`, async () => {
+        const f = fixture();
+        const h = googleInspection(f);
+        const relay = 'https://www.google.com/goto?url=hidden';
+        const target = 'https://publisher.example/article';
+        const card = f.result(relay);
+        const settings = { what: 'quereeSettingsChanged', enabled: true, revision: 1,
+            personalCategories: [], [filter]: true };
+        f.state.onMessage(settings);
+        const scanning = h.scan();
+        await settle();
+        const [ batch ] = h.requests;
+        const pass = { verdict: 'candidate', ...evidence };
+        batch.resolve([ { id: batch.request.items[0].id, publisher_url: target, ...pass } ]);
+        await scanning;
+        assert.equal(card.anchor.href, relay);
+        const show = filter === 'excludeShoppingSignals' ? { name: 'Favorites', enabled: true } : undefined;
+        const personalCategories = [ show ? { ...show, entries: [ target ] } : { name: 'Other', enabled: false } ];
+        f.state.onMessage({ ...settings, revision: 2, personalCategories });
+        await settle();
+        const retry = h.requests[1];
+        const [ item ] = retry.request.items;
+        assert.equal(item.url, target, 'Recheck the publisher, not the Google redirect');
+        assert.equal(card.anchor.href, relay, 'A remembered address is not permission to change a hidden link');
+        retry.resolve([ { id: item.id, ...pass, cached: true, personal_category: show } ]);
+        await settle();
+        if ( !show ) {
+            assert.equal(card.anchor.href, relay);
+            f.state.onMessage({ ...settings, revision: 3, personalCategories, [filter]: false });
+            await settle();
+        }
+        assert.equal(card.anchor.href, target);
+        assert.equal(h.requests.length, 2);
+    });
+}
+
+test('A Google final-only handoff survives a filter restart, but stale replies cannot install links', async () => {
+    const f = fixture();
+    const h = googleInspection(f);
+    const relay = 'https://www.google.com/goto?url=one';
+    const other = 'https://www.google.com/goto?url=two';
+    const target = 'https://publisher.example/article';
+    const card = f.result(relay);
+    const changed = f.result(other);
+    const scanning = h.scan();
+    await settle();
+    const [ first ] = h.requests;
+    const [ one, two ] = first.request.items;
+    const replacement = 'https://new.example/article';
+    changed.anchor.href = replacement;
+    first.resolve([ { id: one.id, verdict: 'candidate', publisher_url: target },
+        { id: two.id, verdict: 'candidate', publisher_url: target } ]);
+    await scanning;
+    assert.equal(card.anchor.href, target);
+    assert.equal(changed.anchor.href, replacement, 'Do not overwrite a recycled anchor');
+
+    const settings = { what: 'quereeSettingsChanged', enabled: true, revision: 1, personalCategories: [] };
+    f.state.onMessage(settings);
+    card.row.remove();
+    const redraw = f.result(relay);
+    const stale = f.result('https://www.google.com/goto?url=stale');
+    f.state.onMessage({ ...settings, revision: 2, personalCategories: [ { id: 'hidden', enabled: false } ] });
+    await settle();
+    const second = h.requests[1];
+    assert.equal(redraw.anchor.href, target);
+    assert.ok(second.request.items.some(item => item.url === target), 'Restart checks the handoff URL');
+    const pending = second.request.items.find(item => item.url === stale.anchor.href);
+    const pass = { id: pending.id, verdict: 'candidate', publisher_url: target };
+    h.stop();
+    h.progress(second, pass);
+    second.resolve([ pass ]);
+    await settle();
+    assert.equal(stale.anchor.href, pending.url);
+    assert.equal(f.state.recorded.size, 0);
+
+    f.state.settingEnabled = false;
+    f.state.location.searchParams.set('q', 'different');
+    f.state.onMessage({ what: 'quereeSearchURLChanged' });
+    const onNewSearch = f.result(relay);
+    assert.equal(f.api.resultURL(onNewSearch.anchor).href, relay);
+});
+
+test('Google title predictions label both outcomes without rewriting or merging their links', async () => {
+    const f = fixture();
+    const h = googleInspection(f);
+    const kept = f.result('https://www.google.com/goto?url=kept');
+    const excluded = f.result('https://www.google.com/goto?url=excluded');
+    const hrefs = [ kept.anchor.href, excluded.anchor.href ];
+    const scanning = h.scan();
+    await settle();
+    const [ batch ] = h.requests;
+    const [ pass, hide ] = batch.request.items.map(({ id }, i) => ({ id,
+        verdict: i === 0 ? 'candidate' : 'exclude', matched_by_title: true,
+        reasons: i === 0 ? [] : [ { kind: 'advertising' } ],
+    }));
+    h.progress(batch, pass);
+    assert.equal(kept.heading.querySelector('.queree-matched-by-title')?.textContent, 'Matched by title');
+    batch.resolve([ pass, hide ]);
+    await scanning;
+    assert.equal(excluded.heading.querySelector('.queree-matched-by-title')?.textContent, 'Matched by title');
+    assert.deepEqual([ kept.anchor.href, excluded.anchor.href ], hrefs);
+    assert.deepEqual([...f.state.recorded.keys()], hrefs);
+    assert.equal(f.api.resultCounts().retained, 1);
+    kept.heading.querySelector('.queree-matched-by-title').remove();
+    await h.scan();
+    assert.equal(kept.heading.querySelector('.queree-matched-by-title')?.textContent, 'Matched by title');
+    kept.anchor.href = 'https://publisher.example/now-direct';
+    const recheck = h.scan();
+    await settle();
+    const second = h.requests[1];
+    second.resolve([ { id: second.request.items[0].id, verdict: 'candidate' } ]);
+    await recheck;
+    assert.equal(kept.heading.querySelector('.queree-matched-by-title'), null);
+});
 
 test('One frame at a time; Stop cancels without losing results, More resumes for ten more', async () => {
     const f = readyToPage();
@@ -1396,10 +1984,10 @@ test('Unrelated redraws cannot postpone an unreadable-page status past its deadl
     assert.equal(f.state.status.textContent, 'Google results could not be read');
 });
 
-test('Only a trusted Q tap checks the background timer on a mobile search', async () => {
+test('Mobile Q checks the timer only on trusted taps; title predictions remain inspectable with zero exclusions', async () => {
     const f = fixture();
-    const url = 'https://personal.example/cached';
-    f.result(url);
+    const url = 'https://www.google.com/goto?url=known';
+    const card = f.result(url);
     const requests = [];
     const copied = [];
     const visibility = [];
@@ -1416,7 +2004,10 @@ test('Only a trusted Q tap checks the background timer on a mobile search', asyn
             const node = createElement(tag);
             if ( tag === 'aside' ) {
                 Object.defineProperty(node, 'innerHTML', { set() {
-                    this.append(element('strong', 'Quer.ee'), element('span'), element('button', 'Show excluded'));
+                    const actions = element('div');
+                    actions.className = 'queree-actions';
+                    actions.append(element('button', 'Show excluded'));
+                    this.append(element('strong', 'Quer.ee'), element('span'), actions);
                 } });
             }
             return node;
@@ -1436,7 +2027,7 @@ test('Only a trusted Q tap checks the background timer on a mobile search', asyn
                     return { enabled: true, revision: 1, mobileInspection: current };
                 }
                 if ( message.what === 'takeRestoredInspectionDecisions' ) {
-                    return [ { url, verdict: 'candidate', checks_complete: true } ];
+                    return [ { url, verdict: 'candidate', checks_complete: true, matched_by_title: true } ];
                 }
                 requests.push({ ...message });
                 return current = { ...reply, revision: current.revision + 1 };
@@ -1445,7 +2036,20 @@ test('Only a trusted Q tap checks the background timer on a mobile search', asyn
     });
     await vm.runInNewContext(source, f.state);
     await settle();
+    const panel = document.querySelector('#queree-results-control');
+    const show = panel.querySelector('.queree-actions').querySelector('button');
+    const prediction = card.heading.querySelector('.queree-matched-by-title');
+    assert.equal(prediction.textContent, 'Matched by title');
+    assert.equal(panel.querySelector('span').textContent, '0 excluded, 0 unresolved');
+    const css = document.getElementById('queree-results-style').textContent;
+    assert.match(css, /\.queree-matched-by-title \{ display: none; \}/);
+    assert.match(css, /#queree-results-control\.queree-show-excluded\) \.queree-matched-by-title \{ display: block; \}/);
+    assert.equal(panel.matches('.queree-show-excluded'), false);
+    await show.click({ isTrusted: true });
+    assert.equal(panel.matches('.queree-show-excluded'), true);
+    assert.equal(show.textContent, 'Hide excluded');
     const q = document.querySelector('.queree-mobile-q');
+    panel.remove();
     async function returnToSearch() {
         document.hidden = true;
         await Promise.all(visibility.map(listener => listener()));
@@ -1460,6 +2064,12 @@ test('Only a trusted Q tap checks the background timer on a mobile search', asyn
         await settle();
     }
 
+    await returnToSearch();
+    f.tick();
+    await settle();
+    assert.equal(document.querySelector('#queree-results-control.queree-show-excluded'), panel);
+    await show.click({ isTrusted: true });
+    assert.equal(panel.matches('.queree-show-excluded'), false);
     assert.equal(q.dataset.needed, 'true', 'A fresh unchecked search has an amber Q');
     q.click({ isTrusted: false });
     await settle();

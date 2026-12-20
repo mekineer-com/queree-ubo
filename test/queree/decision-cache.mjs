@@ -4,8 +4,10 @@ import {
     canonicalPageURL,
     createDecisionCache,
     decisionPolicyFingerprint,
+    isGoogleRelay,
     needsCharacteristicChecks,
     sharedDecisionCompatibility,
+    titleTag,
 } from '../../src/js/queree/decision-cache.js';
 import { matchPersonalCategory } from '../../src/js/queree/personal-categories.js';
 import adultSources from '../../src/js/queree/vendor/adult-domains.js';
@@ -40,11 +42,17 @@ for ( const [ input, expected ] of [
 for ( const host of [ 'google.com', 'www.google.com', 'google.com.pe', 'www.google.com.pe.' ] ) {
     for ( const path of [ 'url', 'goto' ] ) {
         const url = `https://${host}/${path}?url=opaque`;
+        assert.equal(isGoogleRelay(new URL(url)), true, url);
         assert.equal(canonicalPageURL(url), undefined, url);
     }
 }
 for ( const url of [ 'https://google.example/url?q=birds', 'https://www.google.com.example/goto?url=birds' ] ) {
+    assert.equal(isGoogleRelay(new URL(url)), false, url);
     assert.equal(canonicalPageURL(url), url, 'Unrelated addresses remain eligible for a saved decision');
+}
+for ( const url of [ 'https://www.google.com/search?q=birds', 'https://www.bing.com/ck/a',
+    'https://search.brave.com/go/v1/birds' ] ) {
+    assert.equal(isGoogleRelay(new URL(url)), false, url);
 }
 
 class MemoryStorage {
@@ -344,7 +352,9 @@ for ( const verdict of [ 'candidate', 'exclude' ] ) {
     let now = freshnessTime;
     const cache = createDecisionCache(storage, { now: () => now });
     const url = 'https://corrected.example/article';
-    const original = { url, verdict: 'candidate', single_domain: false, single_domain_lenient: true, shopping_signals: false };
+    const tag = await titleTag('corrected.example', 'Article');
+    const original = { url, verdict: 'candidate', single_domain: false, single_domain_lenient: true,
+        shopping_signals: false, title_tag: tag };
     await cache.put([ original ], fingerprint);
     const saved = await cache.getObservation(url, fingerprint);
     now += 1;
@@ -358,7 +368,7 @@ for ( const verdict of [ 'candidate', 'exclude' ] ) {
     const [ before ] = storage.data.values();
     await cache.put([ { url, ...current, shopping_signals: false, single_domain_lenient: false } ], fingerprint, current.verdict);
     const [ after ] = storage.data.values();
-    assert.deepEqual(after, [ ...before.slice(0, 3), [ false, false ], true ]);
+    assert.deepEqual(after, [ ...before.slice(0, 3), [ false, false ], true, tag ]);
     await cache.remove(url, fingerprint);
     await cache.put([ { url, ...current, single_domain_lenient: false } ], fingerprint, current.verdict);
     assert.equal(await cache.getObservation(url, fingerprint), undefined);
@@ -381,10 +391,15 @@ for ( const verdict of [ 'candidate', 'exclude' ] ) {
     }), false, 'A known advertising exclusion does not need lenient remeasurement');
     assert.equal(needsCharacteristicChecks(partial, { excludeCrossSiteTracking: false }), true,
         'Existing rows do not invent passed Advertising checks');
-    await restored.put([ { url, ...partial, single_domain: undefined, single_domain_lenient: true } ], fingerprint);
-    assert.deepEqual([...storage.data.values()][0].slice(4), [ [ false, true ], false ]);
+    const tag = await titleTag('partial.example', 'Article');
+    await restored.put([ { url, ...partial, single_domain: undefined, single_domain_lenient: true, title_tag: tag } ], fingerprint);
+    assert.deepEqual([...storage.data.values()][0].slice(4), [ [ false, true ], false, tag ]);
+    const partialReload = createDecisionCache(storage, { now: () => freshnessTime });
+    assert.deepEqual((await partialReload.findByPairs([ tag ], fingerprint)).get(tag), {
+        ...partial, single_domain_lenient: true,
+    }, 'A trailing tag cannot look like completed checks');
     await restored.put([ { url, ...partial, checks_complete: true } ], fingerprint);
-    assert.deepEqual([...storage.data.values()][0].slice(4), [ [ false, true ], false, true ]);
+    assert.deepEqual([...storage.data.values()][0].slice(4), [ [ false, true ], false, true, tag ]);
     const complete = await createDecisionCache(storage, { now: () => freshnessTime }).getObservation(url, fingerprint);
     assert.equal(complete.checks_complete, true);
     assert.equal(complete.single_domain, false);
@@ -396,12 +411,137 @@ for ( const verdict of [ 'candidate', 'exclude' ] ) {
     assert.deepEqual(merged, { ...complete,
         reasons: [ { kind: 'cross_site_tracking' }, { kind: 'advertising' } ],
     }, 'An equal-time partial observation cannot erase completed checks or known measurements');
+    assert.deepEqual((await restored.findByPairs([ tag ], fingerprint)).get(tag), merged);
     const [ key ] = storage.data.keys();
-    storage.data.set(key, [ ...storage.data.get(key).slice(0, 6), false ]);
+    storage.data.set(key, [ ...storage.data.get(key).slice(0, 6), false, tag ]);
     assert.equal(await createDecisionCache(storage, { now: () => freshnessTime }).getObservation(url, fingerprint), undefined,
         'The optional completion slot accepts only true');
 }
 console.log('Passed: six-field exclusions survive and only fully checked rows gain a trailing completion marker');
+
+{
+    const storage = new MemoryStorage();
+    const url = 'https://news.example/article';
+    const title = 'A headline with spaces';
+    const tag = await titleTag('news.example', title);
+    const renamed = await titleTag('news.example', 'A new headline');
+    assert.match(tag, /^t[a-f0-9]{64}$/);
+    assert.equal(await titleTag('NEWS.EXAMPLE', '  A\theadline\nwith  spaces '), tag);
+    assert.notEqual(await titleTag('example', title), tag, 'Do not collapse subdomains');
+    assert.notEqual(await titleTag('other.news.example', title), tag);
+    assert.notEqual(await titleTag('news.example', title.toLowerCase()), tag, 'Keep title case');
+
+    let now = freshnessTime;
+    const cache = createDecisionCache(storage, { now: () => now });
+    await cache.put([ { url, verdict: 'candidate', shopping_signals: false } ], fingerprint);
+    const saved = await cache.getObservation(url, fingerprint);
+    const [ before ] = storage.data.values();
+    const generation = cache.writeGeneration;
+    now += 864e5;
+    const update = cache.tag(`${url}?utm_source=google`, fingerprint, tag, saved.observed_at);
+    assert.deepEqual(await cache.findByPairs([ tag ], fingerprint), new Map([[ tag, saved ]]));
+    await update;
+    assert.deepEqual([...storage.data.values()][0], [ ...before, tag ], 'Tagging cannot renew or change evidence');
+    assert.equal(cache.writeGeneration, generation + 1, 'A new tag can invalidate a pending pair lookup');
+    const writes = storage.setCalls;
+    await cache.tag(url, fingerprint, tag, saved.observed_at);
+    await cache.tag(`${url}/missing`, fingerprint, tag, saved.observed_at);
+    assert.equal(cache.writeGeneration, generation + 1);
+    assert.equal(storage.setCalls, writes);
+
+    await cache.put([ { url, ...saved } ], fingerprint);
+    assert.deepEqual((await cache.findByPairs([ tag ], fingerprint)).get(tag), saved);
+    await cache.put([ { url, ...saved, title_tag: renamed } ], fingerprint);
+    assert.deepEqual(await cache.findByPairs([ tag, renamed ], fingerprint), new Map([[ renamed, saved ]]));
+    assert.doesNotMatch(JSON.stringify([...storage.data]), /news\.example|A new headline/);
+    const beforeRetag = cache.writeGeneration;
+    await cache.tag(url, fingerprint, tag, saved.observed_at);
+    assert.deepEqual(await cache.findByPairs([ tag, renamed ], fingerprint), new Map([[ tag, saved ]]));
+    assert.equal(cache.writeGeneration, beforeRetag + 1);
+
+    now = (day + 90) * 864e5;
+    assert.equal((await cache.findByPairs([ tag ], fingerprint)).size, 0, 'Retagging cannot extend expiry');
+    const replacement = cache.put([ { url, verdict: 'candidate' } ], fingerprint);
+    const replacementGeneration = cache.writeGeneration;
+    const stale = cache.tag(url, fingerprint, renamed, saved.observed_at);
+    await replacement;
+    await stale;
+    assert.equal(cache.writeGeneration, replacementGeneration);
+    assert.equal((await cache.findByPairs([ renamed ], fingerprint)).size, 0,
+        'A queued stale tag cannot attach to an untagged replacement');
+}
+
+{
+    const storage = new MemoryStorage();
+    let now = freshnessTime;
+    const options = { now: () => now, maxEntries: 3 };
+    const cache = createDecisionCache(storage, options);
+    const first = 'https://edition.example/first';
+    const second = 'https://edition.example/second';
+    const tag = await titleTag('edition.example', 'Same title');
+    const pass = { url: first, verdict: 'candidate', title_tag: tag };
+    const exclusion = { url: second, verdict: 'exclude', title_tag: tag };
+    await cache.put([ pass ], fingerprint);
+    await cache.put([ exclusion ], changedFingerprint);
+    const firstObservation = await cache.getObservation(first, fingerprint);
+    assert.deepEqual(await cache.findByPairs([ tag, tag ], fingerprint), new Map([[ tag, firstObservation ]]));
+    const collision = cache.put([ exclusion ], fingerprint);
+    assert.equal((await cache.findByPairs([ tag ], fingerprint)).size, 0, 'A queued second URL makes the tag ambiguous');
+    await collision;
+    const restored = createDecisionCache(storage, options);
+    assert.equal((await restored.findByPairs([ tag ], fingerprint)).size, 0, 'Ambiguity survives restart');
+    await restored.remove(second, fingerprint);
+    assert.deepEqual((await restored.findByPairs([ tag ], fingerprint)).get(tag), firstObservation);
+
+    now += 864e5;
+    await restored.put([ { url: `${first}/new`, verdict: 'candidate' }, { ...exclusion, title_tag: undefined } ], fingerprint);
+    assert.equal((await restored.findByPairs([ tag ], fingerprint)).size, 0, 'Evicted observations no longer match');
+    assert.equal((await restored.findByPairs([ tag ], changedFingerprint)).get(tag).verdict, 'exclude');
+    await restored.clear();
+    assert.equal((await restored.findByPairs([ tag ], changedFingerprint)).size, 0);
+}
+console.log('Passed: hashed title matches are policy-scoped, unambiguous, and never renew observations');
+
+for ( const verdict of [ 'candidate', 'exclude' ] ) {
+    const storage = new MemoryStorage();
+    const url = 'https://shared.example/article';
+    const tag = await titleTag('shared.example', 'Article');
+    let now = freshnessTime;
+    const options = { now: () => now };
+    const cache = createDecisionCache(storage, options);
+    const observation = { verdict, observed_at: new Date(now).toISOString(),
+        single_domain: false, single_domain_lenient: true, shopping_signals: false,
+        ...(verdict === 'exclude' ? { reasons: [ { kind: 'advertising' } ], checks_complete: true } : {}),
+    };
+    await cache.put([ { url, ...observation, server_sourced: true } ], fingerprint);
+    const restored = createDecisionCache(storage, options);
+    const saved = await restored.getObservation(url, fingerprint);
+    assert.deepEqual(saved, observation, 'Shared rows keep the ordinary observation shape after reload');
+
+    const generation = restored.writeGeneration;
+    const writes = storage.setCalls;
+    await restored.tag(url, fingerprint, tag, saved.observed_at);
+    assert.equal((await restored.findByPairs([ tag ], fingerprint)).size, 0, 'A URL hit cannot tag a shared answer');
+    assert.equal(restored.writeGeneration, generation);
+    assert.equal(storage.setCalls, writes);
+
+    const corrected = { ...saved, single_domain_lenient: false };
+    await restored.put([ { url, ...corrected } ], fingerprint, verdict);
+    assert.deepEqual(await restored.getObservation(url, fingerprint), corrected);
+    await restored.tag(url, fingerprint, tag, saved.observed_at);
+    assert.equal((await restored.findByPairs([ tag ], fingerprint)).size, 0, 'Corrections retain shared provenance');
+    await restored.put([ { url, ...corrected, title_tag: tag } ], fingerprint);
+    assert.equal((await restored.findByPairs([ tag ], fingerprint)).size, 0, 'An equal-time write cannot retag shared evidence');
+
+    now += 1;
+    const local = { ...corrected, observed_at: new Date(now).toISOString() };
+    await restored.put([ { url, ...local } ], fingerprint);
+    await restored.tag(url, fingerprint, tag, local.observed_at);
+    assert.deepEqual((await restored.findByPairs([ tag ], fingerprint)).get(tag), local);
+    await restored.put([ { url, ...local, server_sourced: true, title_tag: tag } ], fingerprint);
+    assert.equal((await restored.findByPairs([ tag ], fingerprint)).size, 0, 'Shared writes remove equal-time tags');
+}
+console.log('Passed: shared observations remain URL-only across reloads, corrections and equal-time writes');
 
 for ( const [ reasons, verdict, days ] of [
     [ [], 'uninspected', 90 ],
@@ -414,8 +554,9 @@ for ( const [ reasons, verdict, days ] of [
     const stamp = new Date(freshnessTime).toISOString();
     let now = freshnessTime;
     const cache = createDecisionCache(storage, { now: () => now });
+    const tag = await titleTag('file.example', 'Report');
     await cache.put([ { url: original, final_url: destination, domain_only: true,
-        verdict: reasons.length ? 'exclude' : 'uninspected', reasons, observed_at: stamp,
+        verdict: reasons.length ? 'exclude' : 'uninspected', reasons, observed_at: stamp, title_tag: tag,
         document: { body: 'Must not persist' }, shopping_signals: true, single_domain: true,
     } ], fingerprint);
     const restored = createDecisionCache(storage, { now: () => now });
@@ -426,6 +567,9 @@ for ( const [ reasons, verdict, days ] of [
         verdict, domain_only: true, observed_at: stamp,
         ...(verdict === 'exclude' ? { reasons: [ { kind: 'affiliate_publisher' } ] } : {}),
     });
+    await restored.tag(destination, fingerprint, tag, stamp);
+    assert.equal((await restored.findByPairs([ tag ], fingerprint)).size, 0, 'Files never receive a title tag');
+    assert.equal([...storage.data.values()][0].length, 4);
     assert.equal(JSON.stringify([...storage.data]).includes('file.example'), false);
     assert.equal(JSON.stringify([...storage.data]).includes('Must not persist'), false);
     now = (day + days) * 864e5;

@@ -16,11 +16,13 @@ import {
     writeFile,
 } from 'node:fs/promises';
 import { replaceOnce, verifyFixtureSources } from '../../tools/queree-fixture-sources.mjs';
+import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { defaultPersonalCategories } from '../../src/js/queree/personal-categories.js';
+import { networkInterfaces, tmpdir } from 'node:os';
 import { resolve } from 'node:path';
-import { tmpdir } from 'node:os';
+import { trackingSource } from '../../src/js/queree/tracking-sources.js';
 
 const root = resolve(import.meta.dirname, '../..');
 const socialFixtureCategories = defaultPersonalCategories.map(category => ({
@@ -29,6 +31,10 @@ const socialFixtureCategories = defaultPersonalCategories.map(category => ({
 const sourceXPI = resolve(root, process.env.QUEREE_TEST_XPI || 'dist/build/uBlock0.firefox.xpi');
 const geckodriver = process.env.GECKODRIVER || 'geckodriver';
 const firefoxBinary = process.env.FIREFOX_BINARY || '/usr/bin/firefox-esr';
+const googleLinksOnly = process.argv.includes('--google-links-only');
+if ( googleLinksOnly && Object.values(networkInterfaces()).flat().some(address => !address.internal) ) {
+    throw new Error('Run --google-links-only in a loopback-only network namespace');
+}
 const work = await mkdtemp(resolve(tmpdir(), 'queree-firefox-test-'));
 const extension = resolve(work, 'extension');
 const testXPI = resolve(work, 'queree-test.xpi');
@@ -54,6 +60,8 @@ const startupSettings = {
     ...(malwareOnly || sharedOnly ? { selectedFilterLists: [], autoUpdate: false } : {}),
     ...(retentionOnly || personalOnly ? { selectedFilterLists: [ 'adguard-generic', 'ublock-badware', 'urlhaus-1' ], autoUpdate: false } : {}),
     ...(paginationOnly || routesOnly ? { selectedFilterLists: [], autoUpdate: false } : {}),
+    ...(googleLinksOnly ? { selectedFilterLists: [ 'adguard-generic' ], autoUpdate: false,
+        quereeEnabled: true, quereeRequireSingleDomain: false, quereeSimultaneousInspections: 2 } : {}),
 };
 const inspectionCleanupAllowance = 10000;
 
@@ -109,7 +117,44 @@ function page(body, title = 'Fixture') {
     return `<!doctype html><meta charset="utf-8"><title>${title}</title>${body}`;
 }
 
+const googleHost = 'www.google.com';
+const publisherHost = 'publisher.example.org';
+const googleVisits = [];
+const lateDelay = 45000;
+let heldAt;
+
+function googleLinksPage(request, response) {
+    const url = new URL(request.url, `http://${request.headers.host}`);
+    const title = 'A field guide to garden birds';
+    response.setHeader('cache-control', 'no-store');
+    response.setHeader('content-type', 'text/html; charset=utf-8');
+    if ( url.hostname === googleHost && url.pathname === '/search' ) {
+        const card = (id, heading) => `<div class="MjjYud" id="${id}"><a href="/goto?url=${id}-token">
+            <span><span>https://${publisherHost}</span></span><h3>${heading}</h3></a></div>`;
+        const cards = url.searchParams.get('q') === 'repeat'
+            ? card('repeat', title) : card('handoff', title) + card('held', 'A readable Google hold');
+        response.end(page(`<main id="search"><div id="rso">${cards}</div></main>`, 'Fixture search'));
+    } else if ( url.hostname === googleHost && url.pathname === '/goto' ) {
+        const token = url.searchParams.get('url');
+        googleVisits.push(token);
+        const held = token === 'held-token';
+        if ( held ) { heldAt = Date.now(); }
+        const target = held ? `http://${publisherHost}:${url.port}/late` : googleArticle;
+        response.end(page(`<main><h1>Readable waiting page</h1><p>The garden has a shaded path,
+            flowering plants and plenty of birds to watch. This is ordinary readable content.</p></main>
+            <script>setTimeout(() => location.replace("${target}"), ${held ? lateDelay : 1200});</script>`));
+    } else if ( url.hostname === publisherHost && [ '/article', '/late' ].includes(url.pathname) ) {
+        googleVisits.push(url.pathname);
+        response.end(page(`<main><h1>${title}</h1><section id="birds"><p>The robins come to the garden
+            in spring and look for small insects near the ground. A shallow bowl of clean water gives
+            birds a place to drink. Here are some observations from a quiet morning.</p></section></main>`, title));
+    } else {
+        response.writeHead(404).end();
+    }
+}
+
 const server = createServer((request, response) => {
+    if ( googleLinksOnly ) { return googleLinksPage(request, response); }
     if ( request.url === '/search-non-html' ) {
         const origin = `http://localhost:${server.address().port}`;
         response.end(page(`<main id="search">${nonHtmlKinds.map(kind =>
@@ -1311,6 +1356,45 @@ async function waitForDuplicateCount(endpoint, session, stage, script, accept) {
     }
 }
 
+async function runGoogleLinksMode(endpoint, session, extensionURL) {
+    await configure(endpoint, session, extensionURL, {});
+    await navigate(endpoint, session, `${googleOrigin}/search?q=first`);
+    const held = await waitForValue(endpoint, session, `
+        const label = document.querySelector('#held .queree-unresolved');
+        return label && { reason: label.dataset.reason, text: label.textContent };
+    `, value => Boolean(value), 135000);
+    const heldMs = Date.now() - heldAt;
+    assert.equal(held.reason, 'navigation_failed');
+    assert.match(held.text, /Google did not forward this result/);
+    assert.ok(heldMs >= 29500 && heldMs <= 42000, `Unexpected Google hold: ${heldMs} ms`);
+    const first = await waitForResults(endpoint, session, inspectionTimeout);
+    assert.equal(first.status, '0 excluded, 1 unresolved');
+    const href = id => execute(endpoint, session, `return document.querySelector('#${id} a').href`);
+    assert.equal(await href('held'), `${googleOrigin}/goto?url=held-token`);
+    assert.equal(await href('handoff'), googleArticle);
+
+    await navigate(endpoint, session, `${googleOrigin}/search?q=repeat`);
+    const repeated = await waitForResults(endpoint, session, 20000);
+    assert.equal(repeated.status, '0 excluded, 0 unresolved');
+    const marker = `
+        const label = document.querySelector('#repeat .queree-matched-by-title');
+        return { text: label?.textContent, visible: label?.getClientRects().length > 0 };
+    `;
+    const hidden = await waitForValue(endpoint, session, marker, value => Boolean(value.text));
+    assert.match(hidden.text, /Matched by title/);
+    assert.equal(hidden.visible, false);
+    assert.equal(await href('repeat'), `${googleOrigin}/goto?url=repeat-token`);
+    await clickElement(endpoint, session, '#queree-results-control .queree-actions button');
+    const shown = await waitForValue(endpoint, session, marker, value => value.visible);
+    assert.match(shown.text, /Matched by title/);
+    assert.equal(await href('repeat'), `${googleOrigin}/goto?url=repeat-token`);
+
+    // Wait past the late navigation: neither it nor the new token should reach the server.
+    await sleep(Math.max(0, heldAt + lateDelay + 2500 - Date.now()));
+    assert.deepEqual(googleVisits.slice().sort(), [ '/article', 'handoff-token', 'held-token' ]);
+    console.log(JSON.stringify({ passed: true, googleLinks: { heldMs, visits: googleVisits, hidden, shown } }));
+}
+
 async function runMalwareMode(endpoint, session, extensionURL, origin) {
     await navigate(endpoint, session, `${extensionURL}/queree.html`);
     const message = (channel, request) => webdriverRequest(endpoint, `/session/${session}/execute/async`, {
@@ -1866,6 +1950,8 @@ await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', resolve);
 });
+const googleOrigin = `http://${googleHost}:${server.address().port}`;
+const googleArticle = `http://${publisherHost}:${server.address().port}/article?edition=local#birds`;
 
 let driver;
 let session;
@@ -1873,7 +1959,8 @@ console.error('Firefox fixture: work directory', work);
 try {
     execFileSync('unzip', [ '-q', sourceXPI, '-d', extension ]);
     await verifyFixtureSources(root, extension);
-    if ( startupOnly || malwareOnly || sharedOnly || retentionOnly || personalOnly || paginationOnly || routesOnly || process.env.QUEREE_TEST_STARTUP_SETTINGS !== undefined ) {
+    if ( startupOnly || malwareOnly || sharedOnly || retentionOnly || personalOnly || paginationOnly ||
+        routesOnly || googleLinksOnly || process.env.QUEREE_TEST_STARTUP_SETTINGS !== undefined ) {
         const startupPath = resolve(extension, 'js/start.js');
         const startup = await readFile(startupPath, 'utf8');
         await writeFile(startupPath,
@@ -1883,6 +1970,16 @@ try {
     const manifestPath = resolve(extension, 'manifest.json');
     const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
     if ( nonHtmlOnly ) { manifest.permissions.push('downloads'); }
+    if ( googleLinksOnly ) {
+        manifest.content_scripts.at(-1).matches.push(`http://${googleHost}/search*`);
+        const patterns = Object.fromEntries(trackingSource.patterns.map((key, index) =>
+            [ key, { filters: [ `||tracker${index}.example/pixel^$3p` ] } ]));
+        const asset = 'assets/queree/test-tracking.json';
+        await writeFile(resolve(extension, asset), JSON.stringify({ patterns }));
+        const trackingPath = resolve(extension, 'js/queree/tracking-profile.js');
+        await writeFile(trackingPath, replaceOnce(await readFile(trackingPath, 'utf8'),
+            'contentURL: [ trackingSource.url ]', `contentURL: [ '${asset}' ]`));
+    }
     manifest.content_scripts.at(-1).matches.push('http://127.0.0.1/*');
     manifest.content_scripts.at(-1).matches.push('http://localhost/*');
     await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
@@ -1893,7 +1990,9 @@ try {
     const results = await readFile(resultsPath, 'utf8');
     const fixtureScope = replaceOnce(results,
         'function isSearchPage() {',
-        "function isSearchPage() {\n        if (['localhost', '127.0.0.1'].includes(location.hostname)) { return location.protocol === 'http:' && location.pathname.startsWith('/search'); }"
+        googleLinksOnly
+            ? `function isSearchPage() {\n        if ( location.origin === '${googleOrigin}' && location.pathname === '/search' ) { return true; }`
+            : "function isSearchPage() {\n        if (['localhost', '127.0.0.1'].includes(location.hostname)) { return location.protocol === 'http:' && location.pathname.startsWith('/search'); }"
     );
     let fixtureResults = replaceOnce(fixtureScope,
         'function searchEngineAdapter(hostname, pathname) {',
@@ -2155,6 +2254,15 @@ function registerFixtureContentScript(options) {
                     'browser.startup.page': 0,
                     'datareporting.healthreport.uploadEnabled': false,
                     'extensions.webextOptionalPermissionPrompts': false,
+                    ...(googleLinksOnly ? {
+                        'network.dns.localDomains': `${googleHost},${publisherHost}`,
+                        'network.trr.mode': 5,
+                        'network.proxy.type': 0,
+                        'network.stricttransportsecurity.preloadlist': false,
+                        'dom.security.https_only_mode': false,
+                        'dom.security.https_first': false,
+                        'dom.security.https_first_schemeless': false,
+                    } : {}),
                 },
             },
         } },
@@ -2214,6 +2322,8 @@ function registerFixtureContentScript(options) {
         const final = await readState();
         verify(final);
         console.log(JSON.stringify({ passed: true, startup: { initial, final, observedSeconds: 60 } }));
+    } else if ( googleLinksOnly ) {
+        await runGoogleLinksMode(endpoint, session, extensionURL);
     } else if ( paginationOnly ) {
         await runPaginationMode(endpoint, session, extensionURL, `http://localhost:${server.address().port}`);
     } else if ( routesOnly ) {

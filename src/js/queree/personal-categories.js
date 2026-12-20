@@ -87,6 +87,8 @@ export function matchPersonalCategory(rawURL, categories) {
 }
 
 export function personalDisplayRecord(result, categories) {
+    // The original relay and final article may both omit the publisher we matched.
+    if ( result.personal_category ) { return result; }
     const hide = result.reasons?.find(reason => reason.kind === 'personal_category');
     const match = hide === undefined
         ? matchPersonalCategory(result.original_url || result.url, categories) ||

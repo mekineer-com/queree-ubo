@@ -7,7 +7,7 @@ import {
     loadDomainIndexFromBuffer,
 } from '../../src/js/queree/domain-index.js';
 import { matchPersonalCategory, personalDisplayRecord, validatePersonalCategories } from '../../src/js/queree/personal-categories.js';
-import { braveRelayURL, canonicalPageURL, createDecisionCache, isSearchResultsPage, needsCharacteristicChecks, withoutTextDirective } from '../../src/js/queree/decision-cache.js';
+import { braveRelayURL, canonicalPageURL, createDecisionCache, isGoogleRelay, isSearchResultsPage, needsCharacteristicChecks, withoutTextDirective } from '../../src/js/queree/decision-cache.js';
 import { storefrontSources } from '../../src/js/queree/vendor/website-lists.js';
 import assert from 'node:assert/strict';
 import commerceFingerprints from '../../src/js/queree/vendor/commerce-fingerprints.js';
@@ -633,7 +633,7 @@ function resultPresentationFixture({
         maybeLoadMore() {}, renderPagination() {},
         searchEngineAdapter: () => ({}),
         location: { href: 'initial' }, sourceSearchIdentity: 'initial', searchIdentity: href => href,
-        recorded: new Map(), activeItems: new Map(),
+        recorded: new Map(), relayTargets: new Map(), activeItems: new Map(),
         selectorReasons: new Map(),
         exclusionStylesheets: new Map(),
         appliedStylesheets: new Set(styles),
@@ -795,6 +795,25 @@ console.log('Passed: in-page search changes retire old replies and reinspect rep
     assert.equal(f.styles.size, 0);
 }
 console.log('Passed: personal category changes retire stale replies and refresh visibility');
+{
+    const f = resultPresentationFixture({ names: [ 'hold', 'limited', 'unavailable', 'publisher' ] });
+    const scanning = f.scan();
+    await new Promise(resolve => setImmediate(resolve));
+    const reasons = [
+        { kind: 'navigation_failed', google_relay: true },
+        { kind: 'http_error', detail: '429', retry_after: '120', google_relay: true },
+        { kind: 'http_error', detail: '503', google_relay: true },
+        { kind: 'http_error', detail: '429' },
+    ];
+    f.replies[0].resolve(f.items.map(({ id }, i) => ({ id, verdict: 'unresolved', reasons: [ reasons[i] ] })));
+    await scanning;
+    const labels = f.items.map(item => item.heading.querySelector(statusSelector));
+    assert.deepEqual(labels.map(label => label.textContent), [
+        'Google did not forward this result', 'Google returned HTTP 429',
+        'Google returned HTTP 503', 'Site rate limit reached',
+    ]);
+    assert.match(labels[1].title, /Retry-After: 120/);
+}
 {
     const reasons = {
         ad: [ 'advertising' ], affiliate: [ 'affiliate_link' ],
@@ -1188,7 +1207,7 @@ function recoveryFixture(targetURL = url, realScroll = false) {
             matchMalwareHeaders: () => ({ result: state.malware ? 1 : 0 }),
             matchTrackingRequest: () => ({ result: state.tracking ? 1 : 0 }),
             malwareDecision: () => undefined, recheckMalwareResult: result => result,
-            rememberMalware() {},
+            rememberMalware() {}, sessionMalwareDecision: () => undefined,
             savedDecision: async () => undefined, cacheFingerprintPromise: undefined,
             isLANAddress: () => false,
             browser: {
@@ -2114,7 +2133,7 @@ const bundledCache = new Map();
 const bundledUploads = [];
 let bundledFingerprint = 'first-policy';
 let bundledContext = {
-    URL, needsCharacteristicChecks, normalizeShareableURL,
+    URL, isGoogleRelay, needsCharacteristicChecks, normalizeShareableURL,
     sessionMalwareDecision: () => undefined, rememberMalware: () => false, settingsRevision: 0, inspectionTabGeneration: 0,
     communityDomainFromHostname, matchPersonalCategory, personalDisplayRecord,
     profileRefresh: undefined,
@@ -2414,7 +2433,7 @@ const redirectHooks = vm.runInNewContext(
     controller.slice(controller.indexOf('export function filterInspectionRequest('),
         controller.indexOf('function cancelJobs(')).replace(/^export /gm, '') +
     ';({ filterInspectionRequest, filterInspectionHeaders, scheduleCompletion, inspectionRequestFinished })', {
-        inspectionTabs: redirectTabs, inspectionPopups: new Set(),
+        inspectionTabs: redirectTabs, inspectionPopups: new Set(), sessionMalwareDecision: () => undefined,
         Date, URL, braveRelayURL, communityDomainFromHostname, firefoxRestrictedHosts, withoutTextDirective,
         matchPersonalCategory, personalDisplayRecord, needsCharacteristicChecks, trackInspectionRedirect() {},
         settings: () => ({ personalCategories: [] }), inspectionPollInterval: 3000,

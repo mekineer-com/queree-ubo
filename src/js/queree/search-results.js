@@ -86,6 +86,7 @@
     const exclusionStylesheets = new Map();
     const appliedStylesheets = new Set();
     const recorded = new Map();
+    const relayTargets = new Map();
 
     function isGoogleImages() {
         if ( /(^|\.)google\./.test(location.hostname) === false ) { return false; }
@@ -926,12 +927,14 @@
         document.getElementById('queree-results-style')?.remove();
         panel = document.createElement('aside');
         panel.id = 'queree-results-control';
+        panel.classList.toggle('queree-show-excluded', excludedVisible);
         panel.innerHTML = '<strong>Quer.ee</strong> <span role="status"></span> <div class="queree-actions"><button type="button">Show excluded</button></div>';
         bindDebugGesture(panel.querySelector('strong'));
         renderInspectionDebugMode();
         status = panel.querySelector('span');
         if ( previous.length !== 0 ) { status.textContent = 'Restoring results'; }
         toggle = panel.querySelector('button');
+        if ( excludedVisible ) { toggle.textContent = 'Hide excluded'; }
         toggle.addEventListener('click', async event => {
             if ( event.isTrusted !== true ) { return; }
             const button = toggle;
@@ -944,6 +947,7 @@
                 excludedVisible ? hidden : markers
             );
             if ( enabled === false || toggle !== button ) { return; }
+            panel.classList.toggle('queree-show-excluded', excludedVisible);
             button.textContent = excludedVisible ? 'Hide excluded' : 'Show excluded';
             button.disabled = false;
             holdStatusSummary();
@@ -1001,10 +1005,13 @@
             @media (prefers-reduced-motion: reduce) {
                 #queree-results-control .queree-mobile-q[data-needed="true"] .queree-reduced-motion { display: inline; }
             }
-            .queree-unresolved, .queree-characteristic {
+            .queree-unresolved, .queree-characteristic, .queree-matched-by-title {
                 display: block; color: #704000; background: #fff3d6; font: 12px/1.3 sans-serif;
             }
-            :is(${adapter.headingSelector}):has(> .queree-unresolved, > .queree-characteristic) {
+            .queree-matched-by-title { display: none; }
+            :root:has(#queree-results-control.queree-show-excluded) .queree-matched-by-title { display: block; }
+            :is(${adapter.headingSelector}):has(> .queree-unresolved, > .queree-characteristic),
+            :root:has(#queree-results-control.queree-show-excluded) :is(${adapter.headingSelector}):has(> .queree-matched-by-title) {
                 -webkit-line-clamp: none;
             }
             .queree-unresolved[role="button"] { cursor: pointer; text-decoration: underline; }
@@ -1156,20 +1163,19 @@
         progressTimer = setTimeout(animateProgress, 400);
     }
 
-    function startProgress(items) {
+    function startProgress() {
         stopProgress();
-        progressCompleted = recorded.size;
-        progressTotal = new Set([ ...recorded.keys(), ...Array.from(activeItems.values(), item => item.url),
-            ...items.map(item => item.url) ]).size;
         progressDots = 0;
         // A quick cache reply can finish before the first visible tick.
         progressTimer = setTimeout(animateProgress, 400);
+        updateProgress();
     }
 
     function updateProgress() {
         if ( progressTimer === undefined ) { return; }
         // Batch counters restart for each appended page; saved decisions cover the whole search.
         progressCompleted = recorded.size;
+        progressTotal = new Set([ ...recorded.keys(), ...Array.from(activeItems.values(), item => item.url) ]).size;
     }
 
     function holdStatusSummary() {
@@ -1187,10 +1193,28 @@
 
     function resultTitle(heading) {
         const title = heading.cloneNode(true);
-        for ( const label of title.querySelectorAll('.queree-unresolved, .queree-characteristic') ) {
+        for ( const label of title.querySelectorAll('.queree-unresolved, .queree-characteristic, .queree-matched-by-title') ) {
             label.remove();
         }
         return title.textContent?.trim() || '';
+    }
+
+    function resultHost(anchor) {
+        let host;
+        for ( const node of anchor.querySelectorAll('cite, span') ) {
+            if ( node.closest(adapter.headingSelector) !== null ) { continue; }
+            const address = node.textContent.split('\u203a', 1)[0].trim();
+            // Mobile Google displays the address in a leaf span, not a cite.
+            if ( node.tagName === 'SPAN' && (node.children.length !== 0 || /^https?:\/\//i.test(address) === false) ) {
+                continue;
+            }
+            const match = /^(?:https?:\/\/)?((?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*)(?:\/\S*)?$/i.exec(address);
+            if ( match === null ) { continue; }
+            const next = match[1].toLowerCase();
+            if ( host !== undefined && host !== next ) { return; }
+            host = next;
+        }
+        return host;
     }
 
     function resultURL(anchor) {
@@ -1198,7 +1222,7 @@
         try {
             const href = anchor.href;
             const previous = processed.get(anchor);
-            if ( previous && previous.sourceHref === href ) { return previous.url; }
+            if ( previous && previous.sourceHref === href ) { return relayTargets.get(previous.url.href)?.url ?? previous.url; }
             url = new URL(href);
         } catch {
             return;
@@ -1207,6 +1231,9 @@
         url = adapter.resultURL(url);
         if ( url === undefined || /^https?:$/.test(url.protocol) === false ||
             url.username !== '' || url.password !== '' ) { return; }
+        if ( adapter.name === 'Google' && adapter.isRedirectURL(url) ) {
+            return relayTargets.get(url.href)?.url ?? url;
+        }
         if ( url.hash.includes(':~:') ) {
             const hash = url.hash.split(':~:', 1)[0];
             url.hash = hash === '#' ? '' : hash;
@@ -1236,10 +1263,11 @@
             seen.add(anchor);
             let sourceHref = anchor.href;
             const previous = processed.get(anchor);
-            if ( previous?.sourceHref === sourceHref ) {
+            if ( previous?.sourceHref === sourceHref && relayTargets.has(previous.url.href) === false ) {
                 const decision = recorded.get(previous.url.href);
-                if ( (decision?.verdict === 'unresolved' || needsCharacteristicMeasurement(decision, true)) &&
-                    heading.querySelector('.queree-unresolved') === null ) {
+                if ( ((decision?.verdict === 'unresolved' || needsCharacteristicMeasurement(decision, true)) &&
+                    heading.querySelector('.queree-unresolved') === null) ||
+                    (decision?.matched_by_title === true && heading.querySelector('.queree-matched-by-title') === null) ) {
                     // Repair presentation from the stored decision without queuing the result.
                     apply({ anchor, sourceHref, heading, sourceReasons: adapter.sourceReasons(previous.url) }, decision);
                 }
@@ -1248,7 +1276,9 @@
             if ( externallyHidden(heading) ) { continue; }
             const url = resultURL(anchor);
             if ( url === undefined ) { continue; }
-            if ( url.href !== sourceHref && adapter.isRedirectURL(new URL(sourceHref)) ) {
+            if ( url.href !== sourceHref && adapter.isRedirectURL(new URL(sourceHref)) &&
+                (adapter.name !== 'Google' || adapter.resultURL(url) !== undefined) &&
+                canRestoreLink(relayTargets.get(sourceHref), recorded.get(url.href)) ) {
                 anchor.setAttribute('href', url.href);
                 sourceHref = anchor.href;
             }
@@ -1256,13 +1286,17 @@
             const wrapper = anchor.closest(adapter.containerSelector);
             const container = resultContent(heading, wrapper);
             if ( container !== wrapper ) { container.classList.add('queree-result'); }
+            const title = resultTitle(heading);
+            const characters = Array.from(title);
             out.push({
                 id: `${Date.now()}-${out.length}`,
                 url: url.href,
                 anchor,
                 sourceHref,
                 heading,
-                result_title: Array.from(resultTitle(heading)).slice(0, 512).join(''),
+                result_title: characters.slice(0, 512).join(''),
+                result_host: adapter.name === 'Google' && characters.length > 0 && characters.length <= 512 &&
+                    /(?:\u2026|\.{3})$/.test(title) === false ? resultHost(anchor) : undefined,
                 result_description: Array.from(container.querySelector(adapter.descriptionSelector)?.textContent?.trim() || '').slice(0, 1024).join(''),
                 sourceReasons: adapter.sourceReasons(url),
             });
@@ -1287,10 +1321,21 @@
         }
     }
 
+    function hasMalware(decision) {
+        return decision?.reasons?.some(reason => reason.kind === 'malware') === true;
+    }
+
+    function canRestoreLink(target, decision) {
+        if ( target === undefined ) { return hasMalware(decision) === false; }
+        // Only verified passes may replace opaque links, even if a duplicate won.
+        return target.candidate && (decision === undefined ? !target.hidden :
+            decision.verdict === 'candidate' && !decision.inspection_error && !hiddenBySettings(decision));
+    }
+
     function excludedBySettings(decision) {
+        if ( hasMalware(decision) ) { return true; }
         if ( decision?.personal_category !== undefined ) {
-            return decision.personal_category.enabled === false ||
-                decision.reasons?.some(reason => reason.kind === 'malware') === true;
+            return decision.personal_category.enabled === false;
         }
         if ( decision?.verdict === 'uninspected' ) {
             return excludeAdvertisingSignals && decision.reasons?.some(reason => reason.kind === 'search_advertising') === true;
@@ -1361,6 +1406,10 @@
     }
 
     function unresolvedLabel(reason) {
+        if ( reason?.google_relay === true ) {
+            return reason.kind === 'http_error' && reason.detail
+                ? `Google returned HTTP ${reason.detail}` : 'Google did not forward this result';
+        }
         if ( reason?.kind === 'http_error' && reason.detail === '429' ) {
             return 'Site rate limit reached';
         }
@@ -1416,6 +1465,17 @@
 
     function apply(item, decision, pendingSelectors) {
         if ( item.anchor.href !== item.sourceHref ) { return; }
+        const titleMatch = item.heading.querySelector('.queree-matched-by-title');
+        if ( decision?.matched_by_title === true ) {
+            if ( titleMatch === null ) {
+                const label = document.createElement('span');
+                label.className = 'queree-matched-by-title';
+                label.textContent = 'Matched by title';
+                item.heading.append(label);
+            }
+        } else {
+            titleMatch?.remove();
+        }
         const verdict = decision?.verdict;
         const excluded = excludedBySettings(decision);
         const hidden = hiddenBySettings(decision);
@@ -1469,7 +1529,71 @@
         renderInspectionTabLink(label);
     }
 
+    function mergeDecision(previous, decision) {
+        if ( hasMalware(previous) ) { return previous; }
+        if ( previous === undefined || hasMalware(decision) ||
+            (previous.publisher_url === undefined && decision.publisher_url === undefined) ) { return decision; }
+        if ( (previous.cached === true) !== (decision.cached === true) ) {
+            return decision.cached === true ? previous : decision;
+        }
+        if ( decision.verdict === 'unresolved' ) { return previous; }
+        if ( previous.verdict === 'unresolved' || previous.verdict === 'uninspected' ||
+            decision.verdict === 'uninspected' ) { return decision; }
+
+        // Each check can find evidence the other missed. Replaying the batch adds no new reasons.
+        const reasons = new Map();
+        for ( const reason of [ ...(previous.reasons || []), ...(decision.reasons || []) ] ) {
+            reasons.set(reason.kind, reason);
+        }
+        const observed = (field, finding) => previous[field] === finding ? finding : decision[field] ?? previous[field];
+        return {
+            ...(previous.verdict === 'exclude' ? previous : decision),
+            publisher_url: previous.publisher_url ?? decision.publisher_url,
+            reasons: Array.from(reasons.values()),
+            shopping_signals: observed('shopping_signals', true),
+            single_domain: observed('single_domain', false),
+            single_domain_lenient: observed('single_domain_lenient', false),
+            checks_complete: previous.checks_complete === true || decision.checks_complete === true,
+        };
+    }
+
     function rememberDecision(item, decision) {
+        let target = relayTargets.get(item.url);
+        if ( target === undefined && decision.publisher_url !== undefined && decision.matched_by_title !== true &&
+            (decision.verdict === 'candidate' || decision.verdict === 'exclude') && adapter.name === 'Google' ) {
+            const relay = new URL(item.url);
+            const url = URL.parse(decision.publisher_url);
+            if ( adapter.isRedirectURL(relay) && adapter.resultURL(relay) === relay &&
+                url !== null && /^https?:$/.test(url.protocol) && !url.username && !url.password &&
+                adapter.isRedirectURL(url) === false ) {
+                target = { url, candidate: decision.verdict === 'candidate' && adapter.resultURL(url) !== undefined };
+                relayTargets.set(item.url, target);
+            }
+        }
+        if ( target !== undefined ) {
+            const relayDecision = recorded.get(item.url);
+            if ( hasMalware(relayDecision) ) { decision = relayDecision; }
+            recorded.delete(item.url);
+            item.url = target.url.href;
+        }
+        // A Google handoff can lead through publisher A to malware on a separate result B.
+        if ( decision.publisher_url && hasMalware(decision) && decision.url && decision.url !== item.url &&
+            (recorded.has(decision.url) || Array.from(activeItems.values()).some(other => other.url === decision.url)) ) {
+            recorded.set(decision.url, { verdict: 'exclude', reasons: decision.reasons });
+        }
+        const previous = recorded.get(item.url);
+        const merged = mergeDecision(previous, decision);
+        // A restart can inspect the publisher while the anchor still points at Google.
+        target ??= relayTargets.get(item.sourceHref);
+        if ( target && item.anchor.href === item.sourceHref ) {
+            if ( decision.verdict === 'candidate' && canRestoreLink(target, merged) ) {
+                item.anchor.setAttribute('href', item.url);
+                item.sourceHref = item.anchor.href;
+            }
+            processed.set(item.anchor, { sourceHref: item.sourceHref, url: target.url });
+        }
+        if ( merged === previous ) { return hasMalware(decision); }
+        decision = merged;
         if ( mobileInspection.tabsReady && item.inspectionPoolState !== mobileInspection &&
             decision.reasons?.some(reason => reason.kind === 'private_tab_needed') ) {
             processed.delete(item.anchor);
@@ -1483,9 +1607,12 @@
             processed.delete(item.anchor);
             rescan = true;
         }
-        const previous = recorded.get(item.url);
         recorded.set(item.url, decision);
+        if ( hasMalware(decision) || (target && hiddenBySettings(decision)) ) { return true; }
         if ( previous === undefined ) { return false; }
+        if ( previous.publisher_url || decision.publisher_url ) {
+            return previous.verdict !== decision.verdict || hiddenBySettings(previous) !== hiddenBySettings(decision);
+        }
         return (previous.verdict === 'exclude' && decision.verdict !== 'exclude') ||
             (previous.verdict !== 'exclude' && (
                 (requireSingleDomain && (decision.verdict === 'exclude' ||
@@ -1648,6 +1775,7 @@
                 apply(item, decision, pendingSelectors);
             }
             for ( const item of freshItems ) {
+                item.batchId = batchId;
                 item.inspectionSettingsGeneration = settingsGeneration;
                 item.inspectionPoolState = mobileInspection;
                 activeItems.set(item.id, item);
@@ -1655,7 +1783,7 @@
             await addExclusionSelectors(pendingSelectors);
             if ( enabled === false || generation !== scanGeneration ) { return; }
             if ( freshItems.length === 0 ) { return; }
-            startProgress(freshItems);
+            startProgress();
             let decisions;
             let replyError = 'Background returned no decision';
             try {
@@ -1663,11 +1791,12 @@
                     what: 'inspectResults',
                     batchId,
                     sourceURL,
-                    items: freshItems.map(({ id, url, sourceReasons, result_title, result_description }) => ({
+                    items: freshItems.map(({ id, url, sourceReasons, result_title, result_host, result_description }) => ({
                         id,
                         url,
                         sourceReasons,
                         result_title,
+                        ...(result_host === undefined ? {} : { result_host }),
                         result_description,
                     })),
                 };
@@ -1682,11 +1811,17 @@
             } catch (reason) {
                 replyError = String(reason);
             }
-            if ( enabled === false || generation !== scanGeneration ) { return; }
+            if ( enabled === false || generation !== scanGeneration ||
+                searchIdentity(location.href, true) !== searchIdentity(sourceURL, true) ) { return; }
             pendingSelectors.length = 0;
             let refresh = false;
             const byId = new Map((Array.isArray(decisions) ? decisions : []).map(decision => [ decision.id, decision ]));
+            // Apply hiding evidence before any handoff in the same reply can change a link.
+            const first = Array.from(byId.values()).some(decision => decision.publisher_url !== undefined)
+                ? decision => decision?.verdict === 'exclude' || hiddenBySettings(decision) : hasMalware;
+            freshItems.sort((a, b) => Number(first(byId.get(b.id))) - Number(first(byId.get(a.id))));
             for ( const item of freshItems ) {
+                item.batchId = undefined;
                 const previous = recorded.get(item.url);
                 const decision = byId.get(item.id) || (previous?.recheck !== true && previous) || {
                     id: item.id, verdict: 'unresolved',
@@ -1695,6 +1830,7 @@
                 refresh = rememberDecision(item, decision) || refresh;
                 apply(item, recorded.get(item.url), pendingSelectors);
             }
+            updateProgress();
             if ( refresh ) { await refreshCharacteristic(false); }
             else { await addExclusionSelectors(pendingSelectors); }
         } finally {
@@ -1739,11 +1875,19 @@
         observer?.disconnect();
         observer = undefined;
         changeStylesheets([], Array.from(appliedStylesheets));
-        for ( const node of document.querySelectorAll('.queree-unresolved, .queree-characteristic') ) {
+        for ( const node of document.querySelectorAll('.queree-unresolved, .queree-characteristic, .queree-matched-by-title') ) {
             node.remove();
         }
         selectorReasons.clear();
         exclusionStylesheets.clear();
+        for ( const [ relay, target ] of relayTargets ) {
+            const decision = recorded.get(target.url.href);
+            if ( !target.candidate || (decision && (decision.verdict !== 'candidate' || decision.inspection_error)) ) {
+                relayTargets.delete(relay);
+            } else if ( decision ) {
+                target.hidden = hiddenBySettings(decision);
+            }
+        }
         recorded.clear();
         activeItems.clear();
         activeBatches.clear();
@@ -1896,11 +2040,12 @@
             return;
         }
         if ( message?.what === 'quereeInspectionProgress' ) {
-            if ( running && activeBatches.has(message.batchId) ) {
+            if ( running && activeBatches.has(message.batchId) &&
+                searchIdentity(location.href, true) === sourceSearchIdentity ) {
                 const decision = message.decision;
                 const item = activeItems.get(decision?.id);
                 if (
-                    item !== undefined &&
+                    item?.batchId === message.batchId &&
                     /^(?:candidate|exclude|unresolved|uninspected)$/.test(decision.verdict)
                 ) {
                     if ( rememberDecision(item, decision) ) {
@@ -1960,6 +2105,7 @@
             if ( identity === sourceSearchIdentity ) { return; }
             sourceSearchIdentity = identity;
             stop();
+            relayTargets.clear();
             adapter = searchEngineAdapter(location.hostname, location.pathname);
             paginationSource = undefined;
             paginationNext = undefined;
