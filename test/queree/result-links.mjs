@@ -633,7 +633,7 @@ function resultPresentationFixture({
         maybeLoadMore() {}, renderPagination() {},
         searchEngineAdapter: () => ({}),
         location: { href: 'initial' }, sourceSearchIdentity: 'initial', searchIdentity: href => href,
-        recorded: new Map(), activeItems: new Map(),
+        recorded: new Map(), relayTargets: new Map(), activeItems: new Map(),
         selectorReasons: new Map(),
         exclusionStylesheets: new Map(),
         appliedStylesheets: new Set(styles),
