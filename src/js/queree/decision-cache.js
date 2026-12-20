@@ -19,6 +19,7 @@ const trackingParameter = /^(?:utm_.+|gclid|dclid|gbraid|wbraid|fbclid|msclkid|m
 const cacheKeyPrefix = 'quereeDecision/1/';
 const currentKeyPattern = /^quereeDecision\/1\/([0-9a-f]{64})\/([0-9a-f]{64})$/;
 const allKeyPattern = /^quereeDecision\//;
+const titleTagPattern = /^t[0-9a-f]{64}$/;
 const millisecondsPerDay = 24 * 60 * 60 * 1000;
 export const lifetimeDays = {
     candidate: 90,
@@ -77,6 +78,10 @@ async function sha256(value) {
     return Array.from(new Uint8Array(digest), byte =>
         byte.toString(16).padStart(2, '0')
     ).join('');
+}
+
+export async function titleTag(host, title) {
+    return `t${await sha256(JSON.stringify([ host.toLowerCase(), title.trim().replace(/\s+/g, ' ') ]))}`;
 }
 
 function currentDay(now) {
@@ -164,12 +169,23 @@ function validSingleDomain(value) {
         (value[0] === null || value[0] === false) && typeof value[1] === 'boolean');
 }
 
+function validTitleTag(tag) {
+    return typeof tag === 'string' && titleTagPattern.test(tag);
+}
+
+function entryTitleTag(value) {
+    if ( value[0] !== 'p' && value[0] !== 'x' ) { return; }
+    const tag = value.at(-1);
+    if ( validTitleTag(tag) ) { return tag; }
+}
+
 function liveEntry(value, now) {
-    return Array.isArray(value) &&
-        ((value[0] === 'p' && value.length === 5 &&
+    if ( Array.isArray(value) === false ) { return false; }
+    const length = value.length - (entryTitleTag(value) === undefined ? 0 : 1);
+    return ((value[0] === 'p' && length === 5 &&
             validSingleDomain(value[3]) && optionalBoolean(value[4])) ||
-            (value[0] === 'f' && value.length === 4 && validReasonCodes(value[3])) ||
-            (value[0] === 'x' && (value.length === 6 || (value.length === 7 && value[6] === true)) &&
+            (value[0] === 'f' && length === 4 && validReasonCodes(value[3])) ||
+            (value[0] === 'x' && (length === 6 || (length === 7 && value[6] === true)) &&
                 validReasonCodes(value[3]) &&
                 validSingleDomain(value[4]) && optionalBoolean(value[5]))) &&
         Number.isInteger(value[1]) &&
@@ -177,6 +193,30 @@ function liveEntry(value, now) {
         Number.isFinite(value[2]) &&
         Math.abs(value[2]) <= 8.64e15 &&
         value[2] <= now;
+}
+
+function decodeObservation(value) {
+    if ( value[0] === 'f' ) {
+        const reasons = value[3].map(cachedReason);
+        return {
+            verdict: reasons.length === 0 ? 'uninspected' : 'exclude',
+            domain_only: true,
+            observed_at: new Date(value[2]).toISOString(),
+            ...(reasons.length !== 0 ? { reasons } : {}),
+        };
+    }
+    const offset = value[0] === 'p' ? 3 : 4;
+    const [ strict, lenient ] = decodeSingleDomain(value[offset]);
+    const shopping = value[offset + 1];
+    return {
+        verdict: value[0] === 'p' ? 'candidate' : 'exclude',
+        observed_at: new Date(value[2]).toISOString(),
+        ...(typeof strict === 'boolean' ? { single_domain: strict } : {}),
+        ...(typeof lenient === 'boolean' ? { single_domain_lenient: lenient } : {}),
+        ...(typeof shopping === 'boolean' ? { shopping_signals: shopping } : {}),
+        ...(value[0] === 'x' && value[3].length !== 0 ? { reasons: value[3].map(cachedReason) } : {}),
+        ...(value[0] === 'x' && value[6] === true ? { checks_complete: true } : {}),
+    };
 }
 
 function report(onError, reason) {
@@ -306,33 +346,40 @@ class DecisionCache {
                     await this.storage.remove(key);
                     return;
                 }
-                if ( value[0] === 'f' ) {
-                    const reasons = value[3].map(cachedReason);
-                    return {
-                        verdict: reasons.length === 0 ? 'uninspected' : 'exclude',
-                        domain_only: true,
-                        observed_at: new Date(value[2]).toISOString(),
-                        ...(reasons.length !== 0 ? { reasons } : {}),
-                    };
-                }
-                const offset = value[0] === 'p' ? 3 : 4;
-                const [ strict, lenient ] = decodeSingleDomain(value[offset]);
-                const shopping = value[offset + 1];
-                return {
-                    verdict: value[0] === 'p' ? 'candidate' : 'exclude',
-                    observed_at: new Date(value[2]).toISOString(),
-                    ...(typeof strict === 'boolean' ? { single_domain: strict } : {}),
-                    ...(typeof lenient === 'boolean' ? { single_domain_lenient: lenient } : {}),
-                    ...(typeof shopping === 'boolean' ? { shopping_signals: shopping } : {}),
-                    ...(value[0] === 'x' && value[3].length !== 0 ? { reasons: value[3].map(cachedReason) } : {}),
-                    ...(value[0] === 'x' && value[6] ? { checks_complete: true } : {}),
-                };
+                return decodeObservation(value);
             });
             this.serial = run.catch(( ) => { });
             return await run;
         } catch (reason) {
             report(this.onError, reason);
         }
+    }
+
+    async findByPairs(tags, policyFingerprint) {
+        const pairs = new Set(tags);
+        const matches = new Map();
+        if ( pairs.size === 0 ) { return matches; }
+        const prefix = `${cacheKeyPrefix}${policyFingerprint}/`;
+        const run = this.serial.then(async ( ) => {
+            const entries = await this.load();
+            const now = this.now();
+            for ( const [ key, value ] of entries ) {
+                if ( key.startsWith(prefix) === false ) { continue; }
+                const tag = entryTitleTag(value);
+                if ( tag === undefined || pairs.has(tag) === false || liveEntry(value, now) === false ) { continue; }
+                matches.set(tag, matches.has(tag) ? undefined : value);
+            }
+            for ( const [ tag, value ] of matches ) {
+                if ( value === undefined ) { matches.delete(tag); }
+                else { matches.set(tag, decodeObservation(value)); }
+            }
+            return matches;
+        }).catch(reason => {
+            report(this.onError, reason);
+            return new Map();
+        });
+        this.serial = run;
+        return run;
     }
 
     async put(decisions, policyFingerprint, correctedVerdict) {
@@ -396,6 +443,11 @@ class DecisionCache {
                     value[5] ??= previous[5];
                     if ( previous[6] === true ) { value[6] = true; }
                 }
+                if ( file === false ) {
+                    const tag = validTitleTag(decision.title_tag) ? decision.title_tag
+                        : observed === previous?.[2] ? entryTitleTag(previous) : undefined;
+                    if ( tag !== undefined ) { value.push(tag); }
+                }
                 entries.set(key, value);
                 additions[key] = value;
             }
@@ -407,6 +459,29 @@ class DecisionCache {
             if ( Object.keys(additions).length !== 0 ) {
                 await this.storage.set(additions);
             }
+        });
+        this.serial = run.catch(reason => report(this.onError, reason));
+        return run;
+    }
+
+    async tag(rawURL, policyFingerprint, tag, checkedAt) {
+        if ( validTitleTag(tag) === false ) { return; }
+        const observed = Date.parse(checkedAt);
+        const run = this.serial.then(async ( ) => {
+            const key = await decisionKey(rawURL, policyFingerprint);
+            if ( key === undefined ) { return; }
+            const entries = await this.load();
+            const value = entries.get(key);
+            if ( value === undefined || value[0] === 'f' || value[2] !== observed ||
+                liveEntry(value, this.now()) === false ) { return; }
+            const previous = entryTitleTag(value);
+            if ( tag === previous ) { return; }
+            const updated = value.slice();
+            if ( previous !== undefined ) { updated.pop(); }
+            updated.push(tag);
+            entries.set(key, updated);
+            this.writeGeneration += 1;
+            await this.storage.set({ [key]: updated });
         });
         this.serial = run.catch(reason => report(this.onError, reason));
         return run;
