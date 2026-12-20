@@ -1642,7 +1642,8 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
     shared.then(async byURL => {
         if ( staleBatchReason() !== undefined ) { return; }
         for ( const job of batchJobs ) {
-            if ( job.finished ) { continue; }
+            // A fallback can normalize to the same address but match a different personal rule.
+            if ( job.finished || job.mobileHop ) { continue; }
             const address = normalizeShareableURL(job.url);
             if ( address === undefined ||
                 (job.nextURL !== undefined && normalizeShareableURL(job.nextURL) !== address) ||
@@ -1651,7 +1652,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             if ( hit === undefined ) { continue; }
             const observation = await sharedObservation(job.url, hit, job);
             const destination = job.observedURL || job.destinationURL || job.url;
-            if ( observation === undefined || staleBatchReason() !== undefined || job.finished ||
+            if ( observation === undefined || staleBatchReason() !== undefined || job.finished || job.mobileHop ||
                 sessionMalwareDecision(job.url) !== undefined ||
                 (job.nextURL !== undefined && normalizeShareableURL(job.nextURL) !== address) ||
                 normalizeShareableURL(destination) !== address ) { continue; }
