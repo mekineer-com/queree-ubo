@@ -1276,7 +1276,8 @@
             if ( externallyHidden(heading) ) { continue; }
             const url = resultURL(anchor);
             if ( url === undefined ) { continue; }
-            if ( url.href !== sourceHref && adapter.isRedirectURL(new URL(sourceHref)) ) {
+            if ( url.href !== sourceHref && adapter.isRedirectURL(new URL(sourceHref)) &&
+                hasMalware(recorded.get(url.href)) === false ) {
                 anchor.setAttribute('href', url.href);
                 sourceHref = anchor.href;
             }
@@ -1319,10 +1320,14 @@
         }
     }
 
+    function hasMalware(decision) {
+        return decision?.reasons?.some(reason => reason.kind === 'malware') === true;
+    }
+
     function excludedBySettings(decision) {
+        if ( hasMalware(decision) ) { return true; }
         if ( decision?.personal_category !== undefined ) {
-            return decision.personal_category.enabled === false ||
-                decision.reasons?.some(reason => reason.kind === 'malware') === true;
+            return decision.personal_category.enabled === false;
         }
         if ( decision?.verdict === 'uninspected' ) {
             return excludeAdvertisingSignals && decision.reasons?.some(reason => reason.kind === 'search_advertising') === true;
@@ -1515,7 +1520,8 @@
     function rememberDecision(item, decision) {
         let target = relayTargets.get(item.url);
         if ( target === undefined && decision.rewrite_url !== undefined && decision.matched_by_title !== true &&
-            decision.verdict === 'candidate' && adapter.name === 'Google' ) {
+            decision.verdict === 'candidate' && adapter.name === 'Google' &&
+            item.inspectionSettingsGeneration === settingsGeneration && hiddenBySettings(decision) === false ) {
             const relay = new URL(item.url);
             const url = URL.parse(decision.rewrite_url);
             if ( adapter.isRedirectURL(relay) && adapter.resultURL(relay) === relay &&
@@ -1525,14 +1531,21 @@
             }
         }
         if ( target !== undefined ) {
+            const relayDecision = recorded.get(item.url);
+            if ( hasMalware(relayDecision) ) { decision = relayDecision; }
             recorded.delete(item.url);
             item.url = target.href;
             if ( item.anchor.href === item.sourceHref ) {
-                item.anchor.setAttribute('href', item.url);
-                item.sourceHref = item.anchor.href;
+                // Use the real identity for filtering even when we keep Google's link.
+                if ( hasMalware(decision) === false && hasMalware(recorded.get(item.url)) === false ) {
+                    item.anchor.setAttribute('href', item.url);
+                    item.sourceHref = item.anchor.href;
+                }
                 processed.set(item.anchor, { sourceHref: item.sourceHref, url: target });
             }
         }
+        const previous = recorded.get(item.url);
+        if ( hasMalware(previous) ) { return false; }
         if ( mobileInspection.tabsReady && item.inspectionPoolState !== mobileInspection &&
             decision.reasons?.some(reason => reason.kind === 'private_tab_needed') ) {
             processed.delete(item.anchor);
@@ -1546,8 +1559,8 @@
             processed.delete(item.anchor);
             rescan = true;
         }
-        const previous = recorded.get(item.url);
         recorded.set(item.url, decision);
+        if ( hasMalware(decision) ) { return true; }
         if ( previous === undefined ) { return false; }
         return (previous.verdict === 'exclude' && decision.verdict !== 'exclude') ||
             (previous.verdict !== 'exclude' && (
@@ -1752,6 +1765,8 @@
             pendingSelectors.length = 0;
             let refresh = false;
             const byId = new Map((Array.isArray(decisions) ? decisions : []).map(decision => [ decision.id, decision ]));
+            // A handoff must see malware reported in the same reply before rewriting its link.
+            freshItems.sort((a, b) => Number(hasMalware(byId.get(b.id))) - Number(hasMalware(byId.get(a.id))));
             for ( const item of freshItems ) {
                 item.batchId = undefined;
                 const previous = recorded.get(item.url);
@@ -1812,6 +1827,9 @@
         }
         selectorReasons.clear();
         exclusionStylesheets.clear();
+        for ( const [ relay, target ] of relayTargets ) {
+            if ( hasMalware(recorded.get(target.href)) ) { relayTargets.delete(relay); }
+        }
         recorded.clear();
         activeItems.clear();
         activeBatches.clear();

@@ -174,7 +174,7 @@ function fixture(engine = 'Google', previous) {
         },
     };
     const names = [ 'searchEngineAdapter', 'resultAnchor', 'resultContent', 'resultURL', 'resultTitle', 'resultHost',
-        'reasonApplies', 'excludedBySettings', 'hiddenBySettings', 'searchIdentity', 'nextResultURL', 'nextResultPage',
+        'reasonApplies', 'hasMalware', 'excludedBySettings', 'hiddenBySettings', 'searchIdentity', 'nextResultURL', 'nextResultPage',
         'singleDomain', 'restorePagination', 'externallyHidden', 'resultCounts', 'needsCharacteristicMeasurement', 'isPartialBingPage', 'hasResultAnchor',
         'loadNativeResultPage', 'loadNextResultPage', 'appendResultPage', 'renderPagination', 'maybeLoadMore',
         'onResultClick', 'onPageShow', 'onPageHide', 'collect', 'emptySourceStatus', 'acceptVerifiedPage', 'handBackVerificationPage' ];
@@ -796,6 +796,10 @@ function googleInspection(f) {
         isGoogleImages: () => false, updateStatus() {}, holdStatusSummary() {},
         personalCategories: undefined, keepUnresolvedTabs: false, renderInspectionDebugMode() {},
         paginationAuto: false,
+        async addExclusionSelectors(selectors, replace = false) {
+            if ( replace ) { f.state.selectorReasons.clear(); }
+            for ( const [ href, label ] of selectors ) { f.state.selectorReasons.set(href, label); }
+        },
     });
     const send = f.state.vAPI.messaging.send;
     f.state.vAPI.messaging.send = (channel, request) => request.what === 'inspectResults'
@@ -897,6 +901,114 @@ test('Google handoff progress and final replies share one resolved identity thro
     assert.equal(f.api.resultCounts().retained, 1);
     assert.equal(h.requests.length, 1);
 });
+
+for ( const order of [ 'handoff progress first', 'malware progress first', 'final reply only' ] ) {
+    test(`Google duplicate malware exclusion wins with ${order}`, async () => {
+        const f = fixture();
+        const h = googleInspection(f);
+        const relay = 'https://www.google.com/goto?url=duplicate';
+        const target = 'https://publisher.example/article';
+        const direct = f.result(target);
+        const opaque = f.result(relay);
+        if ( order === 'final reply only' ) { f.root.insertBefore(opaque.row, direct.row); }
+        const scanning = h.scan();
+        await settle();
+        const [ batch ] = h.requests;
+        const idFor = url => batch.request.items.find(item => item.url === url).id;
+        const pass = { id: idFor(relay), verdict: 'candidate', rewrite_url: target };
+        const malware = { id: idFor(target), verdict: 'exclude', reasons: [ { kind: 'malware' } ] };
+        const assertHidden = card => assert.ok(f.state.selectorReasons.has(card.anchor.href), card.anchor.href);
+        const assertExcludedOnce = () => {
+            assert.deepEqual([...f.state.recorded.keys()], [ target ]);
+            assert.equal(f.state.recorded.get(target).reasons?.[0]?.kind, 'malware');
+            assert.equal(f.api.resultCounts().retained, 0);
+            assert.equal(f.api.resultCounts().pending, 0);
+            assertHidden(direct);
+            assertHidden(opaque);
+        };
+        if ( order === 'handoff progress first' ) {
+            h.progress(batch, pass);
+            assert.equal(opaque.anchor.href, target);
+            h.progress(batch, malware);
+        } else if ( order === 'malware progress first' ) {
+            h.progress(batch, malware);
+            h.progress(batch, pass);
+            assert.equal(opaque.anchor.href, relay);
+        }
+        if ( order !== 'final reply only' ) {
+            assertExcludedOnce();
+            assert.equal(f.state.progressCompleted, 1);
+            assert.equal(f.state.progressTotal, 1);
+        }
+        batch.resolve(order === 'final reply only' ? [ pass, malware ] : [ malware, pass ]);
+        await scanning;
+        assertExcludedOnce();
+        assert.equal(opaque.anchor.href, order === 'handoff progress first' ? target : relay);
+
+        const redraw = f.result(relay);
+        await h.scan();
+        assert.equal(redraw.anchor.href, relay, 'Never rewrite a newly drawn relay to a known malware URL');
+        assertHidden(redraw);
+        const page = fixture();
+        page.result(target);
+        page.result(relay);
+        assert.equal(f.api.appendResultPage(page.state.document), 0);
+
+        const settings = { what: 'quereeSettingsChanged', enabled: true, revision: 1,
+            personalCategories: [], excludeAdvertisingSignals: false };
+        f.state.onMessage(settings);
+        assertExcludedOnce();
+        f.state.onMessage({ ...settings, revision: 2, personalCategories: [ { id: 'preferred', enabled: true,
+            entries: [ target ] } ] });
+        await settle();
+        assert.equal(f.state.recorded.size, 0, 'The controller owns the malware cache after a restart');
+        assert.equal(f.state.relayTargets.has(relay), false, 'Do not carry unsafe rewrites into the next run');
+        assert.equal(redraw.anchor.href, relay);
+        const retry = h.requests[1];
+        assert.ok(retry.request.items.some(item => item.url === relay));
+        const malwareCleared = order === 'final reply only';
+        retry.resolve(retry.request.items.map(({ id, url }) =>
+            url === relay || malwareCleared ? { ...pass, id } : { ...malware, id }));
+        await settle();
+        if ( malwareCleared ) {
+            assert.equal(redraw.anchor.href, target, 'A new verdict can restore the link after malware is cleared');
+            assert.equal(f.api.resultCounts().retained, 1);
+        } else {
+            assertExcludedOnce();
+            assertHidden(redraw);
+        }
+    });
+}
+
+for ( const [ label, changed, singleDomain ] of [
+    [ 'hidden by a new filter', true, false ],
+    [ 'visible after a filter change', true, true ],
+    [ 'hidden by an unchanged filter', false, false ],
+] ) {
+    test(`A Google candidate ${label} does not learn a handoff`, async () => {
+        const f = fixture();
+        const h = googleInspection(f);
+        const relay = 'https://www.google.com/goto?url=domain';
+        const target = 'https://publisher.example/article';
+        const card = f.result(relay);
+        f.state.requireSingleDomain = !changed;
+        const scanning = h.scan();
+        await settle();
+        const [ batch ] = h.requests;
+        if ( changed ) {
+            f.state.onMessage({ what: 'quereeSettingsChanged', enabled: true, revision: 1, requireSingleDomain: true });
+        }
+        const pass = { id: batch.request.items[0].id, verdict: 'candidate',
+            single_domain: singleDomain, rewrite_url: target };
+        h.progress(batch, pass);
+        assert.equal(card.anchor.href, relay);
+        batch.resolve([ pass ]);
+        await scanning;
+        assert.equal(card.anchor.href, relay);
+        assert.equal(f.state.relayTargets.has(relay), false);
+        assert.equal(f.api.resultCounts().retained, singleDomain ? 1 : 0);
+    });
+}
 
 test('A Google final-only handoff survives a filter restart, but stale replies cannot install links', async () => {
     const f = fixture();
