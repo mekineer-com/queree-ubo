@@ -741,6 +741,10 @@ function finish(job, result, sharedReuse = false) {
     }, reason => {
         console.error('Quer.ee inspection cleanup failed', reason);
     });
+    if ( job.publisherURL && !job.localConnection && result.verdict === 'candidate' &&
+        !result.inspection_error && !result.domain_only ) {
+        result.rewrite_url = job.publisherURL;
+    }
     job.resolve(result);
     if ( (job.started === false || job.kept) && dispatchPaused === false ) { dispatch(); }
 }
@@ -1475,6 +1479,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
                 inspection_tab_id: result.inspection_tab_id,
                 inspection_tab_generation: result.inspection_tab_generation,
                 cached: result.cached,
+                rewrite_url: result.rewrite_url,
                 personal_category: personalDisplayRecord(result, currentSettings.personalCategories).personal_category,
             },
         }).catch(( ) => { });
@@ -2109,6 +2114,10 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
         job.nextURL = undefined;
         if ( url !== fctxt.url ) { job.observedURL = url; }
         trackInspectionRedirect(fctxt.tabId, url);
+        if ( job.googleRelay && !job.relayDocument && job.publisherURL === undefined ) {
+            // Remember the first hop only. A later route can be specific to this session.
+            job.publisherURL = normalizeShareableURL(url) ? url : null;
+        }
         if ( !job.relayDocument && finishKnownDestination(job, url) ) { return { cancel: true }; }
     }
     try {
@@ -2211,6 +2220,7 @@ export function filterInspectionHeaders(
         job.localConnection = (!proxyInfo || proxyInfo.type === 'direct') && fctxt.getIPAddress().toLowerCase().split(/\s+/).some(address =>
             isLANAddress(address) || /^fe[89ab][0-9a-f]:/.test(address)
         );
+        if ( job.googleRelay && job.localConnection ) { job.publisherURL = null; }
         job.rootHeaders = {};
         job.setCookies = [];
         for ( const header of responseHeaders ) {
@@ -2697,6 +2707,8 @@ browser.webNavigation.onCommitted.addListener(details => {
         clearRecovery(job);
     }
     job.observedURL = withoutTextDirective(details.url);
+    // A script navigation first reveals its fragment at commit.
+    if ( requested && job.publisherURL === job.destinationURL ) { job.publisherURL = job.observedURL; }
     if ( !job.relayDocument && finishKnownDestination(job, details.url) ) { return; }
     job.navigationId += 1;
     job.contentReadyAt = undefined;
