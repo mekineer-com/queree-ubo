@@ -1244,6 +1244,43 @@ for ( const [ label, changed, singleDomain ] of [
     });
 }
 
+for ( const [ filter, evidence ] of [
+    [ 'requireSingleDomain', { single_domain: false } ],
+    [ 'excludeShoppingSignals', { shopping_signals: true } ],
+] ) {
+    test(`A publisher hidden by ${filter} skips Google after a category change`, async () => {
+        const f = fixture();
+        const h = googleInspection(f);
+        const relay = 'https://www.google.com/goto?url=hidden';
+        const target = 'https://publisher.example/article';
+        const card = f.result(relay);
+        const settings = { what: 'quereeSettingsChanged', enabled: true, revision: 1,
+            personalCategories: [], [filter]: true };
+        f.state.onMessage(settings);
+        const scanning = h.scan();
+        await settle();
+        const [ batch ] = h.requests;
+        const pass = { verdict: 'candidate', ...evidence };
+        batch.resolve([ { id: batch.request.items[0].id, publisher_url: target, ...pass } ]);
+        await scanning;
+        assert.equal(card.anchor.href, relay);
+        f.state.onMessage({ ...settings, revision: 2, personalCategories: [ { name: 'Other', enabled: false } ] });
+        await settle();
+        const retry = h.requests[1];
+        const [ item ] = retry.request.items;
+        assert.equal(item.url, target, 'Recheck the publisher, not the Google redirect');
+        assert.equal(card.anchor.href, relay, 'A remembered address is not permission to change a hidden link');
+        retry.resolve([ { id: item.id, ...pass, cached: true } ]);
+        await settle();
+        assert.equal(card.anchor.href, relay);
+        f.state.onMessage({ ...settings, revision: 3, personalCategories: [ { name: 'Other', enabled: false } ],
+            [filter]: false });
+        await settle();
+        assert.equal(card.anchor.href, target);
+        assert.equal(h.requests.length, 2);
+    });
+}
+
 test('A Google final-only handoff survives a filter restart, but stale replies cannot install links', async () => {
     const f = fixture();
     const h = googleInspection(f);

@@ -1328,8 +1328,8 @@
     function canRestoreLink(target, decision) {
         if ( target === undefined ) { return hasMalware(decision) === false; }
         // Only verified passes may replace opaque links, even if a duplicate won.
-        return target.candidate && (decision === undefined ||
-            (decision.verdict === 'candidate' && hiddenBySettings(decision) === false));
+        return target.candidate && (decision === undefined ? !target.hidden :
+            decision.verdict === 'candidate' && !decision.inspection_error && !hiddenBySettings(decision));
     }
 
     function excludedBySettings(decision) {
@@ -1583,6 +1583,8 @@
         }
         const previous = recorded.get(item.url);
         const merged = mergeDecision(previous, decision);
+        // A restart can inspect the publisher while the anchor still points at Google.
+        target ??= relayTargets.get(item.sourceHref);
         if ( target && item.anchor.href === item.sourceHref ) {
             if ( decision.verdict === 'candidate' && canRestoreLink(target, merged) ) {
                 item.anchor.setAttribute('href', item.url);
@@ -1879,7 +1881,12 @@
         selectorReasons.clear();
         exclusionStylesheets.clear();
         for ( const [ relay, target ] of relayTargets ) {
-            if ( !canRestoreLink(target, recorded.get(target.url.href)) ) { relayTargets.delete(relay); }
+            const decision = recorded.get(target.url.href);
+            if ( !target.candidate || (decision && (decision.verdict !== 'candidate' || decision.inspection_error)) ) {
+                relayTargets.delete(relay);
+            } else if ( decision ) {
+                target.hidden = hiddenBySettings(decision);
+            }
         }
         recorded.clear();
         activeItems.clear();
