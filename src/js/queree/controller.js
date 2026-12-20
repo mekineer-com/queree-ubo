@@ -458,6 +458,7 @@ async function candidateRecord(job, navigationId, url) {
     let document;
     let documentError;
     const capture = job.captureDocument === true && job.trackingFailure === undefined &&
+        (!job.googleRelay || (job.publisherURL && normalizeShareableURL(url) !== undefined)) &&
         !isSearchResultsPage(url) &&
         !job.exclusionReasons?.length &&
         job.sourceCategories?.includes('commercial_corporate') !== true;
@@ -1690,9 +1691,9 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
                 ? unavailable(item, 'profile_unavailable', adFailure ?? trackingFailure)
                 : unavailable(item, 'malware_profile_unavailable', entry.malwareFailure);
         }
-        const epoch = !allowContribution || normalizeShareableURL(item.url) === undefined
-            ? undefined
-            : getContributionEpoch();
+        // Keep the original permission through Google's handoff, never the relay as a contribution.
+        const epoch = allowContribution && (item.googleRelay || normalizeShareableURL(item.url) !== undefined)
+            ? getContributionEpoch() : undefined;
         const pending = enqueue(sourceTabId, sourceTab.windowId, {
             ...item,
             sourcePageURL: source.pageURL,
@@ -1775,8 +1776,10 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             decisionCache.tag(result.url, cacheFingerprint, tag, result.observed_at).catch(() => {});
         }
         // Malware is a text-free index withdrawal, never a reusable saved check.
-        if ( allowContribution && file === false && (reusable || malware) && result.cached !== true ) {
-            enqueueObservations([ result ]).catch(( ) => { });
+        if ( allowContribution && !file && (reusable || malware) && !result.cached &&
+            (!item.googleRelay || (firstURL && normalizeShareableURL(result.url) !== undefined)) ) {
+            const contribution = item.googleRelay ? { ...result, original_url: firstURL } : result;
+            enqueueObservations([ contribution ]).catch(() => {});
         }
         if ( item.googleRelay && firstURL && visible.verdict === 'candidate' &&
             !visible.inspection_error && !file ) {
@@ -2264,6 +2267,13 @@ export function filterInspectionHeaders(
     if ( job.finished ) { return job.kept ? {} : { cancel: true }; }
     const belongs = requestFromDestination(job, fctxt, details) && job.requests.has(requestId);
     const current = belongs && !job.relayDocument;
+    // A malware header can finish the inspection before the remaining response checks.
+    if ( belongs && fctxt.isRootDocument() ) {
+        job.localConnection = (!proxyInfo || proxyInfo.type === 'direct') && fctxt.getIPAddress().toLowerCase().split(/\s+/).some(address =>
+            isLANAddress(address) || /^fe[89ab][0-9a-f]:/.test(address)
+        );
+        if ( job.googleRelay && job.localConnection ) { job.publisherURL = null; }
+    }
     const request = { ...contextDetails(fctxt), url: job.requestAliases?.get(requestId) || fctxt.url };
     try {
         const match = job.exclusionReasons?.length ? { result: 0 }
@@ -2293,10 +2303,6 @@ export function filterInspectionHeaders(
         })));
     if ( belongs && fctxt.isRootDocument() ) {
         job.statusCode = statusCode;
-        job.localConnection = (!proxyInfo || proxyInfo.type === 'direct') && fctxt.getIPAddress().toLowerCase().split(/\s+/).some(address =>
-            isLANAddress(address) || /^fe[89ab][0-9a-f]:/.test(address)
-        );
-        if ( job.googleRelay && job.localConnection ) { job.publisherURL = null; }
         job.rootHeaders = {};
         job.setCookies = [];
         for ( const header of responseHeaders ) {
