@@ -500,6 +500,47 @@ console.log('Passed: six-field exclusions survive and only fully checked rows ga
 }
 console.log('Passed: hashed title matches are policy-scoped, unambiguous, and never renew observations');
 
+for ( const verdict of [ 'candidate', 'exclude' ] ) {
+    const storage = new MemoryStorage();
+    const url = 'https://shared.example/article';
+    const tag = await titleTag('shared.example', 'Article');
+    let now = freshnessTime;
+    const options = { now: () => now };
+    const cache = createDecisionCache(storage, options);
+    const observation = { verdict, observed_at: new Date(now).toISOString(),
+        single_domain: false, single_domain_lenient: true, shopping_signals: false,
+        ...(verdict === 'exclude' ? { reasons: [ { kind: 'advertising' } ], checks_complete: true } : {}),
+    };
+    await cache.put([ { url, ...observation, server_sourced: true } ], fingerprint);
+    const restored = createDecisionCache(storage, options);
+    const saved = await restored.getObservation(url, fingerprint);
+    assert.deepEqual(saved, observation, 'Shared rows keep the ordinary observation shape after reload');
+
+    const generation = restored.writeGeneration;
+    const writes = storage.setCalls;
+    await restored.tag(url, fingerprint, tag, saved.observed_at);
+    assert.equal((await restored.findByPairs([ tag ], fingerprint)).size, 0, 'A URL hit cannot tag a shared answer');
+    assert.equal(restored.writeGeneration, generation);
+    assert.equal(storage.setCalls, writes);
+
+    const corrected = { ...saved, single_domain_lenient: false };
+    await restored.put([ { url, ...corrected } ], fingerprint, verdict);
+    assert.deepEqual(await restored.getObservation(url, fingerprint), corrected);
+    await restored.tag(url, fingerprint, tag, saved.observed_at);
+    assert.equal((await restored.findByPairs([ tag ], fingerprint)).size, 0, 'Corrections retain shared provenance');
+    await restored.put([ { url, ...corrected, title_tag: tag } ], fingerprint);
+    assert.equal((await restored.findByPairs([ tag ], fingerprint)).size, 0, 'An equal-time write cannot retag shared evidence');
+
+    now += 1;
+    const local = { ...corrected, observed_at: new Date(now).toISOString() };
+    await restored.put([ { url, ...local } ], fingerprint);
+    await restored.tag(url, fingerprint, tag, local.observed_at);
+    assert.deepEqual((await restored.findByPairs([ tag ], fingerprint)).get(tag), local);
+    await restored.put([ { url, ...local, server_sourced: true, title_tag: tag } ], fingerprint);
+    assert.equal((await restored.findByPairs([ tag ], fingerprint)).size, 0, 'Shared writes remove equal-time tags');
+}
+console.log('Passed: shared observations remain URL-only across reloads, corrections and equal-time writes');
+
 for ( const [ reasons, verdict, days ] of [
     [ [], 'uninspected', 90 ],
     [ [ { kind: 'affiliate_publisher', request_url: 'https://file.example/private' } ], 'exclude', 180 ],
