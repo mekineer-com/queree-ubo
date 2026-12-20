@@ -92,6 +92,15 @@ function fixture({ mobile = false, debug = true, cancelled = false } = {}) {
     assert.equal(saved.final_url, observedURL, 'Restored unresolved results must honor publisher rules');
 }
 
+{
+    const f = fixture({ mobile: true });
+    f.job.mobileHop = { navigationId: 1 };
+    f.api.finish(f.job, { verdict: 'unresolved', reasons: [ { kind: 'navigation_failed' } ] });
+    await settle();
+    assert.equal(f.results[0].inspection_tab_id, undefined, 'An empty redirect helper is not evidence');
+    assert.ok(f.calls.some(call => call[0] === 'mobile-release'));
+}
+
 for ( const mobile of [ false, true ] ) {
     const f = fixture({ mobile });
     f.api.finish(f.job, { verdict: 'unresolved' });

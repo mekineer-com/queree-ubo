@@ -715,7 +715,7 @@ function finish(job, result, sharedReuse = false) {
         !(sharedReuse && (failure.kind === 'http_error' || job.verificationDocument)) ) { return; }
     job.finished = true;
     rememberMalware(result);
-    job.kept = result.verdict === 'unresolved' && job.cancelled !== true &&
+    job.kept = result.verdict === 'unresolved' && job.cancelled !== true && !job.mobileHop &&
         inspectionTabs.get(job.tabId) === job && µb.hiddenSettings.quereeKeepUnresolvedTabs === true;
     if ( job.kept ) {
         result = { ...result, inspection_tab_id: job.tabId, inspection_tab_generation: inspectionTabGeneration };
@@ -2196,8 +2196,10 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
     }
     if ( replay === false && fctxt.isRootDocument() ) {
         // The network request omits the fragment from the link that started it.
-        const url = job.nextURL?.split('#', 1)[0] === job.destinationURL
-            ? withoutTextDirective(job.nextURL) : fctxt.url;
+        const address = job.nextURL?.split('#', 1)[0] === job.destinationURL
+            ? job.nextURL : fctxt.url;
+        if ( job.mobileTab ) { job.redirectSource = address; }
+        const url = withoutTextDirective(address);
         job.nextURL = undefined;
         if ( url !== fctxt.url ) { job.observedURL = url; }
         trackInspectionRedirect(fctxt.tabId, url);
@@ -2400,18 +2402,20 @@ function appLinkHost(url) {
 }
 
 function intentFallback(url) {
-    if ( url.protocol !== 'intent:' || !url.hash.startsWith('#Intent;') ) { return; }
-    const match = /;S\.browser_fallback_url=([^;]+)/.exec(url.hash);
-    if ( !match ) { return; }
+    if ( url.protocol !== 'intent:' || !url.hash.startsWith('#Intent;') ||
+        !url.hash.endsWith(';end') || url.hash.includes(';end;') ) { return; }
+    const prefix = 'S.browser_fallback_url=';
+    const fields = url.hash.split(';').filter(field => field.startsWith(prefix));
+    if ( fields.length !== 1 ) { return; }
     try {
-        const fallback = URL.parse(decodeURIComponent(match[1]));
+        const fallback = URL.parse(decodeURIComponent(fields[0].slice(prefix.length)));
         if ( fallback && /^https?:$/.test(fallback.protocol) ) { return fallback; }
     } catch { }
 }
 
 function mobileRedirect(job, details, location) {
     if ( !location ) { return; }
-    const source = new URL(inspectionDestinationURL(job));
+    const source = new URL(job.redirectSource);
     let target = URL.parse(location, source);
     if ( !target ) { return; }
     if ( /^https?:$/.test(target.protocol) ) {
@@ -2421,15 +2425,14 @@ function mobileRedirect(job, details, location) {
         target = intentFallback(target);
     }
 
-    // The native redirect callback will name our empty page, not the publisher.
-    job.requests.delete(details.requestId);
-    job.requestAliases?.delete(details.requestId);
     job.mobileRedirects = (job.mobileRedirects || 0) + 1;
     job.nextURL = target && !target.username && !target.password ? target.href : '';
     if ( job.nextURL ) { trackInspectionRedirect(job.tabId, job.nextURL); }
     const hop = job.mobileHop = { navigationId: job.navigationId };
     if ( details.fromCache ) {
         // Firefox ignores redirectUrl on a cached redirect. No fresh cookies to keep.
+        job.requests.delete(details.requestId);
+        job.requestAliases?.delete(details.requestId);
         queueMicrotask(() => followMobileRedirect(job, hop));
         return { cancel: true };
     }
@@ -2442,8 +2445,10 @@ function mobileRedirect(job, details, location) {
 
 function followMobileRedirect(job, hop) {
     if ( job.finished || inspectionTabs.get(job.tabId) !== job ||
-        job.mobileHop !== hop || job.navigationId !== hop.navigationId ) { return; }
-    job.mobileHop = undefined;
+        job.mobileHop !== hop || hop.launched || job.navigationId !== hop.navigationId ) { return; }
+    // Consume the commit once, but don't keep the helper as debug evidence
+    // if the job ends before a real document request replaces it.
+    hop.launched = true;
     const target = job.nextURL;
     if ( !target || job.mobileRedirects > 20 ) {
         finish(job, record(job, 'unresolved', [ { kind: 'navigation_failed' } ]));
@@ -2583,6 +2588,8 @@ export function inspectionRequestFinished(details) {
     if ( job === undefined || job.requests.delete(details.requestId) === false ) { return; }
     job.requestAliases?.delete(details.requestId);
     if ( details.type === 'main_frame' && details.redirectUrl ) {
+        // The real destination is already in nextURL. Don't replace it with noop.
+        if ( job.mobileHop?.noop === details.redirectUrl.split('#', 1)[0] ) { return; }
         trackInspectionRedirect(details.tabId, details.redirectUrl);
         // The redirect target can include a fragment absent from the next request URL.
         if ( job.finished === false && details.requestId === job.rootRequestId ) {
