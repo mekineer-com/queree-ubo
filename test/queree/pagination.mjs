@@ -805,7 +805,7 @@ function googleInspection(f) {
     f.state.vAPI.messaging.send = (channel, request) => request.what === 'inspectResults'
         ? new Promise(resolve => requests.push({ request, resolve })) : send(channel, request);
     const names = [ 'scan', 'start', 'stop', 'syncSearchMode', 'refreshSettings', 'startProgress', 'updateProgress',
-        'stopProgress', 'animateProgress', 'preferPrevious', 'rememberDecision' ];
+        'stopProgress', 'animateProgress', 'mergeDecision', 'rememberDecision' ];
     const api = vm.runInNewContext(names.map(helper).join('\n') + `;({ ${names.join(', ')} })`, f.state);
     Object.assign(f.state, api);
     function progress(batch, decision, batchId = batch.request.batchId) {
@@ -1037,6 +1037,107 @@ for ( const [ label, viaRelay, reason, cached, expected, cachedPass = false ] of
         }
     });
 }
+
+const adExclusion = { verdict: 'exclude', reasons: [ { kind: 'advertising' } ], checks_complete: true, shopping_signals: false };
+const failedDuplicate = { verdict: 'unresolved', reasons: [ { kind: 'http_error', detail: '503' } ] };
+for ( const [ label, relayDecision, directDecision, settings, reasonKinds, hidden ] of [
+    [ 'ad exclusion and HTTP failure', adExclusion, failedDuplicate, {}, [ 'advertising' ], true ],
+    [ 'fresh pass and HTTP failure', { verdict: 'candidate' }, failedDuplicate, {}, [], false ],
+    [ 'independent exclusions', adExclusion,
+        { ...adExclusion, reasons: [ { kind: 'cross_site_tracking' } ] },
+        { excludeAdvertisingSignals: false }, [ 'advertising', 'cross_site_tracking' ], true ],
+    [ 'shopping evidence', { verdict: 'candidate', shopping_signals: true },
+        { verdict: 'candidate', shopping_signals: false }, {}, [], true ],
+    [ 'single-domain evidence', { verdict: 'candidate', single_domain: true, single_domain_lenient: true },
+        { verdict: 'candidate', single_domain: false, single_domain_lenient: false },
+        { requireSingleDomain: true }, [], true ],
+    [ 'cached hide and fresh retained result', { verdict: 'candidate', cached: true, personal_category: { enabled: false } },
+        { verdict: 'candidate' }, {}, [], false ],
+] ) {
+    test(`Google duplicates reconcile ${label} across progress and final replay`, async () => {
+        for ( const [ relayFirst, progress ] of [ [ true, true ], [ false, true ], [ true, false ], [ false, false ] ] ) {
+            const f = fixture();
+            const h = googleInspection(f);
+            Object.assign(f.state, settings);
+            const target = 'https://publisher.example/story';
+            const relay = 'https://www.google.com/goto?url=twin';
+            const direct = f.result(target);
+            const opaque = f.result(relay);
+            if ( relayFirst ) { f.root.insertBefore(opaque.row, direct.row); }
+            const scanning = h.scan();
+            await settle();
+            const [ batch ] = h.requests;
+            const decisions = batch.request.items.map(({ id, url }) => url === target
+                ? { ...directDecision, id } : { ...relayDecision, id, publisher_url: target });
+            const check = () => {
+                const decision = f.state.recorded.get(target);
+                assert.equal(decision.verdict, reasonKinds.length ? 'exclude' : 'candidate');
+                assert.deepEqual(Array.from(decision.reasons || [], reason => reason.kind).sort(), reasonKinds);
+                assert.equal(f.api.resultCounts().retained, hidden ? 0 : 1);
+                for ( const card of [ direct, opaque ] ) {
+                    assert.equal(f.state.selectorReasons.has(card.anchor.href), hidden);
+                    assert.equal(card.heading.querySelector('.queree-unresolved'), null);
+                }
+            };
+            if ( progress ) {
+                for ( const reply of [...decisions].reverse() ) { h.progress(batch, reply); }
+                check();
+            }
+            batch.resolve(decisions);
+            await scanning;
+            check();
+            if ( !progress && hidden ) { assert.equal(opaque.anchor.href, relay); }
+            if ( reasonKinds.length === 2 ) {
+                f.state.excludeAdvertisingSignals = true;
+                f.state.excludeCrossSiteTracking = false;
+                await f.state.refreshCharacteristic();
+                check();
+            }
+            if ( settings.requireSingleDomain ) {
+                f.state.lenientSingleDomain = true;
+                await f.state.refreshCharacteristic();
+                check();
+            }
+        }
+    });
+}
+
+test('A Google malware handoff hides the publisher and a known final article, without phantom results', async () => {
+    const publisher = 'https://publisher.example/start';
+    const article = 'https://article.example/story';
+    const relay = 'https://www.google.com/goto?url=unsafe';
+    for ( const order of [ 'active', 'recorded', 'final only', 'absent' ] ) {
+        const f = fixture();
+        const h = googleInspection(f);
+        const cards = [ f.result(relay), f.result(publisher) ];
+        if ( order !== 'absent' ) { cards.push(f.result(article)); }
+        const scanning = h.scan();
+        await settle();
+        const [ batch ] = h.requests;
+        const replies = batch.request.items.map(({ id, url }) => url === relay
+            ? { id, verdict: 'exclude', reasons: [ { kind: 'malware' } ], publisher_url: publisher, url: article }
+            : { id, verdict: 'candidate', url });
+        const check = () => {
+            assert.equal(cards[0].anchor.href, relay);
+            assert.equal(f.state.recorded.size, cards.length - 1);
+            assert.equal(f.state.recorded.get(article)?.publisher_url, undefined);
+            assert.equal(f.api.resultCounts().retained, 0);
+            assert.equal(f.api.resultCounts().pending, 0);
+            for ( const { anchor } of cards ) { assert.equal(f.state.selectorReasons.get(anchor.href), 'Malware'); }
+        };
+        if ( order !== 'final only' ) {
+            if ( order === 'recorded' ) { h.progress(batch, replies[2]); }
+            h.progress(batch, replies[0]);
+            check();
+            if ( order === 'active' ) { h.progress(batch, replies[2]); }
+            h.progress(batch, replies[1]);
+            check();
+        }
+        batch.resolve(replies);
+        await scanning;
+        check();
+    }
+});
 
 test('Google keeps fresh exclusion evidence and allows remeasurement under new settings', async () => {
     const f = fixture();

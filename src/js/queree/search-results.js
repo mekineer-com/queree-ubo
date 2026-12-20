@@ -1529,15 +1529,32 @@
         renderInspectionTabLink(label);
     }
 
-    function preferPrevious(previous, decision) {
-        if ( hasMalware(previous) ) { return true; }
-        // Only compare competing observations of a resolved Google result.
+    function mergeDecision(previous, decision) {
+        if ( hasMalware(previous) ) { return previous; }
         if ( previous === undefined || hasMalware(decision) ||
-            (previous.publisher_url === undefined && decision.publisher_url === undefined) ||
-            !/^(?:candidate|exclude)$/.test(previous.verdict) ||
-            !/^(?:candidate|exclude)$/.test(decision.verdict) ) { return false; }
-        if ( (previous.cached === true) !== (decision.cached === true) ) { return decision.cached === true; }
-        return previous.verdict === 'exclude' && decision.verdict === 'candidate';
+            (previous.publisher_url === undefined && decision.publisher_url === undefined) ) { return decision; }
+        if ( (previous.cached === true) !== (decision.cached === true) ) {
+            return decision.cached === true ? previous : decision;
+        }
+        if ( decision.verdict === 'unresolved' ) { return previous; }
+        if ( previous.verdict === 'unresolved' || previous.verdict === 'uninspected' ||
+            decision.verdict === 'uninspected' ) { return decision; }
+
+        // Each check can find evidence the other missed. Replaying the batch adds no new reasons.
+        const reasons = new Map();
+        for ( const reason of [ ...(previous.reasons || []), ...(decision.reasons || []) ] ) {
+            reasons.set(reason.kind, reason);
+        }
+        const observed = (field, finding) => previous[field] === finding ? finding : decision[field] ?? previous[field];
+        return {
+            ...(previous.verdict === 'exclude' ? previous : decision),
+            publisher_url: previous.publisher_url ?? decision.publisher_url,
+            reasons: Array.from(reasons.values()),
+            shopping_signals: observed('shopping_signals', true),
+            single_domain: observed('single_domain', false),
+            single_domain_lenient: observed('single_domain_lenient', false),
+            checks_complete: previous.checks_complete === true || decision.checks_complete === true,
+        };
     }
 
     function rememberDecision(item, decision) {
@@ -1559,16 +1576,22 @@
             recorded.delete(item.url);
             item.url = target.url.href;
         }
+        // A Google handoff can lead through publisher A to malware on a separate result B.
+        if ( decision.publisher_url && hasMalware(decision) && decision.url && decision.url !== item.url &&
+            (recorded.has(decision.url) || Array.from(activeItems.values()).some(other => other.url === decision.url)) ) {
+            recorded.set(decision.url, { verdict: 'exclude', reasons: decision.reasons });
+        }
         const previous = recorded.get(item.url);
-        const keep = preferPrevious(previous, decision);
+        const merged = mergeDecision(previous, decision);
         if ( target && item.anchor.href === item.sourceHref ) {
-            if ( decision.verdict === 'candidate' && canRestoreLink(target, keep ? previous : decision) ) {
+            if ( decision.verdict === 'candidate' && canRestoreLink(target, merged) ) {
                 item.anchor.setAttribute('href', item.url);
                 item.sourceHref = item.anchor.href;
             }
             processed.set(item.anchor, { sourceHref: item.sourceHref, url: target.url });
         }
-        if ( keep ) { return false; }
+        if ( merged === previous ) { return hasMalware(decision); }
+        decision = merged;
         if ( mobileInspection.tabsReady && item.inspectionPoolState !== mobileInspection &&
             decision.reasons?.some(reason => reason.kind === 'private_tab_needed') ) {
             processed.delete(item.anchor);
@@ -1583,9 +1606,11 @@
             rescan = true;
         }
         recorded.set(item.url, decision);
-        if ( hasMalware(decision) || (decision.verdict === 'exclude' &&
-            (target !== undefined || previous?.publisher_url !== undefined)) ) { return true; }
+        if ( hasMalware(decision) || (target && hiddenBySettings(decision)) ) { return true; }
         if ( previous === undefined ) { return false; }
+        if ( previous.publisher_url || decision.publisher_url ) {
+            return previous.verdict !== decision.verdict || hiddenBySettings(previous) !== hiddenBySettings(decision);
+        }
         return (previous.verdict === 'exclude' && decision.verdict !== 'exclude') ||
             (previous.verdict !== 'exclude' && (
                 (requireSingleDomain && (decision.verdict === 'exclude' ||
@@ -1789,9 +1814,9 @@
             pendingSelectors.length = 0;
             let refresh = false;
             const byId = new Map((Array.isArray(decisions) ? decisions : []).map(decision => [ decision.id, decision ]));
-            // Apply exclusions before any handoff in the same reply can change a link.
+            // Apply hiding evidence before any handoff in the same reply can change a link.
             const first = Array.from(byId.values()).some(decision => decision.publisher_url !== undefined)
-                ? decision => decision?.verdict === 'exclude' : hasMalware;
+                ? decision => decision?.verdict === 'exclude' || hiddenBySettings(decision) : hasMalware;
             freshItems.sort((a, b) => Number(first(byId.get(b.id))) - Number(first(byId.get(a.id))));
             for ( const item of freshItems ) {
                 item.batchId = undefined;

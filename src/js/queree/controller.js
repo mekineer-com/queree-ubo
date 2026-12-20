@@ -1476,6 +1476,8 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
                 inspection_tab_generation: result.inspection_tab_generation,
                 cached: result.cached,
                 publisher_url: result.publisher_url,
+                // A direct result can also point to the unsafe page after a publisher redirect.
+                url: result.reasons?.some(reason => reason.kind === 'malware') ? result.url : undefined,
                 matched_by_title: result.matched_by_title,
                 personal_category: personalDisplayRecord(result, currentSettings.personalCategories).personal_category,
             },
