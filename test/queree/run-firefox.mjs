@@ -2563,11 +2563,10 @@ function registerFixtureContentScript(options) {
         state.status.includes('of 4 results inspected') &&
         state.results.filter(result => result.kind !== 'unknown').every(result => !result.hidden && result.label === '')
     );
-    if ( singleDomainResources.size !== 3 ) {
-        // Wait for all three real resource requests, without releasing any early.
-        for ( let attempt = 0; singleDomainResources.size !== 3 && attempt < 100; attempt++ ) {
-            await sleep(100);
-        }
+    // A cold filter profile may still be preparing when the panel first appears.
+    const resourceDeadline = Date.now() + inspectionTimeout;
+    while ( singleDomainResources.size !== 3 && Date.now() < resourceDeadline ) {
+        await sleep(100);
     }
     const port = server.address().port;
     const expectedVisits = {
