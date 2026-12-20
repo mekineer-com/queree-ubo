@@ -1077,10 +1077,7 @@ async function start(job) {
             job.mobileTab = true;
             job.tabId = mobileTabs.acquire();
             inspectionTabs.set(job.tabId, job);
-            await browser.tabs.update(job.tabId, {
-                url: browser.runtime.getURL('queree-inspection.html') +
-                    '?url=' + encodeURIComponent(job.url),
-            });
+            await launchMobileInspection(job.tabId, job.url);
             return;
         }
         job.contextPromise = createInspectionCookieStore();
@@ -1141,6 +1138,12 @@ async function start(job) {
             detail: reason instanceof Error ? reason.message : String(reason),
         } ]));
     }
+}
+
+function launchMobileInspection(tabId, target) {
+    return browser.tabs.update(tabId, {
+        url: browser.runtime.getURL('queree-inspection.html') + '?url=' + encodeURIComponent(target),
+    });
 }
 
 function dispatch() {
@@ -2380,10 +2383,82 @@ export function filterInspectionHeaders(
         }
         return { cancel: true };
     }
+    if ( belongs && job.mobileTab && fctxt.isRootDocument() && details.method === 'GET' ) {
+        if ( statusCode === 304 && µb.hiddenSettings.quereeKeepUnresolvedTabs ) {
+            console.info('Quer.ee: Android inspection received HTTP 304');
+        }
+        if ( [ 301, 302, 303, 307, 308 ].includes(statusCode) ) {
+            return mobileRedirect(job, details, job.rootHeaders.location) || {};
+        }
+    }
     return {};
 }
 
+// Match Firefox Android's AppLinksInterceptor, not the site's registrable domain.
+function appLinkHost(url) {
+    return url.hostname.replace(/^(?:www|m|mobile|maps)\./, '');
+}
+
+function intentFallback(url) {
+    if ( url.protocol !== 'intent:' || !url.hash.startsWith('#Intent;') ) { return; }
+    const match = /;S\.browser_fallback_url=([^;]+)/.exec(url.hash);
+    if ( !match ) { return; }
+    try {
+        const fallback = URL.parse(decodeURIComponent(match[1]));
+        if ( fallback && /^https?:$/.test(fallback.protocol) ) { return fallback; }
+    } catch { }
+}
+
+function mobileRedirect(job, details, location) {
+    if ( !location ) { return; }
+    const source = new URL(inspectionDestinationURL(job));
+    let target = URL.parse(location, source);
+    if ( !target ) { return; }
+    if ( /^https?:$/.test(target.protocol) ) {
+        if ( appLinkHost(source) === appLinkHost(target) ) { return; }
+        if ( !target.href.includes('#') ) { target.hash = source.hash; }
+    } else {
+        target = intentFallback(target);
+    }
+
+    // The native redirect callback will name our empty page, not the publisher.
+    job.requests.delete(details.requestId);
+    job.requestAliases?.delete(details.requestId);
+    job.mobileRedirects = (job.mobileRedirects || 0) + 1;
+    job.nextURL = target && !target.username && !target.password ? target.href : '';
+    if ( job.nextURL ) { trackInspectionRedirect(job.tabId, job.nextURL); }
+    const hop = job.mobileHop = { navigationId: job.navigationId };
+    if ( details.fromCache ) {
+        // Firefox ignores redirectUrl on a cached redirect. No fresh cookies to keep.
+        queueMicrotask(() => followMobileRedirect(job, hop));
+        return { cancel: true };
+    }
+    // Canceling a fresh response would discard Set-Cookie. Wait for this exact
+    // empty page to commit before launching, or it can overwrite the next load.
+    hop.noop = vAPI.getURL('/web_accessible_resources/noop.html') +
+        '?secret=' + vAPI.warSecret.short();
+    return { redirectUrl: hop.noop };
+}
+
+function followMobileRedirect(job, hop) {
+    if ( job.finished || inspectionTabs.get(job.tabId) !== job ||
+        job.mobileHop !== hop || job.navigationId !== hop.navigationId ) { return; }
+    job.mobileHop = undefined;
+    const target = job.nextURL;
+    if ( !target || job.mobileRedirects > 20 ) {
+        finish(job, record(job, 'unresolved', [ { kind: 'navigation_failed' } ]));
+        return;
+    }
+    if ( finishPersonalHide(job, target) ) { return; }
+    launchMobileInspection(job.tabId, target).catch(() => {
+        if ( job.finished || inspectionTabs.get(job.tabId) !== job ||
+            job.navigationId !== hop.navigationId ) { return; }
+        finish(job, record(job, 'unresolved', [ { kind: 'navigation_failed' } ]));
+    });
+}
+
 function resetDestination(job, url) {
+    job.mobileHop = undefined;
     job.routeId = (job.routeId || 0) + 1;
     clearRecovery(job);
     job.destinationURL = url.split('#', 1)[0];
@@ -2780,6 +2855,10 @@ browser.webNavigation.onCommitted.addListener(details => {
         job.cancelled = true;
         // The user-chosen page is not evidence about the search result.
         finish(job, record({ id: job.id, url: job.url }, 'unresolved', [ { kind: 'manual_navigation' } ]));
+        return;
+    }
+    if ( job.mobileHop?.noop && details.url.split('#', 1)[0] === job.mobileHop.noop ) {
+        followMobileRedirect(job, job.mobileHop);
         return;
     }
     if ( /^https?:/.test(details.url) === false ) { return; }
