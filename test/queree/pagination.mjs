@@ -1264,18 +1264,21 @@ for ( const [ filter, evidence ] of [
         batch.resolve([ { id: batch.request.items[0].id, publisher_url: target, ...pass } ]);
         await scanning;
         assert.equal(card.anchor.href, relay);
-        f.state.onMessage({ ...settings, revision: 2, personalCategories: [ { name: 'Other', enabled: false } ] });
+        const show = filter === 'excludeShoppingSignals' ? { name: 'Favorites', enabled: true } : undefined;
+        const personalCategories = [ show ? { ...show, entries: [ target ] } : { name: 'Other', enabled: false } ];
+        f.state.onMessage({ ...settings, revision: 2, personalCategories });
         await settle();
         const retry = h.requests[1];
         const [ item ] = retry.request.items;
         assert.equal(item.url, target, 'Recheck the publisher, not the Google redirect');
         assert.equal(card.anchor.href, relay, 'A remembered address is not permission to change a hidden link');
-        retry.resolve([ { id: item.id, ...pass, cached: true } ]);
+        retry.resolve([ { id: item.id, ...pass, cached: true, personal_category: show } ]);
         await settle();
-        assert.equal(card.anchor.href, relay);
-        f.state.onMessage({ ...settings, revision: 3, personalCategories: [ { name: 'Other', enabled: false } ],
-            [filter]: false });
-        await settle();
+        if ( !show ) {
+            assert.equal(card.anchor.href, relay);
+            f.state.onMessage({ ...settings, revision: 3, personalCategories, [filter]: false });
+            await settle();
+        }
         assert.equal(card.anchor.href, target);
         assert.equal(h.requests.length, 2);
     });
