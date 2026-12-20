@@ -21,7 +21,7 @@ function loadRuntime(context) {
         '\nthis.api = { startContribution, setContributionConsent, setContributionKey, enqueueObservations, getContributionEpoch, getContributionState, lookupSharedObservations };', context);
 }
 const startup = readFileSync(root + '/src/js/start.js', 'utf8');
-assert.match(startup, /setStartupTask\(start\(\)\);\s*async function start\(\) \{[\s\S]+?await startContribution\(\);\s*\}/);
+assert.match(startup, /µb\.isReadyPromise = \(async function start\(\) \{[\s\S]+?await startContribution\(\);\s*\}\)\(\);/);
 async function waitFor(predicate, message) {
     for ( let i = 0; i < 200; i++ ) {
         if ( predicate() ) { return; }

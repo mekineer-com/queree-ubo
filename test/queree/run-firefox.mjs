@@ -1358,6 +1358,10 @@ async function waitForDuplicateCount(endpoint, session, stage, script, accept) {
 
 async function runGoogleLinksMode(endpoint, session, extensionURL) {
     await configure(endpoint, session, extensionURL, {});
+    const count = await waitForValue(endpoint, session, `
+        return document.querySelector('[data-setting-name="quereeSimultaneousInspections"]').value;
+    `, Boolean, 30000);
+    assert.equal(Number(count), startupSettings.quereeSimultaneousInspections);
     await navigate(endpoint, session, `${googleOrigin}/search?q=first`);
     const held = await waitForValue(endpoint, session, `
         const label = document.querySelector('#held .queree-unresolved');
@@ -1963,9 +1967,10 @@ try {
         routesOnly || googleLinksOnly || process.env.QUEREE_TEST_STARTUP_SETTINGS !== undefined ) {
         const startupPath = resolve(extension, 'js/start.js');
         const startup = await readFile(startupPath, 'utf8');
-        await writeFile(startupPath,
-            `await browser.storage.local.set(${JSON.stringify(startupSettings)});\n` + startup
-        );
+        // A top-level await here exposes messaging before uBO sets isReadyPromise.
+        const entry = 'µb.isReadyPromise = (async function start() {';
+        await writeFile(startupPath, replaceOnce(startup, entry,
+            entry + '\n    await browser.storage.local.set(' + JSON.stringify(startupSettings) + ');'));
     }
     const manifestPath = resolve(extension, 'manifest.json');
     const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));

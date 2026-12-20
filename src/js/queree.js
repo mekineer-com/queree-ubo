@@ -338,6 +338,8 @@ async function loadSettings() {
         setupContribution();
     } catch {
         settingsUnavailable();
+    } finally {
+        qs$('.fieldset').inert = false;
     }
 }
 

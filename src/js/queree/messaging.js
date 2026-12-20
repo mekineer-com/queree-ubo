@@ -52,7 +52,7 @@ const onMessage = function(request, sender, callback) {
             // A failed Android discovery must not make the ordinary switch unusable.
             const mobileInspection = await getMobileInspectionState().catch(() => undefined);
             callback({ ...settingsSnapshot(), mobileInspection });
-        });
+        }, () => callback());
     case 'openVerificationPage':
         return openVerificationPage(sender, request).then(callback, () => callback(false));
     case 'getVerificationURL':

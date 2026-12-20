@@ -90,6 +90,7 @@ async function dashboard(saved = {}, options = {}) {
     };
     get('#quereePersonalEditor').hidden = true;
     get('#quereePersonalControls').disabled = true;
+    get('.fieldset').inert = /<div class="fieldset" inert>/.test(html);
     get('#quereePersonalRow').content = { firstElementChild: { cloneNode() {
         const row = makeNode();
         row.parts = new Map(['input', '.queree-category-name', '.queree-category-edit', '.queree-category-delete']
@@ -217,10 +218,12 @@ test('the dashboard waits for startup before reading native settings', async () 
     const ui = await dashboard({}, { reply: (_, message, reply) =>
         message.what === 'getSettings' ? gate.promise.then(reply) : reply() });
     assert.deepEqual(ui.messages.map(m => m.what), ['getSettings']);
+    assert.equal(ui.get('.fieldset').inert, true, 'Ignore input until save handlers are bound');
     ui.details.quereeRequireSingleDomain = true;
     gate.resolve();
     await setImmediate();
     assert.equal(ui.setting('quereeRequireSingleDomain').checked, true);
+    assert.equal(ui.get('.fieldset').inert, false);
 });
 
 test('Single-domain and Lenient use independent native settings', async () => {
