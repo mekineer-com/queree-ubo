@@ -844,6 +844,7 @@ test('Google sends only unambiguous publisher hostnames alongside complete title
     ]);
     assert.equal(batch.request.items[0].result_title, 'Pond  plants\n and care');
     assert.equal(batch.request.items[2].url, 'https://plants.example.org/decoded');
+    assert.equal(Object.hasOwn(batch.request.items[3], 'result_host'), false);
     batch.resolve(batch.request.items.map(({ id }) => ({ id, verdict: 'candidate' })));
     await scanning;
 
@@ -897,7 +898,7 @@ test('Google handoff progress and final replies share one resolved identity thro
     assert.equal(h.requests.length, 1);
 });
 
-test('A Google final-only handoff survives Stop, but late replies and new searches do not install old links', async () => {
+test('A Google final-only handoff survives a filter restart, but stale replies cannot install links', async () => {
     const f = fixture();
     const h = googleInspection(f);
     const relay = 'https://www.google.com/goto?url=one';
@@ -917,11 +918,12 @@ test('A Google final-only handoff survives Stop, but late replies and new search
     assert.equal(card.anchor.href, target);
     assert.equal(changed.anchor.href, replacement, 'Do not overwrite a recycled anchor');
 
-    h.stop();
+    const settings = { what: 'quereeSettingsChanged', enabled: true, revision: 1, personalCategories: [] };
+    f.state.onMessage(settings);
     card.row.remove();
     const redraw = f.result(relay);
     const stale = f.result('https://www.google.com/goto?url=stale');
-    h.start();
+    f.state.onMessage({ ...settings, revision: 2, personalCategories: [ { id: 'hidden', enabled: false } ] });
     await settle();
     const second = h.requests[1];
     assert.equal(redraw.anchor.href, target);

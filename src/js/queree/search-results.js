@@ -1732,7 +1732,7 @@
                         url,
                         sourceReasons,
                         result_title,
-                        result_host,
+                        ...(result_host === undefined ? {} : { result_host }),
                         result_description,
                     })),
                 };
