@@ -1480,7 +1480,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
     };
     const unavailable = (item, kind, detail) => record(item, 'unresolved',
         [ detail === undefined ? { kind } : { kind, detail } ]);
-    const tags = [];
+    const tags = new Set();
     if ( google ) {
         allItems = await Promise.all(allItems.map(async item => {
             const url = URL.parse(item.url);
@@ -1492,15 +1492,19 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
                 return googleRelay ? { ...item, googleRelay } : item;
             }
             const tag = await titleTag(host, item.result_title);
-            if ( googleRelay ) { tags.push(tag); }
+            if ( googleRelay ) { tags.add(tag); }
             return { ...item, googleRelay, tag };
         }));
+        // A direct card may expose a second address before its tag reaches storage.
+        for ( const item of allItems ) {
+            if ( !item.googleRelay ) { tags.delete(item.tag); }
+        }
     }
     // A write or clear during a slower sibling read can invalidate the batch's saved answers.
     let saved, readGeneration;
     do {
         readGeneration = decisionCache.writeGeneration;
-        const pairs = tags.length ? await decisionCache.findByPairs(tags, cacheFingerprint) : undefined;
+        const pairs = tags.size ? await decisionCache.findByPairs(tags, cacheFingerprint) : undefined;
         saved = await Promise.all(allItems.map(item => savedDecision(
             item, currentSettings, cacheFingerprint, undefined, item.googleRelay && pairs?.get(item.tag)
         )));
@@ -1721,6 +1725,13 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             result = recheckMalwareResult(result);
         }
         const personalHide = result.reasons?.some(reason => reason.kind === 'personal_category') === true;
+        if ( item.googleRelay && firstURL && firstURL !== result.url &&
+            staleReason === undefined && !personalHide && !result.reasons?.some(reason => reason.kind === 'malware') ) {
+            const unsafe = sessionMalwareDecision(firstURL);
+            if ( unsafe ) {
+                result = cachedRecord({ id: item.id, url: firstURL, original_url: item.url }, unsafe);
+            }
+        }
         const knownMalware = staleReason === undefined && personalHide === false
             ? sessionMalwareDecision(result.url) : undefined;
         if ( knownMalware !== undefined && result.reasons?.some(reason => reason.kind === 'malware') !== true ) {
@@ -1769,6 +1780,10 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             !visible.inspection_error && !file ) {
             visible.rewrite_url = firstURL;
         }
+        if ( item.googleRelay && firstURL && !personalHide ) {
+            const category = matchPersonalCategory(firstURL, currentSettings.personalCategories);
+            if ( category ) { visible.personal_category = { name: category.name, enabled: category.enabled }; }
+        }
         return report(visible);
     }
 }
@@ -1794,7 +1809,8 @@ async function savedDecision(item, currentSettings, cacheFingerprint, job, predi
     } catch {
         return record(item, 'unresolved', [ { kind: 'invalid_url' } ]);
     }
-    const personal = matchPersonalCategory(address, currentSettings.personalCategories);
+    const personal = (job?.publisherURL && matchPersonalCategory(job.publisherURL, currentSettings.personalCategories)) ||
+        matchPersonalCategory(address, currentSettings.personalCategories);
     if ( !prediction && personal?.enabled === false ) {
         return record(item, 'exclude', [ { kind: 'personal_category', category: personal.name } ]);
     }
@@ -2304,12 +2320,8 @@ export function filterInspectionHeaders(
         }
         if ( downloadable && statusCode >= 400 ) {
             const reason = { kind: 'http_error', detail: String(statusCode) };
-            if ( current ) {
-                job.observedURL ??= fctxt.url;
-                finish(job, record(job, 'unresolved', [ failureDetails(job, reason) ]));
-            } else {
-                recoverBeforeFailure(job, reason);
-            }
+            job.observedURL ??= fctxt.url;
+            finish(job, record(job, 'unresolved', [ failureDetails(job, reason) ]));
             return { cancel: true };
         }
     }
@@ -2398,6 +2410,13 @@ function finishPersonalHide(job, url) {
 
 function finishKnownDestination(job, url) {
     if ( finishPersonalHide(job, url) ) { return true; }
+    if ( job.publisherURL === url ) {
+        const malware = sessionMalwareDecision(url);
+        if ( malware ) {
+            finish(job, cachedRecord({ id: job.id, url, original_url: job.url }, malware));
+            return true;
+        }
+    }
     if ( firefoxRestrictedHosts.has(new URL(url).hostname) ) {
         finish(job, { ...record(job, 'unresolved', [ { kind: 'firefox_restricted' } ]),
             url, final_url: url });
@@ -2410,7 +2429,7 @@ function finishKnownDestination(job, url) {
         return true;
     }
     // Personal matching ignores opaque relays but honors ordinary result links.
-    const personalShow = [ url, job.url ].some(candidate =>
+    const personalShow = [ url, job.publisherURL || job.url ].some(candidate =>
         matchPersonalCategory(candidate, settings().personalCategories)?.enabled === true);
     const adultReasons = safetyExclusionReasons(url);
     const reasons = adultReasons.length !== 0 ? adultReasons
@@ -2766,7 +2785,9 @@ browser.webNavigation.onCommitted.addListener(details => {
     }
     job.observedURL = withoutTextDirective(details.url);
     // A script navigation first reveals its fragment at commit.
-    if ( requested && job.publisherURL === job.destinationURL ) { job.publisherURL = job.observedURL; }
+    if ( requested && job.publisherURL === job.destinationURL && job.observedURL !== job.destinationURL ) {
+        job.publisherURL = normalizeShareableURL(job.observedURL) ? job.observedURL : null;
+    }
     if ( !job.relayDocument && finishKnownDestination(job, details.url) ) { return; }
     job.navigationId += 1;
     job.contentReadyAt = undefined;

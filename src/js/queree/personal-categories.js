@@ -87,8 +87,8 @@ export function matchPersonalCategory(rawURL, categories) {
 }
 
 export function personalDisplayRecord(result, categories) {
-    // A title match has a verified site, but neither link reveals its page.
-    if ( result.matched_by_title ) { return result; }
+    // The original relay and final article may both omit the publisher we matched.
+    if ( result.personal_category ) { return result; }
     const hide = result.reasons?.find(reason => reason.kind === 'personal_category');
     const match = hide === undefined
         ? matchPersonalCategory(result.original_url || result.url, categories) ||
