@@ -20,7 +20,7 @@ const cacheKeyPrefix = 'quereeDecision/1/';
 const currentKeyPattern = /^quereeDecision\/1\/([0-9a-f]{64})\/([0-9a-f]{64})$/;
 const allKeyPattern = /^quereeDecision\//;
 const titleTagPattern = /^t[0-9a-f]{64}$/;
-const serverSourcedMarker = 's';
+const urlOnlyMarker = 'u';
 const millisecondsPerDay = 24 * 60 * 60 * 1000;
 export const lifetimeDays = {
     candidate: 90,
@@ -177,7 +177,7 @@ function validTitleTag(tag) {
 function entryTitleSlot(value) {
     if ( value[0] !== 'p' && value[0] !== 'x' ) { return; }
     const slot = value.at(-1);
-    if ( slot === serverSourcedMarker || validTitleTag(slot) ) { return slot; }
+    if ( slot === urlOnlyMarker || validTitleTag(slot) ) { return slot; }
 }
 
 function liveEntry(value, now) {
@@ -367,7 +367,7 @@ class DecisionCache {
             for ( const [ key, value ] of entries ) {
                 if ( key.startsWith(prefix) === false ) { continue; }
                 const tag = entryTitleSlot(value);
-                if ( tag === undefined || tag === serverSourcedMarker || pairs.has(tag) === false ||
+                if ( tag === undefined || tag === urlOnlyMarker || pairs.has(tag) === false ||
                     liveEntry(value, now) === false ) { continue; }
                 matches.set(tag, matches.has(tag) ? undefined : value);
             }
@@ -447,9 +447,9 @@ class DecisionCache {
                 }
                 if ( file === false ) {
                     const priorSlot = observed === previous?.[2] ? entryTitleSlot(previous) : undefined;
-                    // Equal-time writes can reuse shared evidence without carrying its provenance.
-                    const slot = decision.server_sourced === true || priorSlot === serverSourcedMarker
-                        ? serverSourcedMarker : validTitleTag(decision.title_tag) ? decision.title_tag : priorSlot;
+                    // Shared or pre-document evidence remains URL-only even after a later cache hit.
+                    const slot = decision.server_sourced === true || decision.url_only || priorSlot === urlOnlyMarker
+                        ? urlOnlyMarker : validTitleTag(decision.title_tag) ? decision.title_tag : priorSlot;
                     if ( slot !== undefined ) { value.push(slot); }
                 }
                 entries.set(key, value);
@@ -479,7 +479,7 @@ class DecisionCache {
             if ( value === undefined || value[0] === 'f' || value[2] !== observed ||
                 liveEntry(value, this.now()) === false ) { return; }
             const previous = entryTitleSlot(value);
-            if ( previous === serverSourcedMarker || previous === tag ) { return; }
+            if ( previous === urlOnlyMarker || previous === tag ) { return; }
             const updated = value.slice();
             if ( previous !== undefined ) { updated.pop(); }
             updated.push(tag);

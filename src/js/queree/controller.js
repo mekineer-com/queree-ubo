@@ -743,6 +743,7 @@ function finish(job, result, sharedReuse = false) {
         console.error('Quer.ee inspection cleanup failed', reason);
     });
     if ( job.publisherURL && !job.localConnection ) { result.publisherURL = job.publisherURL; }
+    if ( result.verdict === 'exclude' && !job.loaded ) { result.urlOnly = true; }
     job.resolve(result);
     if ( (job.started === false || job.kept) && dispatchPaused === false ) { dispatch(); }
 }
@@ -1712,7 +1713,9 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
     function publishResult(result, index) {
         const item = items[index];
         const firstURL = item.googleRelay ? result.publisherURL : item.url;
+        const urlOnly = result.urlOnly || prepared[index].cacheDecision === true || result.inspection_error !== undefined;
         delete result.publisherURL;
+        delete result.urlOnly;
         if ( result.reasons?.[0]?.kind === 'manual_navigation' ) { return report(result); }
         const retainedId = result.inspection_tab_id;
         const staleReason = staleBatchReason();
@@ -1761,12 +1764,11 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         // before cleanup or sibling pages can delay newer local evidence.
         const reuseLocal = visible.cached === true && visible.server_sourced !== true;
         const correctedVerdict = reuseLocal ? result.correctedCacheVerdict : undefined;
-        const tag = reusable && item.tag && firstURL && !file && !result.server_sourced &&
-            !result.inspection_error && prepared[index].item &&
+        const tag = reusable && item.tag && firstURL && !file && !result.server_sourced && !urlOnly &&
             new URL(result.url).hostname === item.result_host &&
             canonicalPageURL(firstURL) === canonicalPageURL(result.url) ? item.tag : undefined;
         if ( reusable && (!reuseLocal || correctedVerdict !== undefined) ) {
-            const entry = tag ? { ...visible, title_tag: tag } : visible;
+            const entry = { ...visible, title_tag: tag, url_only: urlOnly };
             decisionCache.put([ entry ], cacheFingerprint, correctedVerdict).catch(() => {});
         }
         if ( tag && reuseLocal ) {
