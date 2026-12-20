@@ -44,6 +44,7 @@ import {
     sessionSwitches,
     sessionURLFiltering,
 } from './filtering-engines.js';
+import µb, { setStartupTask } from './background.js';
 
 import cacheStorage from './cachestorage.js';
 import contextMenu from './contextmenu.js';
@@ -56,7 +57,6 @@ import { staticFilteringReverseLookup } from './reverselookup.js';
 import staticNetFilteringEngine from './static-net-filtering.js';
 import { ubolog } from './console.js';
 import webRequest from './traffic.js';
-import µb from './background.js';
 
 /******************************************************************************/
 
@@ -356,7 +356,9 @@ const createDefaultProps = ( ) => {
 
 /******************************************************************************/
 
-µb.isReadyPromise = (async function start() {
+setStartupTask(start());
+
+async function start() {
     try {
         ubolog(`Start sequence of loading storage-based data ${Date.now()-vAPI.T0} ms after launch`);
 
@@ -513,4 +515,4 @@ const createDefaultProps = ( ) => {
         }
     }
     await startContribution();
-})();
+}

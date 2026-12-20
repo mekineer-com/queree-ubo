@@ -212,6 +212,17 @@ test('native settings load existing choices without writes and default single-do
     assert.equal(messages.filter(message => 'name' in message).length, 0);
 });
 
+test('the dashboard waits for startup before reading native settings', async () => {
+    const gate = Promise.withResolvers();
+    const ui = await dashboard({}, { reply: (_, message, reply) =>
+        message.what === 'getSettings' ? gate.promise.then(reply) : reply() });
+    assert.deepEqual(ui.messages.map(m => m.what), ['getSettings']);
+    ui.details.quereeRequireSingleDomain = true;
+    gate.resolve();
+    await setImmediate();
+    assert.equal(ui.setting('quereeRequireSingleDomain').checked, true);
+});
+
 test('Single-domain and Lenient use independent native settings', async () => {
     const { setting, change, messages, details } = await dashboard({ quereeRequireSingleDomain: true });
     assert.equal(setting('quereeRequireSingleDomain').checked, true);

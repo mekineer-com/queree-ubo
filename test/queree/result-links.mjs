@@ -111,6 +111,29 @@ registerQuereeMessaging();
 assert.equal(messageRegistrations.length, 1);
 assert.equal(messageRegistrations[0].name, 'queree');
 const quereeMessageListener = messageRegistrations[0].listener;
+{
+    // Messaging can run while start.js is still waiting for its imports.
+    const background = readFileSync(root + '/src/js/background.js', 'utf8');
+    const context = {
+        vAPI: { Net: { canSuspend: () => true }, storage: {} }, browser: { webRequest: {} },
+        defaultPersonalCategories: [], TrustedSiteManager: class {},
+    };
+    const µb = vm.runInNewContext(background.slice(background.indexOf('if ( vAPI.webextFlavor'),
+        background.indexOf('µBlock.domainFromHostname =')) + ';µBlock', context);
+    const previous = quereeMessagingContext.µb;
+    quereeMessagingContext.µb = µb;
+    const replies = [];
+    const early = quereeMessageListener({ what: 'getSettings' }, {}, reply => replies.push(reply.enabled));
+    const startup = Promise.withResolvers();
+    vm.runInNewContext('setStartupTask', context)(startup.promise);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(replies, [], 'An early request must not receive defaults');
+    µb.userSettings.quereeEnabled = false;
+    startup.resolve();
+    await early;
+    assert.deepEqual(replies, [false], 'The original request receives the saved choice');
+    quereeMessagingContext.µb = previous;
+}
 for ( const [ route, offset, filter, challenges ] of [
     [ 'https://www.ecosia.org/search', 'p', 'freshness', [ '/search?q=pond&freshness=day&p=2&__cf_chl_tk=opaque' ] ],
     [ 'https://www.google.com/search', 'start', 'tbs', [ '/sorry/index?continue=opaque' ] ],

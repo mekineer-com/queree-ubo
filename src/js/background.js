@@ -162,7 +162,11 @@ if ( vAPI.webextFlavor.soup.has('firefox') ) {
     hostnameSwitchesDefault.push('no-csp-reports: * true');
 }
 
+// Messaging can receive requests before start.js finishes loading its imports.
+const { promise: isReadyPromise, resolve: setStartupTask } = Promise.withResolvers();
+
 const µBlock = {  // jshint ignore:line
+    isReadyPromise,
     alarmQueue: [],
 
     userSettingsDefault,
@@ -413,4 +417,5 @@ self.µBlock = µBlock;
 
 /******************************************************************************/
 
+export { setStartupTask };
 export default µBlock;

@@ -327,6 +327,8 @@ self.hasUnsavedData = ( ) => false;
 
 async function loadSettings() {
     try {
+        // Quer.ee waits for startup; the native dashboard read does not.
+        await setupPersonalCategories();
         const details = await vAPI.messaging.send('dashboard', { what: 'userSettings' });
         if ( typeof details !== 'object' || details === null ) {
             settingsUnavailable();
@@ -334,7 +336,6 @@ async function loadSettings() {
         }
         bindSettings(details);
         setupContribution();
-        await setupPersonalCategories();
     } catch {
         settingsUnavailable();
     }
