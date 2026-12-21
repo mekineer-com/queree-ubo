@@ -1330,7 +1330,8 @@
         if ( target === undefined ) { return hasMalware(decision) === false; }
         // Only verified passes may replace opaque links, even if a duplicate won.
         return target.candidate && (decision === undefined ? !target.hidden :
-            decision.verdict === 'candidate' && !decision.inspection_error && !hiddenBySettings(decision));
+            decision.verdict === 'candidate' && !decision.inspection_error &&
+            !hiddenBySettings(decision) && !needsCharacteristicMeasurement(decision));
     }
 
     function excludedBySettings(decision) {
@@ -1535,7 +1536,13 @@
         if ( previous === undefined || hasMalware(decision) ||
             (previous.publisher_url === undefined && decision.publisher_url === undefined) ) { return decision; }
         if ( (previous.cached === true) !== (decision.cached === true) ) {
-            return decision.cached === true ? previous : decision;
+            const saved = decision.cached === true ? decision : previous;
+            const fresh = saved === decision ? previous : decision;
+            if ( fresh.verdict !== 'unresolved' || needsCharacteristicMeasurement(saved) ) { return fresh; }
+            // A transient failure on the duplicate is not a new inspection.
+            const missing = fresh.reasons?.some(r =>
+                r.kind === 'http_error' && (r.detail === '404' || r.detail === '410'));
+            return missing && saved.verdict === 'candidate' ? fresh : saved;
         }
         if ( decision.verdict === 'unresolved' ) { return previous; }
         if ( previous.verdict === 'unresolved' || previous.verdict === 'uninspected' ||
@@ -1887,7 +1894,7 @@
             if ( !target.candidate || (decision && (decision.verdict !== 'candidate' || decision.inspection_error)) ) {
                 relayTargets.delete(relay);
             } else if ( decision ) {
-                target.hidden = hiddenBySettings(decision);
+                target.hidden = !canRestoreLink(target, decision);
             }
         }
         recorded.clear();

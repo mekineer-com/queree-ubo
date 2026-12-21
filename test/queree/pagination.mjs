@@ -957,6 +957,35 @@ for ( const [ path, singleDomain ] of [ [ '#visible', true ], [ '/filtered', fal
     });
 }
 
+test('Brave waits for a missing Lenient measurement before replacing the link', async () => {
+    for ( const success of [ false, true ] ) {
+        const f = fixture('Brave');
+        const h = searchInspection(f);
+        const relay = 'https://search.brave.com/go/v1#strict';
+        const target = 'https://publisher.example/story';
+        const card = f.result(relay);
+        f.state.requireSingleDomain = true;
+        const first = h.scan();
+        await settle();
+        const [ batch ] = h.requests;
+        batch.resolve([ { id: batch.request.items[0].id, verdict: 'candidate', cached: true,
+            single_domain: false, publisher_url: target } ]);
+        await first;
+        assert.equal(card.anchor.href, relay);
+        f.state.onMessage({ what: 'quereeSettingsChanged', enabled: true, revision: 1,
+            requireSingleDomain: true, lenientSingleDomain: true });
+        const second = h.scan();
+        await settle();
+        const retry = h.requests[1];
+        assert.equal(retry.request.items[0].url, target);
+        assert.equal(card.anchor.href, relay, 'The publisher address is known but still being checked');
+        retry.resolve([ { id: retry.request.items[0].id, ...(success
+            ? { verdict: 'candidate', single_domain_lenient: true } : failedDuplicate) } ]);
+        await second;
+        assert.equal(card.anchor.href, success ? target : relay);
+    }
+});
+
 test('Brave leaves unresolved and excluded relays alone and does not use a matching title', async () => {
     const f = fixture('Brave');
     const h = searchInspection(f);
@@ -1127,7 +1156,18 @@ for ( const [ label, viaRelay, reason, cached, expected, cachedPass = false ] of
 
 const adExclusion = { verdict: 'exclude', reasons: [ { kind: 'advertising' } ], checks_complete: true, shopping_signals: false };
 const failedDuplicate = { verdict: 'unresolved', reasons: [ { kind: 'http_error', detail: '503' } ] };
-for ( const [ label, relayDecision, directDecision, settings, reasonKinds, hidden ] of [
+test('A fresh missing page still overrides a saved pass via a relay', () => {
+    const { mergeDecision } = searchInspection(fixture('Brave'));
+    const pass = { verdict: 'candidate', cached: true, publisher_url: 'https://publisher.example/story' };
+    for ( const detail of [ '404', '410' ] ) {
+        const missing = { verdict: 'unresolved', reasons: [ { kind: 'http_error', detail } ] };
+        assert.equal(mergeDecision(pass, missing), missing);
+        assert.equal(mergeDecision(missing, pass), missing);
+    }
+});
+for ( const [ label, relayDecision, directDecision, settings, reasonKinds, hidden, engine = 'Google' ] of [
+    [ 'saved ad exclusion and HTTP failure', { ...adExclusion, cached: true }, failedDuplicate, {}, [ 'advertising' ], true, 'Brave' ],
+    [ 'saved pass and HTTP failure', { verdict: 'candidate', cached: true }, failedDuplicate, {}, [], false, 'Brave' ],
     [ 'ad exclusion and HTTP failure', adExclusion, failedDuplicate, {}, [ 'advertising' ], true ],
     [ 'fresh pass and HTTP failure', { verdict: 'candidate' }, failedDuplicate, {}, [], false ],
     [ 'independent exclusions', adExclusion,
@@ -1141,13 +1181,13 @@ for ( const [ label, relayDecision, directDecision, settings, reasonKinds, hidde
     [ 'cached hide and fresh retained result', { verdict: 'candidate', cached: true, personal_category: { enabled: false } },
         { verdict: 'candidate' }, {}, [], false ],
 ] ) {
-    test(`Google duplicates reconcile ${label} across progress and final replay`, async () => {
+    test(`${engine} duplicates reconcile ${label} across progress and final replay`, async () => {
         for ( const [ relayFirst, progress ] of [ [ true, true ], [ false, true ], [ true, false ], [ false, false ] ] ) {
-            const f = fixture();
+            const f = fixture(engine);
             const h = searchInspection(f);
             Object.assign(f.state, settings);
             const target = 'https://publisher.example/story';
-            const relay = 'https://www.google.com/goto?url=twin';
+            const relay = engine === 'Brave' ? 'https://search.brave.com/go/v1#twin' : 'https://www.google.com/goto?url=twin';
             const direct = f.result(target);
             const opaque = f.result(relay);
             if ( relayFirst ) { f.root.insertBefore(opaque.row, direct.row); }
