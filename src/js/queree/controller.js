@@ -1724,7 +1724,8 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
 
     function publishResult(result, index) {
         const item = items[index];
-        const firstURL = item.googleRelay ? result.publisherURL : item.url;
+        const relay = item.googleRelay || (sourceHost === 'search.brave.com' && braveRelayURL.test(item.url));
+        const firstURL = relay ? result.publisherURL : item.url;
         const urlOnly = result.urlOnly || prepared[index].cacheDecision === true || result.inspection_error !== undefined;
         delete result.publisherURL;
         delete result.urlOnly;
@@ -1740,7 +1741,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             result = recheckMalwareResult(result);
         }
         const personalHide = result.reasons?.some(reason => reason.kind === 'personal_category') === true;
-        if ( item.googleRelay && firstURL && firstURL !== result.url &&
+        if ( relay && firstURL && firstURL !== result.url &&
             staleReason === undefined && !personalHide && !result.reasons?.some(reason => reason.kind === 'malware') ) {
             const unsafe = sessionMalwareDecision(firstURL);
             if ( unsafe ) {
@@ -1792,7 +1793,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             const contribution = item.googleRelay ? { ...result, original_url: firstURL } : result;
             enqueueObservations([ contribution ]).catch(() => {});
         }
-        if ( item.googleRelay && firstURL && !personalHide ) {
+        if ( relay && firstURL && !personalHide ) {
             // Excluded twins need the same identity, not a clickable replacement.
             if ( !file && (visible.verdict === 'exclude' ||
                 (visible.verdict === 'candidate' && !visible.inspection_error)) ) {
@@ -2206,7 +2207,8 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
         // A redirect may explicitly remove a fragment. A hard reload has no nextURL.
         if ( expected && (job.mobileTab || url !== fctxt.url) ) { job.observedURL = url; }
         trackInspectionRedirect(fctxt.tabId, url);
-        if ( job.googleRelay && !job.relayDocument && job.publisherURL === undefined ) {
+        if ( !job.relayDocument && job.publisherURL === undefined &&
+            (job.googleRelay || braveRelayURL.test(job.url)) ) {
             // Remember the first hop only. A later route can be specific to this session.
             job.publisherURL = normalizeShareableURL(url) ? url : null;
         }
@@ -2285,7 +2287,9 @@ export function filterInspectionHeaders(
         job.localConnection = (!proxyInfo || proxyInfo.type === 'direct') && fctxt.getIPAddress().toLowerCase().split(/\s+/).some(address =>
             isLANAddress(address) || /^fe[89ab][0-9a-f]:/.test(address)
         );
-        if ( job.googleRelay && job.localConnection ) { job.publisherURL = null; }
+        if ( job.localConnection && (job.googleRelay || braveRelayURL.test(job.url)) ) {
+            job.publisherURL = null;
+        }
     }
     const request = { ...contextDetails(fctxt), url: job.requestAliases?.get(requestId) || fctxt.url };
     try {
@@ -3004,12 +3008,19 @@ const recoverInspectionTabs = typeof browser.tabs.hide === 'function'
     : () => {};
 
 browser.runtime.onMessage.addListener((message, sender) => {
-    if ( message?.what !== 'quereeBraveDestination' ) { return; }
+    if ( message?.what !== 'quereeBraveDestination' && message?.what !== 'quereeBraveFailed' ) { return; }
     const job = inspectionTabs.get(sender.tab?.id);
     if ( !job?.relayDocument || !braveRelayURL.test(sender.url) || job.finished || sender.frameId !== 0 ||
         job.committedNavigationId !== job.navigationId ||
         (sender.documentId && job.documentId && sender.documentId !== job.documentId) ||
-        withoutTextDirective(sender.url) !== job.observedURL || !/^https?:\/\//.test(message.url) ) { return; }
+        withoutTextDirective(sender.url) !== job.observedURL ) { return; }
+    if ( message.what === 'quereeBraveFailed' ) {
+        if ( job.recovery?.reason?.kind === 'navigation_failed' ) {
+            finish(job, record(job, 'unresolved', [ job.recovery.reason ]));
+        }
+        return;
+    }
+    if ( !/^https?:\/\//.test(message.url) ) { return; }
     const navigationId = job.navigationId;
     return Promise.resolve(trackInspectionRedirect(job.tabId, message.url)).then(() => {
         if ( job.finished || job.navigationId !== navigationId ) { return false; }

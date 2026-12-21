@@ -53,6 +53,16 @@ function element(tag, text = '') {
                 return tag === 'h2' && this.closest('li.b_algo') !== null;
             }
             if ( selector === '#b_results > li.b_algo' ) { selector = 'li.b_algo'; }
+            if ( selector === '#mixed-main > .snippet[data-type="web"] .search-snippet-title' ) {
+                return this.matches('.search-snippet-title') &&
+                    this.closest('.snippet[data-type="web"]')?.parentElement?.id === 'mixed-main';
+            }
+            if ( selector === '.snippet[data-type="web"]' ) {
+                return this.matches('.snippet') && this.getAttribute('data-type') === 'web';
+            }
+            if ( selector === '.generic-snippet .content' ) {
+                return this.matches('.content') && this.closest('.generic-snippet') !== null;
+            }
             if ( selector === ':is(.news-card, .newscard)' ) {
                 return this.matches('.news-card') || this.matches('.newscard');
             }
@@ -113,14 +123,15 @@ function element(tag, text = '') {
 function fixture(engine = 'Google', previous) {
     const news = engine === 'Bing News';
     const bing = engine.startsWith('Bing');
+    const brave = engine === 'Brave';
     const origin = engine === 'Ecosia' ? 'https://www.ecosia.org' :
-        engine === 'Brave' ? 'https://search.brave.com' : `https://www.${bing ? 'bing' : 'google'}.com`;
+        brave ? 'https://search.brave.com' : `https://www.${bing ? 'bing' : 'google'}.com`;
     const location = new URL(previous?.state.location.href || `${origin}/${news ? 'news/' : ''}search?q=pond`);
     const body = previous?.body || element('body');
     const panelRoot = previous?.panelRoot || element('div');
     panelRoot.id = news ? 'contentid' : bing ? 'b_content' : 'search';
     const root = previous?.root || element(bing && !news ? 'ol' : 'div');
-    root.id = news ? 'algocore' : bing ? 'b_results' : 'rso';
+    root.id = news ? 'algocore' : bing ? 'b_results' : brave ? 'mixed-main' : 'rso';
     if ( previous === undefined ) { body.append(panelRoot); panelRoot.append(root); }
     const timers = new Map();
     const frames = [];
@@ -185,8 +196,12 @@ function fixture(engine = 'Google', previous) {
     state.sourceSearchIdentity = api.searchIdentity(location.href, true);
     function result(url, title = 'Search title', description = 'Search description') {
         const row = element(bing && !news ? 'li' : 'div');
-        row.className = news ? 'news-card' : bing ? 'b_algo' : 'MjjYud';
-        const heading = element(news ? 'a' : bing ? 'h2' : 'h3', bing ? '' : title);
+        row.className = news ? 'news-card' : bing ? 'b_algo' : brave ? 'snippet' : 'MjjYud';
+        const heading = element(news ? 'a' : bing ? 'h2' : brave ? 'div' : 'h3', bing ? '' : title);
+        if ( brave ) {
+            row.setAttribute('data-type', 'web');
+            heading.className = 'search-snippet-title';
+        }
         const anchor = news ? heading : element('a', bing ? title : '');
         anchor.href = url;
         if ( news ) {
@@ -196,9 +211,10 @@ function fixture(engine = 'Google', previous) {
         }
         else if ( bing ) { heading.append(anchor); row.append(heading); }
         else { anchor.append(heading); row.append(anchor); }
-        const caption = element('div', bing && !news ? '' : description);
-        caption.className = news ? 'snippet' : bing ? 'b_caption' : 'VwiC3b';
+        const caption = element('div', brave || (bing && !news) ? '' : description);
+        caption.className = news ? 'snippet' : bing ? 'b_caption' : brave ? 'generic-snippet' : 'VwiC3b';
         if ( bing && !news ) { caption.append(element('p', description)); }
+        if ( brave ) { caption.append(Object.assign(element('div', description), { className: 'content' })); }
         row.append(caption);
         root.append(row);
         return { row, heading, anchor };
@@ -786,7 +802,7 @@ function lifecycle(f) {
     return vm.runInNewContext(names.map(helper).join('\n') + `;({ ${names.join(', ')} })`, f.state);
 }
 
-function googleInspection(f) {
+function searchInspection(f) {
     lifecycle(f);
     presentation(f);
     const requests = [];
@@ -816,7 +832,7 @@ function googleInspection(f) {
 
 test('Google sends only unambiguous publisher hostnames alongside complete titles', async () => {
     const f = fixture();
-    const h = googleInspection(f);
+    const h = searchInspection(f);
     const add = (url, title, ...addresses) => {
         const card = f.result(url, title);
         for ( const address of addresses ) { card.anchor.append(element('cite', address)); }
@@ -859,7 +875,7 @@ test('Google sends only unambiguous publisher hostnames alongside complete title
 
 test('Google handoff progress and final replies share one resolved identity through redraws and paging', async () => {
     const f = fixture();
-    const h = googleInspection(f);
+    const h = searchInspection(f);
     const relay = 'https://www.google.com/goto?url=one';
     const target = 'https://publisher.example/route?edition=weekly#/article';
     const card = f.result(relay);
@@ -902,10 +918,81 @@ test('Google handoff progress and final replies share one resolved identity thro
     assert.equal(h.requests.length, 1);
 });
 
+for ( const [ path, singleDomain ] of [ [ '#visible', true ], [ '/filtered', false ] ] ) {
+    test(`Brave verified handoff ${singleDomain ? 'rewrites through redraw' : 'waits for display filters'}`, async () => {
+        const f = fixture('Brave');
+        const h = searchInspection(f);
+        const relay = `https://search.brave.com/go/v1${path}`;
+        const target = 'https://publisher.example/route?edition=weekly#/article';
+        const card = f.result(relay);
+        f.state.requireSingleDomain = true;
+        const scanning = h.scan();
+        await settle();
+        const [ batch ] = h.requests;
+        const [ item ] = batch.request.items;
+        assert.equal(item.url, relay);
+        const pass = { id: item.id, verdict: 'candidate', single_domain: singleDomain,
+            publisher_url: target, url: 'https://publisher.example/final' };
+        h.progress(batch, pass);
+        const link = singleDomain ? target : relay;
+        assert.equal(card.anchor.href, link);
+        batch.resolve([ pass ]);
+        await scanning;
+        assert.equal(card.anchor.href, link);
+        assert.equal(f.api.resultCounts().retained, Number(singleDomain));
+        card.row.remove();
+        const redraw = f.result(relay);
+        const rescanning = h.scan();
+        await settle();
+        assert.equal(h.requests.length, 1, 'A redraw must not inspect the relay again');
+        await rescanning;
+        assert.equal(redraw.anchor.href, link);
+        if ( !singleDomain ) {
+            f.state.onMessage({ what: 'quereeSettingsChanged', enabled: true, revision: 1, requireSingleDomain: false });
+            await settle();
+            assert.equal(redraw.anchor.href, target);
+            assert.equal(f.api.resultCounts().retained, 1);
+        }
+        assert.equal(h.requests.length, 1);
+    });
+}
+
+test('Brave leaves unresolved and excluded relays alone and does not use a matching title', async () => {
+    const f = fixture('Brave');
+    const h = searchInspection(f);
+    const direct = f.result('https://publisher.example/article');
+    const unresolved = f.result('https://search.brave.com/go/v1#unresolved');
+    const excluded = f.result('https://search.brave.com/go/v1/excluded', 'Excluded article');
+    const cards = [ direct, unresolved, excluded ];
+    const hrefs = cards.map(card => card.anchor.href);
+    for ( const card of [ direct, unresolved ] ) {
+        card.anchor.append(element('span', 'https://publisher.example'));
+    }
+    const scanning = h.scan();
+    await settle();
+    const [ batch ] = h.requests;
+    assert.deepEqual(Array.from(batch.request.items, item => item.url), hrefs);
+    const [ first, opaque, hidden ] = batch.request.items;
+    assert.equal(opaque.result_title, first.result_title);
+    assert.equal(Object.hasOwn(opaque, 'result_host'), false);
+    batch.resolve([
+        { id: first.id, verdict: 'candidate' },
+        { id: opaque.id, verdict: 'unresolved' },
+        { id: hidden.id, verdict: 'exclude', publisher_url: 'https://publisher.example/ads',
+            reasons: [ { kind: 'advertising' } ] },
+    ]);
+    await scanning;
+    assert.deepEqual(cards.map(card => card.anchor.href), hrefs);
+    assert.ok(unresolved.heading.querySelector('.queree-unresolved'));
+    assert.equal(unresolved.heading.querySelector('.queree-matched-by-title'), null);
+    assert.equal(f.state.selectorReasons.get(excluded.anchor.href), 'Advertising');
+    assert.equal(f.api.resultCounts().retained, 1);
+});
+
 for ( const order of [ 'handoff progress first', 'malware progress first', 'final reply only' ] ) {
     test(`Google duplicate malware exclusion wins with ${order}`, async () => {
         const f = fixture();
-        const h = googleInspection(f);
+        const h = searchInspection(f);
         const relay = 'https://www.google.com/goto?url=duplicate';
         const target = 'https://publisher.example/article';
         const direct = f.result(target);
@@ -993,7 +1080,7 @@ for ( const [ label, viaRelay, reason, cached, expected, cachedPass = false ] of
         for ( const relayFirst of [ true, false ] ) {
             for ( const progress of [ true, false ] ) {
                 const f = fixture();
-                const h = googleInspection(f);
+                const h = searchInspection(f);
                 const target = 'https://publisher.example/article';
                 const relay = 'https://www.google.com/goto?url=conflict';
                 const direct = f.result(target);
@@ -1057,7 +1144,7 @@ for ( const [ label, relayDecision, directDecision, settings, reasonKinds, hidde
     test(`Google duplicates reconcile ${label} across progress and final replay`, async () => {
         for ( const [ relayFirst, progress ] of [ [ true, true ], [ false, true ], [ true, false ], [ false, false ] ] ) {
             const f = fixture();
-            const h = googleInspection(f);
+            const h = searchInspection(f);
             Object.assign(f.state, settings);
             const target = 'https://publisher.example/story';
             const relay = 'https://www.google.com/goto?url=twin';
@@ -1108,7 +1195,7 @@ test('A Google malware handoff hides the publisher and a known final article, wi
     const relay = 'https://www.google.com/goto?url=unsafe';
     for ( const order of [ 'active', 'recorded', 'final only', 'absent' ] ) {
         const f = fixture();
-        const h = googleInspection(f);
+        const h = searchInspection(f);
         const cards = [ f.result(relay), f.result(publisher) ];
         if ( order !== 'absent' ) { cards.push(f.result(article)); }
         const scanning = h.scan();
@@ -1141,7 +1228,7 @@ test('A Google malware handoff hides the publisher and a known final article, wi
 
 test('Google keeps fresh exclusion evidence and allows remeasurement under new settings', async () => {
     const f = fixture();
-    const h = googleInspection(f);
+    const h = searchInspection(f);
     const target = 'https://publisher.example/article';
     const relay = 'https://www.google.com/goto?url=tracking';
     const opaque = f.result(relay);
@@ -1174,7 +1261,7 @@ test('Google keeps fresh exclusion evidence and allows remeasurement under new s
 
 test('Google restores a pending visible candidate after Back refreshes settings', async () => {
     const f = fixture();
-    const h = googleInspection(f);
+    const h = searchInspection(f);
     const target = 'https://publisher.example/article';
     const card = f.result('https://www.google.com/goto?url=pending');
     const scanning = h.scan();
@@ -1194,7 +1281,7 @@ test('Google restores a pending visible candidate after Back refreshes settings'
 
 test('Google leaves same-host and unusable publisher links on the original anchor', async () => {
     const f = fixture();
-    const h = googleInspection(f);
+    const h = searchInspection(f);
     const targets = [ 'https://www.google.com/chrome/', 'https://www.google.com/goto?url=other',
         'https://user@publisher.example/', 'file:///example' ];
     const cards = targets.map((_, i) => f.result(`https://www.google.com/goto?url=${i}`));
@@ -1218,7 +1305,7 @@ for ( const [ label, changed, singleDomain ] of [
 ] ) {
     test(`A Google candidate ${label} uses current visibility for restoration`, async () => {
         const f = fixture();
-        const h = googleInspection(f);
+        const h = searchInspection(f);
         const relay = 'https://www.google.com/goto?url=domain';
         const target = 'https://publisher.example/article';
         const card = f.result(relay);
@@ -1250,7 +1337,7 @@ for ( const [ filter, evidence ] of [
 ] ) {
     test(`A publisher hidden by ${filter} skips Google after a category change`, async () => {
         const f = fixture();
-        const h = googleInspection(f);
+        const h = searchInspection(f);
         const relay = 'https://www.google.com/goto?url=hidden';
         const target = 'https://publisher.example/article';
         const card = f.result(relay);
@@ -1286,7 +1373,7 @@ for ( const [ filter, evidence ] of [
 
 test('A Google final-only handoff survives a filter restart, but stale replies cannot install links', async () => {
     const f = fixture();
-    const h = googleInspection(f);
+    const h = searchInspection(f);
     const relay = 'https://www.google.com/goto?url=one';
     const other = 'https://www.google.com/goto?url=two';
     const target = 'https://publisher.example/article';
@@ -1332,7 +1419,7 @@ test('A Google final-only handoff survives a filter restart, but stale replies c
 
 test('Google title predictions label both outcomes without rewriting or merging their links', async () => {
     const f = fixture();
-    const h = googleInspection(f);
+    const h = searchInspection(f);
     const kept = f.result('https://www.google.com/goto?url=kept');
     const excluded = f.result('https://www.google.com/goto?url=excluded');
     const hrefs = [ kept.anchor.href, excluded.anchor.href ];

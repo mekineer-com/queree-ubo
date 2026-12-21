@@ -114,7 +114,8 @@
                 offsetParameter: 'offset',
                 searchParameters: [ 'q', 'tf', 'goggles_id', 'country', 'search_lang', 'safesearch', 'show_local' ],
                 descriptionSelector: '.generic-snippet .content',
-                isRedirectURL: () => false,
+                isRedirectURL: url => /^search\.brave\.com\.?$/.test(url.hostname) &&
+                    /^\/go\/v1(?:\/|$)/.test(url.pathname),
                 resultAnchor: heading => heading.closest('a[href]'),
                 titlePath: link => `a${link} ${title}`,
                 exclusionSelectors: paths => paths.map(path => `#mixed-main > ${container}:has(${path})`),
@@ -1231,7 +1232,7 @@
         url = adapter.resultURL(url);
         if ( url === undefined || /^https?:$/.test(url.protocol) === false ||
             url.username !== '' || url.password !== '' ) { return; }
-        if ( adapter.name === 'Google' && adapter.isRedirectURL(url) ) {
+        if ( (adapter.name === 'Google' || adapter.name === 'Brave') && adapter.isRedirectURL(url) ) {
             return relayTargets.get(url.href)?.url ?? url;
         }
         if ( url.hash.includes(':~:') ) {
@@ -1560,7 +1561,8 @@
     function rememberDecision(item, decision) {
         let target = relayTargets.get(item.url);
         if ( target === undefined && decision.publisher_url !== undefined && decision.matched_by_title !== true &&
-            (decision.verdict === 'candidate' || decision.verdict === 'exclude') && adapter.name === 'Google' ) {
+            (decision.verdict === 'candidate' || decision.verdict === 'exclude') &&
+            (adapter.name === 'Google' || adapter.name === 'Brave') ) {
             const relay = new URL(item.url);
             const url = URL.parse(decision.publisher_url);
             if ( adapter.isRedirectURL(relay) && adapter.resultURL(relay) === relay &&
@@ -1576,14 +1578,14 @@
             recorded.delete(item.url);
             item.url = target.url.href;
         }
-        // A Google handoff can lead through publisher A to malware on a separate result B.
+        // A handoff can lead through publisher A to malware on a separate result B.
         if ( decision.publisher_url && hasMalware(decision) && decision.url && decision.url !== item.url &&
             (recorded.has(decision.url) || Array.from(activeItems.values()).some(other => other.url === decision.url)) ) {
             recorded.set(decision.url, { verdict: 'exclude', reasons: decision.reasons });
         }
         const previous = recorded.get(item.url);
         const merged = mergeDecision(previous, decision);
-        // A restart can inspect the publisher while the anchor still points at Google.
+        // A restart can inspect the publisher while the anchor still points at the relay.
         target ??= relayTargets.get(item.sourceHref);
         if ( target && item.anchor.href === item.sourceHref ) {
             if ( decision.verdict === 'candidate' && canRestoreLink(target, merged) ) {

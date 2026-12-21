@@ -15,6 +15,12 @@
     // The tab may have moved on before injection.
     if ( location.origin !== 'https://search.brave.com' || !/^\/go\/v1(?:\/|$)/.test(location.pathname) ) { return; }
     const follow = ( ) => {
+        // Both outcomes start hidden, including on links that will work.
+        if ( document.querySelector('main#cloak-failed:not([hidden])') ) {
+            observer.disconnect();
+            browser.runtime.sendMessage({ what: 'quereeBraveFailed' });
+            return true;
+        }
         const link = document.querySelector('main a.destination[href]');
         if ( link === null || /^https?:$/.test(link.protocol) === false ) { return false; }
         // Brave replaces this placeholder's href when the destination is ready.
@@ -27,5 +33,5 @@
         return true;
     };
     const observer = new MutationObserver(follow);
-    if ( follow() === false ) { observer.observe(document, { attributeFilter: [ 'href' ], childList: true, subtree: true }); }
+    if ( follow() === false ) { observer.observe(document, { attributeFilter: [ 'href', 'hidden' ], childList: true, subtree: true }); }
 })();

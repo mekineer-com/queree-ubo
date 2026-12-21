@@ -569,7 +569,8 @@ function resultElement(tagName, text = '', selectors = []) {
     });
     const collect = vm.runInNewContext('(function(){' + collectCode + ';return collect;})()', {
         document: { querySelectorAll: () => [ heading ] },
-        location: new URL('https://search.brave.com/search?q=test'), processed: new WeakMap(), URL, Date,
+        location: new URL('https://search.brave.com/search?q=test'), processed: new WeakMap(),
+        relayTargets: new Map(), URL, Date,
     });
     assert.deepEqual(Array.from(collect(), item => item.url), [ anchor.href ],
         'A Brave relay resolves in the inspection tab');
