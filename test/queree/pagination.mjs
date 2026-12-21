@@ -973,7 +973,7 @@ test('Brave waits for a missing Lenient measurement before replacing the link', 
         await first;
         assert.equal(card.anchor.href, relay);
         f.state.onMessage({ what: 'quereeSettingsChanged', enabled: true, revision: 1,
-            requireSingleDomain: true, lenientSingleDomain: true });
+            requireSingleDomain: true, lenientSingleDomain: true, personalCategories: [] });
         const second = h.scan();
         await settle();
         const retry = h.requests[1];
@@ -988,7 +988,17 @@ test('Brave waits for a missing Lenient measurement before replacing the link', 
             ? { verdict: 'candidate', single_domain_lenient: true } : failedDuplicate) } ]);
         await second;
         assert.equal(card.anchor.href, outcome === 'pass' ? target : relay);
-        if ( outcome === 'failure' ) { assert.equal(f.state.recorded.get(target).verdict, 'unresolved'); }
+        if ( outcome === 'failure' ) {
+            assert.equal(f.state.recorded.get(target).verdict, 'unresolved');
+            f.state.onMessage({ what: 'quereeSettingsChanged', enabled: true, revision: 2,
+                requireSingleDomain: true, lenientSingleDomain: true, personalCategories: [ { name: 'Other' } ] });
+            await settle();
+            const restart = h.requests[2];
+            const [ item ] = restart.request.items;
+            assert.equal(item.url, relay, 'Restart drops the target of a plain unresolved recheck');
+            restart.resolve([ { id: item.id, ...failedDuplicate } ]);
+            await settle();
+        }
     }
 });
 
@@ -1222,48 +1232,123 @@ test('A later direct batch releases a deferred publisher link', async () => {
     }
 });
 
-test('A failed recheck preserves known advertising and a restart reuses the publisher', async () => {
-    const f = fixture('Brave');
-    const h = searchInspection(f);
-    const relay = 'https://search.brave.com/go/v1#old';
-    const target = 'https://publisher.example/story';
-    const card = f.result(relay);
-    const scanning = h.scan();
-    await settle();
-    const [ batch ] = h.requests;
-    const ad = { ...adExclusion, publisher_url: target, checks_complete: false, cached: true };
-    batch.resolve([ { id: batch.request.items[0].id, ...ad } ]);
-    await scanning;
-    const settings = { what: 'quereeSettingsChanged', enabled: true, personalCategories: [],
-        keepUnresolvedTabs: true, inspectionTabGeneration: 2 };
-    f.state.onMessage({ ...settings, revision: 1, excludeAdvertisingSignals: false });
-    const checking = h.scan();
-    await settle();
-    const retry = h.requests[1];
-    assert.equal(retry.request.items[0].url, target);
-    retry.resolve([ { id: retry.request.items[0].id, ...failedDuplicate,
-        inspection_tab_id: 8, inspection_tab_generation: 2 } ]);
-    await checking;
-    assert.equal(card.heading.querySelector('.queree-unresolved').tabIndex, 0);
-    assert.equal(f.api.resultCounts().pending, 0);
-    f.state.onMessage({ ...settings, revision: 2, excludeAdvertisingSignals: true });
-    await settle();
-    assert.equal(f.state.selectorReasons.get(relay), 'Advertising');
-    f.state.onMessage({ ...settings, revision: 3, personalCategories: [ { name: 'Other', entries: [] } ] });
-    await settle();
-    const restart = h.requests[2];
-    assert.equal(restart.request.items[0].url, target);
-    assert.equal(card.anchor.href, relay);
-    restart.resolve([ { id: restart.request.items[0].id, ...adExclusion } ]);
-    await settle();
-    assert.equal(card.anchor.href, relay);
-    f.state.onMessage({ ...settings, revision: 4 });
-    await settle();
-    const clean = h.requests[3];
-    assert.equal(clean.request.items[0].url, target);
-    clean.resolve([ { id: clean.request.items[0].id, verdict: 'candidate', cached: true } ]);
-    await settle();
-    assert.equal(card.anchor.href, target, 'A clean publisher recheck after restart now qualifies');
+for ( const kind of [ 'direct', 'relay', 'relay with restart' ] ) {
+    test(`A failed ${kind} recheck preserves advertising evidence`, async () => {
+        const f = fixture('Brave');
+        const h = searchInspection(f);
+        const relay = kind === 'direct' ? undefined : 'https://search.brave.com/go/v1#old';
+        const target = 'https://publisher.example/story';
+        const card = f.result(relay ?? target);
+        const scanning = h.scan();
+        await settle();
+        const [ batch ] = h.requests;
+        const ad = { ...adExclusion, publisher_url: relay ? target : undefined, checks_complete: false, cached: true };
+        batch.resolve([ { id: batch.request.items[0].id, ...ad } ]);
+        await scanning;
+        const settings = { what: 'quereeSettingsChanged', enabled: true, personalCategories: [],
+            keepUnresolvedTabs: true, inspectionTabGeneration: 2 };
+        f.state.onMessage({ ...settings, revision: 1, excludeAdvertisingSignals: false });
+        const checking = h.scan();
+        await settle();
+        const retry = h.requests[1];
+        assert.equal(retry.request.items[0].url, target);
+        const failure = { id: retry.request.items[0].id, ...failedDuplicate,
+            inspection_tab_id: 8, inspection_tab_generation: 2 };
+        h.progress(retry, failure);
+        retry.resolve([ failure ]);
+        await checking;
+        f.state.onMessage({ ...settings, revision: 2, excludeAdvertisingSignals: false, excludeShoppingSignals: false });
+        await settle();
+        assert.equal(card.heading.querySelector('.queree-unresolved')?.tabIndex, 0);
+        assert.equal(f.api.resultCounts().pending, 0);
+        if ( kind === 'relay with restart' ) {
+            f.state.onMessage({ ...settings, revision: 3, excludeAdvertisingSignals: false, excludeShoppingSignals: false,
+                personalCategories: [ { name: 'Other' } ] });
+            await settle();
+            const restart = h.requests[2];
+            const [ item ] = restart.request.items;
+            assert.equal(item.url, target, 'Restart keeps the target while the failure has saved exclusion evidence');
+            restart.resolve([ { id: item.id, ...adExclusion } ]);
+            await settle();
+            assert.equal(card.anchor.href, relay);
+        } else {
+            f.state.onMessage({ ...settings, revision: 3, excludeShoppingSignals: false });
+            await settle();
+            assert.equal(f.state.selectorReasons.get(card.anchor.href), 'Advertising');
+        }
+    });
+}
+
+test('A verified Brave publisher recheck promotes the relay in either twin order', async () => {
+    for ( const relayFirst of [ true, false ] ) {
+        for ( const cached of [ true, false ] ) {
+            const f = fixture('Brave');
+            const h = searchInspection(f);
+            const relay = 'https://search.brave.com/go/v1#twin';
+            const target = 'https://publisher.example/story';
+            const direct = f.result(target);
+            const opaque = f.result(relay);
+            if ( relayFirst ) { f.root.insertBefore(opaque.row, direct.row); }
+            const settings = { what: 'quereeSettingsChanged', enabled: true, revision: 1, personalCategories: [] };
+            f.state.onMessage(settings);
+            const scanning = h.scan();
+            await settle();
+            const [ batch ] = h.requests;
+            batch.resolve(batch.request.items.map(({ id, url }) => ({ id, ...adExclusion,
+                publisher_url: url === relay ? target : undefined })));
+            await scanning;
+            assert.equal(opaque.anchor.href, relay);
+            f.state.onMessage({ ...settings, revision: 2, personalCategories: [ { name: 'Other' } ] });
+            await settle();
+            const restart = h.requests[1];
+            assert.deepEqual(Array.from(restart.request.items, item => item.url), [ target, target ]);
+            assert.equal(opaque.anchor.href, relay);
+            restart.resolve(restart.request.items.map(({ id }) => ({ id, verdict: 'candidate', cached })));
+            await settle();
+            assert.equal(opaque.anchor.href, target, `relayFirst=${relayFirst}, cached=${cached}`);
+        }
+    }
+});
+
+test('An excluded target needs its own verified publisher check before promotion', async () => {
+    for ( const [ label, reply ] of [
+        [ 'exclusion', adExclusion ],
+        [ 'inspection error', { verdict: 'candidate', inspection_error: { kind: 'tracking_profile_unavailable' } } ],
+        [ 'title match', { verdict: 'candidate', matched_by_title: true } ],
+        [ 'same-host publisher', { verdict: 'candidate' } ],
+        [ 'same-scan relay reply', { verdict: 'candidate' } ],
+    ] ) {
+        const f = fixture();
+        const h = searchInspection(f);
+        const relay = 'https://www.google.com/goto?url=opaque';
+        const target = label === 'same-host publisher' ? 'https://www.google.com/about' : 'https://publisher.example/story';
+        const card = f.result(relay);
+        const settings = { what: 'quereeSettingsChanged', enabled: true, revision: 1, personalCategories: [] };
+        f.state.onMessage(settings);
+        const scanning = h.scan();
+        await settle();
+        const [ batch ] = h.requests;
+        const { id } = batch.request.items[0];
+        const exclusion = { id, ...adExclusion, publisher_url: target };
+        if ( label === 'same-scan relay reply' ) {
+            h.progress(batch, exclusion);
+            batch.resolve([ { id, ...reply } ]);
+            await scanning;
+        } else {
+            batch.resolve([ exclusion ]);
+            await scanning;
+            f.state.onMessage({ ...settings, revision: 2, personalCategories: [ { name: 'Other' } ] });
+            await settle();
+            const restart = h.requests[1];
+            const [ item ] = restart.request.items;
+            assert.equal(item.url, target);
+            restart.resolve([ { id: item.id, ...reply } ]);
+            await settle();
+        }
+        // The current decision can block rewriting even if the target was wrongly promoted.
+        assert.equal(f.state.relayTargets.get(relay).candidate, false, label);
+        assert.equal(card.anchor.href, relay, label);
+    }
 });
 test('Previously known advertising cannot override a new pass or block private-tab recovery', () => {
     const f = fixture('Brave');
@@ -1273,9 +1358,19 @@ test('Previously known advertising cannot override a new pass or block private-t
     const pending = h.mergeDecision(ad, { verdict: 'unresolved', reasons: [ { kind: 'private_tab_needed' } ] });
     assert.equal(pending.reasons[0].kind, 'private_tab_needed');
     const failed = h.mergeDecision(ad, failedDuplicate);
+    assert.equal(failed.publisher_url, ad.publisher_url);
     const clean = h.mergeDecision(failed, { verdict: 'candidate' });
     assert.equal(clean.verdict, 'candidate');
     assert.equal(clean.reasons?.length || 0, 0);
+});
+test('A fresh decision keeps the saved publisher only when it has no handoff of its own', () => {
+    const { mergeDecision } = searchInspection(fixture('Brave'));
+    const saved = { ...adExclusion, cached: true, publisher_url: 'https://publisher.example/saved' };
+    for ( const publisher_url of [ undefined, 'https://publisher.example/fresh' ] ) {
+        const fresh = { verdict: 'candidate', publisher_url };
+        assert.equal(mergeDecision(saved, fresh).publisher_url, publisher_url ?? saved.publisher_url);
+        assert.equal(mergeDecision(fresh, saved).publisher_url, publisher_url ?? saved.publisher_url);
+    }
 });
 test('A fresh missing page still overrides a saved pass via a relay', () => {
     const { mergeDecision } = searchInspection(fixture('Brave'));

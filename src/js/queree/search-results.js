@@ -1542,24 +1542,30 @@
 
     function mergeDecision(previous, decision) {
         if ( hasMalware(previous) ) { return previous; }
-        if ( previous === undefined || hasMalware(decision) ||
-            (previous.publisher_url === undefined && decision.publisher_url === undefined) ) { return decision; }
+        if ( previous === undefined || hasMalware(decision) ) { return decision; }
+        const relay = previous.publisher_url !== undefined || decision.publisher_url !== undefined;
         if ( (previous.cached === true) !== (decision.cached === true) ) {
             const saved = decision.cached === true ? decision : previous;
             const fresh = saved === decision ? previous : decision;
+            const remeasure = fresh.verdict === 'unresolved' && needsCharacteristicMeasurement(saved);
+            if ( remeasure && saved.verdict === 'exclude' ) {
+                // Leave the failure actionable; the old evidence still applies if its filter returns.
+                return { ...fresh, publisher_url: saved.publisher_url, savedExclusion: saved };
+            }
+            if ( relay === false ) { return decision; }
             if ( fresh.verdict !== 'unresolved' ) {
                 return fresh.publisher_url ? fresh : { ...fresh, publisher_url: saved.publisher_url };
             }
-            if ( needsCharacteristicMeasurement(saved) ) {
-                // Leave the failure actionable; the old evidence still applies if its filter returns.
-                return saved.verdict === 'exclude'
-                    ? { ...fresh, publisher_url: saved.publisher_url, savedExclusion: saved }
-                    : fresh;
-            }
+            if ( remeasure ) { return fresh; }
             // A transient failure on the duplicate is not a new inspection.
             const missing = fresh.reasons?.some(r =>
                 r.kind === 'http_error' && (r.detail === '404' || r.detail === '410'));
             return missing && saved.verdict === 'candidate' ? fresh : saved;
+        }
+        if ( relay === false ) {
+            // Progress and final replies can report the same failed direct recheck.
+            return decision.verdict === 'unresolved' && previous.savedExclusion && !decision.savedExclusion
+                ? { ...decision, savedExclusion: previous.savedExclusion } : decision;
         }
         if ( decision.verdict === 'unresolved' ) { return previous; }
         if ( previous.verdict === 'unresolved' || previous.verdict === 'uninspected' ||
@@ -1611,8 +1617,8 @@
         // A restart can inspect the publisher while the anchor still points at the relay.
         if ( target === undefined ) {
             target = relayTargets.get(item.sourceHref);
-            if ( target && !previous && decision.verdict === 'candidate' && !decision.inspection_error &&
-                !decision.matched_by_title && item.url === target.url.href ) {
+            if ( target && item.publisherRecheckURL === target.url.href && decision.verdict === 'candidate' &&
+                !decision.inspection_error && !decision.matched_by_title ) {
                 target.candidate = adapter.resultURL(target.url) !== undefined;
             }
         }
@@ -1803,6 +1809,8 @@
                         processed.delete(item.anchor);
                         rescan = true;
                     } else {
+                        // Capture eligibility before a twin records a decision or a relay changes item.url.
+                        if ( decision === undefined ) { item.publisherRecheckURL = item.url; }
                         freshItems.push(item);
                     }
                 }
