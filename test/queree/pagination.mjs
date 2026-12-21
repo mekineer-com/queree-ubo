@@ -1002,6 +1002,29 @@ test('Brave waits for a missing Lenient measurement before replacing the link', 
     }
 });
 
+test('An explicit Brave failure pauses paging without counting skipped links as inspected', async () => {
+    const f = fixture('Brave');
+    const h = searchInspection(f);
+    for ( const token of [ 'bad', 'skipped', 'slow' ] ) { f.result('https://search.brave.com/go/v1#' + token); }
+    const scanning = h.scan();
+    await settle();
+    f.state.paginationAuto = true;
+    const [ batch ] = h.requests;
+    const decisions = batch.request.items.map(({ id }, index) => ({ id, verdict: 'unresolved',
+        reasons: [ { kind: [ 'brave_expired', 'brave_skipped', 'navigation_failed' ][index], relay: 'Brave' } ] }));
+    h.progress(batch, decisions[2]);
+    assert.equal(f.state.paginationAuto, true);
+    h.progress(batch, decisions[0]);
+    h.progress(batch, decisions[1]);
+    assert.equal(f.state.paginationAuto, false);
+    assert.equal(f.state.progressCompleted, 2);
+    assert.equal(f.state.progressTotal, 2);
+    batch.resolve(decisions);
+    await scanning;
+    assert.equal(f.api.resultCounts().retained, 0);
+    assert.equal(f.api.resultCounts().pending, 0);
+});
+
 test('Brave leaves unresolved and excluded relays alone and does not use a matching title', async () => {
     const f = fixture('Brave');
     const h = searchInspection(f);

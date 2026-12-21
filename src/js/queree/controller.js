@@ -1207,6 +1207,7 @@ function enqueue(sourceTabId, sourceWindowId, item, batchJobs, sharedLookup) {
         url: item.url,
         nextURL: item.url,
         relay: item.relay,
+        braveBatch: item.braveBatch,
         result_title: item.result_title,
         result_description: item.result_description,
         sourceTabId,
@@ -1579,6 +1580,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         return merge(items.map(item => unavailable(item, setupStaleReason)));
     }
     const batchJobs = new Set();
+    const braveBatch = brave ? Symbol() : undefined;
     const listed = await Promise.all(items.map(rawItem =>
         classifyItem(rawItem, sharedCompatibility, currentSettings)
     ));
@@ -1720,6 +1722,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             ? getContributionEpoch() : undefined;
         const pending = enqueue(sourceTabId, sourceTab.windowId, {
             ...item,
+            braveBatch: item.relay === 'Brave' ? braveBatch : undefined,
             sourcePageURL: source.pageURL,
             captureDocument: epoch !== undefined,
             trackingFailure,
@@ -3030,7 +3033,11 @@ browser.runtime.onMessage.addListener((message, sender) => {
     if ( message.what === 'quereeBraveFailed' ) {
         if ( job.recovery?.reason?.kind === 'navigation_failed' && !(job.statusCode >= 400) &&
             !job.verificationDocument ) {
-            finish(job, record(job, 'unresolved', [ job.recovery.reason ]));
+            // Only Brave's explicit failure implicates other opaque links from this batch.
+            if ( job.braveBatch !== undefined ) {
+                cancelJobs(pendingJobs.filter(other => other.braveBatch === job.braveBatch), 'brave_skipped');
+            }
+            finish(job, record(job, 'unresolved', [ { ...job.recovery.reason, kind: 'brave_expired' } ]));
         }
         return;
     }

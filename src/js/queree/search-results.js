@@ -936,6 +936,12 @@
         bindDebugGesture(panel.querySelector('strong'));
         renderInspectionDebugMode();
         status = panel.querySelector('span');
+        if ( adapter.name === 'Brave' ) {
+            const notice = document.createElement('span');
+            notice.className = 'queree-brave-expired';
+            notice.textContent = 'Brave links expired, reload page';
+            panel.append(notice);
+        }
         if ( previous.length !== 0 ) { status.textContent = 'Restoring results'; }
         toggle = panel.querySelector('button');
         if ( excludedVisible ) { toggle.textContent = 'Hide excluded'; }
@@ -1013,6 +1019,9 @@
                 display: block; color: #704000; background: #fff3d6; font: 12px/1.3 sans-serif;
             }
             .queree-matched-by-title { display: none; }
+            :root:not(:has(.queree-unresolved[data-reason="brave_expired"])) .queree-brave-expired,
+            .queree-unresolved[data-reason="brave_expired"]:not([role="button"]),
+            .queree-unresolved[data-reason="brave_skipped"] { display: none; }
             :root:has(#queree-results-control.queree-show-excluded) .queree-matched-by-title { display: block; }
             :is(${adapter.headingSelector}):has(> .queree-unresolved, > .queree-characteristic),
             :root:has(#queree-results-control.queree-show-excluded) :is(${adapter.headingSelector}):has(> .queree-matched-by-title) {
@@ -1180,6 +1189,11 @@
         // Batch counters restart for each appended page; saved decisions cover the whole search.
         progressCompleted = recorded.size;
         progressTotal = new Set([ ...recorded.keys(), ...Array.from(activeItems.values(), item => item.url) ]).size;
+        for ( const decision of recorded.values() ) {
+            if ( decision.reasons?.[0]?.kind !== 'brave_skipped' ) { continue; }
+            progressCompleted -= 1;
+            progressTotal -= 1;
+        }
     }
 
     function holdStatusSummary() {
@@ -1421,6 +1435,8 @@
     }
 
     function unresolvedLabel(reason) {
+        if ( reason?.kind === 'brave_expired' ) { return 'Open expired link in inspection tab'; }
+        if ( reason?.kind === 'brave_skipped' ) { return ''; }
         const relay = reason?.relay || (reason?.google_relay && 'Google');
         if ( relay ) {
             return reason.kind === 'http_error' && reason.detail
@@ -1599,6 +1615,10 @@
     }
 
     function rememberDecision(item, decision) {
+        if ( decision.reasons?.[0]?.kind === 'brave_expired' && !recorded.has(item.url) ) {
+            paginationAuto = false;
+            paginationCancel?.();
+        }
         let target = relayTargets.get(item.url);
         if ( target === undefined && decision.publisher_url !== undefined && decision.matched_by_title !== true &&
             (decision.verdict === 'candidate' || decision.verdict === 'exclude') ) {
