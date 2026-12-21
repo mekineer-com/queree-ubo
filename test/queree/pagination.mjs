@@ -1302,6 +1302,44 @@ for ( const kind of [ 'direct', 'relay', 'relay with restart' ] ) {
     });
 }
 
+for ( const beforeProgress of [ true, false ] ) {
+    test(`Direct rechecks honor Advertising re-enabled ${beforeProgress ? 'before progress' : 'before final reply'}`, async () => {
+        const f = fixture();
+        const h = searchInspection(f);
+        const failed = 'https://publisher.example/failed';
+        const passed = 'https://publisher.example/passed';
+        f.result(failed);
+        f.result(passed);
+        const scanning = h.scan();
+        await settle();
+        const [ batch ] = h.requests;
+        batch.resolve(batch.request.items.map(({ id }) => ({ id, ...adExclusion, checks_complete: false, cached: true })));
+        await scanning;
+
+        const settings = { what: 'quereeSettingsChanged', enabled: true };
+        f.state.onMessage({ ...settings, revision: 1, excludeAdvertisingSignals: false });
+        const checking = h.scan();
+        await settle();
+        const retry = h.requests[1];
+        const restore = () => f.state.onMessage({ ...settings, revision: 2, excludeAdvertisingSignals: true });
+        if ( beforeProgress ) { restore(); }
+        for ( const { id } of retry.request.items ) { h.progress(retry, { id, ...failedDuplicate }); }
+        if ( !beforeProgress ) { restore(); }
+        retry.resolve(retry.request.items.map(({ id, url }) => url === failed
+            ? { id, ...failedDuplicate } : { id, verdict: 'candidate' }));
+        await checking;
+
+        assert.equal(f.state.recorded.get(failed).verdict, 'exclude');
+        assert.equal(f.state.selectorReasons.get(failed), 'Advertising');
+        assert.equal(f.state.recorded.get(passed).verdict, 'candidate');
+        assert.equal(f.state.selectorReasons.has(passed), false);
+        const idle = h.scan();
+        await settle();
+        assert.equal(h.requests.length, 2, 'Neither result is requeued');
+        await idle;
+    });
+}
+
 test('A verified Brave publisher recheck promotes the relay in either twin order', async () => {
     for ( const relayFirst of [ true, false ] ) {
         for ( const cached of [ true, false ] ) {

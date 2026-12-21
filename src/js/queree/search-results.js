@@ -1577,6 +1577,8 @@
         if ( (previous.cached === true) !== (decision.cached === true) ) {
             const saved = decision.cached === true ? decision : previous;
             const fresh = saved === decision ? previous : decision;
+            if ( relay === false && fresh.verdict === 'unresolved' &&
+                saved.verdict === 'exclude' && excludedBySettings(saved) ) { return saved; }
             const remeasure = fresh.verdict === 'unresolved' && needsCharacteristicMeasurement(saved);
             if ( remeasure && saved.verdict === 'exclude' ) {
                 // Leave the failure actionable; the old evidence still applies if its filter returns.
