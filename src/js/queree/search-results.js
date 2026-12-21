@@ -1329,8 +1329,13 @@
     function canRestoreLink(target, decision) {
         if ( target === undefined ) { return hasMalware(decision) === false; }
         // A direct twin still in flight can invalidate a saved pass.
-        if ( decision?.cached && Array.from(activeItems.values()).some(item =>
-            item.batchId !== undefined && item.sourceHref === target.url.href) ) { return false; }
+        if ( decision?.cached ) {
+            for ( const item of activeItems.values() ) {
+                if ( item.batchId === undefined || item.sourceHref !== target.url.href ) { continue; }
+                item.deferredLink = true;
+                return false;
+            }
+        }
         // Only verified passes may replace opaque links, even if a duplicate won.
         return target.candidate && (decision === undefined ? !target.hidden :
             decision.verdict === 'candidate' && !decision.inspection_error &&
@@ -1546,9 +1551,9 @@
                 return fresh.publisher_url ? fresh : { ...fresh, publisher_url: saved.publisher_url };
             }
             if ( needsCharacteristicMeasurement(saved) ) {
-                // Keep the known exclusion without automatically retrying the failed measurement.
+                // Leave the failure actionable; the old evidence still applies if its filter returns.
                 return saved.verdict === 'exclude'
-                    ? { ...saved, cached: false, inspection_error: fresh.reasons?.[0] }
+                    ? { ...fresh, publisher_url: saved.publisher_url, savedExclusion: saved }
                     : fresh;
             }
             // A transient failure on the duplicate is not a new inspection.
@@ -1604,7 +1609,13 @@
         const previous = recorded.get(item.url);
         const merged = mergeDecision(previous, decision);
         // A restart can inspect the publisher while the anchor still points at the relay.
-        target ??= relayTargets.get(item.sourceHref);
+        if ( target === undefined ) {
+            target = relayTargets.get(item.sourceHref);
+            if ( target && !previous && decision.verdict === 'candidate' && !decision.inspection_error &&
+                !decision.matched_by_title && item.url === target.url.href ) {
+                target.candidate = adapter.resultURL(target.url) !== undefined;
+            }
+        }
         if ( target && item.anchor.href === item.sourceHref ) {
             if ( decision.verdict === 'candidate' && canRestoreLink(target, merged) ) {
                 item.anchor.setAttribute('href', item.url);
@@ -1667,7 +1678,9 @@
         }
         if ( remeasure ) {
             for ( const [ url, decision ] of recorded ) {
-                if ( needsCharacteristicMeasurement(decision) ) {
+                if ( decision.savedExclusion && excludedBySettings(decision.savedExclusion) ) {
+                    recorded.set(url, decision.savedExclusion);
+                } else if ( needsCharacteristicMeasurement(decision) ) {
                     // Request missing checks without changing the known index exclusion.
                     recorded.set(url, { ...decision, cached: true });
                 }
@@ -1850,7 +1863,7 @@
                     id: item.id, verdict: 'unresolved',
                     reasons: [ { kind: 'inspection_reply_unavailable', detail: replyError } ],
                 };
-                refresh = rememberDecision(item, decision) || refresh;
+                refresh = rememberDecision(item, decision) || item.deferredLink || refresh;
                 apply(item, recorded.get(item.url), pendingSelectors);
             }
             updateProgress();
@@ -1905,7 +1918,7 @@
         exclusionStylesheets.clear();
         for ( const [ relay, target ] of relayTargets ) {
             const decision = recorded.get(target.url.href);
-            if ( hasMalware(decision) || decision?.verdict === 'unresolved' ) {
+            if ( hasMalware(decision) || (decision?.verdict === 'unresolved' && !decision.savedExclusion) ) {
                 relayTargets.delete(relay);
             } else if ( decision ) {
                 target.hidden = !canRestoreLink(target, decision);

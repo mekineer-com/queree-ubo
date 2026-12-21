@@ -1200,6 +1200,28 @@ test('A saved relay pass waits for a direct duplicate before replacing a link', 
     }
 });
 
+test('A later direct batch releases a deferred publisher link', async () => {
+    for ( const twin of [ { verdict: 'candidate' }, failedDuplicate ] ) {
+        const f = fixture('Brave');
+        const h = searchInspection(f);
+        const relay = 'https://search.brave.com/go/v1#later';
+        const target = 'https://publisher.example/story';
+        const card = f.result(relay);
+        const first = h.scan();
+        await settle();
+        f.result(target);
+        const second = h.scan();
+        await settle();
+        const [ a, b ] = h.requests;
+        a.resolve([ { id: a.request.items[0].id, verdict: 'candidate', cached: true, publisher_url: target } ]);
+        await first;
+        assert.equal(card.anchor.href, relay);
+        b.resolve([ { id: b.request.items[0].id, ...twin } ]);
+        await second;
+        assert.equal(card.anchor.href, target);
+    }
+});
+
 test('A failed recheck preserves known advertising and a restart reuses the publisher', async () => {
     const f = fixture('Brave');
     const h = searchInspection(f);
@@ -1212,15 +1234,17 @@ test('A failed recheck preserves known advertising and a restart reuses the publ
     const ad = { ...adExclusion, publisher_url: target, checks_complete: false, cached: true };
     batch.resolve([ { id: batch.request.items[0].id, ...ad } ]);
     await scanning;
-    const settings = { what: 'quereeSettingsChanged', enabled: true, personalCategories: [] };
+    const settings = { what: 'quereeSettingsChanged', enabled: true, personalCategories: [],
+        keepUnresolvedTabs: true, inspectionTabGeneration: 2 };
     f.state.onMessage({ ...settings, revision: 1, excludeAdvertisingSignals: false });
     const checking = h.scan();
     await settle();
     const retry = h.requests[1];
     assert.equal(retry.request.items[0].url, target);
-    retry.resolve([ { id: retry.request.items[0].id, ...failedDuplicate } ]);
+    retry.resolve([ { id: retry.request.items[0].id, ...failedDuplicate,
+        inspection_tab_id: 8, inspection_tab_generation: 2 } ]);
     await checking;
-    assert.ok(card.heading.querySelector('.queree-unresolved'));
+    assert.equal(card.heading.querySelector('.queree-unresolved').tabIndex, 0);
     assert.equal(f.api.resultCounts().pending, 0);
     f.state.onMessage({ ...settings, revision: 2, excludeAdvertisingSignals: true });
     await settle();
@@ -1233,6 +1257,25 @@ test('A failed recheck preserves known advertising and a restart reuses the publ
     restart.resolve([ { id: restart.request.items[0].id, ...adExclusion } ]);
     await settle();
     assert.equal(card.anchor.href, relay);
+    f.state.onMessage({ ...settings, revision: 4 });
+    await settle();
+    const clean = h.requests[3];
+    assert.equal(clean.request.items[0].url, target);
+    clean.resolve([ { id: clean.request.items[0].id, verdict: 'candidate', cached: true } ]);
+    await settle();
+    assert.equal(card.anchor.href, target, 'A clean publisher recheck after restart now qualifies');
+});
+test('Previously known advertising cannot override a new pass or block private-tab recovery', () => {
+    const f = fixture('Brave');
+    const h = searchInspection(f);
+    f.state.excludeAdvertisingSignals = false;
+    const ad = { ...adExclusion, publisher_url: 'https://publisher.example/story', checks_complete: false, cached: true };
+    const pending = h.mergeDecision(ad, { verdict: 'unresolved', reasons: [ { kind: 'private_tab_needed' } ] });
+    assert.equal(pending.reasons[0].kind, 'private_tab_needed');
+    const failed = h.mergeDecision(ad, failedDuplicate);
+    const clean = h.mergeDecision(failed, { verdict: 'candidate' });
+    assert.equal(clean.verdict, 'candidate');
+    assert.equal(clean.reasons?.length || 0, 0);
 });
 test('A fresh missing page still overrides a saved pass via a relay', () => {
     const { mergeDecision } = searchInspection(fixture('Brave'));
