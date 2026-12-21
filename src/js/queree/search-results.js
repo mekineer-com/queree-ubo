@@ -1278,7 +1278,7 @@
             const url = resultURL(anchor);
             if ( url === undefined ) { continue; }
             if ( url.href !== sourceHref && adapter.isRedirectURL(new URL(sourceHref)) &&
-                (adapter.name !== 'Google' || adapter.resultURL(url) !== undefined) &&
+                adapter.resultURL(url) !== undefined &&
                 canRestoreLink(relayTargets.get(sourceHref), recorded.get(url.href)) ) {
                 anchor.setAttribute('href', url.href);
                 sourceHref = anchor.href;
@@ -1328,6 +1328,9 @@
 
     function canRestoreLink(target, decision) {
         if ( target === undefined ) { return hasMalware(decision) === false; }
+        // A direct twin still in flight can invalidate a saved pass.
+        if ( decision?.cached && Array.from(activeItems.values()).some(item =>
+            item.batchId !== undefined && item.sourceHref === target.url.href) ) { return false; }
         // Only verified passes may replace opaque links, even if a duplicate won.
         return target.candidate && (decision === undefined ? !target.hidden :
             decision.verdict === 'candidate' && !decision.inspection_error &&
@@ -1408,9 +1411,10 @@
     }
 
     function unresolvedLabel(reason) {
-        if ( reason?.google_relay === true ) {
+        const relay = reason?.relay || (reason?.google_relay && 'Google');
+        if ( relay ) {
             return reason.kind === 'http_error' && reason.detail
-                ? `Google returned HTTP ${reason.detail}` : 'Google did not forward this result';
+                ? `${relay} returned HTTP ${reason.detail}` : `${relay} did not forward this result`;
         }
         if ( reason?.kind === 'http_error' && reason.detail === '429' ) {
             return 'Site rate limit reached';
@@ -1538,7 +1542,15 @@
         if ( (previous.cached === true) !== (decision.cached === true) ) {
             const saved = decision.cached === true ? decision : previous;
             const fresh = saved === decision ? previous : decision;
-            if ( fresh.verdict !== 'unresolved' || needsCharacteristicMeasurement(saved) ) { return fresh; }
+            if ( fresh.verdict !== 'unresolved' ) {
+                return fresh.publisher_url ? fresh : { ...fresh, publisher_url: saved.publisher_url };
+            }
+            if ( needsCharacteristicMeasurement(saved) ) {
+                // Keep the known exclusion without automatically retrying the failed measurement.
+                return saved.verdict === 'exclude'
+                    ? { ...saved, cached: false, inspection_error: fresh.reasons?.[0] }
+                    : fresh;
+            }
             // A transient failure on the duplicate is not a new inspection.
             const missing = fresh.reasons?.some(r =>
                 r.kind === 'http_error' && (r.detail === '404' || r.detail === '410'));
@@ -1568,8 +1580,7 @@
     function rememberDecision(item, decision) {
         let target = relayTargets.get(item.url);
         if ( target === undefined && decision.publisher_url !== undefined && decision.matched_by_title !== true &&
-            (decision.verdict === 'candidate' || decision.verdict === 'exclude') &&
-            (adapter.name === 'Google' || adapter.name === 'Brave') ) {
+            (decision.verdict === 'candidate' || decision.verdict === 'exclude') ) {
             const relay = new URL(item.url);
             const url = URL.parse(decision.publisher_url);
             if ( adapter.isRedirectURL(relay) && adapter.resultURL(relay) === relay &&
@@ -1620,7 +1631,8 @@
         if ( hasMalware(decision) || (target && hiddenBySettings(decision)) ) { return true; }
         if ( previous === undefined ) { return false; }
         if ( previous.publisher_url || decision.publisher_url ) {
-            return previous.verdict !== decision.verdict || hiddenBySettings(previous) !== hiddenBySettings(decision);
+            return previous.verdict !== decision.verdict || hiddenBySettings(previous) !== hiddenBySettings(decision) ||
+                needsCharacteristicMeasurement(previous) !== needsCharacteristicMeasurement(decision);
         }
         return (previous.verdict === 'exclude' && decision.verdict !== 'exclude') ||
             (previous.verdict !== 'exclude' && (
@@ -1825,9 +1837,11 @@
             pendingSelectors.length = 0;
             let refresh = false;
             const byId = new Map((Array.isArray(decisions) ? decisions : []).map(decision => [ decision.id, decision ]));
-            // Apply hiding evidence before any handoff in the same reply can change a link.
+            // Settle direct twins and incomplete checks before a handoff can change a link.
             const first = Array.from(byId.values()).some(decision => decision.publisher_url !== undefined)
-                ? decision => decision?.verdict === 'exclude' || hiddenBySettings(decision) : hasMalware;
+                ? decision => !decision?.publisher_url || decision.verdict !== 'candidate' ||
+                    decision.inspection_error !== undefined || hiddenBySettings(decision)
+                : hasMalware;
             freshItems.sort((a, b) => Number(first(byId.get(b.id))) - Number(first(byId.get(a.id))));
             for ( const item of freshItems ) {
                 item.batchId = undefined;
@@ -1891,7 +1905,7 @@
         exclusionStylesheets.clear();
         for ( const [ relay, target ] of relayTargets ) {
             const decision = recorded.get(target.url.href);
-            if ( !target.candidate || (decision && (decision.verdict !== 'candidate' || decision.inspection_error)) ) {
+            if ( hasMalware(decision) || decision?.verdict === 'unresolved' ) {
                 relayTargets.delete(relay);
             } else if ( decision ) {
                 target.hidden = !canRestoreLink(target, decision);
