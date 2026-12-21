@@ -817,21 +817,22 @@ console.log('Passed: in-page search changes retire old replies and reinspect rep
 }
 console.log('Passed: personal category changes retire stale replies and refresh visibility');
 {
-    const f = resultPresentationFixture({ names: [ 'hold', 'limited', 'unavailable', 'publisher' ] });
+    const f = resultPresentationFixture({ names: [ 'hold', 'limited', 'unavailable', 'publisher', 'brave' ] });
     const scanning = f.scan();
     await new Promise(resolve => setImmediate(resolve));
     const reasons = [
         { kind: 'navigation_failed', google_relay: true },
-        { kind: 'http_error', detail: '429', retry_after: '120', google_relay: true },
-        { kind: 'http_error', detail: '503', google_relay: true },
+        { kind: 'http_error', detail: '429', retry_after: '120', relay: 'Google' },
+        { kind: 'http_error', detail: '503', relay: 'Brave' },
         { kind: 'http_error', detail: '429' },
+        { kind: 'navigation_failed', relay: 'Brave' },
     ];
     f.replies[0].resolve(f.items.map(({ id }, i) => ({ id, verdict: 'unresolved', reasons: [ reasons[i] ] })));
     await scanning;
     const labels = f.items.map(item => item.heading.querySelector(statusSelector));
     assert.deepEqual(labels.map(label => label.textContent), [
         'Google did not forward this result', 'Google returned HTTP 429',
-        'Google returned HTTP 503', 'Site rate limit reached',
+        'Brave returned HTTP 503', 'Site rate limit reached', 'Brave did not forward this result',
     ]);
     assert.match(labels[1].title, /Retry-After: 120/);
 }
@@ -1198,6 +1199,7 @@ function recoveryFixture(targetURL = url, realScroll = false) {
         scrollDone: true, resolve: result => results.push(result),
     };
     const hooks = vm.runInNewContext(
+        controllerSection('function relayEngine(', 'async function inspectBatch(') +
         controller.slice(controller.indexOf('function inspectionDestinationURL('), controller.indexOf('function cachedRecord(')) +
         controller.slice(controller.indexOf('function rememberExclusion('), controller.indexOf('function malwareDecision(')) +
         controller.slice(controller.indexOf('function malwareReason('), controller.indexOf('function rememberMalware(')) +
@@ -1219,7 +1221,7 @@ function recoveryFixture(targetURL = url, realScroll = false) {
         (realScroll ? controller.slice(controller.indexOf('async function advanceScroll('),
             controller.indexOf('async function commerceDecision(')) : '') +
         ';({ clearRecovery, resumeAfterChallenge, recoverBeforeFailure, candidateRecord, finish, completed, scheduleCompletion, advanceScroll, cancelJobs, filterInspectionRequest, filterInspectionHeaders, filterInspectionPopup, inspectionRequestFinished })', {
-            ...clock, URL, braveRelayURL, canonicalPageURL, isSearchResultsPage, withoutTextDirective, domainFromHostname, communityDomainFromHostname,
+            ...clock, URL, braveRelayURL, isGoogleRelay, canonicalPageURL, isSearchResultsPage, withoutTextDirective, domainFromHostname, communityDomainFromHostname,
             needsCharacteristicChecks, personalDisplayRecord,
             firefoxRestrictedHosts,
             matchPersonalCategory, settings: () => ({ personalCategories: [], ...state.settings }),
@@ -2154,7 +2156,7 @@ const bundledCache = new Map();
 const bundledUploads = [];
 let bundledFingerprint = 'first-policy';
 let bundledContext = {
-    URL, isGoogleRelay, needsCharacteristicChecks, normalizeShareableURL,
+    URL, braveRelayURL, isGoogleRelay, needsCharacteristicChecks, normalizeShareableURL,
     sessionMalwareDecision: () => undefined, rememberMalware: () => false, settingsRevision: 0, inspectionTabGeneration: 0,
     communityDomainFromHostname, matchPersonalCategory, personalDisplayRecord,
     profileRefresh: undefined,
@@ -2447,6 +2449,7 @@ const redirectTabs = new Map();
 const redirectTimers = new Map();
 let nextRedirectTimer = 0;
 const redirectHooks = vm.runInNewContext(
+    controllerSection('function relayEngine(', 'async function inspectBatch(') +
     controller.slice(controller.indexOf('function rememberExclusion('), controller.indexOf('function malwareDecision(')) +
     recoveryHelpersCode +
     controller.slice(controller.indexOf('function scheduleCompletion('), controller.indexOf('function resetScroll(')) +
@@ -2455,7 +2458,7 @@ const redirectHooks = vm.runInNewContext(
         controller.indexOf('function cancelJobs(')).replace(/^export /gm, '') +
     ';({ filterInspectionRequest, filterInspectionHeaders, scheduleCompletion, inspectionRequestFinished })', {
         inspectionTabs: redirectTabs, inspectionPopups: new Set(), sessionMalwareDecision: () => undefined,
-        Date, URL, braveRelayURL, communityDomainFromHostname, firefoxRestrictedHosts, withoutTextDirective,
+        Date, URL, braveRelayURL, isGoogleRelay, communityDomainFromHostname, firefoxRestrictedHosts, withoutTextDirective,
         matchPersonalCategory, personalDisplayRecord, needsCharacteristicChecks, trackInspectionRedirect() {},
         settings: () => ({ personalCategories: [] }), inspectionPollInterval: 3000,
         matchMalwareRequest: () => ({ result: 0 }),

@@ -458,7 +458,7 @@ async function candidateRecord(job, navigationId, url) {
     let document;
     let documentError;
     const capture = job.captureDocument === true && job.trackingFailure === undefined &&
-        (!job.googleRelay || (job.publisherURL && normalizeShareableURL(url) !== undefined)) &&
+        (job.relay !== 'Google' || (job.publisherURL && normalizeShareableURL(url) !== undefined)) &&
         !isSearchResultsPage(url) &&
         !job.exclusionReasons?.length &&
         job.sourceCategories?.includes('commercial_corporate') !== true;
@@ -646,7 +646,7 @@ function resumeAfterChallenge(job) {
 }
 
 function failureDetails(job, reason) {
-    if ( job.googleRelay && job.relayDocument ) { reason = { ...reason, google_relay: true }; }
+    if ( job.relayDocument ) { reason = { ...reason, relay: job.relayDocument }; }
     if ( job.challengeProvider !== undefined ) {
         reason = { ...reason, challenge_provider: job.challengeProvider };
     }
@@ -723,7 +723,7 @@ function finish(job, result, sharedReuse = false) {
         if ( job.mobileTab === true ) {
             const reason = result.reasons?.[0] || { kind: 'unresolved' };
             const savedReason = { kind: reason.kind };
-            if ( reason.google_relay ) { savedReason.google_relay = true; }
+            if ( reason.relay ) { savedReason.relay = reason.relay; }
             if ( reason.kind === 'http_error' && /^\d{3}$/.test(reason.detail) ) { savedReason.detail = reason.detail; }
             if ( savedReason.detail && reason.retry_after ) {
                 savedReason.retry_after = reason.retry_after;
@@ -731,7 +731,7 @@ function finish(job, result, sharedReuse = false) {
             if ( reason.challenge_provider ) { savedReason.challenge_provider = reason.challenge_provider; }
             const saved = { tabId: job.tabId, sourceTabId: job.sourceTabId,
                 sourcePageURL: job.sourcePageURL, url: job.url, reason: savedReason };
-            if ( job.observedURL && !job.relayDocument && (job.publisherURL || braveRelayURL.test(job.url)) ) {
+            if ( job.observedURL && !job.relayDocument && (job.publisherURL || job.relay === 'Brave') ) {
                 saved.final_url = job.observedURL;
             }
             retainedTabs.add(saved, () => job.kept === true && inspectionTabs.get(job.tabId) === job);
@@ -1206,7 +1206,7 @@ function enqueue(sourceTabId, sourceWindowId, item, batchJobs, sharedLookup) {
         id: item.id,
         url: item.url,
         nextURL: item.url,
-        googleRelay: item.googleRelay,
+        relay: item.relay,
         result_title: item.result_title,
         result_description: item.result_description,
         sourceTabId,
@@ -1430,12 +1430,17 @@ async function prepareProfile(promise, deadline) {
 let cacheFingerprintPromise;
 let sharedCompatibilityPromise;
 
+function relayEngine(rawURL, relay) {
+    if ( braveRelayURL.test(rawURL) ) { return 'Brave'; }
+    if ( relay === 'Google' && isGoogleRelay(new URL(rawURL)) ) { return 'Google'; }
+}
+
 async function inspectBatch(sourceTab, allItems, batchId, source, currentSettings) {
     const batchStartedAt = Date.now();
     const sourceTabId = sourceTab.id;
     // Brave results can reuse and populate the local cache, but never contribute.
     const sourceHost = new URL(sourceTab.url).hostname;
-    const allowContribution = sourceHost !== 'search.brave.com';
+    const brave = sourceHost === 'search.brave.com';
     const google = sourceHost === 'www.google.com' || sourceHost === 'www.google.com.pe';
     const sourceGeneration = source.generation;
     const expectedPolicyGeneration = policyGeneration;
@@ -1491,24 +1496,29 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
     const unavailable = (item, kind, detail) => record(item, 'unresolved',
         [ detail === undefined ? { kind } : { kind, detail } ]);
     const tags = new Set();
-    if ( google ) {
+    if ( brave ) {
+        allItems = allItems.map(item => {
+            const relay = relayEngine(item.url);
+            return relay ? { ...item, relay } : item;
+        });
+    } else if ( google ) {
         allItems = await Promise.all(allItems.map(async item => {
             const url = URL.parse(item.url);
             if ( !url ) { return item; }
-            const googleRelay = isGoogleRelay(url);
+            const relay = isGoogleRelay(url) ? 'Google' : undefined;
             const host = item.result_host;
             if ( !host || !item.result_title || item.sourceReasons?.length ||
-                (!googleRelay && host !== url.hostname) ) {
-                return googleRelay ? { ...item, googleRelay } : item;
+                (!relay && host !== url.hostname) ) {
+                return relay ? { ...item, relay } : item;
             }
             const tag = await titleTag(host, item.result_title);
-            if ( googleRelay ) { tags.add(tag); }
-            return { ...item, googleRelay, tag };
+            if ( relay ) { tags.add(tag); }
+            return { ...item, relay, tag };
         }));
         // Two results can share a title even before we know both addresses.
         const seen = new Set();
         for ( const item of allItems ) {
-            if ( !item.googleRelay || seen.has(item.tag) ) { tags.delete(item.tag); }
+            if ( !item.relay || seen.has(item.tag) ) { tags.delete(item.tag); }
             seen.add(item.tag);
         }
     }
@@ -1518,7 +1528,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         readGeneration = decisionCache.writeGeneration;
         const pairs = tags.size ? await decisionCache.findByPairs(tags, cacheFingerprint) : undefined;
         saved = await Promise.all(allItems.map(item => savedDecision(
-            item, currentSettings, cacheFingerprint, undefined, item.googleRelay && pairs?.get(item.tag)
+            item, currentSettings, cacheFingerprint, undefined, item.relay === 'Google' && pairs?.get(item.tag)
         )));
         if ( settings().enabled === false || source.generation !== sourceGeneration ) {
             const kind = settings().enabled === false ? 'filtering_disabled' : 'source_changed';
@@ -1589,7 +1599,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             return { ...entry, malwareFailure };
         }
         try {
-            const decision = entry.item.googleRelay || entry.item.exclusionReasons?.length
+            const decision = entry.item.relay || entry.item.exclusionReasons?.length
                 ? undefined : malwareDecision(entry.item);
             return decision === undefined ? entry : { decision };
         } catch (reason) {
@@ -1597,7 +1607,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         }
     });
     const shared = lookupSharedObservations(
-        prepared.filter(entry => entry.item).map(entry => entry.item.url), sharedCompatibility
+        prepared.filter(entry => entry.item && !entry.item.relay).map(entry => entry.item.url), sharedCompatibility
     ).then(hits => new Map(hits.map(hit => [ hit.url, hit ]))).catch(() => new Map());
     const sharedObservation = async (url, hit, job) => {
         let cached;
@@ -1693,9 +1703,9 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         if ( entry.malwareFailure !== undefined || adFailure !== undefined ||
             (trackingFailure !== undefined && settings().excludeCrossSiteTracking !== false) ) {
             const byURL = await shared;
-            const observation = item.exclusionReasons?.length ? undefined
+            const observation = item.relay || item.exclusionReasons?.length ? undefined
                 : await sharedObservation(item.url, byURL.get(normalizeShareableURL(item.url)));
-            const malware = sessionMalwareDecision(item.url);
+            const malware = item.relay ? undefined : sessionMalwareDecision(item.url);
             if ( malware !== undefined ) { return cachedRecord(item, malware); }
             if ( observation !== undefined ) { return cachedRecord(item, observation); }
             return entry.malwareFailure === undefined
@@ -1703,7 +1713,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
                 : unavailable(item, 'malware_profile_unavailable', entry.malwareFailure);
         }
         // Keep the original permission through Google's handoff, never the relay as a contribution.
-        const epoch = allowContribution && (item.googleRelay || normalizeShareableURL(item.url) !== undefined)
+        const epoch = !brave && (item.relay === 'Google' || normalizeShareableURL(item.url) !== undefined)
             ? getContributionEpoch() : undefined;
         const pending = enqueue(sourceTabId, sourceTab.windowId, {
             ...item,
@@ -1724,8 +1734,9 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
 
     function publishResult(result, index) {
         const item = items[index];
-        const relay = item.googleRelay || (sourceHost === 'search.brave.com' && braveRelayURL.test(item.url));
+        const relay = item.relay;
         const firstURL = relay ? result.publisherURL : item.url;
+        const relayAddress = relay && relayEngine(result.url, relay);
         const urlOnly = result.urlOnly || prepared[index].cacheDecision === true || result.inspection_error !== undefined;
         delete result.publisherURL;
         delete result.urlOnly;
@@ -1736,7 +1747,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             result = unavailable(result, staleReason);
         }
         if ( staleReason === undefined && prepared[index].item !== undefined &&
-            !(item.googleRelay && isGoogleRelay(new URL(result.url))) &&
+            !relayAddress &&
             prepared[index].malwareFailure === undefined ) {
             result = recheckMalwareResult(result);
         }
@@ -1748,7 +1759,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
                 result = cachedRecord({ id: item.id, url: firstURL, original_url: item.url }, unsafe);
             }
         }
-        const knownMalware = staleReason === undefined && personalHide === false
+        const knownMalware = staleReason === undefined && !relayAddress && personalHide === false
             ? sessionMalwareDecision(result.url) : undefined;
         if ( knownMalware !== undefined && result.reasons?.some(reason => reason.kind === 'malware') !== true ) {
             result = cachedRecord(result, knownMalware);
@@ -1768,7 +1779,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         delete visible.correctedCacheVerdict;
         const file = visible.domain_only === true;
         // Genuine exclusions are evidence even when a clean check was impossible.
-        const reusable = staleReason === undefined && personalHide === false &&
+        const reusable = staleReason === undefined && !relayAddress && personalHide === false &&
             ((visible.verdict === 'candidate' && visible.inspection_error === undefined) ||
                 visible.verdict === 'exclude' || (file && visible.verdict === 'uninspected')) &&
             (prepared[index].item !== undefined || prepared[index].cacheDecision === true) &&
@@ -1788,9 +1799,9 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             decisionCache.tag(result.url, cacheFingerprint, tag, result.observed_at).catch(() => {});
         }
         // Malware is a text-free index withdrawal, never a reusable saved check.
-        if ( allowContribution && !file && (reusable || malware) && !result.cached &&
-            (!item.googleRelay || (firstURL && normalizeShareableURL(result.url) !== undefined)) ) {
-            const contribution = item.googleRelay ? { ...result, original_url: firstURL } : result;
+        if ( !brave && !file && (reusable || malware) && !result.cached &&
+            (relay !== 'Google' || (firstURL && normalizeShareableURL(result.url) !== undefined)) ) {
+            const contribution = relay === 'Google' ? { ...result, original_url: firstURL } : result;
             enqueueObservations([ contribution ]).catch(() => {});
         }
         if ( relay && firstURL && !personalHide ) {
@@ -1815,8 +1826,8 @@ function hostHasMalware(host) {
 }
 
 async function savedDecision(item, currentSettings, cacheFingerprint, job, prediction) {
-    if ( item.googleRelay ) {
-        if ( !prediction ||
+    if ( item.relay ) {
+        if ( item.relay !== 'Google' || !prediction ||
             currentSettings.personalCategories.some(category => category.entries.some(entry =>
                 !entry.endsWith('/*') && new URL(entry).hostname === item.result_host)) ) { return; }
     }
@@ -1885,7 +1896,7 @@ async function savedDecision(item, currentSettings, cacheFingerprint, job, predi
 
 async function classifyItem(rawItem, sharedCompatibility, currentSettings) {
     const item = { ...rawItem, sharedCompatibility, contributionEpoch: getContributionEpoch() };
-    if ( item.googleRelay ) {
+    if ( item.relay ) {
         return item.sourceReasons?.length
             ? { decision: record(item, 'exclude', item.sourceReasons) } : { item };
     }
@@ -2207,8 +2218,7 @@ export function filterInspectionRequest(fctxt, details, replay = false) {
         // A redirect may explicitly remove a fragment. A hard reload has no nextURL.
         if ( expected && (job.mobileTab || url !== fctxt.url) ) { job.observedURL = url; }
         trackInspectionRedirect(fctxt.tabId, url);
-        if ( !job.relayDocument && job.publisherURL === undefined &&
-            (job.googleRelay || braveRelayURL.test(job.url)) ) {
+        if ( job.relay && !job.relayDocument && job.publisherURL === undefined ) {
             // Remember the first hop only. A later route can be specific to this session.
             job.publisherURL = normalizeShareableURL(url) ? url : null;
         }
@@ -2287,7 +2297,7 @@ export function filterInspectionHeaders(
         job.localConnection = (!proxyInfo || proxyInfo.type === 'direct') && fctxt.getIPAddress().toLowerCase().split(/\s+/).some(address =>
             isLANAddress(address) || /^fe[89ab][0-9a-f]:/.test(address)
         );
-        if ( job.localConnection && (job.googleRelay || braveRelayURL.test(job.url)) ) {
+        if ( job.localConnection && job.relay ) {
             job.publisherURL = null;
         }
     }
@@ -2472,7 +2482,7 @@ function resetDestination(job, url) {
     job.routeId = (job.routeId || 0) + 1;
     clearRecovery(job);
     job.destinationURL = url.split('#', 1)[0];
-    job.relayDocument = braveRelayURL.test(url) || (job.googleRelay && isGoogleRelay(new URL(url)));
+    job.relayDocument = relayEngine(url, job.relay);
     job.verificationDocument = false;
     job.challengeProvider = undefined;
     if ( job.observedURL?.split('#', 1)[0] !== job.destinationURL ) {
@@ -2901,7 +2911,7 @@ browser.webNavigation.onCommitted.addListener(details => {
         recoverBeforeFailure(job, job.statusCode >= 400
             ? { kind: 'http_error', detail: String(job.statusCode) }
             : { kind: 'navigation_failed' });
-        if ( !braveRelayURL.test(details.url) ) { return; }
+        if ( job.relayDocument !== 'Brave' ) { return; }
         browser.tabs.executeScript(job.tabId, { file: '/js/queree/brave-link-check.js' }).catch(reason => {
             console.error('Quer.ee could not follow a Brave link check', reason);
         });
@@ -3010,12 +3020,13 @@ const recoverInspectionTabs = typeof browser.tabs.hide === 'function'
 browser.runtime.onMessage.addListener((message, sender) => {
     if ( message?.what !== 'quereeBraveDestination' && message?.what !== 'quereeBraveFailed' ) { return; }
     const job = inspectionTabs.get(sender.tab?.id);
-    if ( !job?.relayDocument || !braveRelayURL.test(sender.url) || job.finished || sender.frameId !== 0 ||
+    if ( job?.relayDocument !== 'Brave' || typeof sender.url !== 'string' || job.finished || sender.frameId !== 0 ||
         job.committedNavigationId !== job.navigationId ||
         (sender.documentId && job.documentId && sender.documentId !== job.documentId) ||
         withoutTextDirective(sender.url) !== job.observedURL ) { return; }
     if ( message.what === 'quereeBraveFailed' ) {
-        if ( job.recovery?.reason?.kind === 'navigation_failed' ) {
+        if ( job.recovery?.reason?.kind === 'navigation_failed' && !(job.statusCode >= 400) &&
+            !job.verificationDocument ) {
             finish(job, record(job, 'unresolved', [ job.recovery.reason ]));
         }
         return;

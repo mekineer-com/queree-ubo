@@ -3,7 +3,7 @@ import { FilteringContext } from '../../src/js/filtering-context.js';
 import assert from 'node:assert/strict';
 import { communityDomainFromHostname } from '../../src/js/queree/community-domains.js';
 import { domainToASCII } from 'node:url';
-import { braveRelayURL, needsCharacteristicChecks, withoutTextDirective } from '../../src/js/queree/decision-cache.js';
+import { braveRelayURL, isGoogleRelay, needsCharacteristicChecks, withoutTextDirective } from '../../src/js/queree/decision-cache.js';
 import { matchPersonalCategory, personalDisplayRecord } from '../../src/js/queree/personal-categories.js';
 import publicSuffixList from '../../src/lib/publicsuffixlist/publicsuffixlist.js';
 import { readFileSync } from 'node:fs';
@@ -94,13 +94,14 @@ function harness(options = {}) {
         section(background, 'µBlock.FilteringContext =', 'self.µBlock ='),
         section(controller, 'const firefoxRestrictedHosts =', 'async function prepareProfile('),
         section(controller, 'function contextDetails(', 'export function filterInspectionHeaders('),
+        section(controller, 'function relayEngine(', 'async function inspectBatch('),
         section(controller, 'function resetDestination(', 'function cancelJobs('),
         section(traffic, 'function onBeforeRequest(', 'function onBeforeRootFrameRequest('),
         'const net = new vAPI.Net();',
         'net.setSuspendableListener(onBeforeRequest);',
         '({ net });',
     ].join('\n').replace(/^export /gm, ''), {
-        FilteringContext, URL, Promise, braveRelayURL, domainFromHostname, hostnameFromURI,
+        FilteringContext, URL, Promise, braveRelayURL, isGoogleRelay, domainFromHostname, hostnameFromURI,
         sessionMalware: new Map(), normalizeShareableURL: url => url,
         needsCharacteristicChecks, matchPersonalCategory, personalDisplayRecord, withoutTextDirective,
         settings: () => ({ personalCategories: [] }),

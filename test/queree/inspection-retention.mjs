@@ -1,7 +1,7 @@
 import { harness, run } from './mobile-inspection-fixture.mjs';
 import assert from 'node:assert/strict';
 import { createMobileInspectionTabs } from '../../src/js/queree/mobile-inspection-tabs.js';
-import { braveRelayURL, isSearchResultsPage } from '../../src/js/queree/decision-cache.js';
+import { isSearchResultsPage } from '../../src/js/queree/decision-cache.js';
 import { mock } from 'node:test';
 import { normalizeShareableURL } from '../../src/js/queree/contribution-core.js';
 import { readFileSync } from 'node:fs';
@@ -34,7 +34,7 @@ function fixture({ mobile = false, debug = true, cancelled = false } = {}) {
         retainedTabs: { add() {}, remove() {}, discard() {}, wait: async () => {}, beforeDiscover: async () => {} },
         sourceLocations: new Map(), cancelSource() {},
         pendingJobs: [], dispatchPaused: false, queueTimer: undefined,
-        sessionMalware: new Map(), braveRelayURL, normalizeShareableURL, isSearchResultsPage, getMalwareGeneration: () => 0,
+        sessionMalware: new Map(), normalizeShareableURL, isSearchResultsPage, getMalwareGeneration: () => 0,
         queueStallTimeout: 100000, resourceCleanupTimeout: 5000,
         settings: () => ({ simultaneousInspections: 1 }),
         setTimeout: callback => { timers.set(++nextTimer, callback); return nextTimer; },
@@ -81,15 +81,22 @@ function fixture({ mobile = false, debug = true, cancelled = false } = {}) {
     return { state, api, job, calls, results, pages, timers };
 }
 
-{
+for ( const [ relay, url, failedRelay ] of [
+    [ 'Google', 'https://www.google.com/goto?url=opaque', false ],
+    [ 'Google', 'https://www.google.com/goto?url=opaque', true ],
+    [ 'Brave', 'https://search.brave.com/go/v1#token', true ],
+] ) {
     const f = fixture({ mobile: true });
     let saved;
     f.state.retainedTabs.add = entry => { saved = entry; };
-    const url = 'https://www.google.com/goto?url=opaque';
-    const observedURL = 'https://birds.example/guide';
-    Object.assign(f.job, { url, observedURL, googleRelay: true, publisherURL: observedURL });
-    f.api.finish(f.job, { verdict: 'unresolved', reasons: [ { kind: 'http_error', detail: '404' } ] });
-    assert.equal(saved.final_url, observedURL, 'Restored unresolved results must honor publisher rules');
+    const publisherURL = failedRelay ? undefined : 'https://birds.example/guide';
+    Object.assign(f.job, { url, relay, observedURL: publisherURL || url, publisherURL,
+        relayDocument: failedRelay ? relay : undefined });
+    const reason = { kind: 'http_error', detail: '429', retry_after: '60' };
+    if ( failedRelay ) { reason.relay = relay; }
+    f.api.finish(f.job, { verdict: 'unresolved', reasons: [ reason ] });
+    assert.deepEqual({ ...saved.reason }, reason);
+    assert.equal(saved.final_url, publisherURL, 'Only a publisher address is retained as the destination');
 }
 
 for (const helper of ['initial launcher', 'redirect']) {
