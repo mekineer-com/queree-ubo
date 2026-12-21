@@ -118,7 +118,8 @@ const onMessage = function(request, sender, callback) {
             sender.tabId,
             request.items,
             request.batchId,
-            request.sourceURL
+            request.sourceURL,
+            request.restoreOnly
         ).then(callback, ( ) => callback());
     case 'setContributionConsent':
         if ( extensionPage === false ) { return vAPI.messaging.UNHANDLED; }

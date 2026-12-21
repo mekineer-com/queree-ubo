@@ -1327,7 +1327,8 @@ export async function inspectResults(
     sourceTabId,
     items,
     batchId,
-    sourceURL
+    sourceURL,
+    restoreOnly = false
 ) {
     if ( inspectionTabs.has(sourceTabId) ) { return []; }
     recoverInspectionTabs();
@@ -1383,7 +1384,7 @@ export async function inspectResults(
     }
     source.batchId = batchId;
     source.pending = true;
-    source.promise = inspectBatch(sourceTab, items, batchId, source, currentSettings)
+    source.promise = inspectBatch(sourceTab, items, batchId, source, currentSettings, restoreOnly)
         .catch(reason => items.map(item => record(item, 'unresolved', [ {
             kind: 'inspection_failed', detail: String(reason),
         } ])))
@@ -1435,7 +1436,7 @@ function relayEngine(rawURL, relay) {
     if ( relay === 'Google' && isGoogleRelay(new URL(rawURL)) ) { return 'Google'; }
 }
 
-async function inspectBatch(sourceTab, allItems, batchId, source, currentSettings) {
+async function inspectBatch(sourceTab, allItems, batchId, source, currentSettings, restoreOnly = false) {
     const batchStartedAt = Date.now();
     const sourceTabId = sourceTab.id;
     // Brave results can reuse and populate the local cache, but never contribute.
@@ -1496,23 +1497,19 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
     const unavailable = (item, kind, detail) => record(item, 'unresolved',
         [ detail === undefined ? { kind } : { kind, detail } ]);
     const tags = new Set();
-    if ( brave ) {
-        allItems = allItems.map(item => {
-            const relay = relayEngine(item.url);
-            return relay ? { ...item, relay } : item;
-        });
-    } else if ( google ) {
+    if ( brave || google ) {
         allItems = await Promise.all(allItems.map(async item => {
             const url = URL.parse(item.url);
             if ( !url ) { return item; }
-            const relay = isGoogleRelay(url) ? 'Google' : undefined;
+            const relay = brave ? relayEngine(item.url) : isGoogleRelay(url) ? 'Google' : undefined;
             const host = item.result_host;
             if ( !host || !item.result_title || item.sourceReasons?.length ||
                 (!relay && host !== url.hostname) ) {
                 return relay ? { ...item, relay } : item;
             }
             const tag = await titleTag(host, item.result_title);
-            if ( relay ) { tags.add(tag); }
+            // A live Brave search can still obtain a usable link, unlike an old open page.
+            if ( relay && (google || restoreOnly) ) { tags.add(tag); }
             return { ...item, relay, tag };
         }));
         // Two results can share a title even before we know both addresses.
@@ -1528,7 +1525,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         readGeneration = decisionCache.writeGeneration;
         const pairs = tags.size ? await decisionCache.findByPairs(tags, cacheFingerprint) : undefined;
         saved = await Promise.all(allItems.map(item => savedDecision(
-            item, currentSettings, cacheFingerprint, undefined, item.relay === 'Google' && pairs?.get(item.tag)
+            item, currentSettings, cacheFingerprint, undefined, item.relay && pairs?.get(item.tag)
         )));
         if ( settings().enabled === false || source.generation !== sourceGeneration ) {
             const kind = settings().enabled === false ? 'filtering_disabled' : 'source_changed';
@@ -1547,11 +1544,17 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         } else if ( decision.cached ) {
             const malware = sessionMalwareDecision(item.url);
             if ( malware ) { saved[i] = cachedRecord(item, malware); }
-            else if ( item.tag && !decision.domain_only ) {
+            else if ( !restoreOnly && item.tag && !decision.domain_only ) {
                 decisionCache.tag(item.url, cacheFingerprint, item.tag, decision.observed_at).catch(() => {});
             }
         }
-        report(saved[i]);
+        if ( !restoreOnly ) { report(saved[i]); }
+    }
+    // An extension update must not turn an open search into a new one.
+    if ( restoreOnly ) {
+        return saved.map((decision, i) => decision ?? {
+            id: allItems[i].id, url: allItems[i].url, verdict: 'uninspected', restored: true,
+        });
     }
     const items = allItems.filter((_, i) => saved[i] === undefined);
     const merge = fresh => {
@@ -1827,7 +1830,7 @@ function hostHasMalware(host) {
 
 async function savedDecision(item, currentSettings, cacheFingerprint, job, prediction) {
     if ( item.relay ) {
-        if ( item.relay !== 'Google' || !prediction ||
+        if ( !prediction ||
             currentSettings.personalCategories.some(category => category.entries.some(entry =>
                 !entry.endsWith('/*') && new URL(entry).hostname === item.result_host)) ) { return; }
     }

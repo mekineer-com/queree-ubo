@@ -150,7 +150,7 @@ function fixture(engine = 'Google', previous) {
         paginationTarget: 8, paginationAuto: true, paginationComplete: false, paginationLoading: false,
         paginationRetry: false, pageInHistory: false,
         paginationNext: undefined, paginationCancel: undefined, paginationButton: undefined,
-        paginationSource: undefined, mobileInspection: { mobile: false },
+        paginationSource: undefined, restoreOnly: false, mobileInspection: { mobile: false },
         requireSingleDomain: false, lenientSingleDomain: false, excludeAdvertisingSignals: true, excludeCrossSiteTracking: true, excludeShoppingSignals: true,
         recorded: new Map(), relayTargets: new Map(), panel, window: { innerWidth: 1000, innerHeight: 800 },
         getComputedStyle: node => ({
@@ -192,7 +192,7 @@ function fixture(engine = 'Google', previous) {
     const api = vm.runInNewContext(names.map(helper).join('\n') +
         '\nlet adapter = searchEngineAdapter(location.hostname, location.pathname);' +
         `\n;({ ${names.join(', ')}, get adapter() { return adapter; } })`, state);
-    api.restorePagination();
+    state.restoreOnly = api.restorePagination() === true;
     state.sourceSearchIdentity = api.searchIdentity(location.href, true);
     function result(url, title = 'Search title', description = 'Search description') {
         const row = element(bing && !news ? 'li' : 'div');
@@ -1019,7 +1019,7 @@ test('Brave leaves unresolved and excluded relays alone and does not use a match
     assert.deepEqual(Array.from(batch.request.items, item => item.url), hrefs);
     const [ first, opaque, hidden ] = batch.request.items;
     assert.equal(opaque.result_title, first.result_title);
-    assert.equal(Object.hasOwn(opaque, 'result_host'), false);
+    assert.equal(opaque.result_host, 'publisher.example');
     batch.resolve([
         { id: first.id, verdict: 'candidate' },
         { id: opaque.id, verdict: 'unresolved' },
@@ -2044,6 +2044,38 @@ test('URL notifications preserve tracking changes but retire meaningful changes 
     }
 });
 
+test('An extension update restores filtering without visiting links or paging until More', async () => {
+    const f = fixture('Brave');
+    const relay = 'https://search.brave.com/go/v1#old';
+    const card = f.result(relay, 'Birds');
+    card.anchor.append(element('cite', 'https://birds.example \u203a count'));
+    const live = searchInspection(f);
+    const run = live.scan();
+    await settle();
+    const [ batch ] = live.requests;
+    const [ item ] = batch.request.items;
+    assert.equal(item.result_host, 'birds.example');
+    assert.ok(!batch.request.restoreOnly);
+    batch.resolve([ { id: item.id, ...adExclusion } ]);
+    await run;
+    const fresh = fixture('Brave', f);
+    const h = searchInspection(fresh);
+    const restore = h.scan();
+    await settle();
+    const [ lookup ] = h.requests;
+    assert.equal(lookup.request.restoreOnly, true);
+    lookup.resolve([ { id: lookup.request.items[0].id, verdict: 'uninspected', restored: true } ]);
+    await restore;
+    assert.ok(fresh.state.selectorReasons.has(relay), 'An expired check does not unhide a filtered card');
+    await h.scan();
+    assert.equal(h.requests.length, 1);
+    assert.equal(card.anchor.href, relay);
+    fresh.state.onMessage({ what: 'quereeSettingsChanged', enabled: true, revision: 1,
+        excludeAdvertisingSignals: false });
+    await settle();
+    assert.ok(!h.requests[1].request.restoreOnly, 'Explicit filter changes resume live inspections');
+});
+
 test('Reinjection restores the saved frontier, target and pause while retaining appended rows', async () => {
     for ( const automatic of [ true, false ] ) {
         for ( const hasNext of [ true, false ] ) {
@@ -2071,12 +2103,15 @@ test('Reinjection restores the saved frontier, target and pause while retaining 
             ]);
             for ( const item of items ) { fresh.state.recorded.set(item.url, { verdict: 'candidate', cached: true }); }
             const resumed = fresh.api.maybeLoadMore();
-            assert.equal(fresh.frames.length, automatic && hasNext ? 1 : 0);
-            if ( automatic && hasNext ) {
+            await resumed;
+            assert.equal(fresh.frames.length, 0);
+            if ( hasNext ) {
+                fresh.api.renderPagination();
+                await fresh.state.paginationButton.click({ isTrusted: true });
+                assert.equal(fresh.state.restoreOnly, false);
                 assert.equal(fresh.frames[0].src, next, 'Resume at the frontier, not the original page-ten link');
                 fresh.state.paginationButton.click({ isTrusted: true });
             }
-            await resumed;
             if ( hasNext === false ) {
                 assert.equal(fresh.state.paginationButton?.textContent, 'No more results',
                     'An update must restore the exhausted paging button, not omit it');
