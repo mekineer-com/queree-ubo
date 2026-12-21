@@ -210,6 +210,9 @@ function documentWorlds(href = url, domLoading = 900, top = true, trusted = fals
 
 {
     const startup = read('src/js/start.js');
+    const existing = { document: { readyState: 'complete' } };
+    assert.equal(runInNewContext(read('src/js/scriptlets/should-inject-contentscript.js'), existing), true);
+    assert.equal(existing.quereeStartup, true, 'A loaded page can predate any Q pagination metadata');
     const body = startup.slice(startup.indexOf('const initializeTabs ='), startup.indexOf('const onVersionReady ='));
     const manifest = JSON.parse(read('platform/firefox/manifest.json'));
     const scripts = [];

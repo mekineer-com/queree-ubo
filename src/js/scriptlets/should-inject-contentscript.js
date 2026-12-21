@@ -31,8 +31,10 @@
         if ( status === false && vAPI.bootstrap ) {
             self.requestIdleCallback(( ) => vAPI?.bootstrap?.());
         }
-        return status;
+        if ( status === false ) { return false; }
     } catch {
     }
+    // Startup can find an existing search that Q has never seen.
+    globalThis.quereeStartup = document.readyState === 'complete';
     return true;
 })();

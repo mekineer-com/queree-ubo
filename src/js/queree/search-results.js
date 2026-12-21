@@ -450,7 +450,7 @@
                 pending.add(url.href);
                 continue;
             }
-            if ( decision.verdict === 'unresolved' || needsCharacteristicMeasurement(decision) ) {
+            if ( decision.restored || decision.verdict === 'unresolved' || needsCharacteristicMeasurement(decision) ) {
                 continue;
             }
             if ( hiddenBySettings(decision) ) { continue; }
@@ -592,6 +592,8 @@
                 urls.add(url.href);
             }
         }
+        // A later settings change can put several Brave pages in one inspection batch.
+        const bravePage = adapter.name === 'Brave' ? String(urls.size + 1) : undefined;
         let added = 0;
         for ( const heading of doc.querySelectorAll(adapter.headingSelector) ) {
             const anchor = resultAnchor(heading);
@@ -612,6 +614,7 @@
                 row = document.importNode(original, true);
             }
             row.classList.add('queree-appended-result');
+            if ( bravePage ) { row.dataset.quereeBravePage = bravePage; }
             if ( bingFirstBatch ) { row.dataset.quereeBingFirst = url.href; }
             // Inert HTML hasn't run the engine's own card reveal.
             if ( adapter.revealClass ) { row.classList.add(adapter.revealClass); }
@@ -684,7 +687,6 @@
             panel.querySelector('.queree-actions').append(paginationButton);
             paginationButton.addEventListener('click', async event => {
                 if ( event.isTrusted !== true ) { return; }
-                restoreOnly = false;
                 if ( paginationRetry === 'challenge' && paginationNext ) {
                     const url = paginationNext;
                     const opened = await vAPI.messaging.send('queree', { what: 'openVerificationPage',
@@ -695,11 +697,12 @@
                     }
                     return;
                 }
-                if ( paginationAuto && paginationComplete === false && (running || paginationLoading) ) {
+                if ( !restoreOnly && paginationAuto && paginationComplete === false && (running || paginationLoading) ) {
                     paginationAuto = false;
                     paginationRetry = false;
                     paginationCancel?.();
                 } else {
+                    restoreOnly = false;
                     if ( paginationRetry === false ) {
                         paginationTarget = resultCounts().retained + 10;
                     }
@@ -714,7 +717,7 @@
         paginationButton.disabled = next === null && nativePaging === false && paginationLoading === false;
         const text = paginationButton.disabled ? 'No more results'
             : paginationRetry === 'challenge' ? 'Verify to continue'
-                : paginationAuto && paginationComplete === false && (running || paginationLoading) ? 'Stop loading'
+                : !restoreOnly && paginationAuto && paginationComplete === false && (running || paginationLoading) ? 'Stop loading'
                     : paginationRetry ? (paginationAuto ? 'Resume loading' : 'Next page unavailable. Retry') : 'More results';
         if ( paginationButton.textContent !== text ) {
             paginationButton.textContent = text;
@@ -1190,7 +1193,7 @@
         progressCompleted = recorded.size;
         progressTotal = new Set([ ...recorded.keys(), ...Array.from(activeItems.values(), item => item.url) ]).size;
         for ( const decision of recorded.values() ) {
-            if ( decision.reasons?.[0]?.kind !== 'brave_skipped' ) { continue; }
+            if ( !decision.restored && decision.reasons?.[0]?.kind !== 'brave_skipped' ) { continue; }
             progressCompleted -= 1;
             progressTotal -= 1;
         }
@@ -1312,6 +1315,7 @@
                 anchor,
                 sourceHref,
                 heading,
+                bravePage: adapter.name === 'Brave' ? wrapper.dataset.quereeBravePage : undefined,
                 result_title: characters.slice(0, 512).join(''),
                 result_host: (adapter.name === 'Google' || adapter.name === 'Brave') &&
                     characters.length > 0 && characters.length <= 512 &&
@@ -1379,7 +1383,7 @@
     }
 
     function hiddenBySettings(decision) {
-        if ( decision?.restored ) { return decision.hidden; }
+        if ( decision?.restored ) { return decision.hidden === true; }
         return excludedBySettings(decision) || (decision !== undefined && decision.personal_category === undefined && (
             (excludeShoppingSignals && decision.shopping_signals === true) ||
             (requireSingleDomain && decision.domain_only !== true && singleDomain(decision) !== true &&
@@ -1615,7 +1619,8 @@
     }
 
     function rememberDecision(item, decision) {
-        if ( decision.reasons?.[0]?.kind === 'brave_expired' && !recorded.has(item.url) ) {
+        const reason = decision.reasons?.[0]?.kind;
+        if ( (reason === 'brave_expired' || reason === 'brave_skipped') && !recorded.has(item.url) ) {
             paginationAuto = false;
             paginationCancel?.();
         }
@@ -1710,6 +1715,7 @@
     async function refreshCharacteristic(remeasure = true) {
         hidingUnavailable = false;
         for ( const node of document.querySelectorAll('.queree-unresolved, .queree-characteristic') ) {
+            if ( node.dataset.quereeRestored ) { continue; }
             node.remove();
         }
         if ( remeasure ) {
@@ -1832,7 +1838,16 @@
             const pendingSelectors = [];
             const inspecting = new Set(Array.from(activeItems.values(), item => item.url));
             for ( const item of items ) {
-                const decision = recorded.get(item.url);
+                let decision = recorded.get(item.url);
+                if ( restoreOnly && !decision ) {
+                    const hidden = item.heading.dataset.quereeHidden === item.sourceHref;
+                    const label = item.heading.querySelector('.queree-unresolved');
+                    if ( hidden || label ) {
+                        if ( label ) { label.dataset.quereeRestored = 'true'; }
+                        decision = { verdict: label ? 'unresolved' : 'uninspected', restored: true, hidden };
+                        recorded.set(item.url, decision);
+                    }
+                }
                 if ( decision === undefined || decision.recheck === true ||
                     (needsCharacteristicMeasurement(decision) && decision.cached === true) ) {
                     if ( inspecting.has(item.url) ) {
@@ -1864,9 +1879,10 @@
                     restoreOnly,
                     batchId,
                     sourceURL,
-                    items: freshItems.map(({ id, url, sourceReasons, result_title, result_host, result_description }) => ({
+                    items: freshItems.map(({ id, url, bravePage, sourceReasons, result_title, result_host, result_description }) => ({
                         id,
                         url,
+                        ...(bravePage === undefined ? {} : { bravePage }),
                         sourceReasons,
                         result_title,
                         ...(result_host === undefined ? {} : { result_host }),
@@ -1902,9 +1918,6 @@
                     id: item.id, verdict: 'unresolved',
                     reasons: [ { kind: 'inspection_reply_unavailable', detail: replyError } ],
                 };
-                if ( decision.restored ) {
-                    decision.hidden = item.heading.dataset.quereeHidden === item.sourceHref;
-                }
                 refresh = rememberDecision(item, decision) || item.deferredLink || refresh;
                 apply(item, recorded.get(item.url), pendingSelectors);
             }
@@ -2102,6 +2115,7 @@
             paginationComplete = true;
         }
         paginationNext = next && nextResultURL(next, url);
+        restoreOnly = false;
         paginationRetry = false;
         paginationAuto = true;
         renderPagination();
@@ -2173,7 +2187,8 @@
             if ( changed || categoriesChanged || sourcesChanged ) {
                 paginationComplete = false;
             }
-            const restart = categoriesChanged || sourcesChanged || (restoreOnly && changed);
+            const restart = categoriesChanged || sourcesChanged ||
+                (changed && (restoreOnly || Array.from(recorded.values()).some(d => d.restored)));
             if ( restart && wasEnabled ) { stop(); }
             syncSearchMode();
             if ( changed && !restart && wasEnabled && enabled ) { refreshCharacteristic(); }
@@ -2248,7 +2263,7 @@
     if ( Number(new URL(location.href).searchParams.get(adapter.offsetParameter)) > 0 &&
         await handBackVerificationPage() ) { return; }
 
-    restoreOnly = restorePagination() === true && hasResultAnchor();
+    restoreOnly = (restorePagination() === true || globalThis.quereeStartup === true) && hasResultAnchor();
     excludedVisible = restoreOnly && document.querySelector('#queree-results-control.queree-show-excluded') !== null;
     window.addEventListener('pageshow', onPageShow);
     window.addEventListener('pagehide', onPageHide);

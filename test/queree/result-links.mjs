@@ -562,7 +562,7 @@ function resultElement(tagName, text = '', selectors = []) {
     };
 }
 {
-    const container = { querySelector: () => null, querySelectorAll: () => [ heading ] };
+    const container = { dataset: {}, querySelector: () => null, querySelectorAll: () => [ heading ] };
     const anchor = { href: 'https://search.brave.com/go/v1#token', closest: () => container, querySelectorAll: () => [] };
     const heading = Object.assign(resultElement('div', 'Brave web result'), {
         closest: selector => selector === 'a[href]' ? anchor : container,

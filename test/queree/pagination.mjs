@@ -1014,9 +1014,9 @@ test('An explicit Brave failure pauses paging without counting skipped links as 
         reasons: [ { kind: [ 'brave_expired', 'brave_skipped', 'navigation_failed' ][index], relay: 'Brave' } ] }));
     h.progress(batch, decisions[2]);
     assert.equal(f.state.paginationAuto, true);
-    h.progress(batch, decisions[0]);
     h.progress(batch, decisions[1]);
     assert.equal(f.state.paginationAuto, false);
+    h.progress(batch, decisions[0]);
     assert.equal(f.state.progressCompleted, 2);
     assert.equal(f.state.progressTotal, 2);
     batch.resolve(decisions);
@@ -2067,6 +2067,23 @@ test('URL notifications preserve tracking changes but retire meaningful changes 
     }
 });
 
+test('Brave preserves the boundary between original and appended pages in one scan', async () => {
+    const f = fixture('Brave');
+    const page = fixture('Brave');
+    f.result('https://search.brave.com/go/v1#first');
+    page.result('https://search.brave.com/go/v1#second');
+    page.state.document.URL += '&offset=1';
+    assert.equal(f.api.appendResultPage(page.state.document), 1);
+    const h = searchInspection(f);
+    const scan = h.scan();
+    await settle();
+    const [ batch ] = h.requests;
+    const [ first, second ] = batch.request.items;
+    assert.notEqual(first.bravePage, second.bravePage);
+    batch.resolve([]);
+    await scan;
+});
+
 test('An extension update restores filtering without visiting links or paging until More', async () => {
     const f = fixture('Brave');
     const relay = 'https://search.brave.com/go/v1#old';
@@ -2081,18 +2098,30 @@ test('An extension update restores filtering without visiting links or paging un
     assert.ok(!batch.request.restoreOnly);
     batch.resolve([ { id: item.id, ...adExclusion } ]);
     await run;
+    const failed = f.result('https://search.brave.com/go/v1#bad');
+    const label = element('span');
+    label.className = 'queree-unresolved';
+    label.dataset.reason = 'brave_expired';
+    failed.heading.append(label);
+    f.result('https://search.brave.com/go/v1#unknown');
     const fresh = fixture('Brave', f);
     const h = searchInspection(fresh);
     const restore = h.scan();
     await settle();
     const [ lookup ] = h.requests;
     assert.equal(lookup.request.restoreOnly, true);
+    assert.ok(fresh.state.selectorReasons.has(relay), 'Hide immediately, before any reply');
+    assert.equal(lookup.request.items.length, 1, 'Only the unknown result needs a saved decision');
     lookup.resolve([ { id: lookup.request.items[0].id, verdict: 'uninspected', restored: true } ]);
     await restore;
     assert.ok(fresh.state.selectorReasons.has(relay), 'An expired check does not unhide a filtered card');
     await h.scan();
     assert.equal(h.requests.length, 1);
     assert.equal(card.anchor.href, relay);
+    fresh.state.restoreOnly = false; // More
+    await fresh.state.refreshCharacteristic(false);
+    assert.equal(failed.heading.querySelector('.queree-unresolved'), label);
+    assert.equal(fresh.api.resultCounts().retained, 0);
     fresh.state.onMessage({ what: 'quereeSettingsChanged', enabled: true, revision: 1,
         excludeAdvertisingSignals: false });
     await settle();

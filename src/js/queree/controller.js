@@ -1208,6 +1208,7 @@ function enqueue(sourceTabId, sourceWindowId, item, batchJobs, sharedLookup) {
         nextURL: item.url,
         relay: item.relay,
         braveBatch: item.braveBatch,
+        bravePage: item.bravePage,
         result_title: item.result_title,
         result_description: item.result_description,
         sourceTabId,
@@ -1553,8 +1554,11 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
     }
     // An extension update must not turn an open search into a new one.
     if ( restoreOnly ) {
-        return saved.map((decision, i) => decision ?? {
-            id: allItems[i].id, url: allItems[i].url, verdict: 'uninspected', restored: true,
+        return saved.map((decision, i) => {
+            const item = allItems[i];
+            if ( decision ) { return decision; }
+            if ( item.sourceReasons?.length ) { return record(item, 'uninspected', item.sourceReasons); }
+            return { id: item.id, url: item.url, verdict: 'uninspected', restored: true };
         });
     }
     const items = allItems.filter((_, i) => saved[i] === undefined);
@@ -3035,7 +3039,8 @@ browser.runtime.onMessage.addListener((message, sender) => {
             !job.verificationDocument ) {
             // Only Brave's explicit failure implicates other opaque links from this batch.
             if ( job.braveBatch !== undefined ) {
-                cancelJobs(pendingJobs.filter(other => other.braveBatch === job.braveBatch), 'brave_skipped');
+                cancelJobs(pendingJobs.filter(other => other.braveBatch === job.braveBatch &&
+                    other.bravePage === job.bravePage), 'brave_skipped');
             }
             finish(job, record(job, 'unresolved', [ { ...job.recovery.reason, kind: 'brave_expired' } ]));
         }
