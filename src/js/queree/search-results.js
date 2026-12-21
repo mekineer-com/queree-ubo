@@ -433,6 +433,7 @@
 
     function resultCounts() {
         const retained = new Set();
+        const predictions = new Set();
         const pending = new Set();
         let hasHidden = false;
         for ( const heading of document.querySelectorAll(adapter.headingSelector) ) {
@@ -454,9 +455,15 @@
                 continue;
             }
             if ( hiddenBySettings(decision) ) { continue; }
-            retained.add(url.href);
+            if ( decision.matched_by_title && decision.title_tag ) {
+                predictions.add(decision.title_tag);
+            } else {
+                retained.add(url.href);
+            }
         }
-        return { retained: retained.size, pending: pending.size, hasHidden };
+        // Count a prediction only when no visible verified result already represents it.
+        for ( const url of retained ) { predictions.delete(recorded.get(url).title_tag); }
+        return { retained: retained.size + predictions.size, pending: pending.size, hasHidden };
     }
 
     function loadNativeResultPage(loadMore) {

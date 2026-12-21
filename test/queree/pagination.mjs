@@ -873,6 +873,39 @@ test('Google sends only unambiguous publisher hostnames alongside complete title
     assert.equal(bing.api.collect()[0].result_host, undefined);
 });
 
+test('A title match on a later page cannot turn seven distinct results into eight', async () => {
+    const f = fixture();
+    const target = 'https://birds.example/guide';
+    const tag = 'birds-guide';
+    for ( let n = 0; n < 6; n++ ) {
+        const url = 'https://other.example/' + n;
+        f.result(url);
+        f.state.recorded.set(url, { verdict: 'candidate' });
+    }
+    f.result(target, 'Birds');
+    f.state.recorded.set(target, { verdict: 'candidate', title_tag: tag });
+    for ( const id of [ 'first', 'second' ] ) {
+        const page = fixture();
+        const token = 'https://www.google.com/goto?url=' + id;
+        page.result(token, 'Birds');
+        f.state.recorded.set(token, { verdict: 'candidate', matched_by_title: true, title_tag: tag });
+        assert.equal(f.api.appendResultPage(page.state.document), 1);
+        await f.api.maybeLoadMore();
+        assert.equal(f.api.resultCounts().retained, 7);
+        assert.equal(f.state.paginationComplete, false);
+    }
+    f.state.recorded.set(target, { verdict: 'exclude', title_tag: tag });
+    assert.equal(f.api.resultCounts().retained, 7, 'Two title matches count once without a visible original');
+    f.state.recorded.set(target, { verdict: 'candidate', title_tag: tag });
+    const second = 'https://birds.example/other';
+    f.result(second, 'Birds');
+    f.state.recorded.set(second, { verdict: 'candidate', title_tag: tag });
+    await f.api.maybeLoadMore();
+    assert.equal(f.api.resultCounts().retained, 8, 'Distinct verified URLs with the same title count separately');
+    assert.equal(f.state.paginationComplete, true);
+    assert.equal(f.root.children.length, 10, 'Counting does not remove any cards');
+});
+
 test('Google handoff progress and final replies share one resolved identity through redraws and paging', async () => {
     const f = fixture();
     const h = searchInspection(f);

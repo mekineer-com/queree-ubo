@@ -1491,6 +1491,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
                 // A direct result can also point to the unsafe page after a publisher redirect.
                 url: result.reasons?.some(reason => reason.kind === 'malware') ? result.url : undefined,
                 matched_by_title: result.matched_by_title,
+                title_tag: result.title_tag,
                 personal_category: personalDisplayRecord(result, currentSettings.personalCategories).personal_category,
             },
         }).catch(( ) => { });
@@ -1550,6 +1551,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
                 decisionCache.tag(item.url, cacheFingerprint, item.tag, decision.observed_at).catch(() => {});
             }
         }
+        if ( item.tag && (decision.matched_by_title || decision.cached) ) { saved[i].title_tag = item.tag; }
         if ( !restoreOnly ) { report(saved[i]); }
     }
     // An extension update must not turn an open search into a new one.
@@ -1823,6 +1825,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
             const category = matchPersonalCategory(firstURL, currentSettings.personalCategories);
             if ( category ) { visible.personal_category = { name: category.name, enabled: category.enabled }; }
         }
+        if ( tag ) { visible.title_tag = tag; }
         return report(visible);
     }
 }
