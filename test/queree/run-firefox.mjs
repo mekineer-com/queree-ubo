@@ -1703,7 +1703,15 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
             return token;
         `);
         await pointerClick('#rso .MjjYud h3, #b_results h2 a[href]');
-        await waitForValue(endpoint, session, 'return location.pathname', path => path?.startsWith('/entry/') === true);
+        // Executing script while leaving the search can add an unload listener
+        // just as Firefox checks whether the document is eligible for Back.
+        const deadline = Date.now() + 5000;
+        while ( true ) {
+            const url = await webdriverRequest(endpoint, `/session/${session}/url`);
+            if ( url && new URL(url).pathname.startsWith('/entry/') ) { break; }
+            if ( Date.now() >= deadline ) { throw Error(`Result did not open for ${label}: ${url}`); }
+            await sleep(100);
+        }
         await webdriverRequest(endpoint, `/session/${session}/back`, {});
         const restored = await execute(endpoint, session, `return {
             token:document.documentElement.getAttribute('data-queree-fixture-token'),
