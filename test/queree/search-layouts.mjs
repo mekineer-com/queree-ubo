@@ -6,12 +6,12 @@ import { initializeSearchLayouts, layoutAssetKey as key, searchLayouts } from '.
 
 // Exercise the native full download and cache commit with a disposable store.
 const source = readFileSync(new URL('../../src/js/assets.js', import.meta.url), 'utf8');
-let cached, download, observer, registration, persist = true;
+let cached, savedRegistry, download, observer, registration, persist = true;
 const registry = {};
 const assets = {
     addObserver(fn) { observer = fn; },
     async registerAssetSource(id, entry) { assert.equal(id, key); registration = entry; },
-    async fromCache(id) { assert.equal(id, key); return cached; },
+    async fromCache(id) { assert.equal(id, key); return savedRegistry?.[key] && cached; },
     async fetchText() { return { content: download, statusText: 'offline' }; },
 };
 const getRemote = runInNewContext(
@@ -25,6 +25,7 @@ const getRemote = runInNewContext(
         fireNotification: (topic, details) => observer(topic, details),
         cacheStorage: { async set(bin) {
             if ( !persist ) { return false; }
+            if ( bin.assetCacheRegistry ) { savedRegistry = structuredClone(bin.assetCacheRegistry); }
             cached = bin['cache/' + key];
             return true;
         } },
@@ -52,6 +53,8 @@ for ( const bad of [
     '', '{', JSON.stringify(bundled), JSON.stringify({ ...bundled, revision: repair.revision }),
     JSON.stringify({ ...next, format: 2 }), JSON.stringify({ ...next, google: {} }),
     JSON.stringify({ ...next, extra: 1 }),
+    ...[ '#title', 'h3[id]', '[jsname="title"]' ].map(headingSelector =>
+        JSON.stringify({ ...next, google: { ...next.google, headingSelector } })),
     ...[ 'a >', 'a {color:red}', 'a:has(*)', '.x'.repeat(300) ].map(nextSelector =>
         JSON.stringify({ ...next, google: { ...next.google, nextSelector } })),
 ] ) {

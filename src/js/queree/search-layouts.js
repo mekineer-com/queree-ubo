@@ -28,7 +28,10 @@ function parseLayouts(text) {
         }
         for ( const name of Object.keys(fields) ) {
             const selector = layout[name];
+            // Appended cards lose IDs, handlers and engine-specific JS attributes.
+            const card = name === 'headingSelector' || name === 'containerSelector' || name === 'descriptionSelector';
             if ( typeof selector !== 'string' || selector.length > 512 ||
+                (card && /#|\[(?:id\b|on|js(?:action|controller|data|name|model)\b|ping\b|srcdoc\b)/i.test(selector)) ||
                 !/^(?:[\w.#>, -]|\[[\w-]+(?:[*^$~|]?="[\w=-]+")?\])+$/.test(selector) ||
                 (data.revision === current.revision && selector !== current[engine][name]) ) {
                 throw new Error('Invalid or unversioned search selector');
@@ -53,6 +56,7 @@ export async function initializeSearchLayouts(assets) {
         contentURL: [ 'https://quer.ee/extension/layouts/v1.json' ],
         title: 'Quer.ee search layouts',
         submitter: 'queree',
+        persistRegistry: true,
         updateAfter: 1,
     });
     const cached = await assets.fromCache(layoutAssetKey);

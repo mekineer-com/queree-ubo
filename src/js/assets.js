@@ -768,7 +768,10 @@ async function assetCacheWrite(assetKey, content, options = {}) {
         cacheDict[assetKey] = entry;
 
         try {
-            const stored = await cacheStorage.set({ [`cache/${assetKey}`]: content });
+            const bin = { [`cache/${assetKey}`]: content };
+            // Without the first registry entry a restart cannot find the saved body.
+            if ( options.persistRegistry && !previousEntry ) { bin.assetCacheRegistry = cacheDict; }
+            const stored = await cacheStorage.set(bin);
             if ( stored !== true ) {
                 if ( options.requirePersistence === true ) {
                     throw new Error(`Asset cache write failed: ${assetKey}`);
@@ -1081,6 +1084,7 @@ async function getRemote(assetKey, options = {}) {
             await assetCacheWrite(assetKey, result.content, {
                 url: contentURL,
                 resourceTime: result.resourceTime || 0,
+                persistRegistry: assetDetails.persistRegistry,
                 requirePersistence: true,
             });
 

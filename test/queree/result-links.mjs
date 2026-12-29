@@ -112,8 +112,8 @@ registerQuereeMessaging();
 assert.equal(messageRegistrations.length, 1);
 assert.equal(messageRegistrations[0].name, 'queree');
 const layout = await new Promise(resolve =>
-    messageRegistrations[0].listener({ what: 'getSearchLayouts' }, {}, resolve));
-assert.equal(layout.revision, 7);
+    messageRegistrations[0].listener({ what: 'getSearchContext' }, {}, resolve));
+assert.equal(layout.layouts.revision, 7);
 const quereeMessageListener = messageRegistrations[0].listener;
 {
     const { getMobileInspectionState } = quereeMessagingContext;
@@ -152,6 +152,7 @@ for ( const [ route, offset, filter, challenges ] of [
     const call = (what, sender, data) => new Promise(resolve => {
         quereeMessageListener({ what, ...data }, sender, resolve);
     });
+    const verificationURL = async sender => (await call('getSearchContext', sender)).verificationURL;
     let relays = 0;
     let incognito = true;
     let cookieStoreId = 'firefox-default';
@@ -183,7 +184,7 @@ for ( const [ route, offset, filter, challenges ] of [
                 url: expectedTarget, windowId: undefined, active: true, cookieStoreId: 'firefox-default',
             });
             await Promise.resolve();
-            startup = call('getVerificationURL', expectedTarget === target ? helper : { ...helper, frameURL: expectedTarget });
+            startup = verificationURL(expectedTarget === target ? helper : { ...helper, frameURL: expectedTarget });
             await holdCreate;
             return { id: 2, incognito, cookieStoreId };
         },
@@ -225,12 +226,14 @@ for ( const [ route, offset, filter, challenges ] of [
         baseURI: route + '/base/', next: `${sourceURL}&${offset}=3`,
     };
     for ( const sourceClosed of [ false, true ] ) {
-        assert.equal(await call('openVerificationPage', source, { sourceURL, url: target }), true);
+        assert.equal(await call('openVerificationPage', source, { sourceURL, url: target, layouts: { revision: 6 } }), true);
         assert.equal(await startup, target, 'Startup lookup before create resolves must see the owned helper');
+        assert.equal((await call('getSearchContext', helper)).layouts.revision, 6,
+            'An older search keeps its layout in the verification tab after a background update');
         assert.equal(await call('verifiedSearchPage', { ...helper, tabId: 3 }, payload), false);
         if ( sourceClosed ) { verificationTabEvents.removed(1); }
         assert.equal(await call('verifiedSearchPage', helper, payload), false);
-        assert.equal(await call('getVerificationURL', helper), undefined);
+        assert.equal(await verificationURL(helper), undefined);
     }
     assert.equal(relays, 1, 'Only the owned helper with a live source may relay HTML');
     assert.deepEqual(returns, [], 'A rejected import must not select or close a tab');
@@ -241,13 +244,13 @@ for ( const [ route, offset, filter, challenges ] of [
             helperURL = new URL(path, route).href;
             verificationTabEvents.updated(2, { url: helperURL });
             const challenge = { ...helper, frameURL: helperURL };
-            assert.equal(await call('getVerificationURL', challenge), undefined, 'Do not bootstrap on challenges');
+            assert.equal(await verificationURL(challenge), undefined, 'Do not bootstrap on challenges');
             assert.equal(await call('verifiedSearchPage', challenge, payload), false);
             assert.equal(await call('verifiedSearchPage', helper, payload), false, 'The live tab is still on a challenge');
         }
         helperURL = actual;
         verificationTabEvents.updated(2, { url: helperURL });
-        assert.equal(await call('getVerificationURL', helper), target, 'The helper still owns the returned results');
+        assert.equal(await verificationURL(helper), target, 'The helper still owns the returned results');
         const next = helperActive ? payload.next : new URL(challenges[0], route).href;
         assert.equal(await call('verifiedSearchPage', helper, { ...payload, next }), true);
         assert.deepEqual(lastRelay, {
@@ -258,7 +261,7 @@ for ( const [ route, offset, filter, challenges ] of [
     if ( route.startsWith('https://search.brave.com/') ) {
         assert.equal(await call('openVerificationPage', source, { sourceURL, url: target }), true);
         verificationTabEvents.updated(2, { url: 'https://search.brave.com/captcha-debug' });
-        assert.equal(await call('getVerificationURL', helper), undefined, 'Debug routes are not verification redirects');
+        assert.equal(await verificationURL(helper), undefined, 'Debug routes are not verification redirects');
         assert.deepEqual(returns, []);
 
         const corrected = target.replace('pond', 'ponds');
@@ -369,12 +372,12 @@ for ( const [ route, offset, filter, challenges ] of [
     assert.equal(await open(), true);
     removeFails = true;
     assert.equal(await submit(payload), true, 'A failed close does not undo the import acknowledgement');
-    assert.equal(await call('getVerificationURL', helper), undefined);
+    assert.equal(await verificationURL(helper), undefined);
 
     assert.equal(await open(), true);
     verificationTabEvents.updated(1, { url: sourceURL + '&p=1' });
     verificationTabEvents.updated(1, { url: liveSourceURL });
-    assert.equal(await call('getVerificationURL', helper), undefined, 'Changing source offset revokes ownership');
+    assert.equal(await verificationURL(helper), undefined, 'Changing source offset revokes ownership');
 }
 const messageCallback = reply => { messageReplies.push(reply); };
 await quereeMessageListener({ what: 'openInspectionTab', tabId: 10, sourceTabId: 999 },

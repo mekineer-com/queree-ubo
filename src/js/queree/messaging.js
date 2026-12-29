@@ -25,7 +25,7 @@ import {
     setContributionKey,
 } from './contribution.js';
 import {
-    getVerificationURL,
+    getVerificationContext,
     openVerificationPage,
     verifiedSearchPage,
     watchVerificationTabs,
@@ -48,8 +48,11 @@ const onMessage = function(request, sender, callback) {
     case 'getContributionState':
         if ( extensionPage === false ) { return vAPI.messaging.UNHANDLED; }
         return getContributionState().then(callback, ( ) => callback());
-    case 'getSearchLayouts':
-        return µb.isReadyPromise.then(() => callback(searchLayouts()), () => callback());
+    case 'getSearchContext':
+        return µb.isReadyPromise.then(() => getVerificationContext(sender)).then(
+            context => callback(context ?? { layouts: searchLayouts() }),
+            () => callback()
+        );
     case 'getSettings':
         return µb.isReadyPromise.then(async ( ) => {
             // Only the search panel displays inspection tab status.
@@ -59,8 +62,6 @@ const onMessage = function(request, sender, callback) {
         }, () => callback());
     case 'openVerificationPage':
         return openVerificationPage(sender, request).then(callback, () => callback(false));
-    case 'getVerificationURL':
-        return getVerificationURL(sender).then(callback, () => callback());
     case 'verifiedSearchPage':
         return verifiedSearchPage(sender, request).then(callback, () => callback(false));
     case 'setUserSetting':

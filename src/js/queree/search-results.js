@@ -97,7 +97,12 @@
     }
 
     // Use one local revision throughout this document, including Back and redraws.
-    const layouts = await requestSnapshot('getSearchLayouts');
+    const reconnect = event => {
+        if ( event.persisted ) { vAPI.messaging.destroyPort(); }
+    };
+    window.addEventListener('pageshow', reconnect);
+    const { layouts, verificationURL } = await requestSnapshot('getSearchContext') || {};
+    window.removeEventListener('pageshow', reconnect);
     if ( !layouts ) { return; }
 
     function searchEngineAdapter(hostname, pathname) {
@@ -348,7 +353,9 @@
         if ( anchor.matches('.queree-result') ) {
             return links.map(link => `.queree-result${link}`);
         }
-        const titlePaths = links.map(adapter.titlePath);
+        const titlePaths = adapter.name === 'Google' && anchor.matches(adapter.headingSelector)
+            ? links.map(link => `a${link}:is(${adapter.headingSelector})`)
+            : links.map(adapter.titlePath);
         return adapter.exclusionSelectors(titlePaths);
     }
 
@@ -692,7 +699,7 @@
                 if ( paginationRetry === 'challenge' && paginationNext ) {
                     const url = paginationNext;
                     const opened = await vAPI.messaging.send('queree', { what: 'openVerificationPage',
-                        url, sourceURL: location.href, correctedQuery: adapter.correctedQuery?.() });
+                        url, sourceURL: location.href, correctedQuery: adapter.correctedQuery?.(), layouts });
                     if ( opened === false && paginationNext === url && paginationRetry === 'challenge' ) {
                         paginationRetry = true;
                         renderPagination();
@@ -2220,9 +2227,7 @@
     }
 
     // A foreground verification tab supplies results to its opener instead of inspecting them twice.
-    async function handBackVerificationPage() {
-        const url = await vAPI.messaging.send('queree', { what: 'getVerificationURL' });
-        if ( !url ) { return false; }
+    async function handBackVerificationPage(url) {
         const html = await new Promise(resolve => {
             let timer;
             const stop = () => {
@@ -2265,8 +2270,7 @@
         });
     }
 
-    if ( Number(new URL(location.href).searchParams.get(adapter.offsetParameter)) > 0 &&
-        await handBackVerificationPage() ) { return; }
+    if ( verificationURL && await handBackVerificationPage(verificationURL) ) { return; }
 
     restoreOnly = (restorePagination() === true || globalThis.quereeStartup === true) && hasResultAnchor();
     excludedVisible = restoreOnly && document.querySelector('#queree-results-control.queree-show-excluded') !== null;

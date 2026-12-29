@@ -70,7 +70,7 @@ function helperLocation(raw, target) {
     return url?.origin === target.origin && target.challenge?.test(url.pathname) === true;
 }
 
-export async function openVerificationPage(sender, { url, sourceURL, correctedQuery }) {
+export async function openVerificationPage(sender, { url, sourceURL, correctedQuery, layouts }) {
     const sourceId = sender.tabId;
     if ( sender.frameId !== 0 || !Number.isInteger(sourceId) || helperFor(sourceId) ) { return false; }
     const source = search(sourceURL);
@@ -98,7 +98,7 @@ export async function openVerificationPage(sender, { url, sourceURL, correctedQu
         release(existing);
     }
     if ( !live.active ) { return false; }
-    const page = { sourceId, source, target, url, cookieStoreId: live.cookieStoreId };
+    const page = { sourceId, source, target, url, layouts, cookieStoreId: live.cookieStoreId };
     owned.set(sourceId, page);
     try {
         page.opened = browser.tabs.create({
@@ -115,7 +115,7 @@ export async function openVerificationPage(sender, { url, sourceURL, correctedQu
     return false;
 }
 
-export async function getVerificationURL(sender) {
+export async function getVerificationContext(sender) {
     if ( sender.frameId !== 0 || !Number.isInteger(sender.tabId) ) { return; }
     if ( !helperFor(sender.tabId) ) {
         // A content script can start before tabs.create returns its tab ID.
@@ -124,7 +124,9 @@ export async function getVerificationURL(sender) {
             .map(page => page.opened));
     }
     const page = helperFor(sender.tabId);
-    if ( page && matches(sender.frameURL, page.target) ) { return page.url; }
+    if ( page && matches(sender.frameURL, page.target) ) {
+        return { verificationURL: page.url, layouts: page.layouts };
+    }
 }
 
 export async function verifiedSearchPage(sender, { html, baseURI, next }) {

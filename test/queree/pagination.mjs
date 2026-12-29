@@ -746,7 +746,7 @@ function verificationPage(source, offset, observe = () => {}) {
     Object.assign(source.state, { paginationRetry: 'challenge', paginationNext: url });
     page.state.MutationObserver = class { constructor(fn) { observe(fn); } observe() {} disconnect() {} };
     page.state.vAPI = { shutdown: { add() {} }, messaging: { send: async (_, msg) =>
-        msg.what === 'getVerificationURL' ? url : source.api.acceptVerifiedPage({ ...msg, url }) } };
+        source.api.acceptVerifiedPage({ ...msg, url }) } };
     return page;
 }
 
@@ -758,7 +758,7 @@ test('Verification waits for the reader, then distinguishes unreadable and exhau
         source.state.paginationAuto = false;
         const captcha = Object.assign(element('form'), { id: 'captcha-form' });
         page.body.append(captcha);
-        const done = page.api.handBackVerificationPage();
+        const done = page.api.handBackVerificationPage(page.state.location.href);
         await settle();
         assert.equal(page.timers.size, 0, 'Do not time the human verification');
         captcha.remove();
@@ -793,7 +793,7 @@ test('A verified card keeps its link base and page-level style', async () => {
         Object.defineProperty(anchor, 'href', { get: () => new URL('tree', doc.baseURI).href });
         return doc;
     } };
-    assert.equal(await page.api.handBackVerificationPage(), true);
+    assert.equal(await page.api.handBackVerificationPage(page.state.location.href), true);
     assert.equal(source.root.lastElementChild.textContent.includes(css), true);
     const copy = source.root.querySelector('.queree-appended-result');
     assert.equal(copy.querySelector('a').href, new URL('tree', baseURI).href);
@@ -2535,15 +2535,20 @@ test('Mobile Q checks the timer only on trusted taps; title predictions remain i
     });
     f.panelRoot.prepend = node => f.panelRoot.insertBefore(node, f.panelRoot.children[0]);
     window.addEventListener = (type, listener) => { if ( type === 'pageshow' ) { onPageShow = listener; } };
+    window.removeEventListener = () => {};
+    let lostReply;
     Object.assign(f.state, {
         navigator: { clipboard: { async writeText(text) { copied.push(text); } } },
         MutationObserver: class { observe() {} },
         browser: { extension: { inIncognitoContext: false }, runtime: { onMessage: { addListener() {} } } },
         vAPI: { shutdown: { add() {} }, messaging: {
-            destroyPort() {},
+            destroyPort() { lostReply?.(); },
             async send(channel, message) {
                 assert.equal(channel, 'queree');
-                if ( message.what === 'getSearchLayouts' ) { return ++layoutRequests === 1 ? undefined : layouts; }
+                if ( message.what === 'getSearchContext' ) {
+                    if ( ++layoutRequests === 1 ) { return new Promise(resolve => { lostReply = resolve; }); }
+                    return { layouts };
+                }
                 if ( message.what === 'getSettings' ) {
                     return { enabled: true, revision: 1, mobileInspection: current };
                 }
@@ -2555,7 +2560,9 @@ test('Mobile Q checks the timer only on trusted taps; title predictions remain i
             },
         } },
     });
-    await vm.runInNewContext(source, f.state);
+    const loading = vm.runInNewContext(source, f.state);
+    onPageShow({ persisted: true });
+    await loading;
     assert.equal(layoutRequests, 2, 'Retry a dropped layout reply before examining the document');
     await settle();
     const panel = document.querySelector('#queree-results-control');

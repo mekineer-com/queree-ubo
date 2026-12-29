@@ -716,6 +716,9 @@ const server = createServer((request, response) => {
         const rows = urls.map((href,i) => {
             const address = `<div class="native-address native-page-${index}">${icon}<cite>${new URL(href).host}</cite></div>`;
             const widget = '<button onclick="window.remoteWidget = true">About this result</button>';
+            if ( !bing && url.searchParams.get('q') === 'notebook-mobile' && href.includes('blocked.localhost') ) {
+                return `<div class="MjjYud"><a class="news-title" href="${href}">Blocked result</a></div>`;
+            }
             return bing
                 ? `<li class="b_algo" data-native-page="${index}">${address}<h2><a href="${href}">Result ${i}</a></h2><div class="b_caption"><p>Notebook</p></div>${widget}</li>`
                 : `<div class="MjjYud" data-native-page="${index}"><a href="${href}">${address}<h3>Result ${i}</h3></a><div class="VwiC3b">Notebook</div>${widget}</div>`;
@@ -1669,7 +1672,7 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
         layoutDownload = data;
         return execute(endpoint, session, `return browser.runtime.getBackgroundPage()
             .then(page => page.updateFixtureLayouts()).then(() =>
-                vAPI.messaging.send('queree', { what:'getSearchLayouts' }));`);
+                vAPI.messaging.send('queree', { what:'getSearchContext' })).then(context => context.layouts);`);
     };
     // WebDriver's element-click helper installs an unload listener. Use pointer
     // input here so the test itself does not interfere with Firefox's Back cache.
@@ -1810,6 +1813,7 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
             repair.google.nextSelector = 'a >';
             assert.deepEqual(await updateLayouts(repair), layouts, 'Malformed CSS must not replace the bundled layout');
             repair.google.nextSelector = layouts.google.nextSelector + ', a[data-test="more"]';
+            repair.google.headingSelector += ', a.news-title';
             assert.deepEqual(await updateLayouts(repair), repair, 'The native updater activates the new mobile Next pattern');
         }
         if ( engine === 'bing' && layout === 'desktop' ) {
@@ -1842,6 +1846,11 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
         }
         const first = await waitForValue(endpoint, session, stateScript,
             state => state.good === 10 && state.status === '3 excluded, 1 unresolved' && state.frames === 0 && state.button === 'More results', 30000);
+        if ( engine === 'google' && layout === 'mobile' ) {
+            const hidden = await execute(endpoint, session, `return [...document.querySelectorAll('a.news-title')]
+                .map(link => !link.closest('.MjjYud').checkVisibility());`);
+            assert.deepEqual(hidden, [true, true, true], 'Hide title links on original and appended cards');
+        }
         const visited = paginationVisits.slice(visitsStart).filter(page => page.engine.toLowerCase() === engine).map(page => page.index);
         const appearance = await execute(endpoint, session, `
             const original = document.querySelector('#rso > .MjjYud, #b_results > .b_algo');
