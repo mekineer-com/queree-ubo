@@ -97,11 +97,18 @@
     }
 
     // Use one local revision throughout this document, including Back and redraws.
+    let context, restored;
     const reconnect = event => {
-        if ( event.persisted ) { vAPI.messaging.destroyPort(); }
+        if ( event.persisted !== true ) { return; }
+        restored = true;
+        vAPI.messaging.destroyPort();
     };
     window.addEventListener('pageshow', reconnect);
-    const { layouts, verificationURL } = await requestSnapshot('getSearchContext') || {};
+    do {
+        restored = false;
+        context = await requestSnapshot('getSearchContext');
+    } while ( !context && restored );
+    const { layouts, verificationURL } = context || {};
     window.removeEventListener('pageshow', reconnect);
     if ( !layouts ) { return; }
 
@@ -161,10 +168,14 @@
             const news = pathname === '/news/search';
             return {
                 name: 'Bing',
-                headingSelector: news ? '.news-card a.title, .newscard a.title' : '#b_results > li.b_algo h2',
                 ...layouts.bing,
-                ...(news ? layouts.bingNews : { panelRoot: '#b_content', resultRoot: '#b_results' }),
-                containerSelector: news ? ':is(.news-card, .newscard)' : '#b_results > li.b_algo',
+                ...(news ? {
+                    ...layouts.bingNews,
+                    containerSelector: `:is(${layouts.bingNews.containerSelector})`,
+                } : {
+                    headingSelector: '#b_results > li.b_algo h2',
+                    containerSelector: '#b_results > li.b_algo',
+                }),
                 requiresResultRoot: news === false,
                 hasNativePagination() {
                     if ( news === false ) {
@@ -193,7 +204,7 @@
                     const parent = heading.parentElement;
                     return parent?.matches('.b_algoheader > a[href]') ? parent : heading.querySelector('a[href]');
                 },
-                titlePath: linkSelector => news ? `a.title${linkSelector}` :
+                titlePath: linkSelector => news ? `:is(${layouts.bingNews.headingSelector})${linkSelector}` :
                     `h2 ${linkSelector}, .b_algoheader > a${linkSelector} > h2`,
                 exclusionSelectors(titlePaths) {
                     return titlePaths.map(path =>
@@ -292,14 +303,19 @@
         }
     }
 
-    function resultContent(heading, container) {
-        if ( container.querySelectorAll(adapter.headingSelector).length <= 1 ) {
-            return container;
-        }
+    function resultContent(anchor, container) {
+        // Count links, not headings: one card can hold several matching elements.
+        const containsAnotherLink = node => {
+            for ( const heading of node.querySelectorAll(adapter.headingSelector) ) {
+                const other = resultAnchor(heading);
+                if ( other && other !== anchor ) { return true; }
+            }
+            return false;
+        };
+        if ( container === anchor || !containsAnotherLink(container) ) { return container; }
         // Google Videos can put ten independent cards in one result wrapper.
-        let content = heading;
-        while ( content.parentElement !== container &&
-            content.parentElement.querySelectorAll(adapter.headingSelector).length === 1 ) {
+        let content = anchor;
+        while ( content.parentElement !== container && !containsAnotherLink(content.parentElement) ) {
             content = content.parentElement;
         }
         return content;
@@ -615,7 +631,7 @@
             // Import into this page's realm so Firefox recognizes links in native context menus.
             // Registered listeners are not copied; remove inline behavior and widgets too.
             let row;
-            const content = resultContent(heading, original);
+            const content = resultContent(anchor, original);
             if ( content !== original ) {
                 row = document.importNode(original, false);
                 row.append(document.importNode(content, true));
@@ -1314,8 +1330,8 @@
             }
             processed.set(anchor, { sourceHref, url });
             const wrapper = anchor.closest(adapter.containerSelector);
-            const container = resultContent(heading, wrapper);
-            if ( container !== wrapper ) { container.classList.add('queree-result'); }
+            const container = resultContent(anchor, wrapper);
+            if ( container !== wrapper || container === anchor ) { container.classList.add('queree-result'); }
             const title = resultTitle(heading);
             const characters = Array.from(title);
             out.push({

@@ -21,11 +21,12 @@ const getRemote = runInNewContext(
         assets, assetSourceGetDetails: () => registration, assetCacheGetDetails: () => registry[key],
         getContentURLs: () => registration.contentURL, reIsExternalPath: /^https:/,
         stringIsNotEmpty: s => Boolean(s), resourceIsStale: () => false,
-        getAssetCacheRegistry: () => registry, saveAssetCacheRegistry() {}, registerAssetSource() {}, ubolog() {},
+        getAssetCacheRegistry: () => registry, saveAssetCacheRegistry() { savedRegistry = structuredClone(registry); },
+        registerAssetSource() {}, ubolog() {},
         fireNotification: (topic, details) => observer(topic, details),
         cacheStorage: { async set(bin) {
             if ( !persist ) { return false; }
-            if ( bin.assetCacheRegistry ) { savedRegistry = structuredClone(bin.assetCacheRegistry); }
+            assert.deepEqual(Object.keys(bin), [ 'cache/' + key ], 'Keep registry writes separate from the raw layout');
             cached = bin['cache/' + key];
             return true;
         } },
@@ -37,6 +38,14 @@ await initializeSearchLayouts(assets);
 assert.equal(searchLayouts(), bundled);
 assert.equal(registration.updateAfter, 1);
 assert.equal(registration.content, 'text');
+assert.doesNotThrow(() => observer('before-asset-cache-write', { assetKey: 'easylist', content: '! a list' }));
+for ( const nextSelector of [
+    'a[aria-label="Next page"]', 'a[href^="/search?"]', 'a[href*="&start="]', 'h3 + div', 'h3 ~ div',
+    'a[data-ved="0ahUKEw.x"]', 'a[title="Más resultados (2)"]', 'a[data-x=""]',
+] ) {
+    const content = JSON.stringify({ ...bundled, google: { ...bundled.google, nextSelector }, revision: 2 });
+    observer('before-asset-cache-write', { assetKey: key, content });
+}
 const repair = structuredClone(bundled);
 repair.revision++;
 repair.google.nextSelector += ', a#mobile-next';
@@ -53,9 +62,12 @@ for ( const bad of [
     '', '{', JSON.stringify(bundled), JSON.stringify({ ...bundled, revision: repair.revision }),
     JSON.stringify({ ...next, format: 2 }), JSON.stringify({ ...next, google: {} }),
     JSON.stringify({ ...next, extra: 1 }),
+    JSON.stringify({ ...next, google: { ...next.google, offsetParameter: 'page' } }),
+    JSON.stringify({ ...next, google: { ...next.google, containerSelector: '#removed' } }),
     ...[ '#title', 'h3[id]', '[jsname="title"]' ].map(headingSelector =>
         JSON.stringify({ ...next, google: { ...next.google, headingSelector } })),
-    ...[ 'a >', 'a {color:red}', 'a:has(*)', '.x'.repeat(300) ].map(nextSelector =>
+    ...[ 'a >', 'a {color:red}', 'a:has(*)', '.x'.repeat(300), 'a[title="x', 'a[href=x]',
+        'a[title="x\ny"]', 'a[title="x\\"]', 'a[title="x"]{}', 'a/**/b', 'a::before' ].map(nextSelector =>
         JSON.stringify({ ...next, google: { ...next.google, nextSelector } })),
 ] ) {
     download = bad;
@@ -71,4 +83,6 @@ persist = true;
 assert.equal((await getRemote(key)).error, undefined);
 assert.deepEqual(restart.searchLayouts(), next, 'Restore old contents by publishing a newer revision');
 assert.deepEqual(openPage, repair);
+observer('after-asset-updated', { assetKey: key });
+assert.equal(restart.searchLayouts(), bundled, 'Purging the cached file restores the bundled layouts');
 console.log('Passed: native layout update, offline restart, validation, failed write and restoration');

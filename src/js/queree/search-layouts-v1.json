@@ -10,10 +10,14 @@
         "descriptionSelector": "[data-sncf], .VwiC3b, .UqSP2b"
     },
     "bing": {
+        "panelRoot": "#b_content",
+        "resultRoot": "#b_results",
         "nextSelector": "a.sb_pagN, a.sb_halfnext, a.sb_fullnpl, a[rel=\"next\"]",
         "descriptionSelector": ".b_caption p"
     },
     "bingNews": {
+        "headingSelector": ".news-card a.title, .newscard a.title",
+        "containerSelector": ".news-card, .newscard",
         "panelRoot": "#contentid, #coreid",
         "resultRoot": "#algocore, #coreresults",
         "descriptionSelector": ".snippet"

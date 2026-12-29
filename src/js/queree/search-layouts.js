@@ -2,7 +2,7 @@
 
 import bundled from './search-layouts-v1.json' with { type: 'json' };
 
-export const layoutAssetKey = 'queree-search-layouts-v1';
+export const layoutAssetKey = 'queree-search-layouts';
 let current = bundled;
 
 export function searchLayouts() {
@@ -10,7 +10,7 @@ export function searchLayouts() {
 }
 
 // Keep the bundle as the schema. Selectors also appear inside generated CSS:
-// allow simple selectors and attribute matches, not rules, escapes or functions.
+// allow simple selectors and quoted attribute values, not rules, escapes or functions.
 function parseLayouts(text) {
     if ( typeof text !== 'string' || text.length > 16384 ) {
         throw new Error('Invalid search layout file');
@@ -32,7 +32,7 @@ function parseLayouts(text) {
             const card = name === 'headingSelector' || name === 'containerSelector' || name === 'descriptionSelector';
             if ( typeof selector !== 'string' || selector.length > 512 ||
                 (card && /#|\[(?:id\b|on|js(?:action|controller|data|name|model)\b|ping\b|srcdoc\b)/i.test(selector)) ||
-                !/^(?:[\w.#>, -]|\[[\w-]+(?:[*^$~|]?="[\w=-]+")?\])+$/.test(selector) ||
+                !/^(?:[\w.#>+~, -]|\[[\w-]+(?:[*^$~|]?="[^"\\\n\r\f]*")?\])+$/.test(selector) ||
                 (data.revision === current.revision && selector !== current[engine][name]) ) {
                 throw new Error('Invalid or unversioned search selector');
             }
@@ -56,7 +56,6 @@ export async function initializeSearchLayouts(assets) {
         contentURL: [ 'https://quer.ee/extension/layouts/v1.json' ],
         title: 'Quer.ee search layouts',
         submitter: 'queree',
-        persistRegistry: true,
         updateAfter: 1,
     });
     const cached = await assets.fromCache(layoutAssetKey);

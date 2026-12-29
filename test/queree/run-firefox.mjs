@@ -158,6 +158,7 @@ function googleLinksPage(request, response) {
 let layoutDownload;
 const server = createServer((request, response) => {
     if ( request.url?.startsWith('/layouts.json') ) {
+        response.setHeader('Cache-Control', 'no-cache');
         response.end(JSON.stringify(layoutDownload));
         return;
     }
@@ -717,7 +718,9 @@ const server = createServer((request, response) => {
             const address = `<div class="native-address native-page-${index}">${icon}<cite>${new URL(href).host}</cite></div>`;
             const widget = '<button onclick="window.remoteWidget = true">About this result</button>';
             if ( !bing && url.searchParams.get('q') === 'notebook-mobile' && href.includes('blocked.localhost') ) {
-                return `<div class="MjjYud"><a class="news-title" href="${href}">Blocked result</a></div>`;
+                if ( index === 1 ) { return `<a class="news-title card" href="${href}">Blocked result</a>`; }
+                return `<div class="MjjYud"><a class="news-title" href="${href}"><h3>Blocked result</h3></a>
+                    <div class="VwiC3b">Description</div><div role="heading">En este video</div></div>`;
             }
             return bing
                 ? `<li class="b_algo" data-native-page="${index}">${address}<h2><a href="${href}">Result ${i}</a></h2><div class="b_caption"><p>Notebook</p></div>${widget}</li>`
@@ -1822,6 +1825,7 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
             assert.deepEqual(await updateLayouts(repair), layouts, 'Malformed CSS must not replace the bundled layout');
             repair.google.nextSelector = layouts.google.nextSelector + ', a[data-test="more"]';
             repair.google.headingSelector += ', a.news-title';
+            repair.google.containerSelector += ', a.card';
             assert.deepEqual(await updateLayouts(repair), repair, 'The native updater activates the new mobile Next pattern');
         }
         if ( engine === 'bing' && layout === 'desktop' ) {
@@ -1856,8 +1860,11 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
             state => state.good === 10 && state.status === '3 excluded, 1 unresolved' && state.frames === 0 && state.button === 'More results', 30000);
         if ( engine === 'google' && layout === 'mobile' ) {
             const hidden = await execute(endpoint, session, `return [...document.querySelectorAll('a.news-title')]
-                .map(link => !link.closest('.MjjYud').checkVisibility());`);
+                .map(link => !link.closest('.MjjYud, a.card').checkVisibility());`);
             assert.deepEqual(hidden, [true, true, true], 'Hide title links on original and appended cards');
+            assert.equal(await execute(endpoint, session,
+                `return document.querySelector('.queree-appended-result a.news-title')?.parentElement.querySelector('.VwiC3b')?.textContent;`),
+                'Description', 'Import the whole video result, not just its heading');
         }
         const visited = paginationVisits.slice(visitsStart).filter(page => page.engine.toLowerCase() === engine).map(page => page.index);
         const appearance = await execute(endpoint, session, `
@@ -2014,8 +2021,23 @@ try {
         await writeFile(layoutPath, replaceOnce(await readFile(layoutPath, 'utf8'),
             'https://quer.ee/extension/layouts/v1.json', `http://127.0.0.1:${server.address().port}/layouts.json`));
         const assetsPath = resolve(extension, 'js/assets.js');
-        await writeFile(assetsPath, await readFile(assetsPath, 'utf8') +
-            `\nglobalThis.updateFixtureLayouts = () => getRemote('${layoutAssetKey}');\n`);
+        // Run the ordinary updater, restricting this fixture to its loopback source.
+        const assets = replaceOnce(await readFile(assetsPath, 'utf8'),
+            'if ( assetEntry.hasRemoteURL !== true )',
+            `if ( assetKey !== '${layoutAssetKey}' || assetEntry.hasRemoteURL !== true )`);
+        await writeFile(assetsPath, assets + `
+            globalThis.updateFixtureLayouts = async () => {
+                await assets.purge('${layoutAssetKey}');
+                return new Promise(resolve => {
+                    const complete = topic => {
+                        if ( topic !== 'after-assets-updated' ) { return; }
+                        assets.removeObserver(complete);
+                        resolve();
+                    };
+                    assets.addObserver(complete);
+                    assets.updateStart({ auto: true, fetchDelay: 1 });
+                });
+            };`);
     }
     const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
     if ( nonHtmlOnly ) { manifest.permissions.push('downloads'); }

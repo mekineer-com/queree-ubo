@@ -131,8 +131,10 @@ const quereeMessageListener = messageRegistrations[0].listener;
     const ready = µb.isReadyPromise;
     µb.isReadyPromise = Promise.reject(new Error('Startup failed'));
     const replies = [];
-    await quereeMessageListener({ what: 'getSettings' }, {}, reply => replies.push(reply));
-    assert.deepEqual(replies, [undefined], 'Startup failure must not leave settings waiting');
+    for ( const what of [ 'getSettings', 'getSearchContext' ] ) {
+        await quereeMessageListener({ what }, {}, reply => replies.push(reply));
+    }
+    assert.deepEqual(replies, [undefined, undefined], 'Startup failure must not leave a snapshot waiting');
     µb.isReadyPromise = ready;
 }
 for ( const [ route, offset, filter, challenges ] of [

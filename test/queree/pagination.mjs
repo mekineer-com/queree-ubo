@@ -255,6 +255,29 @@ test('A new layout restores Next without changing an open page or accepting anot
     assert.doesNotMatch(original.api.adapter.titlePath('a[href]'), /\.news-title/);
 });
 
+test('Each search engine uses the supplied layout, including Bing News hiding rules', () => {
+    const updated = structuredClone(layouts);
+    for ( const [ engine, key ] of [
+        [ 'Google', 'google' ], [ 'Bing', 'bing' ], [ 'Bing News', 'bingNews' ],
+        [ 'Brave', 'brave' ], [ 'Ecosia', 'ecosia' ],
+    ] ) {
+        updated[key].descriptionSelector = '.new-description';
+        if ( key === 'bingNews' ) {
+            updated[key].headingSelector = 'a.news-link';
+            updated[key].containerSelector = '.new-card, .old-card';
+        } else {
+            updated[key].nextSelector = 'a.next-page';
+        }
+        const { adapter } = fixture(engine, undefined, updated).api;
+        assert.equal(adapter.descriptionSelector, '.new-description');
+        assert.equal(adapter.nextSelector, 'a.next-page');
+        if ( key !== 'bingNews' ) { continue; }
+        assert.equal(adapter.headingSelector, 'a.news-link');
+        const [ rule ] = adapter.exclusionSelectors([ adapter.titlePath('[href]') ]);
+        assert.equal(rule, ':is(.new-card, .old-card):has(:is(a.news-link)[href])');
+    }
+});
+
 function presentation(f) {
     Object.assign(f.state, f.api, {
         activeItems: new Map(), shuttingDown: false, status: undefined, summaryTimer: undefined,
@@ -477,6 +500,19 @@ test('Mobile Bing scrolls a hidden native page past duplicates without resetting
     assert.deepEqual(Array.from(f.api.collect(), item => item.url), [ 'https://news.example/new' ],
         'Existing cards and checks are not submitted for inspection again');
     assert.equal(f.calls.length, 0);
+});
+
+test('An unlinked video subheading is not a second result', () => {
+    const f = fixture();
+    const card = f.result('https://video.example/watch', 'Bicycle tire', 'Change a tire');
+    const extra = element('div', 'En este video');
+    extra.setAttribute('role', 'heading');
+    card.row.append(extra);
+    const [ item ] = f.api.collect();
+    assert.equal(item.result_description, 'Change a tire');
+    const next = fixture();
+    assert.equal(next.api.appendResultPage(f.state.document), 1);
+    assert.equal(next.api.collect()[0].result_description, 'Change a tire');
 });
 
 test('Google grouped videos keep individual boundaries, descriptions and retained counts', () => {
@@ -730,8 +766,10 @@ test('Ecosia distinguishes ordinary 403s from challenges across reinjection', as
         assert.equal(restored.state.paginationButton.dataset.needed, String(mark === 'challenge'));
         assert.equal(restored.state.paginationNext, url);
         if ( mark === 'challenge' ) {
-            restored.state.vAPI = { messaging: { send: async () => false } };
+            let sent;
+            restored.state.vAPI = { messaging: { send: async (_, request) => { sent = request; return false; } } };
             await restored.state.paginationButton.click({ isTrusted: true });
+            assert.equal(sent.layouts, restored.state.layouts, 'Verification must use the original layouts');
             assert.equal(restored.state.paginationButton.textContent, 'Next page unavailable. Retry');
             assert.equal(restored.state.paginationButton.dataset.needed, 'false');
         }
@@ -2503,7 +2541,7 @@ test('Unrelated redraws cannot postpone an unreadable-page status past its deadl
     assert.equal(f.state.status.textContent, 'Google results could not be read');
 });
 
-test('Mobile Q checks the timer only on trusted taps; title predictions remain inspectable with zero exclusions', async () => {
+test('Mobile Q recovers two Backs during startup and checks the timer only on trusted taps', { timeout: 5000 }, async () => {
     const f = fixture();
     const url = 'https://www.google.com/goto?url=known';
     const card = f.result(url);
@@ -2546,7 +2584,7 @@ test('Mobile Q checks the timer only on trusted taps; title predictions remain i
             async send(channel, message) {
                 assert.equal(channel, 'queree');
                 if ( message.what === 'getSearchContext' ) {
-                    if ( ++layoutRequests === 1 ) { return new Promise(resolve => { lostReply = resolve; }); }
+                    if ( ++layoutRequests <= 2 ) { return new Promise(resolve => { lostReply = resolve; }); }
                     return { layouts };
                 }
                 if ( message.what === 'getSettings' ) {
@@ -2562,8 +2600,10 @@ test('Mobile Q checks the timer only on trusted taps; title predictions remain i
     });
     const loading = vm.runInNewContext(source, f.state);
     onPageShow({ persisted: true });
+    await settle();
+    onPageShow({ persisted: true });
     await loading;
-    assert.equal(layoutRequests, 2, 'Retry a dropped layout reply before examining the document');
+    assert.equal(layoutRequests, 3, 'Both lost replies must be retried before examining the document');
     await settle();
     const panel = document.querySelector('#queree-results-control');
     const show = panel.querySelector('.queree-actions').querySelector('button');
