@@ -21,6 +21,7 @@ import { runInNewContext } from 'node:vm';
 import { setImmediate } from 'node:timers';
 import staticNetFilteringEngine from '../../src/js/static-net-filtering.js';
 import { trackingAssetKey } from '../../src/js/queree/tracking-sources.js';
+import { layoutAssetKey } from '../../src/js/queree/search-layouts.js';
 
 const read = path => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
 const controller = read('src/js/queree/controller.js');
@@ -267,6 +268,7 @@ runInNewContext(
     {
         µb: native,
         trackingAssetKey,
+        layoutAssetKey,
         preserveAdProfileFallbacks,
         io: {
             toCache: (key, content) => cached.set(key, content),
@@ -324,6 +326,18 @@ for ( const key of [ popupAdsAssetKey, 'spa-0', trackingAssetKey ] ) {
     assert.deepEqual(Array.from(notification.listKeys), [ key ]);
 }
 assert.equal(scheduled, 3, 'Each profile-only batch schedules native updates');
+assert.equal(eligible(layoutAssetKey), true);
+native.userSettings.quereeEnabled = false;
+assert.equal(eligible(layoutAssetKey), false);
+native.userSettings.quereeEnabled = true;
+update(layoutAssetKey, 'layout');
+const noticeCount = broadcasts.length;
+native.assetObserver('after-assets-updated', { assetKeys: [ layoutAssetKey ] });
+assert.deepEqual(broadcasts.slice(noticeCount).map(msg => msg.what), [ 'assetsUpdated' ]);
+native.assetObserver('after-assets-updated', { assetKeys: [ layoutAssetKey, trackingAssetKey ] });
+assert.deepEqual(Array.from(broadcasts.at(-2).listKeys), [ trackingAssetKey ]);
+assert.equal(reloads, 0);
+assert.equal(scheduled, 5);
 assert.equal(native.selectedFilterLists, selected, 'Native observer never replaces ordinary selections');
 assert.deepEqual(selected, [ 'ordinary', 'easylist' ]);
 console.log('Passed: native asset observer preserves profile, selection and deletion behavior');

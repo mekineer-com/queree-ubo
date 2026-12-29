@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { setImmediate } from 'node:timers';
 import test from 'node:test';
 import vm from 'node:vm';
+import layouts from '../../src/js/queree/search-layouts-v1.json' with { type: 'json' };
 
 const source = readFileSync(new URL('../../src/js/queree/search-results.js', import.meta.url), 'utf8');
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -120,7 +121,7 @@ function element(tag, text = '') {
     };
 }
 
-function fixture(engine = 'Google', previous) {
+function fixture(engine = 'Google', previous, layoutSet = layouts) {
     const news = engine === 'Bing News';
     const bing = engine.startsWith('Bing');
     const brave = engine === 'Brave';
@@ -143,6 +144,7 @@ function fixture(engine = 'Google', previous) {
     actions.className = 'queree-actions';
     panel.append(actions);
     const state = {
+        layouts: layoutSet,
         URL, TextDecoder, Uint8Array, atob, location, Date: { now: () => now },
         enabled: true, running: false, generation: 1, simultaneousInspections: 6, processed: new WeakMap(),
         settingsRevision: -1, sourceControls: undefined,
@@ -236,6 +238,22 @@ function fixture(engine = 'Google', previous) {
     }
     return { state, api, root, panelRoot, body, frames, imports, timers, result, next, tick };
 }
+
+test('A new layout restores Next without changing an open page or accepting another search', () => {
+    const updated = structuredClone(layouts);
+    updated.google.nextSelector += ', a#mobile-next';
+    updated.google.headingSelector += ', .news-title';
+    const original = fixture();
+    const fresh = fixture('Google', undefined, updated);
+    for ( const f of [ original, fresh ] ) {
+        f.next('/search?q=other&start=10').id = 'mobile-next';
+        f.next('/search?q=pond&start=10').id = 'mobile-next';
+    }
+    assert.equal(original.api.nextResultPage(), null);
+    assert.equal(fresh.api.nextResultPage(), 'https://www.google.com/search?q=pond&start=10');
+    assert.match(fresh.api.adapter.titlePath('a[href]'), /\.news-title/);
+    assert.doesNotMatch(original.api.adapter.titlePath('a[href]'), /\.news-title/);
+});
 
 function presentation(f) {
     Object.assign(f.state, f.api, {
@@ -820,7 +838,7 @@ function searchInspection(f) {
     const send = f.state.vAPI.messaging.send;
     f.state.vAPI.messaging.send = (channel, request) => request.what === 'inspectResults'
         ? new Promise(resolve => requests.push({ request, resolve })) : send(channel, request);
-    const names = [ 'scan', 'start', 'stop', 'syncSearchMode', 'refreshSettings', 'startProgress', 'updateProgress',
+    const names = [ 'scan', 'start', 'stop', 'syncSearchMode', 'requestSnapshot', 'refreshSettings', 'startProgress', 'updateProgress',
         'stopProgress', 'animateProgress', 'mergeDecision', 'rememberDecision' ];
     const api = vm.runInNewContext(names.map(helper).join('\n') + `;({ ${names.join(', ')} })`, f.state);
     Object.assign(f.state, api);
@@ -2493,6 +2511,7 @@ test('Mobile Q checks the timer only on trusted taps; title predictions remain i
     const copied = [];
     const visibility = [];
     const unchecked = { mobile: true, tabsReady: true, ready: false, background: 'unchecked' };
+    let layoutRequests = 0;
     let current = { ...unchecked, revision: 1 };
     let reply;
     let onPageShow;
@@ -2524,6 +2543,7 @@ test('Mobile Q checks the timer only on trusted taps; title predictions remain i
             destroyPort() {},
             async send(channel, message) {
                 assert.equal(channel, 'queree');
+                if ( message.what === 'getSearchLayouts' ) { return ++layoutRequests === 1 ? undefined : layouts; }
                 if ( message.what === 'getSettings' ) {
                     return { enabled: true, revision: 1, mobileInspection: current };
                 }
@@ -2536,6 +2556,7 @@ test('Mobile Q checks the timer only on trusted taps; title predictions remain i
         } },
     });
     await vm.runInNewContext(source, f.state);
+    assert.equal(layoutRequests, 2, 'Retry a dropped layout reply before examining the document');
     await settle();
     const panel = document.querySelector('#queree-results-control');
     const show = panel.querySelector('.queree-actions').querySelector('button');

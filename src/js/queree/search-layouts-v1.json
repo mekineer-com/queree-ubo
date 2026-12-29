@@ -1,0 +1,29 @@
+{
+    "format": 1,
+    "revision": 1,
+    "google": {
+        "headingSelector": "h3, [role=\"heading\"]",
+        "panelRoot": "#search, #rso",
+        "containerSelector": ".MjjYud",
+        "resultRoot": "#rso",
+        "nextSelector": "a#pnnext, #nn, a[role=\"button\"][href*=\"start=\"]",
+        "descriptionSelector": "[data-sncf], .VwiC3b, .UqSP2b"
+    },
+    "bing": {
+        "nextSelector": "a.sb_pagN, a.sb_halfnext, a.sb_fullnpl, a[rel=\"next\"]",
+        "descriptionSelector": ".b_caption p"
+    },
+    "bingNews": {
+        "panelRoot": "#contentid, #coreid",
+        "resultRoot": "#algocore, #coreresults",
+        "descriptionSelector": ".snippet"
+    },
+    "brave": {
+        "nextSelector": "#pagination-snippet a[href]",
+        "descriptionSelector": ".generic-snippet .content"
+    },
+    "ecosia": {
+        "nextSelector": "a[data-test-id=\"next-button\"]",
+        "descriptionSelector": "[data-test-id=\"result-description\"]"
+    }
+}

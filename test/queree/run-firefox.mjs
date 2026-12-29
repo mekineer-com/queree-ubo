@@ -23,6 +23,8 @@ import { defaultPersonalCategories } from '../../src/js/queree/personal-categori
 import { networkInterfaces, tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { trackingSource } from '../../src/js/queree/tracking-sources.js';
+import layouts from '../../src/js/queree/search-layouts-v1.json' with { type: 'json' };
+import { layoutAssetKey } from '../../src/js/queree/search-layouts.js';
 
 const root = resolve(import.meta.dirname, '../..');
 const socialFixtureCategories = defaultPersonalCategories.map(category => ({
@@ -153,7 +155,12 @@ function googleLinksPage(request, response) {
     }
 }
 
+let layoutDownload;
 const server = createServer((request, response) => {
+    if ( request.url?.startsWith('/layouts.json') ) {
+        response.end(JSON.stringify(layoutDownload));
+        return;
+    }
     if ( googleLinksOnly ) { return googleLinksPage(request, response); }
     if ( request.url === '/search-non-html' ) {
         const origin = `http://localhost:${server.address().port}`;
@@ -715,7 +722,8 @@ const server = createServer((request, response) => {
         }).join('');
         const next = new URL(url);
         next.searchParams.set(bing ? 'first' : 'start', String((index + 1) * 10 + (bing ? 1 : 0)));
-        const nextAttr = bing ? 'class="sb_pagN"' : index === 0 ? 'role="button"' : 'id="pnnext"';
+        const nextAttr = bing ? 'class="sb_pagN"' : index !== 0 ? 'id="pnnext"' :
+            url.searchParams.get('q') === 'notebook-mobile' ? 'data-test="more"' : 'role="button"';
         const link = index < 3 ? `<a ${nextAttr} href="${next.href}">Next</a>` : '';
         const nativeStyle = `<style>
             #rso > .MjjYud, #b_results > .b_algo { margin-block: 0 24px; padding: 0 8px; }
@@ -1657,6 +1665,12 @@ async function runPersonalMode(endpoint, session, extensionURL, origin) {
 }
 
 async function runPaginationMode(endpoint, session, extensionURL, origin) {
+    const updateLayouts = async data => {
+        layoutDownload = data;
+        return execute(endpoint, session, `return browser.runtime.getBackgroundPage()
+            .then(page => page.updateFixtureLayouts()).then(() =>
+                vAPI.messaging.send('queree', { what:'getSearchLayouts' }));`);
+    };
     // WebDriver's element-click helper installs an unload listener. Use pointer
     // input here so the test itself does not interfere with Firefox's Back cache.
     const pointerClick = async selector => {
@@ -1789,6 +1803,21 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
         [ 'bing', 'desktop', 1100 ], [ 'bing', 'mobile', 420 ],
     ] ) {
         if ( paginationStayOnly ) { break; }
+        if ( engine === 'google' && layout === 'mobile' ) {
+            await navigate(endpoint, session, `${extensionURL}/queree.html`);
+            const repair = structuredClone(layouts);
+            repair.revision++;
+            repair.google.nextSelector = 'a >';
+            assert.deepEqual(await updateLayouts(repair), layouts, 'Malformed CSS must not replace the bundled layout');
+            repair.google.nextSelector = layouts.google.nextSelector + ', a[data-test="more"]';
+            assert.deepEqual(await updateLayouts(repair), repair, 'The native updater activates the new mobile Next pattern');
+        }
+        if ( engine === 'bing' && layout === 'desktop' ) {
+            await navigate(endpoint, session, `${extensionURL}/queree.html`);
+            const previous = { ...layouts, revision: layouts.revision + 2 };
+            assert.deepEqual(await updateLayouts(previous), previous, 'Republish prior patterns at a higher revision');
+            console.log('Firefox layouts: rejected invalid CSS, used new mobile Next, restored bundled patterns');
+        }
         await webdriverRequest(endpoint, `/session/${session}/window/rect`, { width, height: 900 });
         const visitsStart = paginationVisits.length;
         const searchURL = `${origin}/search-pagination?q=notebook-${layout}&engine=${engine}`;
@@ -1963,6 +1992,14 @@ try {
             entry + '\n    await browser.storage.local.set(' + JSON.stringify(startupSettings) + ');'));
     }
     const manifestPath = resolve(extension, 'manifest.json');
+    if ( paginationOnly && !paginationStayOnly && !braveOnly ) {
+        const layoutPath = resolve(extension, 'js/queree/search-layouts.js');
+        await writeFile(layoutPath, replaceOnce(await readFile(layoutPath, 'utf8'),
+            'https://quer.ee/extension/layouts/v1.json', `http://127.0.0.1:${server.address().port}/layouts.json`));
+        const assetsPath = resolve(extension, 'js/assets.js');
+        await writeFile(assetsPath, await readFile(assetsPath, 'utf8') +
+            `\nglobalThis.updateFixtureLayouts = () => getRemote('${layoutAssetKey}');\n`);
+    }
     const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
     if ( nonHtmlOnly ) { manifest.permissions.push('downloads'); }
     if ( googleLinksOnly ) {

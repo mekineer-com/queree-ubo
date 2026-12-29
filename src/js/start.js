@@ -47,6 +47,7 @@ import {
 
 import cacheStorage from './cachestorage.js';
 import contextMenu from './contextmenu.js';
+import { initializeSearchLayouts } from './queree/search-layouts.js';
 import io from './assets.js';
 import { redirectEngine } from './redirect-engine.js';
 import scriptletFilteringEngine from './scriptlet-filtering.js';
@@ -475,6 +476,7 @@ const createDefaultProps = ( ) => {
     // https://github.com/chrisaljoudi/uBlock/issues/184
     //   Check for updates not too far in the future.
     io.addObserver(µb.assetObserver.bind(µb));
+    await initializeSearchLayouts(io).catch(reason => { console.warn(reason); });
     if ( µb.userSettings.autoUpdate ) {
         let needEmergencyUpdate = false;
         const entries = await io.getUpdateAges({

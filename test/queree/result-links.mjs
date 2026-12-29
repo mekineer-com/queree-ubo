@@ -65,6 +65,7 @@ const messageRegistrations = [];
 const unhandledMessage = Symbol('unhandled');
 const verificationTabEvents = {};
 const quereeMessagingContext = {
+    searchLayouts: () => ({ revision: 7 }),
     URL,
     settingsRevision: 0, inspectionTabGeneration: 0,
     maxSimultaneousInspections: 8,
@@ -110,6 +111,9 @@ assert.equal(messageRegistrations.length, 0, 'Importing must not register the ch
 registerQuereeMessaging();
 assert.equal(messageRegistrations.length, 1);
 assert.equal(messageRegistrations[0].name, 'queree');
+const layout = await new Promise(resolve =>
+    messageRegistrations[0].listener({ what: 'getSearchLayouts' }, {}, resolve));
+assert.equal(layout.revision, 7);
 const quereeMessageListener = messageRegistrations[0].listener;
 {
     const { getMobileInspectionState } = quereeMessagingContext;
@@ -504,7 +508,8 @@ assert.deepEqual(
 );
 assert(manifest.permissions.includes('contextualIdentities'));
 assert(manifest.permissions.includes('cookies'));
-const collectCode=source.slice(
+const layouts = readFileSync(root + '/src/js/queree/search-layouts-v1.json', 'utf8');
+const collectCode='const layouts = ' + layouts + ';\n' + source.slice(
     source.indexOf('    function searchEngineAdapter('),
     source.indexOf('    function apply(')
 );

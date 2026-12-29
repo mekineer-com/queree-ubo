@@ -43,6 +43,7 @@ import cosmeticFilteringEngine from './cosmetic-filtering.js';
 import { getTrustedTokens } from './trusted-tokens.js';
 import { hostnameFromURI } from './uri-utils.js';
 import io from './assets.js';
+import { layoutAssetKey } from './queree/search-layouts.js';
 import logger from './logger.js';
 import publicSuffixList from './publicsuffix.js';
 import punycode from '../lib/punycode.js';
@@ -1616,7 +1617,7 @@ onBroadcast(msg => {
 
 µb.assetObserver = function(topic, details) {
     const quereeProfileAsset = this.quereeFilterLists.has(details.assetKey);
-    const quereeDataAsset = details.assetKey === trackingAssetKey;
+    const quereeDataAsset = details.assetKey === trackingAssetKey || details.assetKey === layoutAssetKey;
     const inUse = this.selectedFilterLists.includes(details.assetKey) ||
         (this.userSettings.quereeEnabled === true && quereeProfileAsset);
     // Do not update filter list if not in use.
@@ -1695,8 +1696,9 @@ onBroadcast(msg => {
 
     // Reload all filter lists if needed.
     if ( topic === 'after-assets-updated' ) {
-        if ( details.assetKeys.length !== 0 ) {
-            const mainEngineChanged = details.assetKeys.some(key =>
+        const listKeys = details.assetKeys.filter(key => key !== layoutAssetKey);
+        if ( listKeys.length !== 0 ) {
+            const mainEngineChanged = listKeys.some(key =>
                 (this.quereeFilterLists.has(key) === false && key !== trackingAssetKey) ||
                 this.selectedFilterLists.includes(key)
             );
@@ -1714,7 +1716,7 @@ onBroadcast(msg => {
                     what: 'staticFilteringDataChanged',
                     parseCosmeticFilters: this.userSettings.parseAllABPHideFilters,
                     ignoreGenericCosmeticFilters: this.userSettings.ignoreGenericCosmeticFilters,
-                    listKeys: details.assetKeys,
+                    listKeys,
                 });
             }
         }

@@ -96,6 +96,10 @@
             params.getAll('tbm').includes('isch');
     }
 
+    // Use one local revision throughout this document, including Back and redraws.
+    const layouts = await requestSnapshot('getSearchLayouts');
+    if ( !layouts ) { return; }
+
     function searchEngineAdapter(hostname, pathname) {
         if ( hostname === 'search.brave.com' && pathname === '/search' ) {
             const container = '.snippet[data-type="web"]';
@@ -106,7 +110,7 @@
                 panelRoot: '#mixed-main',
                 containerSelector: container,
                 resultRoot: '#mixed-main',
-                nextSelector: '#pagination-snippet a[href]',
+                ...layouts.brave,
                 correctedQuery() {
                     const a = document.querySelector('#altered-query a[href$="source=alteredQuery"]');
                     return a ? new URL(a.getAttribute('href'), location.href).searchParams.get('q') : undefined;
@@ -114,7 +118,6 @@
                 paginationFooter: ':scope > #pagination-snippet',
                 offsetParameter: 'offset',
                 searchParameters: [ 'q', 'tf', 'goggles_id', 'country', 'search_lang', 'safesearch', 'show_local' ],
-                descriptionSelector: '.generic-snippet .content',
                 isRedirectURL: url => /^search\.brave\.com\.?$/.test(url.hostname) &&
                     /^\/go\/v1(?:\/|$)/.test(url.pathname),
                 resultAnchor: heading => heading.closest('a[href]'),
@@ -135,12 +138,11 @@
                 panelRoot: '[data-test-id="mainline-content"]',
                 containerSelector: container,
                 resultRoot: `[data-test-id="mainline-content"] > div:has(> ${container})`,
-                nextSelector: 'a[data-test-id="next-button"]',
+                ...layouts.ecosia,
                 staticPagination: true,
                 revealClass: 'mainline__result-wrapper--visible',
                 offsetParameter: 'p',
                 searchParameters: [ 'q', 'freshness' ],
-                descriptionSelector: '[data-test-id="result-description"]',
                 isRedirectURL: () => false,
                 resultAnchor: heading => heading.closest('a[data-test-id="result-link"][href]'),
                 titlePath: link => `a[data-test-id="result-link"]${link} ${title}`,
@@ -155,9 +157,9 @@
             return {
                 name: 'Bing',
                 headingSelector: news ? '.news-card a.title, .newscard a.title' : '#b_results > li.b_algo h2',
-                panelRoot: news ? '#contentid, #coreid' : '#b_content',
+                ...layouts.bing,
+                ...(news ? layouts.bingNews : { panelRoot: '#b_content', resultRoot: '#b_results' }),
                 containerSelector: news ? ':is(.news-card, .newscard)' : '#b_results > li.b_algo',
-                resultRoot: news ? '#algocore, #coreresults' : '#b_results',
                 requiresResultRoot: news === false,
                 hasNativePagination() {
                     if ( news === false ) {
@@ -175,11 +177,9 @@
                         return () => loader.StartAjax(true);
                     }
                 },
-                nextSelector: 'a.sb_pagN, a.sb_halfnext, a.sb_fullnpl, a[rel="next"]',
                 framePaginationPlaceholder: news ? undefined : '#progContPlaceHolder.b_fpage',
                 offsetParameter: 'first',
                 searchParameters: [ 'q', 'filters', 'qft', 'scope', 'cc', 'setlang', 'mkt', 'adlt' ],
-                descriptionSelector: news ? '.snippet' : '.b_caption p',
                 stableLinkParameter: 'u',
                 isRedirectURL: url =>
                     url.hostname === 'www.bing.com' && url.pathname === '/ck/a',
@@ -240,19 +240,14 @@
                 /^\/(?:goto|url)$/.test(url.pathname);
             return {
                 name: 'Google',
-                headingSelector: 'h3, [role="heading"]',
-                panelRoot: '#search, #rso',
-                containerSelector: '.MjjYud',
-                resultRoot: '#rso',
-                nextSelector: 'a#pnnext, #nn, a[role="button"][href*="start="]',
+                ...layouts.google,
                 offsetParameter: 'start',
                 searchParameters: [ 'q', 'tbs', 'tbm', 'udm', 'safe', 'filter', 'nfpr', 'lr', 'cr', 'gl', 'hl',
                     'as_q', 'as_epq', 'as_oq', 'as_eq', 'as_sitesearch', 'as_occt', 'as_filetype', 'as_rights' ],
-                descriptionSelector: '[data-sncf], .VwiC3b, .UqSP2b',
                 stableLinkParameter: 'q',
                 isRedirectURL,
                 resultAnchor: heading => heading.closest('a[href]'),
-                titlePath: linkSelector => `${linkSelector} :is(h3, [role="heading"])`,
+                titlePath: linkSelector => `${linkSelector} :is(${layouts.google.headingSelector})`,
                 exclusionSelectors(titlePaths) {
                     const container = `:is(${this.containerSelector}, .queree-result)`;
                     return titlePaths.map(path =>
@@ -2045,21 +2040,22 @@
         }
     }
 
-    async function refreshSettings() {
-        const requestGeneration = ++settingsGeneration;
-        for ( let attempt = 0; attempt < 2; attempt++ ) {
-            let currentSettings;
+    // A disconnected Firefox port resolves outstanding requests without a reply.
+    async function requestSnapshot(what) {
+        for ( let attempt = 0; attempt < 2 && !shuttingDown; attempt++ ) {
             try {
-                currentSettings = await vAPI.messaging.send('queree', {
-                    what: 'getSettings',
-                });
+                const reply = await vAPI.messaging.send('queree', { what });
+                if ( reply !== undefined ) { return reply; }
             } catch {
             }
-            if ( shuttingDown || requestGeneration !== settingsGeneration ) { return; }
-            if ( currentSettings === undefined ) { continue; }
-            onMessage({ ...currentSettings, what: 'quereeSettingsChanged' });
-            return;
         }
+    }
+
+    async function refreshSettings() {
+        const requestGeneration = ++settingsGeneration;
+        const currentSettings = await requestSnapshot('getSettings');
+        if ( shuttingDown || requestGeneration !== settingsGeneration || !currentSettings ) { return; }
+        onMessage({ ...currentSettings, what: 'quereeSettingsChanged' });
     }
 
     function bindDebugGesture(heading) {

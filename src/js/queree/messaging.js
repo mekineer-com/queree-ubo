@@ -30,6 +30,7 @@ import {
     verifiedSearchPage,
     watchVerificationTabs,
 } from './verification-tabs.js';
+import { searchLayouts } from './search-layouts.js';
 import { validatePersonalCategories } from './personal-categories.js';
 import µb from '../background.js';
 
@@ -47,6 +48,8 @@ const onMessage = function(request, sender, callback) {
     case 'getContributionState':
         if ( extensionPage === false ) { return vAPI.messaging.UNHANDLED; }
         return getContributionState().then(callback, ( ) => callback());
+    case 'getSearchLayouts':
+        return µb.isReadyPromise.then(() => callback(searchLayouts()), () => callback());
     case 'getSettings':
         return µb.isReadyPromise.then(async ( ) => {
             // Only the search panel displays inspection tab status.
