@@ -949,11 +949,18 @@
         }
     }
 
+    function placePanel() {
+        const root = document.querySelector(adapter.panelRoot) || document.body;
+        // Mobile Bing News measures sticky offsets inside its clipped results area.
+        const categories = root.id === 'coreid' && root.querySelector(':scope > #categorybar');
+        if ( categories ) { categories.after(panel); }
+        else { root.prepend(panel); }
+        panel.style.top = categories || adapter.name === 'Brave' ? '0px' : `${panel.offsetHeight * 1.8}px`;
+    }
+
     function ensurePanel() {
         if ( panel !== undefined ) {
-            if ( panel.isConnected === false ) {
-                (document.querySelector(adapter.panelRoot) || document.body).prepend(panel);
-            }
+            if ( panel.isConnected === false ) { placePanel(); }
             return;
         }
         // Firefox can leave the previous content script's DOM on an open tab.
@@ -1061,8 +1068,7 @@
             .queree-unresolved[role="button"] { cursor: pointer; text-decoration: underline; }
         `;
         document.documentElement.append(style);
-        (document.querySelector(adapter.panelRoot) || document.body).prepend(panel);
-        panel.style.top = adapter.name === 'Brave' ? '0px' : `${panel.offsetHeight * 1.8}px`;
+        placePanel();
         renderMobileInspection();
     }
 

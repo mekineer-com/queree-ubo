@@ -627,9 +627,13 @@ const server = createServer((request, response) => {
             setTimeout(() => response.end(rows), batch === 3 ? 2000 : 100);
         } else {
             response.end(page(`<style>#algocore { display:block; }
+                #coreid { overflow:hidden; }
+                #categorybar { position:relative; z-index:2; height:40px; }
                 #coreresults { display:grid; grid-template-columns:1fr 1fr; }
                 .newscard { min-height:500px; }</style>
-                <main id="${mobile ? 'coreid' : 'contentid'}"><div id="${mobile ? 'coreresults' : 'algocore'}">${rows}</div>
+                <main id="${mobile ? 'coreid' : 'contentid'}">
+                ${mobile ? '<div id="categorybar" role="navigation">Categories</div>' : ''}
+                <div id="${mobile ? 'coreresults' : 'algocore'}">${rows}</div>
                 <span id="infinite-scroll-config"></span></main><script>
                 window.nativeNewsCalls = [];
                 window.nativeNewsActive = 0;
@@ -1987,6 +1991,13 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
                 state.status === '2 excluded, 0 unresolved' && state.button === 'More results', 30000);
         if ( initial.frames !== 0 || initial.display !== (layout === 'mobile' ? 'grid' : 'block') ) {
             throw Error(`Native Bing News layout changed: ${JSON.stringify(initial)}`);
+        }
+        if ( layout === 'mobile' ) {
+            assert.ok(await execute(endpoint, session, `
+                const panel = document.querySelector('#queree-results-control').getBoundingClientRect();
+                return document.querySelector('#categorybar').getBoundingClientRect().bottom <= panel.top &&
+                    panel.bottom <= document.querySelector('#coreresults').getBoundingClientRect().top;
+            `), 'Bing News panel must fit between categories and the first article');
         }
         // Exercise trusted button presses while Bing's third batch is still pending.
         await clickElement(endpoint, session, '.queree-more-results');
