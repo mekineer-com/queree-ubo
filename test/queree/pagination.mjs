@@ -155,7 +155,7 @@ function fixture(engine = 'Google', previous, layoutSet = layouts) {
         URL, TextDecoder, Uint8Array, atob, location, Date: { now: () => now },
         enabled: true, running: false, generation: 1, simultaneousInspections: 6, processed: new WeakMap(),
         settingsRevision: -1, sourceControls: undefined,
-        activeBatches: new Set(),
+        activeBatches: new Set(), activeItems: new Map(),
         paginationTarget: 8, paginationAuto: true, paginationComplete: false, paginationLoading: false,
         paginationRetry: false, pageInHistory: false,
         paginationNext: undefined, paginationCancel: undefined, paginationButton: undefined,
@@ -287,7 +287,7 @@ test('Each search engine uses the supplied layout, including Bing News hiding ru
 
 function presentation(f) {
     Object.assign(f.state, f.api, {
-        activeItems: new Map(), shuttingDown: false, status: undefined, summaryTimer: undefined,
+        shuttingDown: false, status: undefined, summaryTimer: undefined,
         summaryHoldDuration: 2000, progressTimer: undefined, excludedVisible: false,
         selectorsForExcludedResult: anchor => [ anchor.href ],
         async addExclusionSelectors() {},
@@ -879,7 +879,7 @@ function lifecycle(f) {
         emptyTimer: undefined, scanTimer: undefined, summaryTimer: undefined,
         observer: undefined, style: undefined, toggle: undefined, mobileQ: undefined, mobileHelp: undefined,
         stopProgress() {}, changeStylesheets() {}, appliedStylesheets: new Set(),
-        selectorReasons: new Map(), exclusionStylesheets: new Map(), activeItems: new Map(),
+        selectorReasons: new Map(), exclusionStylesheets: new Map(),
         shuttingDown: false, settingEnabled: true,
         MutationObserver: class { observe() {} disconnect() {} },
         scan() {}, isSearchPage: () => true, isGoogleImages: () => false,
@@ -2241,6 +2241,26 @@ test('Brave preserves the boundary between original and appended pages in one sc
     await scan;
 });
 
+test('A native Bing News replacement gets its answer before the batch ends', async () => {
+    const f = fixture('Bing News');
+    const url = 'https://news.example/article';
+    const copy = f.result(url);
+    copy.row.classList.add('queree-appended-result');
+    f.result('https://news.example/other');
+    const h = searchInspection(f);
+    const pending = h.scan();
+    await settle();
+    const [ batch ] = h.requests;
+    const native = f.result(url);
+    await h.scan();
+    const failed = { id: batch.request.items[0].id, ...failedDuplicate };
+    h.progress(batch, failed);
+    assert.equal(native.heading.querySelector('.queree-unresolved')?.textContent, 'Site returned HTTP 503');
+    assert.equal(h.requests.length, 1);
+    batch.resolve([failed, { id: batch.request.items[1].id, verdict: 'candidate' }]);
+    await pending;
+});
+
 test('Bing News keeps an unresolved result labelled when a native card replaces a restored copy', async () => {
     const f = fixture('Bing News');
     const url = 'https://news.example/article';
@@ -2256,7 +2276,7 @@ test('Bing News keeps an unresolved result labelled when a native card replaces 
     const native = f.result(url);
     await h.scan();
     assert.deepEqual(f.root.children, [native.row]);
-    assert.ok(native.heading.querySelector('.queree-unresolved')?.textContent);
+    assert.equal(native.heading.querySelector('.queree-unresolved')?.textContent, 'Original reason');
     assert.equal(h.requests.length, 0);
 });
 
@@ -2360,7 +2380,7 @@ test('A previous Not checked label does not prevent reuse on a subsequent update
     }
 });
 
-test('Reinjection restores the saved frontier, target and pause while retaining appended rows', async () => {
+test('Reinjection restores the saved frontier, target and pause while retaining appended rows', { timeout: 5000 }, async () => {
     for ( const automatic of [ true, false ] ) {
         for ( const hasNext of [ true, false ] ) {
             const f = readyToPage();

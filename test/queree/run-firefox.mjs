@@ -2027,16 +2027,21 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
             `), 'Use the native card in the imported position, including excluded results only once');
             const label = await execute(endpoint, session, `
                 const title = document.querySelector('.newscard .caption .title');
+                document.querySelector('#queree-results-control').classList.add('queree-debug');
                 title.innerHTML = 'First<br>Second<br>Third<span class="queree-unresolved" role="button">Unresolved</span>';
                 title.scrollIntoView({block:'center'});
                 const label = title.lastElementChild;
                 const rect = label.getBoundingClientRect();
+                const hit = () => document.elementFromPoint(rect.x + 5, rect.y + 5) === label;
+                const tappable = hit();
+                label.removeAttribute('role');
                 return {
                     visible: rect.height > 0 && rect.bottom <= title.getBoundingClientRect().bottom,
-                    tappable: document.elementFromPoint(rect.x + 5, rect.y + 5) === label,
+                    tappable, afterClose: hit(),
                 };
             `);
-            assert.deepEqual(label, { visible: true, tappable: true }, 'Bing must not clip or cover Q labels');
+            assert.deepEqual(label, { visible: true, tappable: true, afterClose: true },
+                'Bing must not intercept debug taps even when the retained tab is gone');
         }
         news.push({ layout, initial, stopped, complete });
     }

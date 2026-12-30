@@ -1080,7 +1080,7 @@
                 height: auto;
                 -webkit-line-clamp: none;
             }
-            .newscard .title > .queree-unresolved[role="button"] { position: relative; z-index: 2; }
+            :root:has(#queree-results-control.queree-debug) .newscard .title > .queree-unresolved { position: relative; z-index: 2; }
             .queree-unresolved[role="button"] { cursor: pointer; text-decoration: underline; }
         `;
         document.documentElement.append(style);
@@ -1166,6 +1166,7 @@
     }
 
     function renderInspectionDebugMode() {
+        panel?.classList.toggle('queree-debug', keepUnresolvedTabs);
         const heading = panel?.querySelector('strong');
         if ( heading ) { heading.textContent = keepUnresolvedTabs ? 'Quer.ee (debug)' : 'Quer.ee'; }
         for ( const label of document.querySelectorAll('.queree-unresolved') ) {
@@ -1319,22 +1320,33 @@
         if ( adapter.name === 'Bing' && document.querySelector('.queree-appended-result') ) {
             const copies = new Map();
             const originals = new Map();
-            for ( const heading of document.querySelectorAll(adapter.headingSelector) ) {
-                const anchor = resultAnchor(heading);
-                if ( !anchor ) { continue; }
+            for ( const match of document.querySelectorAll(adapter.headingSelector) ) {
+                const anchor = resultAnchor(match);
+                const heading = adapter.displayHeading ? adapter.displayHeading(match) : match;
+                if ( !anchor || !heading ) { continue; }
                 const row = anchor.closest(adapter.containerSelector);
                 const url = resultURL(anchor)?.href;
                 if ( !url ) { continue; }
                 if ( row.matches('.queree-appended-result') ) {
                     // Bing web fills its first page lazily; News can repeat every batch.
                     if ( !adapter.framePaginationPlaceholder || row.dataset.quereeBingFirst === url ) {
-                        copies.set(url, row);
+                        copies.set(url, { row, anchor, heading });
                     }
-                } else { originals.set(url, row); }
+                } else { originals.set(url, { row, anchor, heading }); }
             }
             for ( const [ url, copy ] of copies ) {
                 const original = originals.get(url);
-                if ( original ) { copy.replaceWith(original); }
+                if ( !original ) { continue; }
+                const label = copy.heading.querySelector('.queree-unresolved');
+                if ( label ) { original.heading.append(label); }
+                // Progress can arrive long before the batch's final reply.
+                for ( const item of activeItems.values() ) {
+                    if ( item.anchor !== copy.anchor ) { continue; }
+                    item.anchor = original.anchor;
+                    item.sourceHref = original.anchor.href;
+                    item.heading = original.heading;
+                }
+                copy.row.replaceWith(original.row);
             }
         }
         for ( const match of document.querySelectorAll(adapter.headingSelector) ) {
