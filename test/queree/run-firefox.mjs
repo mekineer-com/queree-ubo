@@ -1833,6 +1833,18 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
             return panel.left === card.left && panel.right === card.right;`);
         if ( !aligned ) { throw Error('Ecosia panel does not align with the result cards'); }
         console.log('Firefox Ecosia: ten retained across two pages, one visible unresolved label, both excluded cards hidden');
+        // Firefox can leave a dead panel with correct counts but drop all hiding rules.
+        await execute(endpoint, session, `
+            document.documentElement.dataset.fixtureOpen = 'true';
+            document.querySelector('#queree-results-control').dataset.oldPanel = 'true';`);
+        await webdriverRequest(endpoint, `/session/${session}/moz/addon/install`, { path: testXPI, temporary: true });
+        await waitForValue(endpoint, session, `return {
+            hidden: [...document.querySelectorAll('[data-test-id="mainline-result-web"]')]
+                .filter(row => !row.checkVisibility({ visibilityProperty: true })).length,
+            status: document.querySelector('#queree-results-control:not([data-old-panel]) [role="status"]')?.textContent,
+            samePage: document.documentElement.dataset.fixtureOpen === 'true'
+        };`, state => state.samePage && state.hidden === 2 && state.status === '2 excluded, 1 unresolved', 30000);
+        console.log('Firefox reinstall: the open search is restored in place');
     }
     for ( const [ engine, layout, width ] of [
         [ 'google', 'desktop', 1100 ], [ 'google', 'mobile', 420 ],
