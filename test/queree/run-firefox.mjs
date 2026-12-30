@@ -630,7 +630,9 @@ const server = createServer((request, response) => {
                 #coreid { overflow:hidden; }
                 #categorybar { position:relative; z-index:2; height:40px; }
                 #coreresults { display:grid; grid-template-columns:1fr 1fr; }
-                .newscard { min-height:500px; }</style>
+                .newscard { min-height:500px; position:relative; }
+                .newscard .title { height:66px; overflow:hidden; line-height:22px; }
+                .cardHitLink { position:absolute; inset:0; z-index:1; }</style>
                 <main id="${mobile ? 'coreid' : 'contentid'}">
                 ${mobile ? '<div id="categorybar" role="navigation">Categories</div>' : ''}
                 <div id="${mobile ? 'coreresults' : 'algocore'}">${rows}</div>
@@ -2023,6 +2025,18 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
                 return rows.length === 23 && !rows[7].classList.contains('queree-appended-result') &&
                     rows[7].querySelector('.title').textContent === 'News 6';
             `), 'Use the native card in the imported position, including excluded results only once');
+            const label = await execute(endpoint, session, `
+                const title = document.querySelector('.newscard .caption .title');
+                title.innerHTML = 'First<br>Second<br>Third<span class="queree-unresolved" role="button">Unresolved</span>';
+                title.scrollIntoView({block:'center'});
+                const label = title.lastElementChild;
+                const rect = label.getBoundingClientRect();
+                return {
+                    visible: rect.height > 0 && rect.bottom <= title.getBoundingClientRect().bottom,
+                    tappable: document.elementFromPoint(rect.x + 5, rect.y + 5) === label,
+                };
+            `);
+            assert.deepEqual(label, { visible: true, tappable: true }, 'Bing must not clip or cover Q labels');
         }
         news.push({ layout, initial, stopped, complete });
     }

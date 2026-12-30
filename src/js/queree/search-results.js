@@ -1065,6 +1065,12 @@
             :root:has(#queree-results-control.queree-show-excluded) :is(${adapter.headingSelector}):has(> .queree-matched-by-title) {
                 -webkit-line-clamp: none;
             }
+            .newscard .title:has(> .queree-unresolved, > .queree-characteristic),
+            :root:has(#queree-results-control.queree-show-excluded) .newscard .title:has(> .queree-matched-by-title) {
+                height: auto;
+                -webkit-line-clamp: none;
+            }
+            .newscard .title > .queree-unresolved[role="button"] { position: relative; z-index: 2; }
             .queree-unresolved[role="button"] { cursor: pointer; text-decoration: underline; }
         `;
         document.documentElement.append(style);
@@ -1575,9 +1581,10 @@
                 pendingSelectors.push(...selectors.map(selector => [ selector, label ]));
             }
         }
-        if ( decision?.restored ) { return; }
         // Keep status in the title's orientation when result wrappers are transformed.
         const existing = item.heading.querySelector('.queree-unresolved, .queree-characteristic');
+        // A native Bing card can replace a restored copy that carried the only label.
+        if ( decision?.restored && (verdict !== 'unresolved' || existing?.matches('.queree-unresolved')) ) { return; }
         const missingChecks = needsCharacteristicMeasurement(decision, true);
         const incomplete = verdict === 'unresolved' || missingChecks;
         const observedExclusion = excluded === false && (verdict === 'exclude' ||

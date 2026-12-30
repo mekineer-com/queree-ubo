@@ -103,6 +103,10 @@ function element(tag, text = '') {
             const siblings = this.parentElement.children;
             this.parentElement.insertBefore(node, siblings[siblings.indexOf(this) + 1] || null);
         },
+        replaceWith(node) {
+            this.parentElement.insertBefore(node, this);
+            this.remove();
+        },
         insertBefore(node, before) {
             node.remove();
             node.parentElement = this;
@@ -2237,6 +2241,25 @@ test('Brave preserves the boundary between original and appended pages in one sc
     await scan;
 });
 
+test('Bing News keeps an unresolved result labelled when a native card replaces a restored copy', async () => {
+    const f = fixture('Bing News');
+    const url = 'https://news.example/article';
+    const copy = f.result(url);
+    copy.row.classList.add('queree-appended-result');
+    const label = element('span', 'Original reason');
+    label.className = 'queree-unresolved';
+    copy.heading.append(label);
+    const h = searchInspection(f);
+    f.state.restoreOnly = true;
+    await h.scan();
+    assert.equal(label.textContent, 'Original reason');
+    const native = f.result(url);
+    await h.scan();
+    assert.deepEqual(f.root.children, [native.row]);
+    assert.ok(native.heading.querySelector('.queree-unresolved')?.textContent);
+    assert.equal(h.requests.length, 0);
+});
+
 test('An extension update restores filtering without visiting links or paging until More', async () => {
     const f = fixture('Brave');
     const relay = 'https://search.brave.com/go/v1#old';
@@ -2399,6 +2422,13 @@ for ( const firstPage of [ true, false ] ) {
         await pending;
         assert.equal(f.imports.length, firstPage ? 1 : 2);
         assert.equal(f.state.paginationNext, 'https://www.bing.com/search?q=pond&first=20');
+        const copy = f.root.lastElementChild;
+        const markerAfter = element('div');
+        f.root.append(markerAfter);
+        const native = f.result('https://personal.example/late');
+        f.api.collect();
+        assert.equal(copy.isConnected, !firstPage, 'Only first-page copies are replaced on Bing web');
+        assert.ok(f.root.children.at(-2) === (firstPage ? native.row : markerAfter));
     });
 }
 
