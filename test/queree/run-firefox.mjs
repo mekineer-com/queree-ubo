@@ -2012,6 +2012,18 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
         if ( complete.scroll !== initial.scroll || complete.frames !== 0 ) {
             throw Error(`Native Bing News moved the reader or created a frame: ${JSON.stringify(complete)}`);
         }
+        if ( layout === 'mobile' ) {
+            // Scrolling the visible page now loads the same articles Q imported earlier.
+            await execute(endpoint, session, 'window.MobileNewsVerticalInfiniteScrollVNext.Init()');
+            const merged = await waitForValue(endpoint, session, readNews, state =>
+                state.calls === 2 && state.active === 0 && state.good === 20 && state.status === '3 excluded, 0 unresolved', 5000);
+            assert.equal(merged.scroll, initial.scroll);
+            assert.ok(await execute(endpoint, session, `
+                const rows = document.querySelectorAll('#coreresults > .newscard');
+                return rows.length === 23 && !rows[7].classList.contains('queree-appended-result') &&
+                    rows[7].querySelector('.title').textContent === 'News 6';
+            `), 'Use the native card in the imported position, including excluded results only once');
+        }
         news.push({ layout, initial, stopped, complete });
     }
     if ( communityVisits !== 0 || contributionRequests.length !== 0 || exclusionRequests.length !== 0 ) {

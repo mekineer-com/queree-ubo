@@ -1300,16 +1300,25 @@
         const out = [];
         const seen = new Set();
         // If the reader scrolls later, keep Bing's native cards in the positions of our copies.
-        const firstBatch = adapter.framePaginationPlaceholder &&
-            document.querySelectorAll('#b_results > li.queree-appended-result[data-queree-bing-first]');
-        if ( firstBatch?.length ) {
-            const copies = new Map(Array.from(firstBatch, row => [ row.dataset.quereeBingFirst, row ]));
-            for ( const heading of document.querySelectorAll('#b_results > li.b_algo:not(.queree-appended-result) h2') ) {
-                const url = resultURL(resultAnchor(heading))?.href;
-                if ( copies.has(url) ) {
-                    copies.get(url).replaceWith(heading.closest(adapter.containerSelector));
-                    copies.delete(url);
-                }
+        if ( adapter.name === 'Bing' && document.querySelector('.queree-appended-result') ) {
+            const copies = new Map();
+            const originals = new Map();
+            for ( const heading of document.querySelectorAll(adapter.headingSelector) ) {
+                const anchor = resultAnchor(heading);
+                if ( !anchor ) { continue; }
+                const row = anchor.closest(adapter.containerSelector);
+                const url = resultURL(anchor)?.href;
+                if ( !url ) { continue; }
+                if ( row.matches('.queree-appended-result') ) {
+                    // Bing web fills its first page lazily; News can repeat every batch.
+                    if ( !adapter.framePaginationPlaceholder || row.dataset.quereeBingFirst === url ) {
+                        copies.set(url, row);
+                    }
+                } else { originals.set(url, row); }
+            }
+            for ( const [ url, copy ] of copies ) {
+                const original = originals.get(url);
+                if ( original ) { copy.replaceWith(original); }
             }
         }
         for ( const match of document.querySelectorAll(adapter.headingSelector) ) {
