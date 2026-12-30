@@ -1,12 +1,12 @@
 {
     "format": 1,
-    "revision": 1,
+    "revision": 2,
     "google": {
         "headingSelector": "h3, [role=\"heading\"]",
         "panelRoot": "#search, #rso",
         "containerSelector": ".MjjYud",
         "resultRoot": "#rso",
-        "nextSelector": "a#pnnext, #nn, a[role=\"button\"][href*=\"start=\"]",
+        "nextSelector": "a#pnnext, #nn, a[role=\"button\"][href*=\"start=\"], #botstuff a[href*=\"tbm=nws\"][href*=\"start=\"]",
         "descriptionSelector": "[data-sncf], .VwiC3b, .UqSP2b"
     },
     "bing": {

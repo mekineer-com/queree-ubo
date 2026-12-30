@@ -1671,6 +1671,14 @@ async function runPersonalMode(endpoint, session, extensionURL, origin) {
 }
 
 async function runPaginationMode(endpoint, session, extensionURL, origin) {
+    // Android Google News uses a plain link, not the web search button.
+    assert.deepEqual(await execute(endpoint, session, `
+        const doc = new DOMParser().parseFromString(
+            '<a href="/search?q=pond&tbm=nws&start=20">Article</a>' +
+            '<div id="botstuff"><a href="/search?q=pond&tbm=nws&start=10">Siguiente</a>' +
+            '<a href="/search?q=pond&start=10">Other search</a></div>', 'text/html');
+        return Array.from(doc.querySelectorAll(${JSON.stringify(layouts.google.nextSelector)}), a => a.textContent);
+    `), [ 'Siguiente' ], 'Recognize the plain Google News pagination link');
     const updateLayouts = async data => {
         layoutDownload = data;
         return execute(endpoint, session, `return browser.runtime.getBackgroundPage()

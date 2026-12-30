@@ -43,7 +43,7 @@ for ( const nextSelector of [
     'a[aria-label="Next page"]', 'a[href^="/search?"]', 'a[href*="&start="]', 'h3 + div', 'h3 ~ div',
     'a[data-ved="0ahUKEw.x"]', 'a[title="Más resultados (2)"]', 'a[data-x=""]',
 ] ) {
-    const content = JSON.stringify({ ...bundled, google: { ...bundled.google, nextSelector }, revision: 2 });
+    const content = JSON.stringify({ ...bundled, google: { ...bundled.google, nextSelector }, revision: bundled.revision + 1 });
     observer('before-asset-cache-write', { assetKey: key, content });
 }
 const repair = structuredClone(bundled);
