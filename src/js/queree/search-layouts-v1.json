@@ -1,6 +1,6 @@
 {
     "format": 1,
-    "revision": 2,
+    "revision": 3,
     "google": {
         "headingSelector": "h3, [role=\"heading\"]",
         "panelRoot": "#search, #rso",
@@ -16,7 +16,7 @@
         "descriptionSelector": ".b_caption p"
     },
     "bingNews": {
-        "headingSelector": ".news-card a.title, .newscard a.title",
+        "headingSelector": ".news-card a.title, .newscard a.title, .newscard > a.cardHitLink",
         "containerSelector": ".news-card, .newscard",
         "panelRoot": "#contentid, #coreid",
         "resultRoot": "#algocore, #coreresults",

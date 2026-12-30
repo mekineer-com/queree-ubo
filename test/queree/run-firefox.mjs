@@ -607,13 +607,21 @@ const server = createServer((request, response) => {
         const urls = Array.from({ length: count }, (_, i) =>
             `http://community.localhost:${server.address().port}/news/${first + i}`);
         if ( batch !== 0 ) { urls.push(`http://blocked.localhost:${server.address().port}/news/${batch}`); }
-        const rows = urls.map((href, i) => mobile
-            ? `<div class="newscard vr"><div class="caption noimg"><div class="bottom"><span class="source">Native source</span></div>
-                <a class="title itemlink" href="${href}">News ${first + i}</a></div></div>`
-            : `<div class="news-card newsitem cardcommon">
+        const rows = urls.map((href, i) => {
+            if ( mobile && batch !== 2 ) {
+                return `<div class="newscard vr"><a class="cardHitLink itemlink" href="${href}"></a>
+                    <div class="caption"><a href="/news/search?q=publisher">Publisher</a>
+                    <div class="title">News ${first + i}</div></div></div>`;
+            }
+            if ( mobile ) {
+                return `<div class="newscard vr"><div class="caption noimg"><div class="bottom"><span class="source">Native source</span></div>
+                    <a class="title itemlink" href="${href}">News ${first + i}</a></div></div>`;
+            }
+            return `<div class="news-card newsitem cardcommon">
             <div class="news-card-body"><div class="caption"><div class="t_s"><div class="t_t">
             <a class="title" href="${href}"><h2>News ${first + i}</h2></a></div></div>
-            <div class="snippet">Native news snippet</div></div></div></div>`).join('');
+            <div class="snippet">Native news snippet</div></div></div></div>`;
+        }).join('');
         response.setHeader('content-type', 'text/html');
         if ( url.pathname === '/native-news-batch' ) {
             setTimeout(() => response.end(rows), batch === 3 ? 2000 : 100);
@@ -1967,7 +1975,7 @@ async function runPaginationMode(endpoint, session, extensionURL, origin) {
         await webdriverRequest(endpoint, `/session/${session}/window/rect`, { width, height: 900 });
         await navigate(endpoint, session, `${origin}/search-news-pagination?engine=bing-news&layout=${layout}&q=notebook-${layout}`);
         const readNews = `return {
-            good:Array.from(document.querySelectorAll('.news-card a.title, .newscard a.title')).filter(a=>a.href.includes('community.localhost')).length,
+            good:Array.from(document.querySelectorAll('.news-card a.title, .newscard a.title, .newscard > a.cardHitLink')).filter(a=>a.href.includes('community.localhost')).length,
             status:document.querySelector('#queree-results-control span')?.textContent || '',
             button:document.querySelector('.queree-more-results')?.textContent,
             frames:document.querySelectorAll('iframe').length,calls:window.nativeNewsCalls?.length,

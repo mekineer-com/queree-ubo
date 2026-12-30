@@ -70,6 +70,9 @@ function element(tag, text = '') {
             if ( selector === '.news-card a.title' || selector === '.newscard a.title' ) {
                 return this.matches('a.title') && this.closest(selector.split(' ')[0]) !== null;
             }
+            if ( selector === '.newscard > a.cardHitLink' ) {
+                return this.matches('a.cardHitLink') && this.parentElement?.matches('.newscard');
+            }
             if ( selector === '.b_caption p' ) {
                 return tag === 'p' && this.closest('.b_caption') !== null;
             }
@@ -439,6 +442,29 @@ for ( const engine of [ 'Google', 'Bing' ] ) {
         assert.equal(f.api.resultCounts().retained, 2, 'Counting and collection use the same normalized keys');
     });
 }
+
+test('Mobile Bing News pairs the empty article link with its visible headline, not the source link', () => {
+    const f = fixture('Bing News');
+    const row = element('div');
+    row.className = 'newscard vr';
+    const link = element('a');
+    link.className = 'cardHitLink itemlink';
+    link.href = 'https://example.org/article';
+    const caption = element('div');
+    caption.className = 'caption';
+    const source = element('a', 'Publisher');
+    source.href = 'https://www.bing.com/news/search?q=publisher';
+    const title = element('div', 'A cat naps');
+    title.className = 'title';
+    caption.append(source, title);
+    row.append(link, caption);
+    f.root.append(row);
+    const items = f.api.collect();
+    assert.equal(items.length, 1);
+    assert.equal(items[0].url, link.href);
+    assert.equal(items[0].result_title, 'A cat naps');
+    assert.equal(items[0].heading, title, 'Attach inspection labels to the headline');
+});
 
 function nativeNewsFixture() {
     const f = fixture('Bing News');

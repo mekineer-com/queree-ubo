@@ -172,6 +172,9 @@
                 ...(news ? {
                     ...layouts.bingNews,
                     containerSelector: `:is(${layouts.bingNews.containerSelector})`,
+                    // Mobile Bing can put an empty link over the whole card.
+                    displayHeading: link => link.matches('a.cardHitLink')
+                        ? link.parentElement.querySelector('.title') : link,
                 } : {
                     headingSelector: '#b_results > li.b_algo h2',
                     containerSelector: '#b_results > li.b_algo',
@@ -1303,8 +1306,10 @@
                 }
             }
         }
-        for ( const heading of document.querySelectorAll(adapter.headingSelector) ) {
-            const anchor = resultAnchor(heading);
+        for ( const match of document.querySelectorAll(adapter.headingSelector) ) {
+            const heading = adapter.displayHeading ? adapter.displayHeading(match) : match;
+            if ( !heading ) { continue; }
+            const anchor = resultAnchor(match);
             if ( anchor === undefined || seen.has(anchor) ) { continue; }
             seen.add(anchor);
             let sourceHref = anchor.href;
