@@ -31,7 +31,10 @@
         if ( status === false && vAPI.bootstrap ) {
             self.requestIdleCallback(( ) => vAPI?.bootstrap?.());
         }
-        if ( status === false ) { return false; }
+        if ( status === false ) {
+            vAPI.quereeBootstrap?.();
+            return false;
+        }
     } catch {
     }
     // Startup can find an existing search that Q has never seen.

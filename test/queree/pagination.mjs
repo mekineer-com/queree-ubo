@@ -2597,6 +2597,33 @@ test('Unrelated redraws cannot postpone an unreadable-page status past its deadl
     assert.equal(f.state.status.textContent, 'Google results could not be read');
 });
 
+test('An open search recovers when Firefox injects Q before the background listens', async () => {
+    const f = fixture();
+    const startup = readFileSync(new URL('../../src/js/scriptlets/should-inject-contentscript.js', import.meta.url), 'utf8');
+    const calls = [];
+    const { window } = f.state;
+    window.addEventListener = window.removeEventListener = () => {};
+    f.state.document.addEventListener = () => {};
+    f.state.browser = { extension: {}, runtime: { onMessage: { addListener() {} } } };
+    f.state.vAPI = { uBO: true, shutdown: { add() {} }, messaging: {
+        async send(channel, { what }) {
+            calls.push(what);
+            if ( calls.length <= 2 ) { return; }
+            return what === 'getSearchContext' ? { layouts } : { enabled: false, revision: 1 };
+        },
+    } };
+    const context = vm.createContext(f.state);
+    const loading = vm.runInContext(source, context);
+    await settle();
+    assert.equal(calls.length, 2);
+    assert.equal(vm.runInContext(startup, context), false, 'Do not inject uBO twice');
+    await loading;
+    assert.deepEqual(calls.slice(2), [ 'getSearchContext', 'getSettings' ]);
+    vm.runInContext(startup, context);
+    await settle();
+    assert.equal(calls.length, 4, 'Only restart an unfinished initialization');
+});
+
 test('Mobile Q recovers two Backs during startup and checks the timer only on trusted taps', { timeout: 5000 }, async () => {
     const f = fixture();
     const url = 'https://www.google.com/goto?url=known';

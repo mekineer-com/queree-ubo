@@ -98,16 +98,26 @@
 
     // Use one local revision throughout this document, including Back and redraws.
     let context, restored;
+    // Firefox can inject us before the background listens. Arm the retry before
+    // sending, in case uBO's startup pass reaches this tab during the request.
+    const startup = Promise.withResolvers();
+    vAPI.quereeBootstrap = startup.resolve;
     const reconnect = event => {
         if ( event.persisted !== true ) { return; }
         restored = true;
         vAPI.messaging.destroyPort();
+        startup.resolve();
     };
     window.addEventListener('pageshow', reconnect);
     do {
         restored = false;
         context = await requestSnapshot('getSearchContext');
+        if ( !context && !restored ) {
+            await startup.promise;
+            context = await requestSnapshot('getSearchContext');
+        }
     } while ( !context && restored );
+    delete vAPI.quereeBootstrap;
     const { layouts, verificationURL } = context || {};
     window.removeEventListener('pageshow', reconnect);
     if ( !layouts ) { return; }
