@@ -2260,6 +2260,35 @@ test('Bing News keeps an unresolved result labelled when a native card replaces 
     assert.equal(h.requests.length, 0);
 });
 
+test('Restored hiding uses the saved reason, not a guess from Single-domain', async () => {
+    const f = fixture();
+    const card = f.result('https://publisher.example/article');
+    card.heading.dataset.quereeHidden = card.anchor.href;
+    const h = searchInspection(f);
+    f.state.restoreOnly = f.state.requireSingleDomain = true;
+    const restoring = h.scan();
+    await settle();
+    assert.equal(f.state.selectorReasons.get(card.anchor.href), 'Excluded by Quer.ee');
+    const [ lookup ] = h.requests;
+    lookup.resolve([ { id: lookup.request.items[0].id, ...adExclusion, cached: true } ]);
+    await restoring;
+    assert.equal(f.state.selectorReasons.get(card.anchor.href), 'Advertising');
+});
+
+test('Turning Q on after starting with it off checks the open search', async () => {
+    const f = fixture();
+    f.result('https://news.example/article');
+    const h = searchInspection(f);
+    f.state.enabled = false;
+    f.state.restoreOnly = true;
+    for ( const enabled of [ false, true ] ) {
+        f.state.onMessage({ what: 'quereeSettingsChanged', enabled, revision: Number(enabled) });
+    }
+    await settle();
+    assert.equal(h.requests[0].request.restoreOnly, false);
+    h.requests[0].resolve([]);
+});
+
 test('An extension update restores filtering without visiting links or paging until More', async () => {
     const f = fixture('Brave');
     const relay = 'https://search.brave.com/go/v1#old';
@@ -2278,18 +2307,26 @@ test('An extension update restores filtering without visiting links or paging un
     const label = element('span');
     label.className = 'queree-unresolved';
     label.dataset.reason = 'brave_expired';
+    label.dataset.inspectionTabId = '42';
+    label.setAttribute('role', 'button');
     failed.heading.append(label);
-    f.result('https://search.brave.com/go/v1#unknown');
+    const unknown = f.result('https://search.brave.com/go/v1#unknown');
     const fresh = fixture('Brave', f);
     const h = searchInspection(fresh);
     const restore = h.scan();
     await settle();
     const [ lookup ] = h.requests;
     assert.equal(lookup.request.restoreOnly, true);
+    assert.equal(label.dataset.inspectionTabId, undefined);
+    assert.equal(label.getAttribute('role'), null);
     assert.ok(fresh.state.selectorReasons.has(relay), 'Hide immediately, before any reply');
-    assert.equal(lookup.request.items.length, 1, 'Only the unknown result needs a saved decision');
-    lookup.resolve([ { id: lookup.request.items[0].id, verdict: 'uninspected', restored: true } ]);
+    assert.equal(lookup.request.items.length, 2, 'Look for a specific reason for the hidden result too');
+    lookup.resolve(lookup.request.items.map(({ id }) => ({
+        id, verdict: 'uninspected', restored: true,
+    })));
     await restore;
+    assert.equal(unknown.heading.querySelector('.queree-unresolved')?.textContent, 'Not checked');
+    assert.equal(card.heading.querySelector('.queree-unresolved'), null);
     assert.ok(fresh.state.selectorReasons.has(relay), 'An expired check does not unhide a filtered card');
     await h.scan();
     assert.equal(h.requests.length, 1);
@@ -2302,6 +2339,25 @@ test('An extension update restores filtering without visiting links or paging un
         excludeAdvertisingSignals: false });
     await settle();
     assert.ok(!h.requests[1].request.restoreOnly, 'Explicit filter changes resume live inspections');
+});
+
+test('A previous Not checked label does not prevent reuse on a subsequent update', async () => {
+    const f = fixture();
+    const card = f.result('https://example.org/news');
+    for ( const hit of [ false, true ] ) {
+        const fresh = fixture('Google', f);
+        const h = searchInspection(fresh);
+        fresh.state.restoreOnly = true;
+        const scan = h.scan();
+        await settle();
+        const [ batch ] = h.requests;
+        assert.ok(batch?.request.restoreOnly);
+        const { id } = batch.request.items[0];
+        batch.resolve([ hit ? { id, verdict: 'candidate', cached: true } :
+            { id, verdict: 'uninspected', restored: true } ]);
+        await scan;
+        assert.equal(card.heading.querySelector('.queree-unresolved') === null, hit);
+    }
 });
 
 test('Reinjection restores the saved frontier, target and pause while retaining appended rows', async () => {

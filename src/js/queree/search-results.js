@@ -1580,7 +1580,7 @@
         // Firefox drops user styles on update. Keep only presentation on the card, never a verdict.
         if ( hidden ) { item.heading.dataset.quereeHidden = item.sourceHref; }
         else { delete item.heading.dataset.quereeHidden; }
-        const characteristicMismatch = hidden && !excluded && requireSingleDomain &&
+        const characteristicMismatch = hidden && !decision.restored && !excluded && requireSingleDomain &&
             decision.domain_only !== true && singleDomain(decision) !== true;
         if ( pendingSelectors !== undefined && hidden ) {
             const selectors = selectorsForExcludedResult(item.anchor);
@@ -1594,9 +1594,10 @@
         // Keep status in the title's orientation when result wrappers are transformed.
         const existing = item.heading.querySelector('.queree-unresolved, .queree-characteristic');
         // A native Bing card can replace a restored copy that carried the only label.
-        if ( decision?.restored && (verdict !== 'unresolved' || existing?.matches('.queree-unresolved')) ) { return; }
+        if ( decision?.restored && (decision.hidden || existing?.dataset.quereeRestored) ) { return; }
+        const notChecked = decision?.restored && verdict === 'uninspected';
         const missingChecks = needsCharacteristicMeasurement(decision, true);
-        const incomplete = verdict === 'unresolved' || missingChecks;
+        const incomplete = notChecked || verdict === 'unresolved' || missingChecks;
         const observedExclusion = excluded === false && (verdict === 'exclude' ||
             (verdict === 'uninspected' && decision.reasons?.some(reason => reason.kind === 'search_advertising') === true));
         if ( incomplete === false && characteristicMismatch === false && observedExclusion === false ) {
@@ -1617,11 +1618,11 @@
         label.onkeydown = openInspectionTab;
         const reason = decision?.reasons?.[0];
         const failure = decision?.inspection_error || reason;
-        label.dataset.reason = reason?.kind || 'unresolved';
+        label.dataset.reason = notChecked ? 'not_checked' : reason?.kind || 'unresolved';
         label.title = [ failure?.detail || reason?.detail,
             failure?.retry_after ? `Retry-After: ${failure.retry_after}` : '',
         ].filter(Boolean).join('; ');
-        const text = missingChecks && verdict === 'exclude'
+        const text = notChecked ? 'Not checked' : missingChecks && verdict === 'exclude'
             ? `${exclusionLabel(decision, false, item, true)}; remaining checks ${decision.cached ? 'pending' : 'incomplete'}`
             : missingChecks || (verdict === 'unresolved' && reason !== undefined) ? unresolvedLabel(failure)
                 : observedExclusion ? exclusionLabel(decision, false, item, true)
@@ -1905,11 +1906,20 @@
                 let decision = recorded.get(item.url);
                 if ( restoreOnly && !decision ) {
                     const hidden = item.heading.dataset.quereeHidden === item.sourceHref;
-                    const label = item.heading.querySelector('.queree-unresolved');
+                    const previousLabel = item.heading.querySelector('.queree-unresolved');
+                    const label = previousLabel?.dataset.reason === 'not_checked' ? null : previousLabel;
                     if ( hidden || label ) {
-                        if ( label ) { label.dataset.quereeRestored = 'true'; }
+                        if ( label ) {
+                            label.dataset.quereeRestored = 'true';
+                            delete label.dataset.inspectionTabId;
+                            delete label.dataset.inspectionTabGeneration;
+                            label.onclick = label.onkeydown = openInspectionTab;
+                            renderInspectionTabLink(label);
+                        }
                         decision = { verdict: label ? 'unresolved' : 'uninspected', restored: true, hidden };
                         recorded.set(item.url, decision);
+                        // Hide now, then recover the reason from local evidence.
+                        if ( !label ) { freshItems.push(item); }
                     }
                 }
                 if ( decision === undefined || decision.recheck === true ||
@@ -1978,6 +1988,10 @@
             for ( const item of freshItems ) {
                 item.batchId = undefined;
                 const previous = recorded.get(item.url);
+                if ( previous?.restored && previous.hidden ) {
+                    if ( !hiddenBySettings(byId.get(item.id)) ) { continue; }
+                    refresh = true;
+                }
                 const decision = byId.get(item.id) || (previous?.recheck !== true && previous) || {
                     id: item.id, verdict: 'unresolved',
                     reasons: [ { kind: 'inspection_reply_unavailable', detail: replyError } ],
@@ -2014,8 +2028,9 @@
     }
 
     function stop() {
-        if ( enabled === false ) { return; }
         restoreOnly = false;
+        excludedVisible = false;
+        if ( enabled === false ) { return; }
         enabled = false;
         generation += 1;
         paginationCancel?.();
@@ -2056,7 +2071,6 @@
         processed = new WeakMap();
         running = false;
         rescan = false;
-        excludedVisible = false;
         hidingUnavailable = false;
     }
 

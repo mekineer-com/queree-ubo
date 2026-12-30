@@ -1554,15 +1554,6 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
         if ( item.tag && (decision.matched_by_title || decision.cached) ) { saved[i].title_tag = item.tag; }
         if ( !restoreOnly ) { report(saved[i]); }
     }
-    // An extension update must not turn an open search into a new one.
-    if ( restoreOnly ) {
-        return saved.map((decision, i) => {
-            const item = allItems[i];
-            if ( decision ) { return decision; }
-            if ( item.sourceReasons?.length ) { return record(item, 'uninspected', item.sourceReasons); }
-            return { id: item.id, url: item.url, verdict: 'uninspected', restored: true };
-        });
-    }
     const items = allItems.filter((_, i) => saved[i] === undefined);
     const merge = fresh => {
         let i = 0;
@@ -1579,7 +1570,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
     if ( staleReason !== undefined ) {
         return merge(items.map(item => unavailable(item, staleReason)));
     }
-    const sharedCompatibility = await (sharedCompatibilityPromise ??=
+    const sharedCompatibility = restoreOnly ? undefined : await (sharedCompatibilityPromise ??=
         sharedDecisionCompatibility(deterministicProfile));
     const setupStaleReason = staleBatchReason();
     if ( setupStaleReason !== undefined ) {
@@ -1590,6 +1581,12 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
     const listed = await Promise.all(items.map(rawItem =>
         classifyItem(rawItem, sharedCompatibility, currentSettings)
     ));
+    // An update can apply our local lists, but must not revisit the results.
+    if ( restoreOnly ) {
+        return merge(listed.map(({ decision, item }) => decision ?? {
+            id: item.id, url: item.url, verdict: 'uninspected', restored: true,
+        }));
+    }
     const privateTabNeeded = mobilePoolUnavailable();
     const canInspectOrLookup = privateTabNeeded === false || getContributionEpoch() !== undefined;
     let malwareFailure;
