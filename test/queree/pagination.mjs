@@ -195,7 +195,7 @@ function fixture(engine = 'Google', previous, layoutSet = layouts) {
     };
     const names = [ 'searchEngineAdapter', 'resultAnchor', 'resultContent', 'resultURL', 'resultTitle', 'resultHost',
         'reasonApplies', 'hasMalware', 'canRestoreLink', 'excludedBySettings', 'hiddenBySettings', 'searchIdentity', 'nextResultURL', 'nextResultPage',
-        'singleDomain', 'restorePagination', 'externallyHidden', 'resultCounts', 'needsCharacteristicMeasurement', 'isPartialBingPage', 'hasResultAnchor',
+        'singleDomain', 'restorePagination', 'externallyHidden', 'resultCounts', 'needsInspection', 'needsCharacteristicMeasurement', 'isPartialBingPage', 'hasResultAnchor',
         'loadNativeResultPage', 'loadNextResultPage', 'appendResultPage', 'renderPagination', 'maybeLoadMore',
         'onResultClick', 'onPageShow', 'onPageHide', 'collect', 'emptySourceStatus', 'acceptVerifiedPage', 'handBackVerificationPage' ];
     const api = vm.runInNewContext(names.map(helper).join('\n') +
@@ -1560,6 +1560,28 @@ test('An excluded target needs its own verified publisher check before promotion
         assert.equal(card.anchor.href, relay, label);
     }
 });
+test('Disabling a check that failed restores the earlier evidence when sufficient', async () => {
+    const f = fixture();
+    const h = searchInspection(f);
+    const card = f.result('https://publisher.example/story');
+    const answer = async (scan, result) => {
+        await settle();
+        const { request, resolve } = h.requests.at(-1);
+        resolve(request.items.map(({ id }) => ({ id, ...result })));
+        await scan;
+    };
+    await answer(h.scan(), { ...adExclusion, shopping_signals: undefined, checks_complete: false, cached: true });
+    const settings = { what: 'quereeSettingsChanged', enabled: true,
+        excludeAdvertisingSignals: false, excludeCrossSiteTracking: false };
+    f.state.onMessage({ ...settings, revision: 1 });
+    await answer(h.scan(), failedDuplicate);
+    assert.equal(f.state.recorded.get(card.anchor.href).verdict, 'unresolved');
+    f.state.onMessage({ ...settings, revision: 2, excludeShoppingSignals: false });
+    assert.equal(card.heading.querySelector('.queree-characteristic')?.textContent, 'Advertising');
+    assert.equal(f.api.resultCounts().retained, 1);
+    assert.equal(h.requests.length, 2);
+});
+
 test('Incomplete rechecks keep Shopping evidence even for an index candidate', () => {
     const f = fixture();
     const h = searchInspection(f);
@@ -2411,6 +2433,8 @@ test('An extension update restores filtering without visiting links or paging un
     label.setAttribute('role', 'button');
     failed.heading.append(label);
     const unknown = f.result('https://search.brave.com/go/v1#unknown');
+    const known = f.result('https://known.example/');
+    known.heading.dataset.quereeHidden = known.anchor.href;
     const fresh = fixture('Brave', f);
     const h = searchInspection(fresh);
     const restore = h.scan();
@@ -2420,10 +2444,12 @@ test('An extension update restores filtering without visiting links or paging un
     assert.equal(label.dataset.inspectionTabId, undefined);
     assert.equal(label.getAttribute('role'), null);
     assert.ok(fresh.state.selectorReasons.has(relay), 'Hide immediately, before any reply');
-    assert.equal(lookup.request.items.length, 3, 'Use the same local lookup for all cards');
-    lookup.resolve(lookup.request.items.map(({ id }) => ({
+    assert.equal(lookup.request.items.length, 4, 'Use the same local lookup for all cards');
+    lookup.resolve(lookup.request.items.map(({ id, url }) => url === known.anchor.href ? {
+        id, verdict: 'exclude', reasons: [ { kind: 'source_category', category: 'commercial_corporate' } ],
+    } : {
         id, verdict: 'uninspected', restored: true,
-    })));
+    }));
     await restore;
     assert.equal(unknown.heading.querySelector('.queree-unresolved')?.textContent, 'Not checked');
     assert.equal(card.heading.querySelector('.queree-unresolved'), null);
@@ -2437,8 +2463,18 @@ test('An extension update restores filtering without visiting links or paging un
     assert.equal(fresh.api.resultCounts().retained, 0);
     fresh.state.onMessage({ what: 'quereeSettingsChanged', enabled: true, revision: 1,
         excludeAdvertisingSignals: false });
+    assert.ok(fresh.state.selectorReasons.has(known.anchor.href), 'Still excluded by Corporations');
     await settle();
-    assert.ok(!h.requests[1].request.restoreOnly, 'Explicit filter changes resume live inspections');
+    const liveCheck = h.scan();
+    await settle();
+    const retry = h.requests[1];
+    assert.ok(!retry.request.restoreOnly, 'Explicit filter changes resume live inspections');
+    assert.ok(fresh.state.selectorReasons.has(relay), 'Preserve hiding until the check finishes');
+    assert.equal(retry.request.items.length, 3, 'Only the unresolved and unknown results need checking');
+    retry.resolve(retry.request.items.map(({ id }) => ({ id, verdict: 'candidate', shopping_signals: false })));
+    await liveCheck;
+    assert.equal(fresh.state.selectorReasons.has(relay), false);
+    assert.ok(fresh.state.selectorReasons.has(known.anchor.href));
 });
 
 test('A previous Not checked label does not prevent reuse on a subsequent update', async () => {

@@ -477,8 +477,7 @@
                 hasHidden = true;
                 continue;
             }
-            if ( decision === undefined ||
-                (needsCharacteristicMeasurement(decision) && decision.cached === true) ) {
+            if ( needsInspection(decision) ) {
                 pending.add(url.href);
                 continue;
             }
@@ -1650,7 +1649,7 @@
 
     function mergeDecision(previous, decision) {
         if ( hasMalware(previous) ) { return previous; }
-        if ( previous === undefined || hasMalware(decision) ) { return decision; }
+        if ( previous === undefined || previous.restored || hasMalware(decision) ) { return decision; }
         if ( previous.shopping_signals === true && decision.shopping_signals === undefined &&
             (decision.verdict === 'unresolved' || decision.inspection_error) ) {
             decision = { ...decision, shopping_signals: true };
@@ -1766,6 +1765,7 @@
         recorded.set(item.url, decision);
         if ( hasMalware(decision) || (target && hiddenBySettings(decision)) ) { return true; }
         if ( previous === undefined ) { return false; }
+        if ( previous.restored ) { return hiddenBySettings(previous); }
         if ( previous.publisher_url || decision.publisher_url ) {
             return previous.verdict !== decision.verdict || hiddenBySettings(previous) !== hiddenBySettings(decision) ||
                 needsCharacteristicMeasurement(previous) !== needsCharacteristicMeasurement(decision);
@@ -1796,6 +1796,11 @@
             (requireSingleDomain && typeof domain !== 'boolean');
     }
 
+    function needsInspection(decision) {
+        return decision === undefined || decision.recheck === true ||
+            (decision.cached === true && needsCharacteristicMeasurement(decision));
+    }
+
     async function refreshCharacteristic(remeasure = true) {
         hidingUnavailable = false;
         for ( const node of document.querySelectorAll('.queree-unresolved, .queree-characteristic') ) {
@@ -1804,8 +1809,10 @@
         }
         if ( remeasure ) {
             for ( const [ url, decision ] of recorded ) {
-                if ( decision.savedExclusion && !needsCharacteristicMeasurement(decision.savedExclusion) &&
-                    hiddenBySettings(decision.savedExclusion) ) {
+                if ( decision.restored ) {
+                    // Keep the previous presentation until the requested check answers.
+                    recorded.set(url, { ...decision, recheck: true });
+                } else if ( decision.savedExclusion && !needsCharacteristicMeasurement(decision.savedExclusion) ) {
                     recorded.set(url, decision.savedExclusion);
                 } else if ( needsCharacteristicMeasurement(decision) ) {
                     // Request missing checks without changing the known index exclusion.
@@ -1817,9 +1824,7 @@
         const pendingSelectors = [];
         for ( const item of collect() ) {
             const decision = recorded.get(item.url);
-            if ( decision === undefined || (needsCharacteristicMeasurement(decision) && decision.cached === true) ) {
-                processed.delete(item.anchor);
-            }
+            if ( needsInspection(decision) ) { processed.delete(item.anchor); }
             apply(item, decision, pendingSelectors);
         }
         // Swap rules together, even while inspection has an unfinished batch.
@@ -1924,7 +1929,10 @@
             const inspecting = new Set(Array.from(activeItems.values(), item => item.url));
             for ( const item of items ) {
                 let decision = recorded.get(item.url);
+                const inspect = needsInspection(decision);
                 if ( restoreOnly && !decision ) {
+                    // Restore the old presentation immediately, but include the card in
+                    // local lookups so duplicate titles cannot produce a false match.
                     const hidden = item.heading.dataset.quereeHidden === item.sourceHref;
                     const previousLabel = item.heading.querySelector('.queree-unresolved');
                     const label = previousLabel?.dataset.reason === 'not_checked' ? null : previousLabel;
@@ -1938,13 +1946,9 @@
                         }
                         decision = { verdict: label ? 'unresolved' : 'uninspected', restored: true, hidden };
                         recorded.set(item.url, decision);
-                        // Restore immediately, but include these cards in local lookups
-                        // so duplicate titles cannot be mistaken for unique matches.
-                        freshItems.push(item);
                     }
                 }
-                if ( decision === undefined || decision.recheck === true ||
-                    (needsCharacteristicMeasurement(decision) && decision.cached === true) ) {
+                if ( inspect ) {
                     if ( inspecting.has(item.url) ) {
                         processed.delete(item.anchor);
                         rescan = true;
@@ -2009,7 +2013,7 @@
             for ( const item of freshItems ) {
                 item.batchId = undefined;
                 const previous = recorded.get(item.url);
-                if ( previous?.restored ) {
+                if ( previous?.restored && !previous.recheck ) {
                     const local = byId.get(item.id);
                     if ( (local?.restored || previous.hidden) && !hiddenBySettings(local) ) { continue; }
                     if ( previous.hidden ) { refresh = true; }
@@ -2288,11 +2292,13 @@
             if ( changed || categoriesChanged || sourcesChanged ) {
                 paginationComplete = false;
             }
-            const restart = categoriesChanged || sourcesChanged ||
-                (changed && (restoreOnly || Array.from(recorded.values()).some(d => d.restored)));
+            const restart = categoriesChanged || sourcesChanged;
             if ( restart && wasEnabled ) { stop(); }
             syncSearchMode();
-            if ( changed && !restart && wasEnabled && enabled ) { refreshCharacteristic(); }
+            if ( changed && !restart && wasEnabled && enabled ) {
+                restoreOnly = false;
+                refreshCharacteristic();
+            }
             maybeLoadMore();
             return;
         }
