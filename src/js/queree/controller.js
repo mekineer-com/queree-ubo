@@ -1564,7 +1564,9 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
     try {
         await prepareProfile(loadDomainIndex(), profileDeadline);
     } catch (reason) {
-        return merge(items.map(item => unavailable(item, 'profile_unavailable', String(reason))));
+        return merge(items.map(item => item.sourceReasons?.length
+            ? record(item, 'uninspected', item.sourceReasons)
+            : unavailable(item, 'profile_unavailable', String(reason))));
     }
     const staleReason = staleBatchReason();
     if ( staleReason !== undefined ) {
@@ -1585,6 +1587,7 @@ async function inspectBatch(sourceTab, allItems, batchId, source, currentSetting
     if ( restoreOnly ) {
         return merge(listed.map(({ decision, item }) => decision ?? {
             id: item.id, url: item.url, verdict: 'uninspected', restored: true,
+            shopping_signals: !item.relay && listedSourceDomainReasons(item.url, shoppingDomainLists).length !== 0,
         }));
     }
     const privateTabNeeded = mobilePoolUnavailable();

@@ -2301,13 +2301,47 @@ test('Bing News keeps an unresolved result labelled when a native card replaces 
     copy.heading.append(label);
     const h = searchInspection(f);
     f.state.restoreOnly = true;
-    await h.scan();
+    const restore = h.scan();
+    await settle();
+    const [ lookup ] = h.requests;
+    assert.equal(lookup?.request.restoreOnly, true);
+    lookup.resolve([ { id: lookup.request.items[0].id, verdict: 'uninspected', restored: true } ]);
+    await restore;
     assert.equal(label.textContent, 'Original reason');
     const native = f.result(url);
     await h.scan();
     assert.deepEqual(f.root.children, [native.row]);
     assert.equal(native.heading.querySelector('.queree-unresolved')?.textContent, 'Original reason');
-    assert.equal(h.requests.length, 0);
+    assert.equal(h.requests.length, 1);
+});
+
+test('Bing replacing a hidden copy before restoration preserves hiding on a cache miss', async () => {
+    const f = fixture('Bing News');
+    const copy = f.result('https://news.example/old');
+    copy.row.classList.add('queree-appended-result');
+    copy.heading.dataset.quereeHidden = copy.anchor.href;
+    const native = f.result(copy.anchor.href);
+    const h = searchInspection(f);
+    f.state.restoreOnly = true;
+    const scan = h.scan();
+    await settle();
+    const [ lookup ] = h.requests;
+    lookup.resolve([ { id: lookup.request.items[0].id, verdict: 'uninspected', restored: true } ]);
+    await scan;
+    assert.ok(f.state.selectorReasons.has(native.anchor.href));
+});
+
+test('A listed store stays hidden on restore even without a saved inspection', async () => {
+    const f = fixture();
+    const card = f.result('https://shop.example/');
+    const h = searchInspection(f);
+    f.state.restoreOnly = true;
+    const scan = h.scan();
+    await settle();
+    const [ lookup ] = h.requests;
+    lookup.resolve([ { id: lookup.request.items[0].id, verdict: 'uninspected', restored: true, shopping_signals: true } ]);
+    await scan;
+    assert.equal(f.state.selectorReasons.get(card.anchor.href), 'Hidden by setting: Shopping signals');
 });
 
 test('Restored hiding uses the saved reason, not a guess from Single-domain', async () => {
@@ -2370,7 +2404,7 @@ test('An extension update restores filtering without visiting links or paging un
     assert.equal(label.dataset.inspectionTabId, undefined);
     assert.equal(label.getAttribute('role'), null);
     assert.ok(fresh.state.selectorReasons.has(relay), 'Hide immediately, before any reply');
-    assert.equal(lookup.request.items.length, 2, 'Look for a specific reason for the hidden result too');
+    assert.equal(lookup.request.items.length, 3, 'Use the same local lookup for all cards');
     lookup.resolve(lookup.request.items.map(({ id }) => ({
         id, verdict: 'uninspected', restored: true,
     })));
@@ -2733,7 +2767,8 @@ test('An open search recovers when Firefox injects Q before the background liste
 test('Mobile Q recovers two Backs during startup and checks the timer only on trusted taps', { timeout: 5000 }, async () => {
     const f = fixture();
     const url = 'https://www.google.com/goto?url=known';
-    const card = f.result(url);
+    f.api.renderPagination();
+    let card, localOnly;
     const requests = [];
     const copied = [];
     const visibility = [];
@@ -2777,10 +2812,15 @@ test('Mobile Q recovers two Backs during startup and checks the timer only on tr
                     return { layouts };
                 }
                 if ( message.what === 'getSettings' ) {
+                    card ??= f.result(url);
                     return { enabled: true, revision: 1, mobileInspection: current };
                 }
                 if ( message.what === 'takeRestoredInspectionDecisions' ) {
-                    return [ { url, verdict: 'candidate', checks_complete: true, matched_by_title: true } ];
+                    return [];
+                }
+                if ( message.what === 'inspectResults' ) {
+                    localOnly = message.restoreOnly;
+                    return [ { id: message.items[0].id, url, verdict: 'candidate', checks_complete: true, matched_by_title: true } ];
                 }
                 requests.push({ ...message });
                 return current = { ...reply, revision: current.revision + 1 };
@@ -2794,6 +2834,7 @@ test('Mobile Q recovers two Backs during startup and checks the timer only on tr
     await loading;
     assert.equal(layoutRequests, 3, 'Both lost replies must be retried before examining the document');
     await settle();
+    assert.equal(localOnly, true, 'Saved search survives a redraw with temporarily missing cards');
     const panel = document.querySelector('#queree-results-control');
     const show = panel.querySelector('.queree-actions').querySelector('button');
     const prediction = card.heading.querySelector('.queree-matched-by-title');

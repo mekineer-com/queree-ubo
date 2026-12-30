@@ -1339,6 +1339,9 @@
                 if ( !original ) { continue; }
                 const label = copy.heading.querySelector('.queree-unresolved');
                 if ( label ) { original.heading.append(label); }
+                if ( copy.heading.dataset.quereeHidden === copy.anchor.href ) {
+                    original.heading.dataset.quereeHidden = original.anchor.href;
+                }
                 // Progress can arrive long before the batch's final reply.
                 for ( const item of activeItems.values() ) {
                     if ( item.anchor !== copy.anchor ) { continue; }
@@ -1456,10 +1459,10 @@
     }
 
     function hiddenBySettings(decision) {
-        if ( decision?.restored ) { return decision.hidden === true; }
+        if ( decision?.restored && decision.hidden ) { return true; }
         return excludedBySettings(decision) || (decision !== undefined && decision.personal_category === undefined && (
             (excludeShoppingSignals && decision.shopping_signals === true) ||
-            (requireSingleDomain && decision.domain_only !== true && singleDomain(decision) !== true &&
+            (requireSingleDomain && !decision.restored && decision.domain_only !== true && singleDomain(decision) !== true &&
                 !(decision.verdict === 'unresolved' && decision.reasons?.some(reason => reason.kind === 'private_tab_needed')) &&
                 !(decision.cached && needsCharacteristicMeasurement(decision)))
         ));
@@ -1606,7 +1609,7 @@
         // Keep status in the title's orientation when result wrappers are transformed.
         const existing = item.heading.querySelector('.queree-unresolved, .queree-characteristic');
         // A native Bing card can replace a restored copy that carried the only label.
-        if ( decision?.restored && (decision.hidden || existing?.dataset.quereeRestored) ) { return; }
+        if ( decision?.restored && (hidden || existing?.dataset.quereeRestored) ) { return; }
         const notChecked = decision?.restored && verdict === 'uninspected';
         const missingChecks = needsCharacteristicMeasurement(decision, true);
         const incomplete = notChecked || verdict === 'unresolved' || missingChecks;
@@ -1931,8 +1934,9 @@
                         }
                         decision = { verdict: label ? 'unresolved' : 'uninspected', restored: true, hidden };
                         recorded.set(item.url, decision);
-                        // Hide now, then recover the reason from local evidence.
-                        if ( !label ) { freshItems.push(item); }
+                        // Restore immediately, but include these cards in local lookups
+                        // so duplicate titles cannot be mistaken for unique matches.
+                        freshItems.push(item);
                     }
                 }
                 if ( decision === undefined || decision.recheck === true ||
@@ -2001,9 +2005,10 @@
             for ( const item of freshItems ) {
                 item.batchId = undefined;
                 const previous = recorded.get(item.url);
-                if ( previous?.restored && previous.hidden ) {
-                    if ( !hiddenBySettings(byId.get(item.id)) ) { continue; }
-                    refresh = true;
+                if ( previous?.restored ) {
+                    const local = byId.get(item.id);
+                    if ( (local?.restored || previous.hidden) && !hiddenBySettings(local) ) { continue; }
+                    if ( previous.hidden ) { refresh = true; }
                 }
                 const decision = byId.get(item.id) || (previous?.recheck !== true && previous) || {
                     id: item.id, verdict: 'unresolved',
@@ -2352,7 +2357,7 @@
 
     if ( verificationURL && await handBackVerificationPage(verificationURL) ) { return; }
 
-    restoreOnly = (restorePagination() === true || globalThis.quereeStartup === true) && hasResultAnchor();
+    restoreOnly = restorePagination() === true || (globalThis.quereeStartup === true && hasResultAnchor());
     excludedVisible = restoreOnly && document.querySelector('#queree-results-control.queree-show-excluded') !== null;
     window.addEventListener('pageshow', onPageShow);
     window.addEventListener('pagehide', onPageHide);
