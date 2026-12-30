@@ -1651,6 +1651,10 @@
     function mergeDecision(previous, decision) {
         if ( hasMalware(previous) ) { return previous; }
         if ( previous === undefined || hasMalware(decision) ) { return decision; }
+        if ( previous.shopping_signals === true && decision.shopping_signals === undefined &&
+            (decision.verdict === 'unresolved' || decision.inspection_error) ) {
+            decision = { ...decision, shopping_signals: true };
+        }
         const relay = previous.publisher_url !== undefined || decision.publisher_url !== undefined;
         if ( (previous.cached === true) !== (decision.cached === true) ) {
             const saved = decision.cached === true ? decision : previous;

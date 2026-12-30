@@ -1560,6 +1560,22 @@ test('An excluded target needs its own verified publisher check before promotion
         assert.equal(card.anchor.href, relay, label);
     }
 });
+test('Incomplete rechecks keep Shopping evidence even for an index candidate', () => {
+    const f = fixture();
+    const h = searchInspection(f);
+    const saved = { verdict: 'candidate', cached: true, shopping_signals: true };
+    f.state.excludeAdvertisingSignals = false;
+    for ( const failure of [ failedDuplicate,
+        { verdict: 'exclude', reasons: adExclusion.reasons, inspection_error: failedDuplicate.reasons[0] } ] ) {
+        const progress = h.mergeDecision(saved, failure);
+        const final = h.mergeDecision(progress, failure);
+        assert.equal(final.verdict, failure.verdict);
+        assert.equal(final.shopping_signals, true);
+        assert.equal(f.api.hiddenBySettings(final), true);
+        assert.equal(h.mergeDecision(final, { verdict: 'candidate', shopping_signals: false }).shopping_signals, false);
+    }
+});
+
 test('Previously known advertising cannot override a new pass or block private-tab recovery', () => {
     const f = fixture('Brave');
     const h = searchInspection(f);
