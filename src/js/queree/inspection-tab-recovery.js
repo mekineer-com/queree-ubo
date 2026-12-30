@@ -15,6 +15,7 @@ export function markInspectionTab(tabId) {
 }
 
 export async function isMarkedInspectionTab(tabId) {
+    if ( browser.sessions === undefined ) { return false; }
     return await browser.sessions.getTabValue(tabId, marker) === true;
 }
 

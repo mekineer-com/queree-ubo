@@ -217,6 +217,8 @@ export function ordinaryCookieStoreIds() {
 }
 
 export function isOrdinaryCookieStore(id) {
+    // Android has no containers. Its inspection tabs are always private.
+    if ( !supported ) { return id === 'firefox-default'; }
     return ownedCookieStoresLoaded &&
         allowedCookieStoreIds?.includes(id) === true &&
         ownedCookieStoreIds.has(id) === false &&

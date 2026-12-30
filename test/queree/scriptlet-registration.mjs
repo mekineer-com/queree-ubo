@@ -47,7 +47,7 @@ function fixture(stores, startupTabs = tabs, {
         },
     });
     const compiled = [];
-    const start = () => engine.start((value, options) => {
+    const start = guards => engine.start((value, options) => {
         compiled.push([value, options]);
         return { hostname: new URL(value).hostname, isolatedCode: 'isolated();',
             mainCode: 'main();', earlyBailoutCode: 'if (trusted) { return; }' };
@@ -63,8 +63,27 @@ function fixture(stores, startupTabs = tabs, {
             if ( id === 12 ) { callbacks.committed(navigation(id)); }
             return id === 6;
         },
+        ...guards,
     });
     return { start, engine, injections, registrations, callbacks, compiled };
+}
+
+{
+    // Android Firefox has neither contextualIdentities nor sessions.
+    globalThis.browser = {};
+    const { isOrdinaryCookieStore, ordinaryCookieStoreIds } = await import('../../src/js/queree/inspection-context.js');
+    const { isMarkedInspectionTab } = await import('../../src/js/queree/inspection-tab-recovery.js');
+    const { start, injections, registrations } = fixture(null, [
+        { id: 1, url, cookieStoreId: 'firefox-private' },
+        { id: 2, url, cookieStoreId: 'firefox-default' },
+        { id: 3, url, cookieStoreId: 'firefox-private' },
+        { id: 4, url },
+    ]);
+    await start({ isOrdinaryCookieStore, ordinaryCookieStoreIds, isMarkedInspectionTab });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(injections.map(([id]) => id), [2], 'Only the ordinary Android tab gets startup filters');
+    assert.equal(registrations.length, 0, 'Never register across all stores on Android');
+    delete globalThis.browser;
 }
 
 for ( const stores of [ null, undefined, [] ] ) {
