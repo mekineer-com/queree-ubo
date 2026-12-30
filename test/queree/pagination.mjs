@@ -1421,6 +1421,36 @@ for ( const kind of [ 'direct', 'relay', 'relay with restart' ] ) {
     });
 }
 
+for ( const beforeReply of [ true, false ] ) {
+    test(`Shopping evidence survives a failed recheck when re-enabled ${beforeReply ? 'before' : 'after'} the reply`, async () => {
+        const f = fixture();
+        const h = searchInspection(f);
+        const card = f.result('https://shop.example/article');
+        const settings = { what: 'quereeSettingsChanged', enabled: true, excludeAdvertisingSignals: false };
+        f.state.onMessage({ ...settings, revision: 1 });
+        const scan = h.scan();
+        await settle();
+        const [ batch ] = h.requests;
+        batch.resolve([ { id: batch.request.items[0].id, ...adExclusion, cached: true,
+            checks_complete: false, shopping_signals: true } ]);
+        await scan;
+        const label = () => f.state.selectorReasons.get(card.anchor.href);
+        assert.equal(label(), 'Hidden by setting: Shopping signals');
+        f.state.onMessage({ ...settings, revision: 2, excludeShoppingSignals: false });
+        const checking = h.scan();
+        await settle();
+        const retry = h.requests[1];
+        const restore = () => f.state.onMessage({ ...settings, revision: 3, excludeShoppingSignals: true });
+        if ( beforeReply ) { restore(); }
+        retry.resolve([ { id: retry.request.items[0].id, ...failedDuplicate } ]);
+        await checking;
+        if ( !beforeReply ) { restore(); }
+        await settle();
+        assert.equal(label(), 'Hidden by setting: Shopping signals');
+        assert.equal(h.requests.length, 2);
+    });
+}
+
 for ( const beforeProgress of [ true, false ] ) {
     test(`Direct rechecks honor Advertising re-enabled ${beforeProgress ? 'before progress' : 'before final reply'}`, async () => {
         const f = fixture();

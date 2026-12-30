@@ -1652,9 +1652,9 @@
         if ( (previous.cached === true) !== (decision.cached === true) ) {
             const saved = decision.cached === true ? decision : previous;
             const fresh = saved === decision ? previous : decision;
-            if ( relay === false && fresh.verdict === 'unresolved' &&
-                saved.verdict === 'exclude' && excludedBySettings(saved) ) { return saved; }
             const remeasure = fresh.verdict === 'unresolved' && needsCharacteristicMeasurement(saved);
+            if ( relay === false && fresh.verdict === 'unresolved' &&
+                saved.verdict === 'exclude' && !remeasure && hiddenBySettings(saved) ) { return saved; }
             if ( remeasure && saved.verdict === 'exclude' ) {
                 // Leave the failure actionable; the old evidence still applies if its filter returns.
                 return { ...fresh, publisher_url: saved.publisher_url, savedExclusion: saved };
@@ -1797,7 +1797,8 @@
         }
         if ( remeasure ) {
             for ( const [ url, decision ] of recorded ) {
-                if ( decision.savedExclusion && excludedBySettings(decision.savedExclusion) ) {
+                if ( decision.savedExclusion && !needsCharacteristicMeasurement(decision.savedExclusion) &&
+                    hiddenBySettings(decision.savedExclusion) ) {
                     recorded.set(url, decision.savedExclusion);
                 } else if ( needsCharacteristicMeasurement(decision) ) {
                     // Request missing checks without changing the known index exclusion.
