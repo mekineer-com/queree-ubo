@@ -11,6 +11,8 @@ original = Path(sys.argv[1])
 base = "https://quer.ee/extension/"
 with ZipFile(original) as src:
     manifest = json.loads(src.read("manifest.json"))
+    # uBO reads version_name first. A fourth number alone selects development assets.
+    manifest["version_name"] = manifest["version"]
     version = manifest["version"] + ".1"
     manifest["version"] = version
     gecko = manifest["browser_specific_settings"]["gecko"]

@@ -102,7 +102,9 @@ reuse uBO's release number as Quer.ee's version.
 
 Mozilla builds use Mozilla's update service. Even-numbered releases also
 generate a Waterfox XPI and `updates.json` beside the ordinary XPI, using the
-same source ZIP. To reproduce that step: `python3 tools/make-queree-waterfox-release.py path/to/unsigned.xpi`.
+same source ZIP. The browser uses the fourth number (`.1`) for Waterfox updates;
+uBO reads the three-part `version_name` to select production filter lists.
+To reproduce that step: `python3 tools/make-queree-waterfox-release.py path/to/unsigned.xpi`.
 `gecko_android` declares Android store availability from Firefox 142, which
 supports the data-consent declaration; desktop Firefox remains supported from 140.
 Private builds through 2.2.58 used `https://quer.ee/extension/updates.json`; their

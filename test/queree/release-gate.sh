@@ -300,6 +300,7 @@ with ZipFile(release / "quer-ee-2.2.10-unsigned.xpi") as ordinary, ZipFile(xpi) 
     gecko = expected["browser_specific_settings"]["gecko"]
     assert expected["version"] == "2.2.10" and gecko["id"] == "queree@mekineer.com"
     assert "update_url" not in gecko
+    expected["version_name"] = expected["version"]
     expected["version"] = "2.2.10.1"
     gecko["update_url"] = "https://quer.ee/extension/waterfox/updates.json"
     assert json.loads(variant.read("manifest.json")) == expected

@@ -144,6 +144,19 @@ const onVersionReady = async lastVersion => {
     thisVersionInt = vAPI.app.intFromVersion(vAPI.app.version);
     if ( thisVersionInt === lastVersionInt ) { return; }
 
+    // Old Waterfox packages requested assets.dev.json from a production build.
+    if ( /^2\.2\.\d+b1$/.test(lastVersion) ) {
+        const cache = await cacheStorage.get('assetSourceRegistry');
+        if ( cache && !cache.assetSourceRegistry?.['assets.json'] ) {
+            const selected = (await vAPI.storage.get('selectedFilterLists'))?.selectedFilterLists;
+            if ( selected?.length === 1 && selected[0] === µb.userFiltersPath ) {
+                await vAPI.storage.remove('selectedFilterLists');
+            }
+            await cacheStorage.remove('assetSourceRegistry');
+            µb.selfieManager.destroy();
+        }
+    }
+
     vAPI.storage.set({
         version: vAPI.app.version,
         versionUpdateTime: Date.now(),

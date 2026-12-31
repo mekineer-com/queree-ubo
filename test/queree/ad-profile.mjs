@@ -194,6 +194,29 @@ function between(source, start, end) {
     return source.slice(from, to);
 }
 
+// Waterfox .1 was reported as b1 and looked for an unbundled development catalog.
+for ( const [ cache, selected, expected ] of [
+    [ undefined, [ 'user-filters' ], [] ],
+    [ {}, [ 'user-filters' ], [ 'selectedFilterLists', 'assetSourceRegistry', 'selfie' ] ],
+    [ { assetSourceRegistry: {} }, [ 'user-filters', 'custom' ], [ 'assetSourceRegistry', 'selfie' ] ],
+    [ { assetSourceRegistry: { 'assets.json': {} } }, [ 'user-filters' ], [] ],
+] ) {
+    const removed = [];
+    const remove = key => removed.push(key);
+    const onVersionReady = runInNewContext(
+        between(read('src/js/start.js'), 'const onVersionReady =', '\n};') + '\n}; onVersionReady', {
+            vAPI: {
+                app: { version: '2.2.134', intFromVersion: value => value },
+                storage: { get: () => ({ selectedFilterLists: selected }), remove, set() {} },
+            },
+            cacheStorage: { get: () => cache, remove },
+            µb: { userFiltersPath: 'user-filters', selfieManager: { destroy: () => remove('selfie') } },
+            redirectEngine: { invalidateResourcesSelfie() {} }, io: {},
+        });
+    await onVersionReady('2.2.132b1');
+    assert.deepEqual(removed, expected);
+}
+
 for ( const [ readyToFilter, options, favorLocal ] of [
     [ true, undefined, false ],
     [ true, {}, false ],
