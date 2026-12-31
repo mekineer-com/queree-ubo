@@ -1693,6 +1693,23 @@ for ( const [ label, relayDecision, directDecision, settings, reasonKinds, hidde
     });
 }
 
+test('A direct redirect to malware overrides a cached pass for the destination', async () => {
+    const f = fixture();
+    f.result('https://publisher.example/start');
+    const article = f.result('https://article.example/story');
+    const h = searchInspection(f);
+    const scan = h.scan();
+    await settle();
+    const [ batch ] = h.requests;
+    const [ start, end ] = batch.request.items;
+    batch.resolve([
+        { id: end.id, verdict: 'candidate', cached: true, shopping_signals: false },
+        { id: start.id, verdict: 'exclude', url: article.anchor.href, reasons: [ { kind: 'malware' } ] },
+    ]);
+    await scan;
+    assert.equal(f.state.selectorReasons.get(article.anchor.href), 'Malware');
+});
+
 test('A Google malware handoff hides the publisher and a known final article, without phantom results', async () => {
     const publisher = 'https://publisher.example/start';
     const article = 'https://article.example/story';
@@ -2369,6 +2386,29 @@ test('Bing replacing a hidden copy before restoration preserves hiding on a cach
     assert.ok(f.state.selectorReasons.has(native.anchor.href));
 });
 
+test('A filter change supersedes a late restore, including a failed lookup', async () => {
+    const f = fixture();
+    const card = f.result('https://publisher.example/article');
+    card.heading.dataset.quereeHidden = card.anchor.href;
+    const h = searchInspection(f);
+    f.state.restoreOnly = true;
+    const restore = h.scan();
+    await settle();
+    f.state.onMessage({ what: 'quereeSettingsChanged', enabled: true, revision: 1, excludeAdvertisingSignals: false });
+    await settle();
+    const [ lookup ] = h.requests;
+    lookup.resolve([ { id: lookup.request.items[0].id, verdict: 'unresolved', reasons: [ { kind: 'profile_unavailable' } ] } ]);
+    await restore;
+    assert.ok(f.state.selectorReasons.has(card.anchor.href));
+    const recheck = h.scan();
+    await settle();
+    const live = h.requests[1];
+    assert.equal(live.request.restoreOnly, false);
+    live.resolve([ { id: live.request.items[0].id, verdict: 'candidate', shopping_signals: false } ]);
+    await recheck;
+    assert.ok(!f.state.selectorReasons.has(card.anchor.href));
+});
+
 test('A listed store stays hidden on restore even without a saved inspection', async () => {
     const f = fixture();
     const card = f.result('https://shop.example/');
@@ -2380,6 +2420,15 @@ test('A listed store stays hidden on restore even without a saved inspection', a
     lookup.resolve([ { id: lookup.request.items[0].id, verdict: 'uninspected', restored: true, shopping_signals: true } ]);
     await scan;
     assert.equal(f.state.selectorReasons.get(card.anchor.href), 'Hidden by setting: Shopping signals');
+    f.state.onMessage({ what: 'quereeSettingsChanged', enabled: true, revision: 1, excludeAdvertisingSignals: false });
+    await settle();
+    const recheck = h.scan();
+    await settle();
+    const retry = h.requests[1];
+    assert.deepEqual([ f.state.progressCompleted, f.state.progressTotal ], [ 0, 1 ]);
+    retry.resolve([ { id: retry.request.items[0].id, verdict: 'unresolved', reasons: [ { kind: 'http_error' } ] } ]);
+    await recheck;
+    assert.ok(f.state.selectorReasons.has(card.anchor.href));
 });
 
 test('Restored hiding uses the saved reason, not a guess from Single-domain', async () => {
@@ -2800,7 +2849,8 @@ test('An open search recovers when Firefox injects Q before the background liste
     f.state.vAPI = { uBO: true, shutdown: { add() {} }, messaging: {
         async send(channel, { what }) {
             calls.push(what);
-            if ( calls.length <= 2 ) { return; }
+            if ( calls.length === 1 ) { return null; } // uBO serializes callback() as null.
+            if ( calls.length === 2 ) { return; }
             return what === 'getSearchContext' ? { layouts } : { enabled: false, revision: 1 };
         },
     } };

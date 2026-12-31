@@ -1243,9 +1243,9 @@
         progressCompleted = recorded.size;
         progressTotal = new Set([ ...recorded.keys(), ...Array.from(activeItems.values(), item => item.url) ]).size;
         for ( const decision of recorded.values() ) {
-            if ( !decision.restored && decision.reasons?.[0]?.kind !== 'brave_skipped' ) { continue; }
-            progressCompleted -= 1;
-            progressTotal -= 1;
+            const omitted = (decision.restored && !decision.recheck) || decision.reasons?.[0]?.kind === 'brave_skipped';
+            if ( omitted || needsInspection(decision) ) { progressCompleted -= 1; }
+            if ( omitted ) { progressTotal -= 1; }
         }
     }
 
@@ -1649,11 +1649,12 @@
 
     function mergeDecision(previous, decision) {
         if ( hasMalware(previous) ) { return previous; }
-        if ( previous === undefined || previous.restored || hasMalware(decision) ) { return decision; }
+        if ( previous === undefined || hasMalware(decision) ) { return decision; }
         if ( previous.shopping_signals === true && decision.shopping_signals === undefined &&
             (decision.verdict === 'unresolved' || decision.inspection_error) ) {
             decision = { ...decision, shopping_signals: true };
         }
+        if ( previous.restored ) { return decision; }
         const relay = previous.publisher_url !== undefined || decision.publisher_url !== undefined;
         if ( (previous.cached === true) !== (decision.cached === true) ) {
             const saved = decision.cached === true ? decision : previous;
@@ -1707,6 +1708,7 @@
             paginationAuto = false;
             paginationCancel?.();
         }
+        let relayHidden = false;
         let target = relayTargets.get(item.url);
         if ( target === undefined && decision.publisher_url !== undefined && decision.matched_by_title !== true &&
             (decision.verdict === 'candidate' || decision.verdict === 'exclude') ) {
@@ -1721,12 +1723,14 @@
         }
         if ( target !== undefined ) {
             const relayDecision = recorded.get(item.url);
+            // Its hiding rule goes with the old address, even if the new one was never hidden.
+            relayHidden = hiddenBySettings(relayDecision);
             if ( hasMalware(relayDecision) ) { decision = relayDecision; }
             recorded.delete(item.url);
             item.url = target.url.href;
         }
         // A handoff can lead through publisher A to malware on a separate result B.
-        if ( decision.publisher_url && hasMalware(decision) && decision.url && decision.url !== item.url &&
+        if ( hasMalware(decision) && decision.url && decision.url !== item.url &&
             (recorded.has(decision.url) || Array.from(activeItems.values()).some(other => other.url === decision.url)) ) {
             recorded.set(decision.url, { verdict: 'exclude', reasons: decision.reasons });
         }
@@ -1747,7 +1751,7 @@
             }
             processed.set(item.anchor, { sourceHref: item.sourceHref, url: target.url });
         }
-        if ( merged === previous ) { return hasMalware(decision); }
+        if ( merged === previous ) { return relayHidden || hasMalware(decision); }
         decision = merged;
         if ( mobileInspection.tabsReady && item.inspectionPoolState !== mobileInspection &&
             decision.reasons?.some(reason => reason.kind === 'private_tab_needed') ) {
@@ -1763,7 +1767,7 @@
             rescan = true;
         }
         recorded.set(item.url, decision);
-        if ( hasMalware(decision) || (target && hiddenBySettings(decision)) ) { return true; }
+        if ( relayHidden || hasMalware(decision) || (target && hiddenBySettings(decision)) ) { return true; }
         if ( previous === undefined ) { return false; }
         if ( previous.restored ) { return hiddenBySettings(previous); }
         if ( previous.publisher_url || decision.publisher_url ) {
@@ -1808,6 +1812,7 @@
             node.remove();
         }
         if ( remeasure ) {
+            for ( const item of activeItems.values() ) { item.recheck = true; }
             for ( const [ url, decision ] of recorded ) {
                 if ( decision.restored ) {
                     // Keep the previous presentation until the requested check answers.
@@ -1969,13 +1974,14 @@
             await addExclusionSelectors(pendingSelectors);
             if ( enabled === false || generation !== scanGeneration ) { return; }
             if ( freshItems.length === 0 ) { return; }
-            if ( !restoreOnly ) { startProgress(); }
+            const lookupOnly = restoreOnly;
+            if ( !lookupOnly ) { startProgress(); }
             let decisions;
             let replyError = 'Background returned no decision';
             try {
                 const request = {
                     what: 'inspectResults',
-                    restoreOnly,
+                    restoreOnly: lookupOnly,
                     batchId,
                     sourceURL,
                     items: freshItems.map(({ id, url, bravePage, sourceReasons, result_title, result_host, result_description }) => ({
@@ -1993,7 +1999,7 @@
                     attempts += 1;
                     decisions = await vAPI.messaging.send('queree', request);
                 } while (
-                    decisions === undefined && attempts < 2 &&
+                    (decisions === undefined || decisions === null) && attempts < 2 &&
                     enabled && generation === scanGeneration
                 );
             } catch (reason) {
@@ -2013,12 +2019,21 @@
             for ( const item of freshItems ) {
                 item.batchId = undefined;
                 const previous = recorded.get(item.url);
+                const local = byId.get(item.id);
+                // A filter changed during this lookup. Its check still has to run.
+                if ( lookupOnly && item.recheck ) {
+                    processed.delete(item.anchor);
+                    rescan = true;
+                    continue;
+                }
                 if ( previous?.restored && !previous.recheck ) {
-                    const local = byId.get(item.id);
-                    if ( (local?.restored || previous.hidden) && !hiddenBySettings(local) ) { continue; }
+                    if ( (local?.restored || previous.hidden) && !hiddenBySettings(local) ) {
+                        apply(item, previous, pendingSelectors);
+                        continue;
+                    }
                     if ( previous.hidden ) { refresh = true; }
                 }
-                const decision = byId.get(item.id) || (previous?.recheck !== true && previous) || {
+                const decision = local || (previous?.recheck !== true && previous) || {
                     id: item.id, verdict: 'unresolved',
                     reasons: [ { kind: 'inspection_reply_unavailable', detail: replyError } ],
                 };
@@ -2145,7 +2160,7 @@
         for ( let attempt = 0; attempt < 2 && !shuttingDown; attempt++ ) {
             try {
                 const reply = await vAPI.messaging.send('queree', { what });
-                if ( reply !== undefined ) { return reply; }
+                if ( reply !== undefined && reply !== null ) { return reply; }
             } catch {
             }
         }
