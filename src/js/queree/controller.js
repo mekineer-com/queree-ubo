@@ -2457,7 +2457,7 @@ function mobileRedirect(job, details, location) {
 
     job.mobileRedirects = (job.mobileRedirects || 0) + 1;
     job.nextURL = target && !target.username && !target.password ? target.href : '';
-    const hop = job.mobileHop = { navigationId: job.navigationId };
+    const hop = job.mobileHop = {};
     if ( details.fromCache ) {
         // Firefox ignores redirectUrl on a cached redirect. No fresh cookies to keep.
         job.requests.delete(details.requestId);
@@ -2484,8 +2484,7 @@ function followMobileRedirect(job, hop) {
     }
     if ( finishPersonalHide(job, target) ) { return; }
     launchMobileInspection(job.tabId, target).catch(() => {
-        if ( job.finished || inspectionTabs.get(job.tabId) !== job ||
-            job.navigationId !== hop.navigationId ) { return; }
+        if ( job.finished || job.mobileHop !== hop ) { return; }
         finish(job, record(job, 'unresolved', [ { kind: 'navigation_failed' } ]));
     });
 }
